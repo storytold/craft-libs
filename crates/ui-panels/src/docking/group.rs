@@ -466,6 +466,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// `DockConfig::tab_context_menu` at the dock. The panel menu button still opens the group menu.
     #[prop]
     tab_menu: Vec<PanelRow>,
+    /// Context requests follow their tab even when the shown tab has no menu rows.
+    #[prop]
+    tab_context_enabled: bool,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
@@ -545,6 +548,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             host_body: false,
             menu: None,
             tab_menu: Vec::new(),
+            tab_context_enabled: false,
             panel_menu_shown: true,
             menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
@@ -1233,7 +1237,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // The tab menu is the shown panel's, as its rows reach the group's command scope: a context request on a tab
         // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
         // right click on it does.
-        let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
+        let shown = (self.tab_context_enabled || !self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
             Some(document) => reported.picked_document = Some(document),

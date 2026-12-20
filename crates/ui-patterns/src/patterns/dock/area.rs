@@ -2061,6 +2061,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The tab titles, the menu rows and the panel commands' states, built when the group runs.
         // The tab titles, whether the host gives menu rows and the panel commands' states, built once per pass; the
         // menu's rows are built only while it is open.
+        let tab_context_enabled = scene.config.tab_context_menu && !look.flyout && matches!(scene.layout.place(shown), Some(PanelPlace::Dock { .. }));
         let parts: OnceCell<GroupParts> = OnceCell::new();
         let parts_of = || {
             parts.get_or_init(|| {
@@ -2086,11 +2087,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
                 let titles = Titles::clone(&titles);
                 let hosted = !panels.borrow_mut().panel_rows(shown).is_empty();
-                let tab = if scene.config.tab_context_menu && !look.flyout && matches!(scene.layout.place(shown), Some(PanelPlace::Dock { .. })) {
-                    panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown)
-                } else {
-                    Vec::new()
-                };
+                let tab = if tab_context_enabled { panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown) } else { Vec::new() };
                 // A menu with no rows never opens, so its group takes none, and shows no button for it. The Tab Group
                 // submenu is a row of its own.
                 let menu = hosted || scene.config.tab_group_item || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
@@ -2124,6 +2121,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
                 .tab_menu(tab.clone())
+                .tab_context_enabled(tab_context_enabled)
                 .panel_menu_shown(*menu && (*hosted || scene.config.panel_menu_always))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)

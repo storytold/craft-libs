@@ -859,3 +859,39 @@ fn an_empty_closing_menu_has_no_button_or_context_popup() {
     fixture.click(&buttons[0]).idle(3);
     assert!(fixture.by_label("Float").is_some(), "the adjacent group keeps its normal menu");
 }
+
+#[trial]
+fn an_inactive_tab_opens_its_own_context_menu_when_the_active_tab_has_no_rows() {
+    for keyboard in [false, true] {
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize, 1], 0)), Vec::new())));
+        let specs = Tracked::new(Specs);
+        let config = DockConfig::default().close_menu_items(false).panel_menu_always(true).tab_context_menu(true);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut EmptyClosingMenu, config.clone()).show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        assert!(fixture.by_label("Panel Menu").is_none(), "the active tab has no menu button");
+        if keyboard {
+            for _ in 0..12 {
+                if fixture.tree().name_of(fixture.tree().focused_key()) == Some("Panel 1") {
+                    break;
+                }
+                fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+            }
+            assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Panel 1"));
+            assert!(fixture.by_label("Panel Menu").is_none(), "focusing the neighbor leaves the empty-menu tab active");
+            fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
+        } else {
+            let at = fixture.by_label("Panel 1").expect("the inactive tab").center();
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.frame(vec![pointer::secondary(at, true)]);
+            fixture.frame(vec![pointer::secondary(at, false)]);
+            fixture.idle(3);
+        }
+        assert!(fixture.by_label("Collapse to Icons").is_some(), "the requested tab supplies its own menu rows");
+        assert!(fixture.by_label("Auto-Collapse Iconic Panels").is_some(), "the regular tab keeps its management rows");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+        assert!(fixture.by_role(Role::MENU).is_empty(), "Escape closes the popup");
+        assert!(fixture.by_label("Panel Menu").is_some(), "the requested tab became active");
+    }
+}
