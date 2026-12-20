@@ -86,15 +86,23 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     assert_eq!(marker.left_over().unwrap(), None, "opening left the marker");
     println!("2. confirmed; listed {} drivers, opened {:?}, sources {:?}", drivers.len(), driver.name, capabilities.sources());
 
-    // 3. While the feeder holds paper, a glass scan is refused before the driver starts, as such a driver may scan the
-    // feeder instead, and the marker clears.
+    // 3. While the feeder holds paper, a driver that detects feeder paper refuses a glass scan before starting
+    // (because such a driver may scan the feeder instead), while a driver without feeder paper detection scans the
+    // glass's single page cleanly; either way the marker clears.
     let glass = settings_for(&capabilities, Source::Glass);
-    let Err(refused) = scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) else {
-        panic!("a glass scan with paper in the feeder ran");
-    };
-    assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
-    assert_eq!(marker.left_over().unwrap(), None, "a refused scan left the marker");
-    println!("3. glass {glass:?} with paper in the feeder refused: {refused}");
+    match scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) {
+        Err(refused) => {
+            assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+            println!("3. glass {glass:?} with paper in the feeder refused: {refused}");
+        }
+        Ok(scan) => {
+            assert!(!scan.files.is_empty() && scan.files.iter().all(|(_, f)| readable(f)), "unreadable glass page");
+            assert_eq!(scan.files.len(), 1, "{} glass pages with paper in the feeder", scan.files.len());
+            assert_eq!(scan.stop, None);
+            println!("3. glass {glass:?}: {} page(s), {} dpi, warning {:?}", scan.files.len(), scan.dpi, scan.warning);
+        }
+    }
+    assert_eq!(marker.left_over().unwrap(), None, "step 3 left the marker");
 
     // 4. A feeder scan cancelled after its first page keeps that page, the driver confirms the stop, and the marker clears.
     let feeder = settings_for(&capabilities, Source::Feeder);
