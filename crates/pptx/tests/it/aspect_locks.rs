@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use craft_pptx::{AspectLock, MediaClip, Presentation, Shape, ShapeId, ShapeKind, Xfrm};
+use craft_pptx::{AspectLock, MediaClip, Presentation, Shape, ShapeId, ShapeKind, Table, Xfrm};
 use craft_xml::{El, Local};
 
 use super::common;
@@ -159,6 +159,8 @@ fn video_group_and_connector_aspect_settings_survive_a_save() {
         ("Bare video", clip(), Some(AspectLock::Omitted)),
         ("Aspect group", ShapeKind::Group { children: vec![child], child: Xfrm::new(0.0, 0.0, 10.0, 10.0) }, Some(AspectLock::Explicit(true))),
         ("Free connector", ShapeKind::Connector { start: None, end: None }, Some(AspectLock::Explicit(false))),
+        ("Aspect table", ShapeKind::Table(Table::default()), Some(AspectLock::Explicit(true))),
+        ("Free table", ShapeKind::Table(Table::default()), Some(AspectLock::Explicit(false))),
     ];
     for (name, kind, aspect_lock) in shapes {
         let shape = Shape { name: name.into(), kind, aspect_lock, xfrm: Some(Xfrm::new(0.0, 0.0, 10.0, 10.0)), ..Default::default() };
@@ -175,6 +177,8 @@ fn video_group_and_connector_aspect_settings_survive_a_save() {
         assert_eq!(lock_of(&root, "Bare video").map(|l| l.attr_local("noChangeAspect")), None);
         assert_eq!(aspect("Aspect group"), Some("1"));
         assert_eq!(aspect("Free connector"), Some("0"));
+        assert_eq!(aspect("Aspect table"), Some("1"));
+        assert_eq!(aspect("Free table"), Some("0"));
 
         doc = common::import(&saved);
         let found = |name: &str| doc.slides[0].shapes.iter().find(|s| s.name == name).unwrap().aspect_lock;
@@ -182,6 +186,8 @@ fn video_group_and_connector_aspect_settings_survive_a_save() {
         assert_eq!(found("Bare video"), Some(AspectLock::Omitted));
         assert_eq!(found("Aspect group"), Some(AspectLock::Explicit(true)));
         assert_eq!(found("Free connector"), Some(AspectLock::Explicit(false)));
+        assert_eq!(found("Aspect table"), Some(AspectLock::Explicit(true)));
+        assert_eq!(found("Free table"), Some(AspectLock::Explicit(false)));
     }
 }
 

@@ -717,6 +717,7 @@ fn frame_open(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     w.open("p:cNvGraphicFramePr", &[]);
     w.tag("a:graphicFrameLocks")
         .attr("noGrp", "1")
+        .attr_opt("noChangeAspect", explicit_aspect(s).map(u8::from))
         .attr_opt("noDrilldown", (s.locked).then_some(1))
         .attr_opt("noMove", (s.locked).then_some(1))
         .attr_opt("noResize", (s.locked).then_some(1))

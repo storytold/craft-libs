@@ -170,7 +170,7 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
                 "cNvPicPr" | "cNvGrpSpPr" | "cNvCxnSpPr" | "cNvGraphicFramePr" => {
                     let locks = e.elements().find(|l| l.local().ends_with("Locks"));
                     s.locked = locks.is_some_and(is_locked);
-                    if matches!(e.local(), "cNvGrpSpPr" | "cNvCxnSpPr") {
+                    if matches!(e.local(), "cNvGrpSpPr" | "cNvCxnSpPr" | "cNvGraphicFramePr") {
                         s.aspect_lock = aspect_lock(locks);
                     }
                 }
