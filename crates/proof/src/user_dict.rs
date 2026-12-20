@@ -580,10 +580,10 @@ fn write_words(path: &Path, words: &[String], max_bytes: u64) -> std::io::Result
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "custom-dictionary.txt".into());
-    // Unique per write: two saves of one file in this process (two threads) never share it.
+    // Unique per write: two saves of one file in this process (two threads) never share it. The
+    // name doesn't repeat the file's own, so a file whose name is near the length limit still saves.
     static WRITES: AtomicU64 = AtomicU64::new(0);
-    let tmp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
+    let tmp = path.with_file_name(format!(".dictionary-{}-{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
