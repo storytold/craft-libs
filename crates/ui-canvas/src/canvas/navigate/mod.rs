@@ -453,9 +453,11 @@ impl Autoscroll {
         let d = view.unmap_vec(step);
         // What is left of the step counts in screen points, so a deep zoom, where a point covers very little of the
         // document, still scrolls.
-        let moved = d.x.is_finite() && d.y.is_finite() && (step.x.abs() > 1e-3 || step.y.abs() > 1e-3);
+        let centre = view.center + d;
+        // So far out that the step rounds away, the view has not moved.
+        let moved = d.x.is_finite() && d.y.is_finite() && (step.x.abs() > 1e-3 || step.y.abs() > 1e-3) && centre != view.center;
         if moved {
-            view.center += d;
+            view.center = centre;
         }
         moved.then_some(d)
     }

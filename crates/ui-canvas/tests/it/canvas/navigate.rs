@@ -1975,6 +1975,11 @@ fn autoscroll_moves_at_a_deep_zoom() {
         assert!(moved.is_some_and(|d| (d.x * zoom - 2.0).abs() < 1e-6 && d.y == 0.0), "{zoom}x: {moved:?}");
         assert!(view.center.x > 500.0, "{zoom}x: {:?}", view.center);
     }
+    // At 1e12 the step is smaller than the distance to the next number, so the view stays where it is.
+    let far = Point::new(1.0e12, 500.0);
+    let mut view = CanvasView::new(rect, far, 1.0e5);
+    assert_eq!(Autoscroll::scroll(&mut view, Vec2::new(2.0, 0.0), Size::new(2.0e12, 1000.0)), None, "a step that rounds away is no move");
+    assert_eq!(view.center, far);
 }
 
 /// State owned by an app that opts into the extra Zoom option, separate from the shared navigation preferences.
