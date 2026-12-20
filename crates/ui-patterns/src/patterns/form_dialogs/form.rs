@@ -113,6 +113,7 @@ pub struct FormCx<'a, 'b> {
     answers: Vec<HostAnswer>,
     requests: &'a mut HostRequests,
     accept: bool,
+    restore_number_attempt: bool,
 }
 
 impl FormCx<'_, '_> {
@@ -139,6 +140,10 @@ impl FormCx<'_, '_> {
     /// none.
     pub fn accept(&mut self) {
         self.accept = true;
+    }
+
+    pub(super) fn restore_number_on_confirm(&mut self) {
+        self.restore_number_attempt = true;
     }
 }
 
@@ -695,7 +700,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 }
             }
             let history_revision = if history { *cx.memory::<HistoryRevision>() } else { HistoryRevision::default() };
-            let (ok, running, activated) = {
+            let (ok, running, activated, restore_number_attempt) = {
                 let mut requests = requests.borrow_mut();
                 let mut form = FormCx {
                     cx: &mut *cx,
@@ -703,6 +708,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     answers: if measuring { Vec::new() } else { std::mem::take(&mut answers) },
                     requests: &mut requests,
                     accept: false,
+                    restore_number_attempt: false,
                 };
                 let ctx = ui.ctx().clone();
                 let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || {
@@ -714,7 +720,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         |ui| body(ui, &mut form, &mut values),
                     )
                 });
-                (ok, running, form.accept && !measuring && !no_ok)
+                (ok, running, form.accept && !measuring && !no_ok, form.restore_number_attempt && !measuring && !no_ok && ok_enabled)
             };
             match &opening {
                 Some(opening) if !measuring => cx.memory::<Opened<V>>().0 = Some(opening.clone()),
@@ -743,7 +749,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             }
             let edited = cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values)
                 || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
-            ResetFooter::report(cx, edited, can_accept);
+            ResetFooter::report_number_attempt(cx, edited, can_accept, restore_number_attempt);
             if values != before || first {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));
                 *changed.borrow_mut() = Some(values.clone());
@@ -761,7 +767,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
         let DialogOutput { response, closed, picked } = shown.output;
         // Without OK the dialog's buttons start at Close, which keeps index 1, and the extras keep theirs from 2.
-        let picked = if no_ok { picked.map(|at| at + 1) } else { picked.or(body_pick.get().then_some(0)) };
+        let picked = if no_ok { picked.map(|at| at + 1) } else { picked.filter(|at| *at != 0 || accepts.get()).or(body_pick.get().then_some(0)) };
         let accepting_extra = match footer_pick.pick(picked) {
             Some(ResetPick::Extra(at)) => accepting_extras.get(at).copied().unwrap_or(false),
             _ => false,

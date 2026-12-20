@@ -740,6 +740,8 @@ pub(crate) struct RowOptions {
     refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
+    /// Restore the row default and alert when a number entry cannot be read.
+    restore_invalid_number: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -1449,6 +1451,14 @@ impl Param {
     #[must_use]
     pub fn clamp_display(mut self) -> Self {
         self.options.get_or_insert_default().clamp_display = true;
+        self
+    }
+
+    /// Restores the row's default and reports an invalid numeric entry on Enter or focus loss.
+    /// The normal locale-aware number parser remains in use.
+    #[must_use]
+    pub fn restore_invalid_number(mut self) -> Self {
+        self.options.get_or_insert_default().restore_invalid_number = true;
         self
     }
 
@@ -2297,6 +2307,10 @@ impl RowOptions {
 
     pub(crate) fn clamp_display(&self) -> bool {
         self.clamp_display
+    }
+
+    pub(crate) fn restore_invalid_number(&self) -> bool {
+        self.restore_invalid_number
     }
 
     pub(crate) fn alert_decimals(&self) -> Option<usize> {

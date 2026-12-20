@@ -85,11 +85,15 @@ pub struct ParamRowsOutput {
     pub listing: Option<ListingRequest>,
     /// A typed value a row clamped to its range, in the pass it committed: the host shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// A rejected number restored to its row default in this pass.
+    pub restored_number: bool,
     /// The pass's edits of the whole values, lifted from the rows' controls: a gesture as begin, update, commit or
     /// cancel with the control's gesture id, a one-step change as a set; empty when nothing changed.
     pub events: EditEvents<DialogFields>,
     /// A row's text does not parse: OK and Enter wait while it stays so.
     pub unparsed: bool,
+    /// An unreadable draft in a bounded number row that restores its default when the edit is refused.
+    pub restore_number_attempt: bool,
     /// The help link a row's button (`Param::help_link`) reported in this pass.
     pub help_link: Option<String>,
     /// An Escape ended a row's sampling in this pass: the dialog stays open, and the next Escape cancels as usual.
@@ -116,8 +120,10 @@ impl ParamRowsOutput {
             eyedropper,
             listing,
             out_of_range,
+            restored_number,
             events,
             unparsed,
+            restore_number_attempt,
             help_link,
             sampling_ended,
             actions,
@@ -132,9 +138,13 @@ impl ParamRowsOutput {
         self.path = path.or(self.path);
         self.eyedropper = eyedropper.or(self.eyedropper);
         self.listing = listing.or(self.listing);
+        if out_of_range.is_some() {
+            self.restored_number = restored_number;
+        }
         self.out_of_range = out_of_range.or(self.out_of_range);
         self.events.extend(events);
         self.unparsed |= unparsed;
+        self.restore_number_attempt |= restore_number_attempt;
         self.help_link = help_link.or(self.help_link);
         self.sampling_ended |= sampling_ended;
         self.actions.extend(actions);
@@ -443,8 +453,10 @@ impl<'a> ParamRows<'a> {
             eyedropper,
             listing,
             out_of_range,
+            restored_number: pass.restored_number,
             events: pass.events,
             unparsed: pass.unparsed,
+            restore_number_attempt: !read_only && pass.restore_number_attempt,
             help_link,
             sampling_ended: pass.sampling_ended,
             actions,
@@ -492,6 +504,7 @@ struct Pass<'p> {
     listing: Option<ListingRequest>,
     /// The range alert of the number row that clamped a typed value; one a pass is the most a user can cause.
     out_of_range: Option<RangeAlert>,
+    restored_number: bool,
     /// The id a custom row's button asked the host to act on.
     action: Option<String>,
     /// An eyedropper row is armed.
@@ -514,6 +527,7 @@ struct Pass<'p> {
     events: EditEvents<DialogFields>,
     /// A number or length field holds text that does not parse.
     unparsed: bool,
+    restore_number_attempt: bool,
     /// The help link a row's button reported.
     help_link: Option<String>,
     /// The actions custom rows asked the host to run.
@@ -732,6 +746,7 @@ impl<'p> Pass<'p> {
             eyedropper: None,
             listing: None,
             out_of_range: None,
+            restored_number: false,
             action: None,
             sampling: false,
             patterns,
@@ -743,6 +758,7 @@ impl<'p> Pass<'p> {
             radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
+            restore_number_attempt: false,
             help_link: None,
             actions: Vec::new(),
             sampling_ended: false,
@@ -768,6 +784,7 @@ impl<'p> Pass<'p> {
         self.memo = memo;
         self.events = EditEvents::new();
         self.unparsed = false;
+        self.restore_number_attempt = false;
         self.help_link = None;
         self.actions.clear();
         self.sampling_ended = false;
@@ -779,6 +796,7 @@ impl<'p> Pass<'p> {
         self.eyedropper = None;
         self.listing = None;
         self.out_of_range = None;
+        self.restored_number = false;
         self.action = None;
         self.sampling = false;
         self.shown_rows = 0;
@@ -1175,6 +1193,7 @@ impl<'p> Pass<'p> {
     fn alert(&mut self, alert: Option<RangeAlert>) {
         if alert.is_some() {
             self.out_of_range = alert;
+            self.restored_number = false;
         }
     }
 
@@ -1418,6 +1437,19 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
+            // Only bounded number rows with a default can restore a meaningful value.
+            let restore = option
+                .restore_invalid_number()
+                .then(|| {
+                    let bounds = range.clone()?;
+                    let default = default.flatten()?;
+                    Some((bounds, default))
+                })
+                .flatten();
+            let restore_possible = restore.is_some();
+            if restore_possible {
+                field = field.cancel_rejected_submit();
+            }
             let shown = number_after_undo(ui, field).show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
@@ -1425,14 +1457,29 @@ impl<'p> Pass<'p> {
                 }
                 alert
             });
-            self.alert(alert);
-            self.unparsed |= shown.edit.unparsed;
-            self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
-            // A display-clamped field can restore a stored value outside the shown range on cancel.
-            let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
-            if let Some(v) = value.copied().flatten() {
-                self.work.set(line.key, FieldValue::Number(v));
+            if let Some((bounds, default)) = restore.filter(|_| shown.edit.rejected) {
+                let lengths = option.length();
+                let scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
+                let shown_bounds = scale.map_or_else(|| bounds.clone(), |scale| (*bounds.start() * scale)..=(*bounds.end() * scale));
+                let mut alert = RangeAlert::new(default, default, shown_bounds);
+                alert.unit_kind = lengths.map(|lengths| if scale.is_some() { lengths.shown } else { lengths.stored });
+                alert.decimals = option.alert_decimals().map_or(0..=12, |places| places..=places);
+                self.alert(Some(alert));
+                self.restored_number = true;
+                self.work.set(line.key, FieldValue::Number(default));
+                // Close any earlier typing gesture before reporting the replacement.
+                self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
+                let before = shown.edit.value().copied().flatten().unwrap_or(value);
+                self.pending.push(EditEvent::set(Mixed::Same(FieldValue::Number(before)), FieldValue::Number(default), line.key.into(), None));
+            } else {
+                self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
+                self.alert(alert);
+                if let Some(v) = (if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() }).copied().flatten() {
+                    self.work.set(line.key, FieldValue::Number(v));
+                }
             }
+            self.unparsed |= shown.edit.unparsed;
+            self.restore_number_attempt |= restore_possible && shown.edit.unparsed;
         });
     }
 

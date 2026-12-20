@@ -6,7 +6,7 @@
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
+use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
     ParamDialog, ParamKind, ParamLayout, ParamResult, ParamTab, PreviewState,
@@ -3158,5 +3158,213 @@ fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
         wheel_in(&mut fixture, "Depth", Modifiers::NONE);
         let wheeled = fields.borrow().number("depth").expect("wheeled length");
         assert!((wheeled - typed - 72.0).abs() < 1e-9, "one wheel notch adds 72 points: {wheeled}");
+    }
+}
+
+// The app consumes the alert immediately after drawing the form, including on the pointer-down pass.
+#[trial]
+fn invalid_number_restores_on_enter_or_ok_without_filing() {
+    fn grid(fields: &mut DialogFields) -> ParamDialog<'_> {
+        ParamDialog::new(
+            "grid",
+            "Export",
+            vec![Param::new("size", "Grid Size", ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2)).alert_decimals(0).restore_invalid_number()],
+        )
+        .values(Bind::bound(fields))
+    }
+    for pointer in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let alerts = Rc::new(Cell::new(0));
+        let (shown, count) = (Rc::clone(&host), Rc::clone(&alerts));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            if let Some(alert) = host.get_mut::<HostedParamDialog>().and_then(HostedParamDialog::take_range_alert) {
+                count.set(count.get() + 1);
+                host.open(craft_ui::dialog::HostedAlert::new(alert));
+            }
+        });
+        fixture.room(Vec2::new(1200.0, 900.0));
+        let mut remembered = DialogFields::new();
+        remembered.set("size", FieldValue::Number(64.0));
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", remembered, grid));
+        fixture.idle(6);
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(64.0));
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Grid Size"))
+            .expect("grid spin button");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+        if pointer {
+            let ok = fixture.by_label("OK").expect("OK");
+            fixture.click(&ok).settle();
+        } else {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none(), "invalid input does not file");
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(32.0), "pointer={pointer}");
+        assert_eq!(alerts.get(), 1, "one alert opens over the still-open form");
+        assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false));
+    }
+}
+
+// Ordinary number rows still abandon an unreadable draft without raising an alert.
+#[trial]
+fn invalid_number_without_restore_keeps_the_previous_value() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let mut remembered = DialogFields::new();
+    remembered.set("size", FieldValue::Number(64.0));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", remembered, |fields| {
+        ParamDialog::new("grid", "Export", vec![Param::new("size", "Grid Size", ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2))])
+            .values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    let field = fixture.by_label("Grid Size").expect("grid field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(64.0));
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false));
+}
+
+// Valid numbers continue through the ordinary parser and range handling with the option enabled.
+#[trial]
+fn restoring_invalid_numbers_keeps_fraction_and_range_behavior() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", DialogFields::new(), |fields| {
+        ParamDialog::new(
+            "grid",
+            "Export",
+            vec![Param::new("size", "Grid Size", ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2)).restore_invalid_number()],
+        )
+        .values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    for (text, expected) in [("9.6", 9.6), ("400", 256.0), ("0", 7.0)] {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Grid Size"))
+            .expect("grid spin button");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(expected));
+        assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(text != "9.6"));
+    }
+}
+
+/// English source words with an explicitly selected number format.
+fn alert_format_host(tag: &str) -> std::sync::Arc<craft_host::Host> {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), String::new(), "@id	trial.save	Speichern".to_owned())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    std::sync::Arc::new(
+        craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(std::sync::Arc::new(i18n)).build(),
+    )
+}
+
+// Fractional bounds remain visible in the hosted invalid-entry alert, with and without an explicit precision.
+#[trial]
+fn invalid_number_alert_preserves_fractional_bounds() {
+    for (explicit, tag) in [(false, "en"), (true, "en"), (true, "de")] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let messages = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (shown, recorded) = (Rc::clone(&host), Rc::clone(&messages));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            if let Some(alert) = host.get_mut::<HostedParamDialog>().and_then(HostedParamDialog::take_range_alert) {
+                let alert = craft_ui::dialog::HostedAlert::new(alert);
+                let message = alert
+                    .json_fields()
+                    .and_then(|fields| fields.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
+                    .expect("alert message");
+                recorded.borrow_mut().push(message);
+                host.open(alert);
+            }
+        });
+        fixture.host(alert_format_host(tag));
+        fixture.room(Vec2::new(1200.0, 900.0));
+        let mut remembered = DialogFields::new();
+        remembered.set("value", FieldValue::Number(0.6));
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fraction", remembered, move |fields| {
+            let row = Param::new("value", "Amount", ParamKind::number(Some(0.1), Some(0.9), 0.4, 0.1, 2)).restore_invalid_number();
+            let row = if explicit { row.alert_decimals(2) } else { row };
+            ParamDialog::new("fraction", "Settings", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.idle(6);
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Amount"))
+            .expect("amount field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none());
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("value")).flatten(), Some(0.4));
+        let messages = messages.borrow();
+        assert_eq!(messages.len(), 1);
+        let expected = match (explicit, tag) {
+            (_, "de") => ("0,10", "0,90"),
+            (true, _) => ("0.10", "0.90"),
+            _ => ("0.1", "0.9"),
+        };
+        assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
+    }
+}
+
+// Length alerts use displayed units while restoring the stored value.
+#[trial]
+fn invalid_length_alert_uses_displayed_bounds() {
+    for explicit in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let messages = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (shown, recorded) = (Rc::clone(&host), Rc::clone(&messages));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            if let Some(alert) = host.get_mut::<HostedParamDialog>().and_then(HostedParamDialog::take_range_alert) {
+                let alert = craft_ui::dialog::HostedAlert::new(alert);
+                let message = alert
+                    .json_fields()
+                    .and_then(|fields| fields.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
+                    .expect("alert message");
+                recorded.borrow_mut().push(message);
+                host.open(alert);
+            }
+        });
+        fixture.host(alert_format_host("en"));
+        fixture.room(Vec2::new(1200.0, 900.0));
+        let mut remembered = DialogFields::new();
+        remembered.set("value", FieldValue::Number(43.2));
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fraction", remembered, move |fields| {
+            let row = Param::new("value", "Amount", ParamKind::number(Some(7.2), Some(64.8), 28.8, 7.2, 2))
+                .length(craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
+                .restore_invalid_number();
+            let row = if explicit { row.alert_decimals(2) } else { row };
+            ParamDialog::new("fraction", "Settings", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.idle(6);
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Amount"))
+            .expect("amount field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none());
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("value")).flatten(), Some(28.8));
+        let messages = messages.borrow();
+        assert_eq!(messages.len(), 1);
+        let expected = if explicit { ("0.10 in", "0.90 in") } else { ("0.1 in", "0.9 in") };
+        assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
+        assert!(!messages[0].contains("7.2 pt") && !messages[0].contains("64.8 pt"), "{}", messages[0]);
     }
 }
