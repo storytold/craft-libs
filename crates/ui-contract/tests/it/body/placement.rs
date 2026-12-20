@@ -586,11 +586,12 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let mut show = |ui: &mut Ui| {
         let props =
             ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
-        let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press, grip: None }
-            .id_salt("keyboard-fitted-size")
-            .show(ui, |ui, _| {
+        let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press, grip: None }.id_salt("keyboard-fitted-size").show(
+            ui,
+            |ui, _| {
                 Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
-            });
+            },
+        );
         shown.set(out.output.rect);
     };
     let mut frames = Frames::new();
@@ -786,8 +787,7 @@ fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
     let mut show = |ui: &mut Ui| {
         let overlay =
             Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true).size_limits(limits.get());
-        let props =
-            ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
         let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press, grip: edge.map(|edge| (edge, &grip)) }
             .id_salt("room-fitted-minimum")
             .show(ui, |ui, _| {
