@@ -144,6 +144,10 @@ impl RecoveryStore {
     /// instance file in it that marks this run as alive. Removes orphaned temporary files that
     /// are older than the store's age limit.
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Self> {
+        Self::open_with(dir, |_| {})
+    }
+
+    fn open_with(dir: impl Into<PathBuf>, before_lock: impl FnOnce(&Path)) -> std::io::Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static STORES: AtomicU64 = AtomicU64::new(0);
         let dir = dir.into();
@@ -156,13 +160,31 @@ impl RecoveryStore {
         // predecessor's PID and counter.
         let instance = format!("instance-{nanos:x}-{pid:x}-{n:x}.lock");
         let path = dir.join(&instance);
-        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        // Discovery only sees the published instance name. Lock a unique, hidden
+        // temporary file first, then publish that same locked file in this directory.
+        let pending = dir.join(format!(".{instance}.craft_tmp"));
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&pending)?;
+        before_lock(&path);
         if let Err(e) = lock.try_lock() {
-            let _ = std::fs::remove_file(&path);
+            drop(lock);
+            let _ = std::fs::remove_file(&pending);
             return Err(match e {
                 std::fs::TryLockError::Error(e) => e,
                 std::fs::TryLockError::WouldBlock => std::io::Error::new(std::io::ErrorKind::WouldBlock, "the instance lock is held"),
             });
+        }
+        // Refuse a pre-existing marker. Cooperating openers use the same
+        // exclusive pending name, and a published name is unique to its run.
+        let published = match std::fs::symlink_metadata(&path) {
+            Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the instance marker already exists")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(&pending, &path),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = published {
+            let _ = lock.unlock();
+            drop(lock);
+            let _ = std::fs::remove_file(&pending);
+            return Err(e);
         }
         sweep_temp_files(&dir, ORPHAN_AGE);
         Ok(Self { dir, session, adopted: std::sync::Mutex::new(HashMap::new()), instance, lock })
@@ -220,7 +242,18 @@ impl RecoveryStore {
     /// Rejects entries which no longer describe an available copy.
     /// Call while holding the ownership lock.
     fn require_leftover(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
-        if self.leftovers().iter().any(|current| current == entry) {
+        let files = std::fs::read_dir(&self.dir)
+            .map(|read| {
+                read.flatten()
+                    .filter_map(|file| {
+                        let name = file.file_name();
+                        let (key, ext) = name.to_str()?.split_once('.')?;
+                        (key == entry.key && ext != "lock").then(|| (ext.to_owned(), file.path()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if self.leftover_for_key(entry.key.clone(), &files).as_ref() == Some(entry) {
             Ok(())
         } else {
             Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the recovery copy is no longer available"))
@@ -259,39 +292,37 @@ impl RecoveryStore {
             }
             keys.entry(stem.to_owned()).or_default().push((ext.to_owned(), e.path()));
         }
-        let mut out = Vec::new();
-        for (key, files) in keys {
-            let sidecar = files.iter().find(|(ext, _)| ext == "json").map(|(_, p)| p);
-            let copies: Vec<&(String, PathBuf)> = files.iter().filter(|(ext, _)| ext != "json").collect();
-            let parsed = sidecar.and_then(|p| read_sidecar(p));
-            if let Some((side, _)) = &parsed
-                && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i, true))
-            {
-                continue;
-            }
-            let entry = match parsed {
-                Some((side, saved)) => {
-                    let wanted = format!("{key}.{}", side.meta.extension);
-                    let path = copies
-                        .iter()
-                        .map(|(_, p)| p)
-                        .find(|p| p.file_name().is_some_and(|n| *n == *wanted))
-                        .or_else(|| copies.first().map(|(_, p)| p));
-                    path.map(|path| RecoveryEntry { key, meta: side.meta, saved, path: path.clone() })
-                }
-                // No sidecar: the copy may be a first write in progress. It is a leftover only
-                // when it is not this run's and no other instance is alive to be writing it.
-                None if self.owns_key(&key) || self.other_instance_alive() => None,
-                None => copies.first().map(|(ext, path)| {
-                    let saved = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-                    let meta = RecoveryMeta { name: key.clone(), original: None, extension: ext.clone(), revision: 0, protected: false };
-                    RecoveryEntry { key: key.clone(), meta, saved, path: path.clone() }
-                }),
-            };
-            out.extend(entry);
-        }
+        let mut out: Vec<_> = keys.into_iter().filter_map(|(key, files)| self.leftover_for_key(key, &files)).collect();
         out.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.key.cmp(&b.key)));
         out
+    }
+
+    /// The same selection and ownership rules serve discovery and single-key revalidation.
+    fn leftover_for_key(&self, key: String, files: &[(String, PathBuf)]) -> Option<RecoveryEntry> {
+        let sidecar = files.iter().find(|(ext, _)| ext == "json").map(|(_, p)| p);
+        let copies: Vec<&(String, PathBuf)> = files.iter().filter(|(ext, _)| ext != "json").collect();
+        let parsed = sidecar.and_then(|p| read_sidecar(p));
+        if let Some((side, _)) = &parsed
+            && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i, true))
+        {
+            return None;
+        }
+        match parsed {
+            Some((side, saved)) => {
+                let wanted = format!("{key}.{}", side.meta.extension);
+                let path =
+                    copies.iter().map(|(_, p)| p).find(|p| p.file_name().is_some_and(|n| *n == *wanted)).or_else(|| copies.first().map(|(_, p)| p));
+                path.map(|path| RecoveryEntry { key, meta: side.meta, saved, path: path.clone() })
+            }
+            // No sidecar: the copy may be a first write in progress. It is a leftover only
+            // when it is not this run's and no other instance is alive to be writing it.
+            None if self.owns_key(&key) || self.other_instance_alive() => None,
+            None => copies.first().map(|(ext, path)| {
+                let saved = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                let meta = RecoveryMeta { name: key.clone(), original: None, extension: ext.clone(), revision: 0, protected: false };
+                RecoveryEntry { key: key.clone(), meta, saved, path: path.clone() }
+            }),
+        }
     }
 
     /// Whether `key` is one this run writes: a new document's or an adopted one.
@@ -366,7 +397,7 @@ impl RecoveryStore {
 
             if let Some(key) = adopted.get(&id) {
                 if key == &entry.key {
-                    return Ok(());
+                    return self.require_owned_copy(entry);
                 }
                 return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the document already owns a recovery copy"));
             }
@@ -388,6 +419,27 @@ impl RecoveryStore {
         self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry.key.clone());
 
         Ok(())
+    }
+
+    /// Checks the current ownership and payload on an adoption retry. A write since
+    /// adoption may have changed the extension, so the current sidecar is authoritative;
+    /// the original filename also covers a recovered copy whose extension did not match.
+    fn require_owned_copy(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
+        let missing = || std::io::Error::new(std::io::ErrorKind::WouldBlock, "the owned recovery copy is no longer available");
+        let (side, _) = read_sidecar(&self.dir.join(format!("{}.json", entry.key)))
+            .filter(|(side, _)| side.instance.as_deref() == Some(self.instance.as_str()))
+            .ok_or_else(missing)?;
+        let wanted = format!("{}.{}", entry.key, side.meta.extension);
+        let found = std::fs::read_dir(&self.dir)?.flatten().any(|file| {
+            let name = file.file_name();
+            let Some((key, ext)) = name.to_str().and_then(|n| n.split_once('.')) else { return false };
+            key == entry.key
+                && ext != "json"
+                && ext != "lock"
+                && (name == wanted.as_str() || entry.path.file_name() == Some(name.as_os_str()))
+                && file.file_type().is_ok_and(|kind| kind.is_file())
+        });
+        if found { Ok(()) } else { Err(missing()) }
     }
 
     /// Deletes a leftover the user discarded.
@@ -502,6 +554,44 @@ pub(super) fn sweep_temp_files(dir: &Path, min_age: Duration) {
 pub fn sanitize_key(key: &str) -> String {
     let s: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     if s.is_empty() { "untitled".into() } else { s }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod instance_marker_tests {
+    use super::*;
+
+    #[test]
+    fn discovery_cannot_steal_a_new_instance_marker() {
+        let dir = craft_testkit::TempDir::new("recovery-instance-publish").expect("temp dir");
+        let mut held = None;
+        let store = RecoveryStore::open_with(dir.path(), |published| {
+            if let Ok(probe) = std::fs::OpenOptions::new().read(true).write(true).open(published) {
+                probe.try_lock().expect("probe acquires the still-unlocked visible marker");
+                held = Some(probe);
+            }
+        })
+        .expect("opening must not lose to a discovery probe");
+        assert!(held.is_none(), "discovery must not see an unlocked marker");
+        let path = store.dir.join(&store.instance);
+        let probe = std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("published marker");
+        assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(probe);
+        drop(store);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).expect("directory").count(), 0);
+    }
+
+    #[test]
+    fn a_colliding_instance_marker_is_not_replaced() {
+        let dir = craft_testkit::TempDir::new("recovery-instance-collision").expect("temp dir");
+        let result = RecoveryStore::open_with(dir.path(), |published| {
+            std::fs::write(published, b"existing").expect("existing marker");
+        });
+        assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists));
+        let files = std::fs::read_dir(dir.path()).expect("directory").collect::<Result<Vec<_>, _>>().expect("files");
+        assert_eq!(files.len(), 1);
+        assert_eq!(std::fs::read(files[0].path()).expect("marker preserved"), b"existing");
+    }
 }
 
 #[cfg(all(test, unix))]

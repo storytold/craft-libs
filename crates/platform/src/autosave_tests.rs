@@ -184,6 +184,75 @@ fn listed(store: &RecoveryStore, key: &str) -> Option<RecoveryEntry> {
     store.leftovers().into_iter().find(|e| e.key == key)
 }
 
+// Retrying adoption is idempotent only while the store still owns a copy.
+#[test]
+fn an_adoption_retry_requires_a_live_owned_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"first").unwrap();
+    drop(first);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = store.leftovers().pop().unwrap();
+    store.adopt(7, &entry).unwrap();
+    store.adopt(7, &entry).unwrap();
+
+    let mut updated = meta("a.psd", 2);
+    updated.extension = "pdf".into();
+    store.write(7, &updated, b"updated").unwrap();
+    std::fs::remove_file(&entry.path).unwrap();
+    store.adopt(7, &entry).unwrap();
+
+    store.remove(&entry).unwrap();
+    assert!(store.adopt(7, &entry).is_err(), "deleted snapshot must not be reported as adopted");
+}
+
+// Adopting or removing one leftover must not visit unrelated owners.
+#[test]
+fn revalidating_a_selected_copy_does_not_probe_unrelated_owners() {
+    for adopt in [true, false] {
+        let scratch = Scratch::new();
+        let store = RecoveryStore::open(scratch.0.join("Recovery")).unwrap();
+        let dir = store.dir();
+        std::fs::write(dir.join("selected.pcraft"), b"selected").unwrap();
+        std::fs::write(dir.join("selected.json"), sidecar("selected", None)).unwrap();
+        let entry = listed(&store, "selected").unwrap();
+
+        let marker = "instance-stale-1-0.lock";
+        std::fs::write(dir.join(marker), b"").unwrap();
+        std::fs::write(dir.join("unrelated.pcraft"), b"unrelated").unwrap();
+        std::fs::write(dir.join("unrelated.json"), sidecar("unrelated", Some(marker))).unwrap();
+
+        if adopt {
+            store.adopt(1, &entry).unwrap();
+        } else {
+            store.remove(&entry).unwrap();
+        }
+        assert!(dir.join(marker).exists(), "selected revalidation must not probe unrelated owner");
+        assert_eq!(std::fs::read(dir.join("unrelated.pcraft")).unwrap(), b"unrelated");
+    }
+}
+
+// An old in-memory mapping is not proof of present ownership.
+#[test]
+fn an_adoption_retry_rejects_a_copy_without_its_owner() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"first").unwrap();
+    drop(first);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = store.leftovers().pop().unwrap();
+    store.adopt(7, &entry).unwrap();
+
+    let side = dir.join(format!("{}.json", entry.key));
+    std::fs::write(&side, sidecar("a.psd", None)).unwrap();
+    assert!(store.adopt(7, &entry).is_err());
+    std::fs::remove_file(side).unwrap();
+    assert!(store.adopt(7, &entry).is_err());
+    assert_eq!(std::fs::read(&entry.path).unwrap(), b"first");
+}
+
 // The recovery folder is untrusted: a planted sidecar over MAX_SIDECAR is never read whole (its
 // copy is still offered, under its key), while one at the cap is read.
 #[test]
