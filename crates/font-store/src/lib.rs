@@ -1,6 +1,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-//! The suite's font store: the font indexes of every source (Google Fonts, Noto, indexes the user
+//! The suite's font store: the font indexes of every source (Google Fonts, Noto, Craft Fonts, indexes the user
 //! adds), exact lookup of a missing font, verified installs into the one folder every app's font
 //! catalog reads, and, per family at the user's request, copies in the OS user font folder for
 //! every other program ([`FontStore::make_available`]).

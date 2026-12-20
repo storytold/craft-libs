@@ -1,6 +1,6 @@
 [package]
 name = "craft-font-manager"
-description = "Craft Font Manager as a library: search and filters over the font indexes (Google Fonts, Noto, user-added sources), installed fonts by family, the font store interface, and the egui panel the launcher and the standalone app show."
+description = "Craft Font Manager as a library: search and filters over the font indexes (Google Fonts, Noto, Craft Fonts, user-added sources), installed fonts by family, the font store interface, and the egui panel the launcher and the standalone app show."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
