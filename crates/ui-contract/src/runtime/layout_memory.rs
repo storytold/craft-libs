@@ -976,12 +976,17 @@ impl PartialEq for Handing {
 
 pub(crate) type AppValueReads = SmallVec<[TypeId; 2]>;
 
-/// Adds the types of geometry a run read.
+/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them.
 pub(crate) fn extend_app_value_reads(reads: &mut AppValueReads, extra: &[TypeId]) {
+    let whole = crate::runtime::env::AppValues::whole_scope();
     for &ty in extra {
-        if !reads.contains(&ty) {
-            reads.push(ty);
+        if reads.contains(&ty) || reads.contains(&whole) {
+            continue;
         }
+        if ty == whole {
+            reads.clear();
+        }
+        reads.push(ty);
     }
 }
 
