@@ -3,9 +3,10 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceInfo, LocalizedName, Outlines};
+use craft_font_catalog::{Catalog, CatalogView, FaceInfo, LocalizedName, Outlines, format_suffix, split_format_suffix};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -34,8 +35,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Clone)]
 pub(super) struct Info {
     pub(super) localized: Vec<LocalizedName>,
-    /// Variable when any face of the family is; else the outlines of the regular face.
+    /// Variable when any face of the family is; else the outlines of the regular face. Colour under `color_format`
+    /// when the regular face draws in colour ([`family_info`]).
     pub(super) format: FontFormat,
+    /// Any face of the family is variable, whatever `format` shows.
+    pub(super) variable: bool,
     /// The number of faces of the family, named instances included.
     pub(super) styles: usize,
     /// The upright face nearest weight 400: the one that stands for the family.
@@ -229,6 +233,99 @@ pub struct FamilyInfos {
     /// The ranked candidates of the last lists and what they were ranked for, which passes reuse while only the reads
     /// and filters change. It holds [`RANKINGS_HELD`] entries, so the closed field's stops and the open list each keep one.
     ranked: Mutex<Vec<(RankKey, RankedRows)>>,
+    /// Where the families come from and how they split ([`Lookup`]).
+    lookup: Lookup,
+    /// The families the list shows when `lookup` is not the default; `None` lists the catalog's listed families.
+    listed: Option<Arc<[String]>>,
+    /// The families, in lower case, listed as one row per technology (`"<family> (TT)"`, `"<family> (OTF)"`).
+    split: HashSet<String>,
+}
+
+/// Where a picker's families come from beyond the catalog as it is ([`FontPicker`]'s `view`, `distinct_duplicates` and
+/// `color_format`): a document's view of the catalog, a family whose faces come in two technologies as one row per
+/// technology, and a family whose regular face draws in colour as [`FontFormat::Color`]. The default lists the catalog
+/// as it is.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Lookup {
+    pub(super) view: Option<CatalogView>,
+    pub(super) split: bool,
+    pub(super) color: bool,
+}
+
+impl Lookup {
+    /// What family data built with this lookup holds for: the catalog's id, the generation its lookups see, the view's
+    /// scope and the options.
+    pub(super) fn key(&self, catalog: &Catalog) -> (u64, u64, Option<u64>, bool, bool) {
+        let scope = self.view.as_ref().map(|view| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            view.scope().hash(&mut hasher);
+            hasher.finish()
+        });
+        let generation = self.view.as_ref().map_or_else(|| catalog.generation(), CatalogView::generation);
+        (catalog.id(), generation, scope, self.split, self.color)
+    }
+
+    /// Whether it lists the catalog as it is.
+    pub(super) fn is_default(&self) -> bool {
+        self.view.is_none() && !self.split && !self.color
+    }
+
+    fn faces(&self, catalog: &Catalog) -> Arc<[FaceInfo]> {
+        self.view.as_ref().map_or_else(|| catalog.faces(), CatalogView::faces)
+    }
+
+    fn listed_families(&self, catalog: &Catalog) -> Arc<[String]> {
+        self.view.as_ref().map_or_else(|| catalog.listed_families(), CatalogView::listed_families)
+    }
+
+    fn styles(&self, catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
+        self.view.as_ref().map_or_else(|| catalog.styles(family), |view| view.styles(family))
+    }
+
+    /// Whether `name` names a face where the picker looks: in the view, else in the catalog. A name with a format
+    /// suffix resolves as the catalog resolves one.
+    pub(super) fn resolves(&self, catalog: &Catalog, name: &str) -> bool {
+        match &self.view {
+            Some(view) => view.resolve(name, "").is_some(),
+            None => catalog.resolve(name, "").is_some(),
+        }
+    }
+}
+
+/// Whether `faces` come in two technologies, TrueType outlines and the others, as two different fonts: a TrueType face
+/// and another face that don't share a PostScript name. Copies of one font share it, and the catalog lists one of them.
+fn two_technologies(faces: &[FaceInfo]) -> bool {
+    let same_font = |a: &FaceInfo, b: &FaceInfo| match (&a.postscript_name, &b.postscript_name) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    let (tt, other): (Vec<&FaceInfo>, Vec<&FaceInfo>) = faces.iter().partition(|face| format_suffix(face) == "TT");
+    tt.iter().any(|a| other.iter().any(|b| !same_font(a, b)))
+}
+
+/// A family's row name for one technology: `"<family> (TT)"` or `"<family> (OTF)"`.
+fn suffixed(family: &str, suffix: &str) -> String {
+    format!("{family} ({suffix})")
+}
+
+/// What the faces of one family say about it; `None` for no faces. With `color`, a family whose regular face draws in
+/// colour is [`FontFormat::Color`]; otherwise it is variable when any face is, else of its regular face's outlines.
+fn family_info(faces: &[FaceInfo], color: bool) -> Option<Info> {
+    let regular = regular_face(faces).cloned()?;
+    let localized = faces.iter().flat_map(|f| f.localized_families.iter().cloned()).collect();
+    let variable = faces.iter().any(|f| f.variable);
+    let format = if color && regular.color {
+        FontFormat::Color
+    } else if variable {
+        FontFormat::Variable
+    } else if regular.outlines == Outlines::TrueType {
+        FontFormat::TrueType
+    } else {
+        FontFormat::OpenType
+    };
+    let weights = grades(faces, |face| weight_grade(face.weight));
+    let widths = grades(faces, |face| width_grade(face.width));
+    Some(Info { localized, format, variable, styles: faces.len(), regular, weights, widths })
 }
 
 /// How many rankings [`FamilyInfos`] keeps.
@@ -271,14 +368,21 @@ struct RankKey {
 impl FamilyInfos {
     /// The family data of `catalog` as it is now; build it again when the catalog's generation moves.
     pub fn of(catalog: &Catalog) -> FamilyInfos {
+        Self::with_lookup(catalog, Lookup::default())
+    }
+
+    /// The family data of `catalog` as `lookup` lists it. A split family keeps its whole family's data under its own
+    /// name too, so a name without a suffix stays a known family.
+    pub(super) fn with_lookup(catalog: &Catalog, lookup: Lookup) -> FamilyInfos {
         // Grouped ignoring ASCII case as the catalog groups families. Each spelling of the family's faces finds the
         // family's data; the first face's spelling is the catalog's ([`Catalog::families`]).
         let mut groups: HashMap<String, Vec<FaceInfo>> = HashMap::new();
-        for face in catalog.faces().iter() {
+        for face in lookup.faces(catalog).iter() {
             groups.entry(face.family.to_ascii_lowercase()).or_default().push(face.clone());
         }
         let mut families: HashMap<String, Info> = HashMap::new();
-        for mut faces in groups.into_values() {
+        let mut split: HashSet<String> = HashSet::new();
+        for (lower, mut faces) in groups {
             let mut spellings: Vec<String> = Vec::new();
             for face in &faces {
                 if !spellings.contains(&face.family) {
@@ -289,22 +393,37 @@ impl FamilyInfos {
             if faces.iter().any(|f| !f.is_hidden()) {
                 faces.retain(|f| !f.is_hidden());
             }
-            let Some(regular) = regular_face(&faces).cloned() else { continue };
-            let localized = faces.iter().flat_map(|f| f.localized_families.iter().cloned()).collect();
-            let format = if faces.iter().any(|f| f.variable) {
-                FontFormat::Variable
-            } else if regular.outlines == Outlines::TrueType {
-                FontFormat::TrueType
-            } else {
-                FontFormat::OpenType
-            };
-            let weights = grades(&faces, |face| weight_grade(face.weight));
-            let widths = grades(&faces, |face| width_grade(face.width));
-            let info = Info { localized, format, styles: faces.len(), regular, weights, widths };
+            let Some(info) = family_info(&faces, lookup.color) else { continue };
+            if lookup.split && two_technologies(&faces) {
+                split.insert(lower);
+                for suffix in ["OTF", "TT"] {
+                    let of_technology: Vec<FaceInfo> = faces.iter().filter(|face| format_suffix(face) == suffix).cloned().collect();
+                    let Some(mut row) = family_info(&of_technology, lookup.color) else { continue };
+                    for name in &mut row.localized {
+                        name.name = suffixed(&name.name, suffix);
+                    }
+                    for spelling in &spellings {
+                        families.insert(suffixed(spelling, suffix), row.clone());
+                    }
+                }
+            }
             for spelling in spellings {
                 families.insert(spelling, info.clone());
             }
         }
+        let listed = (!lookup.is_default()).then(|| {
+            let listed = lookup.listed_families(catalog);
+            if split.is_empty() {
+                return listed;
+            }
+            let rows = |family: &String| -> Vec<String> {
+                if !split.contains(&family.to_ascii_lowercase()) {
+                    return vec![family.clone()];
+                }
+                ["OTF", "TT"].iter().map(|suffix| suffixed(family, suffix)).filter(|row| families.contains_key(row)).collect()
+            };
+            listed.iter().flat_map(rows).collect()
+        });
         FamilyInfos {
             families,
             scripts: Mutex::new(HashMap::new()),
@@ -313,7 +432,26 @@ impl FamilyInfos {
             fallback_jobs: craft_host::default_jobs(),
             reads: Mutex::new(None),
             ranked: Mutex::new(Vec::new()),
+            lookup,
+            listed,
+            split,
         }
+    }
+
+    /// The families the list shows, in the catalog's order: the catalog's listed families, or the view's, with each
+    /// split family as its rows.
+    pub(super) fn listed(&self, catalog: &Catalog) -> Arc<[String]> {
+        self.listed.clone().unwrap_or_else(|| catalog.listed_families())
+    }
+
+    /// The faces of `family` where the picker looks; a split family's row has the faces of its technology.
+    pub(super) fn styles(&self, catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
+        if let Some((base, suffix)) = split_format_suffix(family).filter(|(base, _)| self.split.contains(&base.to_ascii_lowercase())) {
+            let mut faces = self.lookup.styles(catalog, base);
+            faces.retain(|face| format_suffix(face) == suffix);
+            return faces;
+        }
+        self.lookup.styles(catalog, family)
     }
 
     /// The candidates for `listing`, the best match first and ties in the interface language's order, and whether this
@@ -341,8 +479,8 @@ impl FamilyInfos {
         } else {
             Vec::new()
         };
-        let mut ranked: Vec<(Rank, FamilyRow)> = catalog
-            .listed_families()
+        let mut ranked: Vec<(Rank, FamilyRow)> = self
+            .listed(catalog)
             .iter()
             .filter_map(|family| {
                 let info = self.families.get(family)?;
@@ -350,7 +488,7 @@ impl FamilyInfos {
                 let names = || [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str()));
                 let family_rank = names().filter_map(|name| matcher.score(name)).map(|m| m.rank).min();
                 let rank = if let Some(styles) = &mut styles {
-                    let faces = matching_styles(catalog, family, language.folder, &words, names());
+                    let faces = matching_styles(self, catalog, family, language.folder, &words, names());
                     if faces.is_empty() {
                         return None;
                     }
@@ -582,8 +720,8 @@ impl FamilyInfos {
 }
 
 /// The first face of each style name, without the hidden styles of a family with listed ones.
-pub(super) fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
-    let mut styles = catalog.styles(family);
+pub(super) fn style_faces(infos: &FamilyInfos, catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
+    let mut styles = infos.styles(catalog, family);
     if styles.iter().any(|face| !face.is_hidden()) {
         styles.retain(|face| !face.is_hidden());
     }
@@ -595,6 +733,7 @@ pub(super) fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
 /// Every query word must occur in the name of the same face. A name can be the canonical family or a localized
 /// spelling, but a query cannot combine words from different spellings of the family.
 fn matching_styles<'a>(
+    infos: &FamilyInfos,
     catalog: &Catalog,
     family: &str,
     folder: &Folder,
@@ -602,7 +741,7 @@ fn matching_styles<'a>(
     names: impl Iterator<Item = &'a str>,
 ) -> Vec<Arc<FaceInfo>> {
     let names: Vec<_> = names.map(|name| folder.key(name)).collect();
-    style_faces(catalog, family)
+    style_faces(infos, catalog, family)
         .into_iter()
         .filter(|face| {
             let style = folder.key(&face.style);
@@ -1031,7 +1170,8 @@ fn list_with_read(
         rows.retain(|r| r.starred);
     }
     if filters.variable {
-        rows.retain(|r| r.format == Some(FontFormat::Variable));
+        // A colour family reports its colour format; the filter goes by its faces.
+        rows.retain(|r| r.format.is_some() && infos.families.get(&r.family).is_some_and(|info| info.variable));
     }
     if let Some(class) = filters.class {
         rows.retain(|r| r.class == Some(class));
@@ -1143,7 +1283,7 @@ fn similar_in_search(
     let english = listing.settings.is_some_and(|s| s.names_in_english);
     let shown =
         |family: &str| infos.families.get(family).map_or_else(|| family.to_owned(), |info| shown_name(info, family, listing.language, english));
-    let listed = catalog.listed_families();
+    let listed = infos.listed(catalog);
     let reference = listed.iter().find(|family| {
         infos.families.contains_key(*family) && (language.folder.key(family) == typed || language.folder.key(&shown(family.as_str())) == typed)
     })?;

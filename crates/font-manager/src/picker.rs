@@ -18,7 +18,7 @@ use std::sync::Arc;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
 use craft_behavior::{CancelReason, Codec, EditEvent, IconId, Mixed, NotAValue, PartKey, Sense, Value};
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
-use craft_font_catalog::Catalog;
+use craft_font_catalog::{Catalog, CatalogView};
 use craft_host::Section;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
@@ -42,7 +42,7 @@ pub use crate::classify::{FontClass, FontScript};
 use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
-use rank::{Info, shown_name};
+use rank::{Info, Lookup, shown_name};
 #[doc(hidden)]
 #[cfg(feature = "screen-testing")]
 pub use rank::{rankings, replaced_reads_hold, table_reads};
@@ -182,6 +182,13 @@ craft_ui::words! {
         /// The `Chips` summary line with both the active filters and the count, with `{filtering}` for the "Filtering
         /// …" summary and `{count}` for the count.
         filtering_count: template "fontPicker.filteringCount" = "{filtering} ({count})";
+        /// The name of the colour format's badge ([`FontPicker`]'s `color_format`).
+        format_color: "fontPicker.formatColor" = "Color";
+        /// The format icons' names and tooltips ([`FormatMarks::Icons`]).
+        format_true_type_font: "fontPicker.formatTrueTypeFont" = "TrueType font";
+        format_open_type_font: "fontPicker.formatOpenTypeFont" = "OpenType font";
+        format_variable_font: "fontPicker.formatVariableFont" = "Variable font";
+        format_color_font: "fontPicker.formatColorFont" = "Color font";
     }
 }
 
@@ -549,17 +556,43 @@ pub enum FontFormat {
     TrueType,
     /// Any face of the family is variable.
     Variable,
+    /// The family's regular face draws in colour (a `COLR`, `SVG `, `CBDT` or `sbix` table); only with the picker's
+    /// `color_format`.
+    Color,
 }
 
 impl FontFormat {
-    /// The badge text: "O", "TT" or "VAR".
+    /// The badge text: "O", "TT", "VAR" or "CLR".
     pub fn badge(self) -> &'static str {
         match self {
             FontFormat::OpenType => "O",
             FontFormat::TrueType => "TT",
             FontFormat::Variable => "VAR",
+            FontFormat::Color => "CLR",
         }
     }
+
+    /// The icon that stands for the format with [`FormatMarks::Icons`]: one shape per format.
+    pub fn icon(self) -> IconId {
+        IconId::new(match self {
+            FontFormat::OpenType => "font_format_opentype",
+            FontFormat::TrueType => "font_format_truetype",
+            FontFormat::Variable => "font_format_variable",
+            FontFormat::Color => "font_format_color",
+        })
+    }
+}
+
+/// How a family row marks its format ([`FontPicker`]'s `format_marks`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FormatMarks {
+    /// The badge text ([`FontFormat::badge`]).
+    #[default]
+    Badges,
+    /// An icon of the theme's icon set per format ([`FontFormat::icon`]), each of its own shape, named "TrueType font",
+    /// "OpenType font", "Variable font" or "Color font".
+    Icons,
 }
 
 /// One row of the list, for apps that draw their own list from the picker's filtering ([`family_rows`]).
@@ -614,8 +647,11 @@ pub fn family_rows(
 }
 
 /// The family data of `catalog` for the component `cx`: kept across passes while the catalog and its generation are unchanged.
-pub(super) fn infos_of(ctx: &egui::Context, id: egui::Id, catalog: &Catalog) -> Arc<FamilyInfos> {
-    craft_ui::runtime::derived::derived(ctx, id, &(catalog.id(), catalog.generation()), || FamilyInfos::of(catalog))
+pub(super) fn infos_of(ctx: &egui::Context, id: egui::Id, catalog: &Catalog, lookup: &Lookup) -> Arc<FamilyInfos> {
+    if lookup.is_default() {
+        return craft_ui::runtime::derived::derived(ctx, id, &(catalog.id(), catalog.generation()), || FamilyInfos::of(catalog));
+    }
+    craft_ui::runtime::derived::derived(ctx, id, &lookup.key(catalog), || FamilyInfos::with_lookup(catalog, lookup.clone()))
 }
 
 /// How a [`FontPicker`] lays out its list.
@@ -1149,6 +1185,26 @@ pub struct FontPicker<'a> {
     #[prop]
     missing_brackets: bool,
     style_row_picked: bool,
+    /// A family whose regular face draws in colour reports [`FontFormat::Color`], badge "CLR", in place of its outline
+    /// format. Off by default: such a family reports its outline format.
+    #[style_key]
+    #[prop]
+    color_format: bool,
+    /// How a family row marks its format: the badge text, or an icon per format. Badges by default.
+    #[style_key]
+    #[prop]
+    format_marks: FormatMarks,
+    /// A family whose listed faces are two different fonts of two technologies, TrueType outlines and the others
+    /// (CFF, CFF2 or composite), lists as two rows, `"<family> (TT)"` and `"<family> (OTF)"`, each with the styles of
+    /// its technology; a pick reports the row's name with its suffix, which the catalog resolves within that
+    /// technology. Copies of one font (one PostScript name) stay one row. Off by default: one row per family.
+    #[prop]
+    distinct_duplicates: bool,
+    /// The catalog as a document sees it ([`Catalog::view`] of this picker's catalog): its own fonts listed with the
+    /// catalog's, superseding the catalog's faces they replace, and the field's missing mark judged in it. None by
+    /// default: the whole catalog.
+    #[prop]
+    view: Option<&'a CatalogView>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1209,6 +1265,10 @@ impl<'a> FontPicker<'a> {
             chips_summary: false,
             missing_brackets: false,
             style_row_picked: false,
+            color_format: false,
+            format_marks: FormatMarks::default(),
+            distinct_duplicates: false,
+            view: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1272,9 +1332,14 @@ impl<'a> FontPicker<'a> {
         self.is_missing(family).then_some(face)
     }
 
-    /// Whether the ready catalog lacks `family`.
+    /// Whether the ready catalog, or the picker's view of it, lacks `family`.
     fn is_missing(&self, family: &str) -> bool {
-        !family.is_empty() && self.catalog.is_ready() && self.catalog.resolve(family, "").is_none()
+        !family.is_empty() && self.catalog.is_ready() && !self.lookup().resolves(self.catalog, family)
+    }
+
+    /// Where the family data comes from: the view, and the duplicate and colour options.
+    fn lookup(&self) -> Lookup {
+        Lookup { view: self.view.cloned(), split: self.distinct_duplicates, color: self.color_format }
     }
 
     /// The note for `family` when it is shown in another face because the catalog lacks it, by the rule the Missing
@@ -1484,7 +1549,7 @@ impl<'a> FontPicker<'a> {
     /// while that order still
     /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
-        let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
+        let infos = infos_of(&cx.response.ctx, cx.id, self.catalog, &self.lookup());
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
         // Without the language's group, so the steps wait on no script reads for it.
@@ -1609,8 +1674,14 @@ impl Component for FontPicker<'_> {
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();
-        // Around the name: the row's padding, the disclosure and the check before it, and the format badge after it.
-        let badge = cx.text_width(craft_theme::TypeRole::Body, FontFormat::Variable.badge());
+        // Around the name: the row's padding, the disclosure and the check before it, and the format mark after it.
+        let badge = match key.format_marks {
+            FormatMarks::Icons => control.icon,
+            FormatMarks::Badges => {
+                let widest = cx.text_width(craft_theme::TypeRole::Body, FontFormat::Variable.badge());
+                if key.color_format { widest.max(cx.text_width(craft_theme::TypeRole::Body, FontFormat::Color.badge())) } else { widest }
+            }
+        };
         let around = 2.0 * (control.pad_x + control.icon + control.gap) + control.gap + badge;
         let name_column = around + cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
         let least_name_column = around + cx.tokens.size.length.short;
@@ -1727,7 +1798,7 @@ impl Component for FontPicker<'_> {
             cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
             return;
         }
-        let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env, &family);
+        let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog, &self.lookup()), &cx.env, &family);
         cx.text(text_key(), placed.text, &codec, &family, &options);
         cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
     }
