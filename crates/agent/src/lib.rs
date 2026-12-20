@@ -281,9 +281,10 @@ pub struct Worker {
     commands: Sender<Command>,
     /// Events of the running (or last) turn, drained by the panel every frame.
     pub events: Receiver<ChatEvent>,
-    /// The Stop flag of the last turn sent. Each turn gets its own, so a Stop pressed before the
-    /// worker takes the turn up still holds, and a new turn never undoes the Stop of one still ending.
-    cancel: Mutex<Arc<AtomicBool>>,
+    /// The Stop flags of the turns sent and not yet ended (a turn drops its flag when it ends). Each
+    /// turn gets its own, so Stop reaches the running turn and those still queued behind it, and a
+    /// new turn never undoes the Stop of one still ending.
+    cancel: Mutex<Vec<std::sync::Weak<AtomicBool>>>,
     /// 0: ask first ([`Permission::Ask`]), 1: auto.
     pub permission: Arc<AtomicU8>,
     /// Whether a turn that changes the document ends with a look at it.
@@ -316,7 +317,7 @@ impl Worker {
         let (commands, inbox) = channel::<Command>();
         let (out, events) = channel::<ChatEvent>();
         let mut agent = Agent::new(connection, context.clone(), remote);
-        let cancel = Mutex::new(Arc::new(AtomicBool::new(false)));
+        let cancel = Mutex::new(Vec::new());
         let (permission, review, read_only, skills) = (agent.permission.clone(), agent.review.clone(), agent.read_only.clone(), agent.skills.clone());
         let alive = Arc::new(AtomicBool::new(true));
         // A web page starts no threads (nor programs): the worker answers every turn itself.
@@ -389,7 +390,10 @@ impl Worker {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         match self.cancel.lock() {
-            Ok(mut current) => *current = cancel.clone(),
+            Ok(mut flags) => {
+                flags.retain(|f| f.strong_count() > 0);
+                flags.push(Arc::downgrade(&cancel));
+            }
             Err(_) => return Err(STOPPED.to_string()),
         }
         self.commands.send(Command::Turn { text, context, images, read_only, cancel }).map_err(|_| STOPPED.to_string())
@@ -409,10 +413,13 @@ impl Worker {
         self.commands.send(Command::SetHistory(path)).map_err(|_| STOPPED.to_string())
     }
 
-    /// Ask the running turn to stop: the program is ended; the changes it already made stay.
+    /// Ask the running turn, and those sent after it, to stop: the program is ended; the changes
+    /// it already made stay.
     pub fn stop(&self) {
-        if let Ok(current) = self.cancel.lock() {
-            current.store(true, Ordering::Relaxed);
+        if let Ok(flags) = self.cancel.lock() {
+            for flag in flags.iter().filter_map(std::sync::Weak::upgrade) {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
     }
 

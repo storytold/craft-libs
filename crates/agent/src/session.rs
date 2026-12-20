@@ -135,10 +135,20 @@ impl Agent {
             *turn = cancel.clone();
         }
         let prompt = context.map_or_else(|| text.to_string(), |c| format!("{c}\n\n{text}"));
+        let outcome = self.passes(&prompt, images, out, cancel);
+        // The turn is over: a call of it still waiting for the window runs nothing.
+        if let Ok(mut turn) = self.turn.write() {
+            *turn = Arc::new(AtomicBool::new(true));
+        }
+        out(ChatEvent::Done { stopped: outcome? });
+        Ok(())
+    }
+
+    /// The request and the optional look at its result; `true` when the person stopped it.
+    fn passes(&mut self, prompt: &str, images: &[Image], out: &dyn Fn(ChatEvent), cancel: &Arc<AtomicBool>) -> Result<bool, String> {
         self.edited.store(false, Ordering::Relaxed);
-        if self.pass(&prompt, images, out, cancel)? {
-            out(ChatEvent::Done { stopped: true });
-            return Ok(());
+        if self.pass(prompt, images, out, cancel)? {
+            return Ok(true);
         }
         // One look at the result after a turn that changed it: the program gets the picture in the
         // same conversation and fixes what it sees.
@@ -150,16 +160,12 @@ impl Agent {
         {
             // The request itself is done; a program that can't take the picture leaves it at that.
             match self.pass(&review.prompt, &[image], out, cancel) {
-                Ok(true) => {
-                    out(ChatEvent::Done { stopped: true });
-                    return Ok(());
-                }
+                Ok(true) => return Ok(true),
                 Ok(false) => {}
                 Err(e) => out(ChatEvent::Text(format!("(The check of the result did not run: {})", crate::clip(&e, 200)))),
             }
         }
-        out(ChatEvent::Done { stopped: false });
-        Ok(())
+        Ok(false)
     }
 
     /// The request as the program gets it: the skills there are now (their names and descriptions;
@@ -437,6 +443,16 @@ mod tests {
         std::fs::write(&path, b"{\"version\": 9}").expect("write");
         assert!(b.load_history(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_turn_that_ended_leaves_no_live_stamp_behind() {
+        // No panel to report to (and maybe no program): the turn fails, which is one of its ends.
+        let mut a = agent(CliKind::ClaudeCode);
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert!(a.run_turn("hi", None, &[], false, &|_| {}, &cancel).is_err());
+        let now = a.turn.read().map(|t| t.clone()).ok();
+        assert!(now.is_some_and(|t| !Arc::ptr_eq(&t, &cancel) && t.load(Ordering::Relaxed)), "a call of the ended turn could still run");
     }
 
     #[test]

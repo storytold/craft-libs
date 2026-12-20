@@ -156,9 +156,9 @@ pub struct AgentPanelState {
     repaint: Option<egui::Context>,
     /// The words the panel was last shown in, for what events say between frames.
     words: Arc<AgentWords>,
-    /// The turn the person left (a new chat, another document) still ends on the agent thread: its
-    /// events up to its end belong to the conversation that is gone.
-    discarding: bool,
+    /// The turns the person left (a new chat, another document) that still end on the agent thread:
+    /// their events up to their ends belong to conversations that are gone.
+    discarding: usize,
     worker: Option<Worker>,
     bridge: Option<Bridge>,
     /// The folder the conversation is saved in (`transcript.json` and `session.json`), or none.
@@ -191,7 +191,7 @@ impl AgentPanelState {
             asking_models: None,
             repaint: None,
             words: Arc::new(AgentWords::default()),
-            discarding: false,
+            discarding: 0,
             worker: None,
             bridge: None,
             folder: None,
@@ -389,7 +389,7 @@ impl AgentPanelState {
         {
             self.thread_ended = true;
             self.running = false;
-            self.discarding = false;
+            self.discarding = 0;
             self.deny_all();
         }
         for (text, politeness) in self.say.drain(..) {
@@ -397,10 +397,10 @@ impl AgentPanelState {
         }
     }
 
-    /// Take one event from the agent thread: the ones of a turn the person left are dropped (an
-    /// Allow it asks for is refused) up to its end.
+    /// Take one event from the agent thread: the ones of the turns the person left are dropped (an
+    /// Allow they ask for is refused) up to their ends.
     fn take(&mut self, event: ChatEvent) {
-        if !self.discarding {
+        if self.discarding == 0 {
             self.apply(event);
             return;
         }
@@ -408,7 +408,7 @@ impl AgentPanelState {
             ChatEvent::Permission { reply, .. } => {
                 let _ = reply.send(false);
             }
-            ChatEvent::Done { .. } => self.discarding = false,
+            ChatEvent::Done { .. } => self.discarding -= 1,
             _ => {}
         }
     }
@@ -542,7 +542,7 @@ impl AgentPanelState {
         self.stop();
         if self.running {
             self.running = false;
-            self.discarding = true;
+            self.discarding += 1;
         }
     }
 
@@ -962,6 +962,26 @@ mod tests {
         s.running = true;
         s.take(ChatEvent::Text("new answer".into()));
         assert_eq!(s.entries().last(), Some(&Entry::Assistant("new answer".into())), "the next turn's events count again");
+    }
+
+    #[test]
+    fn two_left_turns_are_both_dropped_to_their_ends() {
+        let mut s = state();
+        s.running = true;
+        s.new_chat();
+        s.running = true;
+        s.new_chat();
+        s.entries.push(Entry::User("third request".into()));
+        s.running = true;
+        for e in
+            [ChatEvent::Text("first".into()), ChatEvent::Done { stopped: true }, ChatEvent::Text("second".into()), ChatEvent::Done { stopped: true }]
+        {
+            s.take(e);
+        }
+        assert_eq!(s.entries(), &[Entry::User("third request".into())], "the second left turn changed the new chat");
+        assert!(s.running(), "the second left turn's end ended the running one");
+        s.take(ChatEvent::Text("third".into()));
+        assert_eq!(s.entries().last(), Some(&Entry::Assistant("third".into())));
     }
 
     #[test]

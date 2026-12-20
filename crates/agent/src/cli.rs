@@ -326,7 +326,7 @@ fn lists_standalone(help: &str) -> bool {
 /// The command for one turn. `files` are the attached images written to disk, for the programs
 /// that take images as files (Codex, OpenCode); Claude Code reads them from its input instead
 /// ([`stdin_message`]). `standalone` runs an OpenCode turn on a server of its own
-/// ([`opencode_standalone`]).
+/// (when `opencode run --help` lists `--standalone`).
 pub fn command(turn: &Turn<'_>, files: &[PathBuf], standalone: bool) -> Command {
     let mut cmd = Command::new(turn.program);
     own_group(hidden(&mut cmd));

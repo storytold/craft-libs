@@ -26,7 +26,8 @@ enum Answer {
     Result(ToolResult),
 }
 
-/// Whether a request is still wanted when the UI thread gets to it (its turn not stopped or over).
+/// Whether a request is still wanted when the UI thread gets to it (its turn not stopped or over,
+/// the call not barred by a read-only mode that came on meanwhile).
 type Wanted = Box<dyn Fn() -> bool + Send>;
 
 /// One request from the agent's threads, waiting for the UI thread.
@@ -67,7 +68,9 @@ impl Bridge {
             let stale = Instant::now() >= pending.deadline || !(pending.wanted)();
             let answer = match pending.ask {
                 Ask::Tools => Answer::Tools(tools.tools()),
-                Ask::Call { .. } if stale => Answer::Result(ToolResult::error("Not run: the turn ended before the window got to it")),
+                Ask::Call { .. } if stale => {
+                    Answer::Result(ToolResult::error("Not run: the turn ended, or the read-only mode came on, before the window got to it"))
+                }
                 Ask::Call { name, args } => Answer::Result(tools.call(&name, &args, roots)),
             };
             // The agent may have stopped waiting (Stop, a time-out): nothing to tell then.

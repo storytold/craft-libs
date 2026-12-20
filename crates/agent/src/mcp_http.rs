@@ -281,8 +281,10 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_i
             return refusal;
         }
     }
-    let (turn, stamp) = (gate.turn.clone(), stamp.clone());
-    let result = remote.call_while(name, args, Box::new(move || live(&turn, &stamp)));
+    // The window gets to the call later: Stop, the turn's end or the read-only mode may come first.
+    let (turn, stamp, held) = (gate.clone(), stamp.clone(), (name.to_string(), args.clone()));
+    let wanted = move || live(&turn.turn, &stamp) && !(turn.reading_only() && turn.context.read_only_refusal(&held.0, &held.1).is_some());
+    let result = remote.call_while(name, args, Box::new(wanted));
     if !result.is_error && context.mutating(name, args) {
         gate.edited.store(true, Ordering::Relaxed);
     }
@@ -759,6 +761,36 @@ mod tests {
         let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
         assert!(!answer.to_string().contains("ran save_file"), "{answer}");
         assert!(answer.to_string().contains("only reads"), "{answer}");
+    }
+
+    #[test]
+    fn the_read_only_mode_entered_while_a_call_waits_for_the_window_refuses_it() {
+        struct Tools;
+        impl crate::AgentTools for Tools {
+            fn tools(&mut self) -> Vec<Value> {
+                vec![json!({"name": "create"})]
+            }
+            fn call(&mut self, name: &str, _args: &Value, _roots: &craft_mcp::roots::Roots) -> ToolResult {
+                ToolResult::text(format!("ran {name}"))
+            }
+        }
+        let g = gate(false, false);
+        let (bridge, remote) = crate::bridge::pair(Arc::new(|| {}));
+        let live = g.read_only.clone();
+        // The window is busy for a moment and enters the read-only mode before it gets to the call.
+        let window = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            live.store(true, Ordering::Relaxed);
+            let roots = craft_mcp::roots::Roots::default();
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(5) && bridge.serve(&mut Tools, &roots) == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let create = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
+        let answer = Server::new(&remote, &g).handle(&create, &current(&g.turn)).unwrap_or_default();
+        let _ = window.join();
+        assert!(!answer.to_string().contains("ran create"), "{answer}");
     }
 
     #[test]
