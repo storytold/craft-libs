@@ -1213,6 +1213,35 @@ fn write_popup_settings<'a>(
     }
 }
 
+/// The `Chips` summary line: the filtering label and, while a search or a filter is active, the count of the families
+/// it leaves (without the recents and the similar group) of every listed family. A change is announced.
+fn chips_summary_line(
+    picker: &FontPicker<'_>,
+    cx: &mut Cx<'_, FontPicker<'_>>,
+    found: &RankedRows,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    open: bool,
+    information_loading: bool,
+) -> Option<Label> {
+    let (catalog, query, narrowing) = (picker.catalog, listing.query, listing.filters);
+    let words = cx.words::<FontPickerWords>();
+    let matches = found.similar.as_ref().map_or(found.families.len(), |group| group.from);
+    let shown = found.families.iter().take(matches).filter(|row| !listed_again(row)).count();
+    let total = infos.listed(catalog).len() + picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
+    let wanted = (!query.trim().is_empty() || narrowing.any()).then_some((shown, total));
+    let count = summary_count(cx, wanted, information_loading);
+    let active: Vec<Label> = picker
+        .sets
+        .iter()
+        .filter(|set| set.enabled && narrowing.sets.iter().any(|key| key == set.key))
+        .map(|set| cx.env.resolve(&set.label))
+        .collect();
+    let label = chips_summary_label(narrowing, &active, &words, count);
+    announce_summary(cx, open, label.as_ref());
+    label
+}
+
 /// The list popup: the host rows above, one option row per family, the current row selected, and the styles of the
 /// open families under their rows. A pick comes back as `Activate` (Enter, Tab or a click), a family or style row the
 /// lead moves to is reported as the preview, a style row with its style (the field's value and text stay), and a star
@@ -1276,20 +1305,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let similar_heading = found.similar.as_ref().map(|group| group.shown.clone());
     // The `Chips` summary line: the count is of the families a search or a filter leaves, without the recents and the
     // similar group, of every listed family.
-    let summary = if chips && has_filters && picker.chips_summary {
-        let matches = found.similar.as_ref().map_or(found.families.len(), |group| group.from);
-        let shown = found.families.iter().take(matches).filter(|row| !listed_again(row)).count();
-        let total = infos.listed(catalog).len() + picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
-        let wanted = (!query.trim().is_empty() || narrowing.any()).then_some((shown, total));
-        let count = summary_count(cx, wanted, information_loading);
-        let active: Vec<Label> =
-            sets.iter().filter(|set| set.enabled && narrowing.sets.iter().any(|key| key == set.key)).map(|set| cx.env.resolve(&set.label)).collect();
-        let label = chips_summary_label(&narrowing, &active, &words, count);
-        announce_summary(cx, open, label.as_ref());
-        Some(label)
-    } else {
-        None
-    };
+    let summary =
+        (chips && has_filters && picker.chips_summary).then(|| chips_summary_line(picker, cx, &found, &infos, &listing, open, information_loading));
     // The sections at the top, the recents, the language's group and the emoji families, show when the list opens.
     let has_recents = !plain && found.families.first().is_some_and(|row| listed_again(row) || row.emoji);
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The

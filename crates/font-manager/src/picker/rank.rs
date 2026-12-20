@@ -246,7 +246,7 @@ pub struct FamilyInfos {
 /// technology, and a family whose regular face draws in colour as [`FontFormat::Color`]. The default lists the catalog
 /// as it is.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Lookup {
+pub(crate) struct Lookup {
     pub(super) view: Option<CatalogView>,
     pub(super) split: bool,
     pub(super) color: bool,
