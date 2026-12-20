@@ -341,13 +341,10 @@ fn decode_font(bytes: &[u8]) -> Result<(FontBinaryFormat, Cow<'_, [u8]>), FontPr
     Ok((format, sfnt))
 }
 
-fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, FontPreflightError> {
-    use FontPreflightError::{Collection, Directory, FontChecksum, MissingTable, TableChecksum, TableData, TableRange};
+/// Check the standalone SFNT directory without requiring checksums or outline tables.
+pub(super) fn check_standalone_directory(font: &FontRef<'_>, bytes_len: usize) -> Result<(), FontPreflightError> {
+    use FontPreflightError::{Directory, TableRange};
 
-    if bytes.starts_with(&COLLECTION) {
-        return Err(Collection);
-    }
-    let font = FontRef::new(bytes).map_err(|_| Directory)?;
     let directory = font.table_directory();
     let records = directory.table_records();
     if records.is_empty() || records.windows(2).any(|pair| pair[0].tag() >= pair[1].tag()) {
@@ -359,7 +356,7 @@ fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, F
         let tag = record.tag();
         let start = record.offset() as usize;
         let end = start.checked_add(record.length() as usize).ok_or(TableRange(tag))?;
-        if start < data_start || !start.is_multiple_of(4) || end > bytes.len() {
+        if start < data_start || !start.is_multiple_of(4) || end > bytes_len {
             return Err(TableRange(tag));
         }
         if start != end {
@@ -372,6 +369,19 @@ fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, F
             return Err(TableRange(pair[1].2));
         }
     }
+    Ok(())
+}
+
+fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, FontPreflightError> {
+    use FontPreflightError::{Collection, Directory, FontChecksum, MissingTable, TableChecksum, TableData};
+
+    if bytes.starts_with(&COLLECTION) {
+        return Err(Collection);
+    }
+    let font = FontRef::new(bytes).map_err(|_| Directory)?;
+    check_standalone_directory(&font, bytes.len())?;
+    let directory = font.table_directory();
+    let records = directory.table_records();
 
     for record in records {
         let tag = record.tag();

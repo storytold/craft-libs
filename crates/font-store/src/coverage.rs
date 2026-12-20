@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use skrifa::raw::{CollectionRef, TableProvider};
 use skrifa::{FontRef, Tag};
 
-use crate::preflight::{check_cmap_records, check_horizontal_metrics, nominal_mappings};
+use crate::preflight::{check_cmap_records, check_horizontal_metrics, check_standalone_directory, nominal_mappings};
 use crate::{
     FontCollectionReadError, FontMapping, FontPreflightError, MAX_FILE_BYTES, Woff2BoundedDecodeError, WoffDecodeError, decode_woff,
     decode_woff2_bounded, list_collection_faces,
@@ -76,7 +76,9 @@ pub fn font_character_coverage(bytes: &[u8], face_index: u32, max_bytes: usize) 
         if face_index != 0 {
             return Err(FaceIndex);
         }
-        FontRef::new(&sfnt).map_err(|_| Directory)?
+        let font = FontRef::new(&sfnt).map_err(|_| Directory)?;
+        check_standalone_directory(&font, sfnt.len())?;
+        font
     };
     let glyphs = font.maxp().map_err(|_| TableData(Tag::new(b"maxp")))?.num_glyphs();
     let units_per_em = font.head().map_err(|_| TableData(Tag::new(b"head")))?.units_per_em();
