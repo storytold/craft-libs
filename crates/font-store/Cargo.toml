@@ -25,7 +25,7 @@ thiserror = { workspace = true }
 wuff = { version = "0.2.9", default-features = false }
 
 [package.metadata.craft]
-reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf"]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf", "crates/font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf"]
 
 # The store and the network are native only; the web keeps fonts elsewhere.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -85,6 +85,12 @@ Reading checks every entry: the version (a major version other than 1 is refused
 
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
 
+## Listing collection faces
+
+`list_collection_faces(bytes)` lists the physical faces of a TTC or OTC in file order. Each entry gives its zero-based face index, readable family and style names with typographic names preferred, a flag for incomplete names, and the indicated TrueType or OpenType CFF outline format when present. The result describes the file's faces without installing them or expanding named variable instances.
+
+The reader rejects malformed face directories and collections beyond its byte, face-count or record-work limits. Apps can use the returned index to open a selected face. The listing does not perform a structural preflight of every glyph.
+
 ## Installing
 
 ```rust
