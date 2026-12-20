@@ -122,10 +122,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         *target = SliderTarget { seen: true, key: self.options.edit_target };
         if changed {
             // The text part retired the parent edit. Never adopt the old child or its rollback into the new binding.
-            popup.close_and_refresh(cx);
             *cx.memory::<SliderStep<V>>() = SliderStep::default();
             cx.memory::<AdoptedSliderGesture>().0 = false;
-            return;
+            // A popup that began this pass open belongs to the old target. An opening asked for in this pass, over a
+            // closed popup, is the new target's.
+            if popup.is_open(cx) != popup.changed(cx) {
+                popup.close_and_refresh(cx);
+                return;
+            }
         }
         // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
         let open = popup.is_open(cx);
