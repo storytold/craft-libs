@@ -121,7 +121,7 @@ fn advance_only_hvar_leaves_changing_outline_extrema_to_the_rasterizer() -> Resu
             right_bearing_delta: 100,
         }],
     };
-    let tables = encode(1, &[region()], &[Glyph::default(), triangle], 1_000_000)?;
+    let tables = encode_advance_only(1, &[region()], &[Glyph::default(), triangle], 1_000_000)?;
     // HVAR's optional left and right side-bearing mapping offsets must be null.
     assert_eq!(&tables.hvar[12..20], &[0; 8]);
     let bytes = font(tables, 2);
