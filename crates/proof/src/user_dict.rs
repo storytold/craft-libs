@@ -569,6 +569,10 @@ fn save_user_dictionary_bounded(path: &Path, removed: &[String], max_bytes: u64)
 /// file would be over `max_bytes`, which a load would cut short. The file is written beside
 /// `path`, then renamed over it.
 fn write_words(path: &Path, words: &[String], max_bytes: u64) -> std::io::Result<()> {
+    write_encoded_words(path, &encode_words(words, max_bytes)?)
+}
+
+fn encode_words(words: &[String], max_bytes: u64) -> std::io::Result<String> {
     let mut out = String::new();
     for w in words {
         out.push_str(w);
@@ -577,6 +581,10 @@ fn write_words(path: &Path, words: &[String], max_bytes: u64) -> std::io::Result
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the merged custom dictionary exceeds its readable file size"));
         }
     }
+    Ok(out)
+}
+
+fn write_encoded_words(path: &Path, out: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -642,6 +650,10 @@ pub fn load_user_list(list: &UserList) -> std::io::Result<()> {
 /// file first. A file over the caps, or a merge that would be, is never written: its error
 /// (`InvalidData`) comes back, as does any write error, and the words in memory are kept.
 pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
+    save_user_list_bounded(list, MAX_CUSTOM_FILE_BYTES, MAX_CUSTOM_WORDS)
+}
+
+fn save_user_list_bounded(list: &UserList, max_bytes: u64, max_words: usize) -> std::io::Result<()> {
     let path = list.file().ok_or_else(no_file)?;
     let sibling = removed_words_file(path);
     let on_disk_added = read_words_or_none(path)?;
@@ -660,11 +672,8 @@ pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
     let mut new_removed = unseen(on_disk_removed, &words.dropped_removed);
     // A word on both files is added, as [`load_user_list`] reads it.
     new_removed.retain(|key, _| !new_added.contains_key(key));
-    if words.added.len() + new_added.len() > MAX_CUSTOM_WORDS || words.removed.len() + new_removed.len() > MAX_CUSTOM_WORDS {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("the merged dictionary would have more than {MAX_CUSTOM_WORDS} words"),
-        ));
+    if words.added.len() + new_added.len() > max_words || words.removed.len() + new_removed.len() > max_words {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("the merged dictionary would have more than {max_words} words")));
     }
     let merged = !new_added.is_empty() || !new_removed.is_empty();
     words.added.extend(new_added);
@@ -675,9 +684,12 @@ pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
     if merged {
         changed();
     }
-    write_words(path, &added, MAX_CUSTOM_FILE_BYTES)?;
+    // Preflight both payloads: a deterministic save rejection must not replace either file.
+    let added = encode_words(&added, max_bytes)?;
+    let removed = encode_words(&removed, max_bytes)?;
+    write_encoded_words(path, &added)?;
     if !removed.is_empty() || sibling.exists() {
-        write_words(&sibling, &removed, MAX_CUSTOM_FILE_BYTES)?;
+        write_encoded_words(&sibling, &removed)?;
     }
     let mut s = write();
     let words = s.words_mut(list);
@@ -854,6 +866,31 @@ pub fn is_dictionary_read_only(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_removed_list_preserves_both_dictionary_files() {
+        crate::hold_dictionary_tests();
+        let dir = std::env::temp_dir().join(format!("proof-removed-dictionary-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom-dictionary.txt");
+        let sibling = removed_words_file(&path);
+        let (added, removed) = ("maple\n", "cedar\n");
+        std::fs::write(&path, added).unwrap();
+        std::fs::write(&sibling, removed).unwrap();
+
+        let list = UserList::new("en", Some(&path));
+        load_user_list(&list).unwrap();
+        assert!(remove_word_in(&list, "maple"));
+        assert!(add_word_in(&list, "mint"));
+        for (max_bytes, max_words) in [(MAX_CUSTOM_FILE_BYTES, 1), (added.len() as u64, MAX_CUSTOM_WORDS)] {
+            let error = save_user_list_bounded(&list, max_bytes, max_words).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), added);
+            assert_eq!(std::fs::read_to_string(&sibling).unwrap(), removed);
+        }
+        drop_user_list(&list);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn an_oversized_merged_dictionary_leaves_the_existing_file_intact() {
