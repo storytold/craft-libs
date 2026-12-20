@@ -254,6 +254,7 @@ fn merged_capabilities_build_escl_tickets_only_from_escl_profiles() {
             resolutions: [600].into(),
             ranges: std::sync::Arc::default(),
             escl: None,
+            native_route: 0,
             #[cfg(windows)]
             wia_area: None,
             #[cfg(windows)]
@@ -389,6 +390,19 @@ fn automatic_needs_its_glass_and_its_feeder_on_one_route() {
     split.profiles[0].escl = None;
     // A native feeder and a network glass also belong to separate routes.
     assert!(!split.supports(settings(Source::Auto)));
+    // So do two native drivers, one with only a feeder and one with only a glass, however the sets are merged.
+    let native = |caps: &Capabilities| {
+        let mut caps = caps.clone();
+        caps.profiles.iter_mut().for_each(|p| p.escl = None);
+        caps
+    };
+    let mut drivers = native(&service("AdfSimplexInputCaps"));
+    drivers.include(&native(&service("PlatenInputCaps")));
+    assert!(drivers.supports(settings(Source::Glass)) && drivers.supports(settings(Source::Feeder)));
+    assert!(!drivers.supports(settings(Source::Auto)), "two native drivers were offered as one automatic route");
+    let mut nested = native(&service("PlatenInputCaps"));
+    nested.include(&drivers);
+    assert!(!nested.supports(settings(Source::Auto)), "a merged set's drivers joined the set it was merged into");
     // So do a feeder through the system scanner API and a glass through TWAIN, both native.
     #[cfg(windows)]
     {
@@ -1112,9 +1126,14 @@ fn a_cancel_heard_while_the_tray_is_read_wins_over_its_fault() {
 #[test]
 fn a_transfer_failure_is_kept_with_a_cancel_heard_after_it() {
     let cancel_now = std::sync::Arc::new(AtomicBool::new(false));
-    let (cancelling, pages, failed) = (cancel_now.clone(), std::sync::atomic::AtomicUsize::new(0), AtomicBool::new(false));
-    // One PDF arrives and the next page request fails. The caller cancels as the status that explains the failure is
-    // read; its cancel check answers only on the caller's thread, so no background check cuts the transfer short.
+    let (cancelling, pages) = (cancel_now.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let failed = std::sync::Arc::new(AtomicBool::new(false));
+    // Whether the caller's cancel check has answered since the failure: it is asked before the failed request's status
+    // is handled, so a status read after that cannot come before the caller has the HTTP 500.
+    let handling = std::sync::Arc::new(AtomicBool::new(false));
+    let (failing, handled) = (failed.clone(), handling.clone());
+    // One PDF arrives and the next page request fails. The caller cancels as a status is read once it is handling the
+    // failure; its cancel check answers only on the caller's thread, so no background check cuts the transfer short.
     let (scanner, server) = answering_concurrently(
         move |line| {
             let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
@@ -1125,10 +1144,10 @@ fn a_transfer_failure_is_kept_with_a_cancel_heard_after_it() {
                 if pages.fetch_add(1, Ordering::AcqRel) == 0 {
                     return b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec();
                 }
-                failed.store(true, Ordering::Release);
+                failing.store(true, Ordering::Release);
                 empty("500 Internal Server Error")
             } else if line.contains("ScannerStatus") {
-                if failed.load(Ordering::Acquire) {
+                if handled.load(Ordering::Acquire) {
                     cancelling.store(true, Ordering::Release);
                 }
                 reply("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>")
@@ -1139,7 +1158,16 @@ fn a_transfer_failure_is_kept_with_a_cancel_heard_after_it() {
         Duration::from_secs(3),
     );
     let caller = std::thread::current().id();
-    let cancel = || std::thread::current().id() == caller && cancel_now.load(Ordering::Acquire);
+    let cancel = || {
+        if std::thread::current().id() != caller {
+            return false;
+        }
+        let answer = cancel_now.load(Ordering::Acquire);
+        if failed.load(Ordering::Acquire) {
+            handling.store(true, Ordering::Release);
+        }
+        answer
+    };
     let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {}).expect("the PDF is kept");
     server.join().unwrap();
     let warning = scan.warning.unwrap_or_default();
@@ -1492,6 +1520,7 @@ fn a_range_list_profiles_share_is_expanded_once_and_equal_ranges_in_other_lists_
         resolutions: [100, 1200].into(),
         ranges: ranges.clone(),
         escl: None,
+        native_route: 0,
         #[cfg(windows)]
         wia_area: None,
         #[cfg(windows)]
@@ -1523,6 +1552,7 @@ fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
         resolutions: resolutions.clone(),
         ranges: std::sync::Arc::default(),
         escl: None,
+        native_route: 0,
         #[cfg(windows)]
         wia_area: None,
         #[cfg(windows)]
@@ -1593,6 +1623,7 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
         resolutions: [100, 300].into(),
         ranges: std::sync::Arc::default(),
         escl: None,
+        native_route: 0,
         #[cfg(windows)]
         wia_area: None,
         #[cfg(windows)]

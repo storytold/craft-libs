@@ -42,8 +42,6 @@ url = "2.5.8"
 socket2 = { version = "0.6.5", features = ["all"] }
 
 [target.'cfg(windows)'.dependencies]
-# Scope the Windows scanner API to its calling apartment. Later releases exceed our Rust minimum.
-michiu_window = "=0.2.3"
 windows = { version = "0.62.2", features = [
     "Devices_Enumeration",
     "Devices_Scanners",
@@ -63,9 +61,12 @@ windows-future = "0.3.2"
 tempfile = "3.27.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "netbsd", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
-nix = { version = "0.31.3", features = ["net", "uio", "poll"] }
+nix = { version = "0.32.0", features = ["net", "uio", "poll"] }
 rustix = { version = "1.1.6", features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31.3", features = ["signal"] }
+nix = { version = "0.32.0", features = ["process", "signal"] }
 rustix = { version = "1.1.6", features = ["process", "fs"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+craft-testkit.workspace = true

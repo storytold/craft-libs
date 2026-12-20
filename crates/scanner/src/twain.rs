@@ -662,6 +662,7 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
                     wia_area: None,
                     twain: true,
                     escl: None,
+                    native_route: 0,
                 });
             }
         }

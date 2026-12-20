@@ -260,12 +260,36 @@ fn stop_warning(previous: Option<String>, error: &io::Error, cleanup: io::Result
 }
 
 impl SaneJob {
+    /// Use a unique folder under the process temporary directory. See [`Self::acquire_in`]
+    /// for applications that manage spool storage separately.
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
-        self.acquire_with(command, cancelled, report)
+        self.acquire_in(&std::env::temp_dir(), cancelled, report)
     }
 
+    /// Create a unique scan folder under an existing directory chosen by the caller.
+    /// `scanimage` writes its pages directly into it. The returned data limits do not
+    /// enforce a disk quota. The folder is removed when the scan ends, and the warning or
+    /// error names it if that fails; a driver still stopping keeps it until it stops, and
+    /// the warning or error says so. One left that way, or by a process that ended first,
+    /// may contain document files, and the app deletes it.
+    pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+        self.acquire_with_in(spool_root, command, cancelled, report)
+    }
+
+    /// [`Self::acquire_with_in`] under the process temporary directory.
+    #[cfg(test)]
     fn acquire_with(
         self,
+        command: impl FnMut() -> std::process::Command,
+        cancelled: impl Fn() -> bool,
+        report: impl Fn(ScanEvent) + Sync,
+    ) -> Result<SaneScan, ScanError> {
+        self.acquire_with_in(&std::env::temp_dir(), command, cancelled, report)
+    }
+
+    fn acquire_with_in(
+        self,
+        spool_root: &Path,
         mut command: impl FnMut() -> std::process::Command,
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
@@ -277,6 +301,7 @@ impl SaneJob {
         // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
         // starts no rest. Once one starts, the feeder's included, it ends as a job does.
         let mut lease = Some(guard::lease(&self.device)?.before_sending());
+        let mut notes = Vec::new();
         let SaneJob { args, glass, feeder, source, deskew, dpi, hardware, device } = self;
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
@@ -291,9 +316,11 @@ impl SaneJob {
                 return Err(ScanError::cancelled());
             }
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
-            let scan = attempt.run_started(command(), &cancelled, &report, &mut lease)?;
+            let scan = attempt.run_started(spool_root, command(), &cancelled, &report, &mut lease, &mut notes)?;
             Ok(confirmed(scan, &hardware, dpi, cancelled()))
         });
+        // A feeder attempt's folder note stays when the glass scan follows it.
+        let result = with_notes(result, notes);
         if let Some(lease) = lease {
             lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
         }
@@ -303,32 +330,64 @@ impl SaneJob {
     /// [`Self::run_started`] for a test that needs no word of the driver starting.
     #[cfg(test)]
     fn run(self, cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
-        self.run_started(cmd, cancelled, report, &mut None)
+        let mut notes = Vec::new();
+        let result = self.run_started(&std::env::temp_dir(), cmd, cancelled, report, &mut None, &mut notes);
+        with_notes(result, notes)
     }
 
-    /// Run one attempt, marking the lease sent as soon as the driver starts.
+    /// Run one attempt in a new folder under `spool_root`, marking the lease sent as soon as the driver starts. What
+    /// the app must know of the folder once the attempt ends goes in `notes`, so it reaches the scan's final result.
     fn run_started(
         self,
+        spool_root: &Path,
         mut cmd: std::process::Command,
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
         lease: &mut Option<guard::Lease>,
+        notes: &mut Vec<String>,
     ) -> Result<SaneScan, ScanError> {
         // Every attempt, the glass after an empty feeder included, starts only if the scan is not cancelled by then.
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
+        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(spool_root).map_err(|e| e.to_string())?;
+        let spool = folder.path().to_path_buf();
+        let name = spool.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
-        // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
-        let mut driver = Driver::spawn(
-            cmd.current_dir(folder.path())
+        // The driver runs in the scan folder, where a relative SANE configuration directory that inspection and
+        // preparation found would not be found: it is given to this driver alone against the app's own directory.
+        let configured = match cmd.get_envs().find(|(key, _)| *key == "SANE_CONFIG_DIR") {
+            Some((_, value)) => value.map(std::ffi::OsStr::to_os_string),
+            None => std::env::var_os("SANE_CONFIG_DIR"),
+        };
+        // One that cannot be given that way is refused here, before the scan starts under another configuration.
+        if let Some(value) = configured
+            && let Some(dirs) = absolute_config_dirs(&value, std::env::current_dir().ok().as_deref())?
+        {
+            cmd.env("SANE_CONFIG_DIR", dirs);
+        }
+        // Before the driver starts, the folder names the group it will run in, and this process with its start time and
+        // process namespace, so another instance, or this app once restarted, can tell whether either still runs
+        // (`scan_folder_in_use`). A folder that cannot be named would stay in use for good once this process ended
+        // abruptly, so the driver then does not start. From here on, any early end of `run`, a callback's panic
+        // included, stops and reaps the driver.
+        let marker = spool.join(GROUP_FILE);
+        let mark = |group: rustix::process::Pid| {
+            let started = super::process::started_at(std::process::id())?.ok_or_else(|| io::Error::other("this process's start time is unknown"))?;
+            let space = process_namespace().ok_or_else(|| io::Error::other("this process's namespace or boot ID is unknown"))?;
+            fs::write(&marker, format!("{} {} {started} {space}", group.as_raw_nonzero().get(), std::process::id()))
+        };
+        let mut driver = Driver::spawn_marked(
+            cmd.current_dir(spool.as_path())
                 .args(&self.args)
                 .args(["--format=png", "--progress", "--batch=page-%06d.png"])
                 .arg(format!("--batch-count={limit}"))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
+            mark,
         )?;
+        // The driver keeps its folder, so a driver still stopping when the attempt ends keeps it too.
+        driver.hold_folder(folder);
         if let Some(active) = lease.as_mut() {
             active.sent();
         }
@@ -352,7 +411,7 @@ impl SaneJob {
                 if let Some(n) = n {
                     progress_bytes(&mut log, &mut line, &buf[..n], &report);
                 }
-                count_published(folder.path(), &mut counted, limit, &report);
+                count_published(spool.as_path(), &mut counted, limit, &report);
                 let now = Instant::now();
                 if exited.is_none()
                     && let Some(status) = driver.exited()?
@@ -380,7 +439,7 @@ impl SaneJob {
                         kind = Some(ErrorKind::Cancelled);
                     } else if now >= next_check {
                         next_check = now + Duration::from_millis(200);
-                        if too_large(folder.path()) {
+                        if too_large(spool.as_path()) {
                             warning = Some("The scan reached the data limit.".into());
                             kind = Some(ErrorKind::Limit);
                         }
@@ -396,7 +455,7 @@ impl SaneJob {
             }
         })();
         log.line(&String::from_utf8_lossy(&line), &report);
-        count_published(folder.path(), &mut counted, limit, &report);
+        count_published(spool.as_path(), &mut counted, limit, &report);
         let recover_spool = supervision.is_err();
         let (success, empty) = match supervision {
             Ok(status) => {
@@ -429,7 +488,7 @@ impl SaneJob {
                         driver.reap();
                         result
                     },
-                    folder.path(),
+                    spool.as_path(),
                     &mut counted,
                     limit,
                     &report,
@@ -447,17 +506,27 @@ impl SaneJob {
         // A page whose file is in place is complete, whether or not its completion line was read before a cancel.
         let secured = log.completed.max(counted);
         let last = if !recover_spool && (result.warning.is_some() || !success) { secured.min(limit) } else { limit };
-        collect(folder.path(), last, secured, &cancelled, &mut result, &mut kind);
+        collect(spool.as_path(), last, secured, &cancelled, &mut result, &mut kind);
         if result.files.len() == PAGE_LIMIT {
             result.warn("The scan reached the page limit.".into());
         }
         // The pipe reached its end after the driver exited. Only a clean success, with nothing stopped, cancelled or
         // warned of by the time its pages are collected, the page limit included, leaves the group alone: otherwise a
         // helper may have closed its pipes and run on, so the driver's drop kills the group before it reaps the
-        // leader, the pages kept.
-        if success && kind.is_none() && result.warning.is_none() {
+        // leader, the pages kept. A success with no page is no clean end either.
+        if success && kind.is_none() && result.warning.is_none() && !result.files.is_empty() {
             driver.drained();
         }
+        // The driver's group is stopped and reaped before its folder is removed. A group still stopping went to the
+        // cleanup worker with a share of its folder; the pages were collected from this attempt's own share, and the
+        // worker removes the folder once the group has ended.
+        drop(pipe);
+        notes.extend(match driver.finish() {
+            Some(folder) => remove_folder(folder),
+            None => Some(format!(
+                "The Linux scanner driver is still stopping. Its scan folder {name} is removed once it stops; if that fails, linux_scan::take_unremoved_scan_folders names it. Delete it then from the temporary directory, or the one the app chose: it may contain scanned documents."
+            )),
+        });
         if result.files.is_empty() {
             let message = result
                 .warning
@@ -468,7 +537,118 @@ impl SaneJob {
     }
 }
 
-/// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis.
+/// A `SANE_CONFIG_DIR` value (directories separated by `:`; an empty entry stands for SANE's own) with each relative
+/// directory made absolute against `base`, the app's working directory; `None` when none is relative. A relative one
+/// is an error when `base` is unknown or holds a `:`, which cannot be written into the list.
+fn absolute_config_dirs(value: &std::ffi::OsStr, base: Option<&Path>) -> Result<Option<std::ffi::OsString>, ScanError> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let relative = |entry: &[u8]| !entry.is_empty() && !entry.starts_with(b"/");
+    let entries: Vec<&[u8]> = value.as_bytes().split(|&b| b == b':').collect();
+    if !entries.iter().any(|entry| relative(entry)) {
+        return Ok(None);
+    }
+    let Some(base) = base.filter(|base| !base.as_os_str().as_bytes().contains(&b':')) else {
+        return Err(ScanError::new(
+            ErrorKind::Unsupported,
+            "SANE_CONFIG_DIR names a relative directory, and the app's working directory cannot be given to the Linux scanner driver with it. Use an absolute directory.",
+        ));
+    };
+    let resolved: Vec<Vec<u8>> = entries
+        .into_iter()
+        .map(|entry| if relative(entry) { base.join(std::ffi::OsStr::from_bytes(entry)).into_os_string().into_vec() } else { entry.to_vec() })
+        .collect();
+    Ok(Some(std::ffi::OsString::from_vec(resolved.join(&b':'))))
+}
+
+/// Add each attempt's notes to the scan's warning, or to its error when no page arrived.
+fn with_notes(result: Result<SaneScan, ScanError>, notes: Vec<String>) -> Result<SaneScan, ScanError> {
+    notes.into_iter().fold(result, |result, note| match result {
+        Ok(mut scan) => {
+            scan.warn(note);
+            Ok(scan)
+        }
+        Err(mut error) => {
+            error.append_detail(&note);
+            Err(error)
+        }
+    })
+}
+
+/// The file in a scan folder that names the process group of the driver writing into it, then the process that ran
+/// the scan, when it started, and where those numbers belong (`group owner start namespace`, see [`process_namespace`]).
+const GROUP_FILE: &str = ".craft-scan-group";
+
+/// Where this process's process numbers belong: its process namespace, as the system names it (`pid:[…]`), on this
+/// boot of this system, named by its boot ID (`pid:[…]@<boot ID>`), if both can be read. A namespace's name alone can
+/// be the same on another system sharing the directory.
+fn process_namespace() -> Option<String> {
+    let space = fs::read_link("/proc/self/ns/pid").ok()?.into_os_string().into_string().ok()?;
+    Some(format!("{space}@{}", boot_id()?)).filter(|name| !name.contains(char::is_whitespace))
+}
+
+/// The boot ID this process sees. A container may have its own: systemd-nspawn gives each container start a random one.
+fn boot_id() -> Option<String> {
+    Some(fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?.trim().to_owned())
+}
+
+/// Whether a `craft-scan-` folder's marker names another boot ID than the one this process sees now. That folder was
+/// written before this system last started, on another system sharing the directory, or in a container with a boot
+/// ID of its own, such as one systemd-nspawn runs, whose scan may still be running: this alone does not show that the
+/// folder is free. Only an app that knows no other system and no container with its own boot ID uses the directory
+/// can take a yes to mean the folder was left before a restart, and delete it though [`scan_folder_in_use`] says it
+/// is in use. A folder whose marker is missing or unreadable, or whose boot cannot be compared, says no.
+pub fn scan_folder_from_another_boot(folder: &Path) -> bool {
+    let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
+    let written = named.as_deref().and_then(|named| named.split_ascii_whitespace().nth(3)).and_then(|space| space.rsplit_once('@'));
+    written.zip(boot_id()).is_some_and(|((_, then), now)| !then.is_empty() && then != now)
+}
+
+/// Whether a `craft-scan-` folder, such as one another instance of the app, or an earlier run of it, left, may still be
+/// in use: the process that ran its scan still runs, as it does until it has collected the pages, or a process of the
+/// driver group that wrote into it does, or the folder does not say which they were. Whether they run is asked of the
+/// system with an empty signal, which reaches another user's process too, even one a restricted /proc hides: only "no
+/// such process" counts as ended, and any other answer as running. Delete a left folder only once this says no; one in
+/// use is left in place. The scan's own process is not counted, so within one process, check only folders that no scan
+/// of its own is still running in. Process numbers belong to a process namespace on one boot of one system, so a folder
+/// a scan wrote into from another namespace, such as another container sharing the directory, from another system, or
+/// before this system last started, is always in use: see [`scan_folder_from_another_boot`] for when an app may
+/// delete one written before a restart.
+pub fn scan_folder_in_use(folder: &Path) -> bool {
+    let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
+    let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
+    let (Some(group), Some(owner), Some(started), Some(space)) = (
+        fields.next().and_then(|field| field.parse::<i32>().ok()).and_then(rustix::process::Pid::from_raw),
+        fields.next().and_then(|field| field.parse::<u32>().ok()),
+        fields.next().and_then(|field| field.parse::<u64>().ok()),
+        fields.next(),
+    ) else {
+        return true;
+    };
+    if process_namespace().is_none_or(|here| here != space) {
+        return true;
+    }
+    // An empty signal says "no such process" only when none matches; denied, the process lives under another user.
+    let exists = |test: rustix::io::Result<()>| !matches!(test, Err(rustix::io::Errno::SRCH));
+    // The owner is the same process only while it started at the same time, as a number can be reused once it has
+    // ended; where /proc does not show when it started, it counts as the same.
+    let owner_runs = || {
+        rustix::process::Pid::from_raw(owner.try_into().unwrap_or(0)).is_none_or(|pid| exists(rustix::process::test_kill_process(pid)))
+            && !super::process::started_at(owner).is_ok_and(|now| now.is_some_and(|now| now != started))
+    };
+    (owner != std::process::id() && owner_runs()) || exists(rustix::process::test_kill_process_group(group))
+}
+
+/// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
+/// may contain scanned documents.
+fn remove_folder(folder: tempfile::TempDir) -> Option<String> {
+    let name = folder.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    folder.close().err().map(|error| {
+        format!("Could not remove the scan folder {name} ({error}). Delete it from the temporary directory, or the one the app chose: it may contain scanned documents.")
+    })
+}
+
+/// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis. A zero
+/// on either axis says nothing: a driver that did not know the resolution can write it.
 fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
     let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     while rest.len() >= 12 {
@@ -477,7 +657,13 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
         let data = rest.get(8..8 + length)?;
         match kind {
             b"pHYs" if data.len() == 9 && data[8] == 1 => {
-                let axis = |at: usize| data.get(at..at + 4).and_then(|b| b.try_into().ok()).map(|b| f64::from(u32::from_be_bytes(b)) * 0.0254);
+                let axis = |at: usize| {
+                    data.get(at..at + 4)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u32::from_be_bytes)
+                        .filter(|&ppm| ppm > 0)
+                        .map(|ppm| f64::from(ppm) * 0.0254)
+                };
                 return axis(0).zip(axis(4));
             }
             // The density comes before the image data, if at all.
@@ -1002,6 +1188,89 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_sane_configuration_directory_still_names_the_apps_directory_from_the_scan_folder() {
+        let base = Path::new("/srv/app");
+        let dirs = absolute_config_dirs(std::ffi::OsStr::new("./sane:/etc/sane.d:"), Some(base)).unwrap().expect("a relative entry is resolved");
+        let entries: Vec<_> = dirs.to_str().unwrap().split(':').collect();
+        assert!(Path::new(entries[0]).starts_with(base), "the relative directory was left relative: {dirs:?}");
+        // Absolute entries and the empty one that stands for SANE's own directories are kept as they are.
+        assert_eq!(entries[1..], ["/etc/sane.d", ""]);
+        assert!(absolute_config_dirs(std::ffi::OsStr::new("/etc/sane.d:"), Some(base)).unwrap().is_none());
+        // A working directory that cannot be written into the list refuses the scan rather than leave the entry relative.
+        assert!(absolute_config_dirs(std::ffi::OsStr::new("./sane"), Some(Path::new("/srv/a:b"))).is_err());
+    }
+
+    #[test]
+    fn a_left_folder_is_in_use_while_its_owner_or_driver_group_runs_or_cannot_be_told() {
+        use std::os::unix::process::CommandExt;
+        let folder = tempfile::tempdir().unwrap();
+        assert!(scan_folder_in_use(folder.path()), "a folder that names no group counted as free");
+        // Stand-ins that end when the test closes their input: a driver group, its own leader, and another instance of
+        // the app that ran a scan.
+        let stand_in = || std::process::Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
+        let end = |mut process: std::process::Child| {
+            drop(process.stdin.take());
+            let _ = process.wait();
+        };
+        let name_in = |group: u32, owner: u32, space: &str| {
+            let started = super::super::process::started_at(owner).unwrap().unwrap();
+            fs::write(folder.path().join(GROUP_FILE), format!("{group} {owner} {started} {space}")).unwrap();
+        };
+        let here = process_namespace().unwrap();
+        let name = |group: u32, owner: u32| name_in(group, owner, &here);
+        // This process ran the scan, so only the driver group counts.
+        let group = stand_in();
+        name(group.id(), std::process::id());
+        let running = scan_folder_in_use(folder.path());
+        let ended_group = group.id();
+        end(group);
+        assert!(running, "the folder counted as free while its driver group ran");
+        assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its driver group ended");
+        // Another instance ran it, and has not collected its pages, though its driver group has ended.
+        let owner = stand_in();
+        name(ended_group, owner.id());
+        let collecting = scan_folder_in_use(folder.path());
+        end(owner);
+        assert!(collecting, "the folder counted as free while the instance that ran its scan still ran");
+        assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its owner and driver group ended");
+        // The same numbers from another process namespace, as another container sharing the directory, say nothing here.
+        assert!(!scan_folder_from_another_boot(folder.path()), "a folder written on this boot counted as another boot's");
+        name_in(ended_group, std::process::id(), "pid:[1]");
+        assert!(scan_folder_in_use(folder.path()), "a folder named from another process namespace counted as free");
+        assert!(!scan_folder_from_another_boot(folder.path()), "a folder whose boot is unknown counted as another boot's");
+        // The same namespace's name on another system, or before this one last started, says nothing here either, but
+        // the folder is known to come from another boot.
+        let (space, _) = here.split_once('@').unwrap();
+        name_in(ended_group, std::process::id(), &format!("{space}@00000000-0000-0000-0000-000000000000"));
+        assert!(scan_folder_in_use(folder.path()), "a folder named from another boot or system counted as free");
+        assert!(scan_folder_from_another_boot(folder.path()), "a folder written on another boot was not told apart");
+    }
+
+    #[test]
+    fn a_folder_another_users_hidden_scan_uses_is_in_use() {
+        // Needs two processes of another user that /proc hides (`hidepid=2`), named in CRAFT_SCANNER_HIDDEN_PIDS as
+        // "<running group leader> <ended>"; the WSL script for the hidepid checks sets them up.
+        let pids = std::env::var("CRAFT_SCANNER_HIDDEN_PIDS").ok();
+        let mut named = pids.as_deref().unwrap_or_default().split_ascii_whitespace().map(|pid| pid.parse::<u32>().ok());
+        let (Some(Some(running)), Some(Some(ended))) = (named.next(), named.next()) else {
+            craft_testkit::skip::skip("CRAFT_SCANNER_HIDDEN_PIDS names no hidden processes of another user", craft_testkit::skip::REQUIRED_VAR);
+            return;
+        };
+        assert!(
+            !Path::new("/proc").join(running.to_string()).exists(),
+            "missing prerequisite: /proc shows process {running} (mount it with hidepid=2)"
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let here = process_namespace().unwrap();
+        // The hidden process ran the scan and leads its driver group; /proc cannot say when it started.
+        let name = |pid: u32| fs::write(folder.path().join(GROUP_FILE), format!("{pid} {pid} 0 {here}")).unwrap();
+        name(running);
+        assert!(scan_folder_in_use(folder.path()), "a folder another user's hidden scan uses counted as free");
+        name(ended);
+        assert!(!scan_folder_in_use(folder.path()), "a folder stayed in use after another user's hidden scan ended");
+    }
+
+    #[test]
     fn png_density_cannot_confirm_a_separate_y_axis() {
         let hardware = Hardware { dpi: vec!["--resolution", "--y-resolution"], ..Hardware::default() };
         let scan = confirmed(scanned(Some(11811)), &hardware, 300, false);
@@ -1334,6 +1603,111 @@ mod tests {
         // checked step by step in `a_page_in_its_part_file_or_cut_short_is_not_counted_until_published`.
         let events = events.into_inner().unwrap();
         assert_eq!(events.iter().filter(|e| matches!(e, ScanEvent::ImagesScanned(_))).collect::<Vec<_>>(), [&ScanEvent::ImagesScanned(1)]);
+    }
+
+    #[test]
+    fn the_driver_writes_under_the_directory_the_caller_chose() {
+        let chosen = tempfile::tempdir().unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let cwd_file = marks.path().join("cwd");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.env("CWD_FILE", &cwd_file)
+            .args(["-c", r#"pwd -P > "$CWD_FILE"; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.acquire_with_in(chosen.path(), once(cmd), || false, |_| {}).unwrap();
+        assert_eq!(scan.files.len(), 1);
+        let ran_in = std::path::PathBuf::from(fs::read_to_string(&cwd_file).unwrap().trim());
+        assert!(ran_in.starts_with(chosen.path().canonicalize().unwrap()), "the driver ran in {ran_in:?}");
+    }
+
+    #[test]
+    fn a_scan_folder_that_cannot_be_removed_is_named_in_the_result() {
+        // Root may remove a read-only folder's files, so only another user can make the removal fail.
+        if rustix::process::geteuid().is_root()
+            && !craft_testkit::skip::skip("running as root, which can remove the read-only folder", craft_testkit::skip::REQUIRED_VAR)
+        {
+            return;
+        }
+        let chosen = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"mkdir kept && touch kept/file && chmod 500 kept; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.acquire_with_in(chosen.path(), once(cmd), || false, |_| {}).unwrap();
+        let left: Vec<_> = fs::read_dir(chosen.path()).unwrap().map(|entry| entry.unwrap().path()).collect();
+        // Let the chosen directory's own cleanup remove what the scan could not.
+        for folder in &left {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.join("kept"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(scan.files.len(), 1, "the page is kept");
+        let [folder] = left.as_slice() else { panic!("one scan folder should remain, found {left:?}") };
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(scan.warning.as_deref().is_some_and(|warning| warning.contains(&name)), "the warning names {name}: {:?}", scan.warning);
+    }
+
+    #[test]
+    fn an_empty_feeders_unremovable_folder_is_named_after_the_glass_scan() {
+        // Root may remove a read-only folder's files, so only another user can make the removal fail.
+        if rustix::process::geteuid().is_root()
+            && !craft_testkit::skip::skip("running as root, which can remove the read-only folder", craft_testkit::skip::REQUIRED_VAR)
+        {
+            return;
+        }
+        let chosen = tempfile::tempdir().unwrap();
+        // The feeder leaves a folder it cannot have removed and finds no documents; the glass then scans a page.
+        let script = r#"if [ "$1" = --source=ADF ]; then
+                mkdir kept && touch kept/file && chmod 500 kept
+                echo 'scanimage: sane_start: Document feeder out of documents' >&2
+                exit 7
+            fi
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#;
+        let job = SaneJob {
+            args: vec!["--source=ADF".into()],
+            glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),
+            feeder: true,
+            source: Source::Auto,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let command = || {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg(script).arg("scanimage");
+            cmd
+        };
+        let result = job.acquire_with_in(chosen.path(), command, || false, |_| {});
+        let left: Vec<_> = fs::read_dir(chosen.path()).unwrap().map(|entry| entry.unwrap().path()).collect();
+        for folder in &left {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.join("kept"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let scan = result.expect("the glass scan follows the empty feeder");
+        assert_eq!((scan.source, scan.files.len()), (Source::Glass, 1));
+        let [folder] = left.as_slice() else { panic!("the feeder's folder alone should remain, found {left:?}") };
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(scan.warning.as_deref().is_some_and(|warning| warning.contains(&name)), "the warning names {name}: {:?}", scan.warning);
     }
 
     #[test]

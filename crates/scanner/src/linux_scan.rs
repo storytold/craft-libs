@@ -5,10 +5,11 @@ mod transfer;
 
 use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, Settings, Source};
 use options::{Mode, Options};
+pub use process::take_unremoved_scan_folders;
 use std::cell::Cell;
 use std::time::Instant;
 use transfer::Hardware;
-pub use transfer::{SaneJob, SaneScan};
+pub use transfer::{SaneJob, SaneScan, scan_folder_from_another_boot, scan_folder_in_use};
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, String)>, ScanError> {
     let text = process::query(&["--formatted-device-list=%d\t%v\t%m%n".into()], &cancelled)?;
@@ -299,7 +300,14 @@ impl SaneScanner {
                         }
                         continue;
                     }
-                    let Some(got) = options::effective_mm(&listing, flag) else { continue };
+                    // A size the listing does not give as a number (one a later setting made inactive, say) does not
+                    // show that the paper is covered, as with the resolution.
+                    let Some(got) = options::effective_mm(&listing, flag) else {
+                        return Ok(Err(ScanError::new(
+                            ErrorKind::Unsupported,
+                            "The Linux scanner driver did not say how much of the selected paper it would scan.",
+                        )));
+                    };
                     if got + SIZE_TOLERANCE_MM >= wanted {
                         continue;
                     }
@@ -517,7 +525,12 @@ mod geometry_tests {
                     let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
                     value("-x").parse::<u32>().map_err(|_| "width requires an integer".to_owned())?;
                     assert_eq!(value("-y"), "279.4");
-                    Ok(String::new())
+                    // The driver reads back the sizes it took.
+                    Ok(if args.iter().any(|a| a == "--all-options") {
+                        format!("-x 0..216mm [{}]\n-y 0..350.5mm [{}]\n", value("-x"), value("-y"))
+                    } else {
+                        String::new()
+                    })
                 },
             )
             .unwrap();

@@ -8,7 +8,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use michiu_window::{MichiuComContext, MichiuError};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Scanners::{
     IImageScannerSourceConfiguration, ImageScanner, ImageScannerAutoCroppingMode, ImageScannerColorMode, ImageScannerFormat, ImageScannerResolution,
@@ -26,18 +25,12 @@ use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Setti
 /// How long an operation may stay unstarted before it counts as refused.
 const START_WAIT: Duration = Duration::from_secs(10);
 
-/// Join the caller's apartment for this operation. Only a mode conflict warrants trying STA.
-/// Each successful constructor owns one matching cleanup on this thread. Never clone a guard.
-fn apartment() -> windows::core::Result<MichiuComContext> {
-    use windows::Win32::Foundation::{E_FAIL, RPC_E_CHANGED_MODE};
-    let failure = |error| match error {
-        MichiuError::ComInitializationFailed { source, .. } => source,
-        _ => windows::core::Error::from(E_FAIL),
-    };
-    match MichiuComContext::new_ro_multi().map_err(failure) {
-        Err(error) if error.code() == RPC_E_CHANGED_MODE => MichiuComContext::new_ro_single().map_err(failure),
-        result => result,
-    }
+/// Make the Windows Runtime ready on this thread, or say why Windows would not. A thread already in an apartment,
+/// the caller's own included, stays in it. A thread in none joins the process's multithreaded apartment, which
+/// `windows-core` keeps for the rest of the process when an activation factory is asked for from such a thread. This
+/// asks for the scanner's factory outright, since a factory an earlier call cached is handed back without asking Windows.
+fn runtime() -> windows::core::Result<()> {
+    windows::core::factory::<ImageScanner, windows::core::IInspectable>().map(drop)
 }
 
 /// An operation's status `since` it was requested. Windows can return an operation before starting it; until it
@@ -66,7 +59,7 @@ fn await_start(
     cancel: impl FnOnce(),
     pause: Duration,
 ) -> Result<(), ScanError> {
-    while pending(status()).map_err(|e| ScanError::from(e.to_string()))? == AsyncStatus::Started {
+    while pending(status()).map_err(|e| describe(&e))? == AsyncStatus::Started {
         if let Some(reason) = stop() {
             cancel();
             return Err(reason);
@@ -83,7 +76,7 @@ fn storage_folder(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<StorageFo
     if cancelled() {
         return Err(ScanError::cancelled());
     }
-    let op = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(path.as_os_str())).map_err(|e| e.to_string())?;
+    let op = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(path.as_os_str())).map_err(|e| describe(&e))?;
     let deadline = Instant::now() + START_WAIT;
     await_start(
         || op.Status(),
@@ -97,7 +90,7 @@ fn storage_folder(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<StorageFo
         },
         Duration::from_millis(40),
     )?;
-    op.GetResults().map_err(|e| ScanError::from(e.to_string()))
+    op.GetResults().map_err(|e| describe(&e))
 }
 
 pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
@@ -105,7 +98,7 @@ pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
 }
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> windows::core::Result<Vec<(String, String)>> {
-    let _apartment = apartment()?;
+    runtime()?;
     let query = DeviceInformation::FindAllAsyncAqsFilter(&ImageScanner::GetDeviceSelector()?)?;
     let requested = Instant::now();
     let deadline = requested + Duration::from_secs(10);
@@ -200,6 +193,7 @@ fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, 
             resolutions: resolutions.clone(),
             ranges: Arc::default(),
             escl: None,
+            native_route: 0,
             wia_area: Some(area),
             twain: false,
         });
@@ -207,24 +201,37 @@ fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, 
     profiles
 }
 
+/// The page sizes a feeder is asked about for its scan areas: the fixed papers this crate offers, then larger sizes a
+/// wide feeder can take, so its whole area is found whichever size is selected when it is opened.
+const FEEDER_SIZES: [PrintMediaSize; 7] = [
+    PrintMediaSize::NorthAmericaLetter,
+    PrintMediaSize::NorthAmericaLegal,
+    PrintMediaSize::IsoA4,
+    PrintMediaSize::IsoB4,
+    PrintMediaSize::JisB4,
+    PrintMediaSize::IsoA3,
+    PrintMediaSize::NorthAmericaTabloid,
+];
+
 /// The largest scan area a feeder offers. With page-size detection off, a feeder reports the area of the page size
-/// selected, so each size the driver says it `supported` is selected in turn (`select`) and its area read (`area`),
-/// after the area of the size selected now (`current`). A size the driver cannot answer for or take is passed over.
+/// selected, so each size and orientation the driver says it `supported` is selected in turn (`select`) and its area
+/// read (`area`), after the area of the size selected now (`current`). A size the driver cannot answer for or take is
+/// passed over.
 fn largest_area<E>(
     current: Size,
-    supported: impl Fn(PrintMediaSize) -> Result<bool, E>,
-    select: impl Fn(PrintMediaSize) -> Result<(), E>,
+    supported: impl Fn(PrintMediaSize, PrintOrientation) -> Result<bool, E>,
+    select: impl Fn(PrintMediaSize, PrintOrientation) -> Result<(), E>,
     area: impl Fn() -> Result<Size, E>,
-) -> (Size, Option<PrintMediaSize>, Vec<Size>) {
-    [crate::Paper::Letter, crate::Paper::Legal, crate::Paper::A4].into_iter().filter_map(page_size_for).fold(
+) -> (Size, Option<(PrintMediaSize, PrintOrientation)>, Vec<Size>) {
+    FEEDER_SIZES.into_iter().flat_map(|size| [(size, PrintOrientation::Portrait), (size, PrintOrientation::Landscape)]).fold(
         (current, None, vec![current]),
-        |mut largest, size| {
-            if supported(size).unwrap_or(false)
-                && let Ok(other) = select(size).and_then(|()| area())
+        |mut largest, (size, orientation)| {
+            if supported(size, orientation).unwrap_or(false)
+                && let Ok(other) = select(size, orientation).and_then(|()| area())
             {
                 if other.Width * other.Height > largest.0.Width * largest.0.Height {
                     largest.0 = other;
-                    largest.1 = Some(size);
+                    largest.1 = Some((size, orientation));
                 }
                 if !largest.2.contains(&other) {
                     largest.2.push(other);
@@ -233,6 +240,12 @@ fn largest_area<E>(
             largest
         },
     )
+}
+
+/// Select a page size (`size`) and orientation (`orientation`) in whichever order the driver takes them: a driver may
+/// refuse a size that does not go with the orientation selected now, as Legal while Landscape is, or the reverse.
+fn select_page<E>(size: impl Fn() -> Result<(), E>, orientation: impl Fn() -> Result<(), E>) -> Result<(), E> {
+    size().and_then(|()| orientation()).or_else(|_| orientation().and_then(|()| size()))
 }
 
 fn refused(message: &str) -> windows::core::Error {
@@ -307,10 +320,8 @@ pub struct WindowsScanner {
 }
 
 /// Only the scanner id crosses threads between inspection, preparation and acquisition.
-/// The device is released before the apartment in which we opened it.
 struct OpenDevice {
     device: ImageScanner,
-    _apartment: MichiuComContext,
 }
 
 #[non_exhaustive]
@@ -327,8 +338,27 @@ pub struct WindowsScan {
     pub source: Source,
     /// The outcome of a stop requested during acquisition, even when pages survived.
     pub stop: Option<StopOutcome>,
+    /// Windows' error code (an HRESULT) for the failure the warning reports, when Windows gave one, even when pages
+    /// survived. See [`ScanError::windows_code`].
+    pub windows_code: Option<i32>,
     /// The kind of the first failure, which a scan with no file reports.
     failure: Option<ErrorKind>,
+}
+
+/// Every profile the probes of a scanner's sources gave. With none, the first probe's fault, if one failed, is the
+/// answer (`Some`), so a fault is not taken for a scanner that supports nothing (`None`).
+fn surviving<T, E>(probes: impl IntoIterator<Item = Result<Vec<T>, E>>) -> Result<Vec<T>, Option<E>> {
+    let mut profiles = Vec::new();
+    let mut fault = None;
+    for probe in probes {
+        match probe {
+            Ok(found) => profiles.extend(found),
+            Err(error) => {
+                fault.get_or_insert(error);
+            }
+        }
+    }
+    if profiles.is_empty() { Err(fault) } else { Ok(profiles) }
 }
 
 /// Why waiting for Windows to open a scanner stops, if it does: the caller's cancel, or the deadline passing.
@@ -351,22 +381,22 @@ impl WindowsScanner {
         let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}") };
         let _hold = settings_hold(&scanner.key, &scanner.handle)?;
         let device = OpenDevice::open(id, &cancelled)?;
-        let mut caps = Capabilities { model: name.to_owned(), profiles: Vec::new() };
+        let mut probes = Vec::new();
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
             if cancelled() {
                 break;
             }
-            if let Ok(profiles) = device.profiles(mode, &cancelled) {
-                caps.profiles.extend(profiles);
-            }
+            probes.push(device.profiles(mode, &cancelled));
         }
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        if caps.profiles.is_empty() {
-            return Err(ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."));
-        }
-        Ok((scanner, caps))
+        let profiles = surviving(probes).map_err(|fault| match fault {
+            // A driver fault, such as the device being busy with another program's job, is no proof it supports nothing.
+            Some(fault) => describe(&fault),
+            None => ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."),
+        })?;
+        Ok((scanner, Capabilities { model: name.to_owned(), profiles }))
     }
 }
 
@@ -375,8 +405,8 @@ impl OpenDevice {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let runtime = apartment().map_err(|e| e.to_string())?;
-        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
+        runtime().map_err(|e| describe(&e))?;
+        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| describe(&e))?;
         let requested = Instant::now();
         let deadline = requested + Duration::from_secs(10);
         await_start(
@@ -387,8 +417,9 @@ impl OpenDevice {
             },
             Duration::from_millis(40),
         )?;
-        let device = op.GetResults().map_err(|e| e.to_string())?;
-        Ok(Self { device, _apartment: runtime })
+        // A device still finishing a cancelled job refuses with WIA's busy code: say so, so the caller can retry.
+        let device = op.GetResults().map_err(|e| describe(&e))?;
+        Ok(Self { device })
     }
 
     fn config(&self, source: Source) -> windows::core::Result<IImageScannerSourceConfiguration> {
@@ -436,10 +467,17 @@ impl OpenDevice {
 
         let original_format = cfg.Format()?;
         let original_colour = cfg.ColorMode()?;
+        // The first driver fault setting a colour, the answer if no colour is offered.
+        let mut fault = None;
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
             // A colour the driver cannot set, for either reason, is not offered.
-            if !matches!(set_format_and_colour(&cfg, colour), Ok(Some(_))) {
-                continue;
+            match set_format_and_colour(&cfg, colour) {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                Err(error) => {
+                    fault.get_or_insert(error);
+                    continue;
+                }
             }
             let mut restore_error = None;
             let resolutions = confirmed_resolutions(candidates.iter().copied().take_while(|_| !cancelled()), |dpi| {
@@ -473,7 +511,10 @@ impl OpenDevice {
         cfg.SetFormat(original_format)?;
         cfg.SetColorMode(original_colour)?;
         cfg.SetDesiredResolution(desired)?;
-        Ok(profiles)
+        match fault {
+            Some(fault) if profiles.is_empty() => Err(fault),
+            _ => Ok(profiles),
+        }
     }
 
     /// The feeder's scan areas across supported page sizes ([`largest_area`]), with the page size and
@@ -483,18 +524,11 @@ impl OpenDevice {
         let feeder = self.device.FeederConfiguration()?;
         let current = cfg.MaxScanArea()?;
         let Ok((size, orientation)) = feeder.PageSize().and_then(|size| Ok((size, feeder.PageOrientation()?))) else { return Ok(vec![current]) };
-        let largest = largest_area(
-            current,
-            |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
-            |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
-            || cfg.MaxScanArea(),
-        );
-        if apply && let Some(best) = largest.1 {
-            feeder.SetPageSize(best)?;
-            feeder.SetPageOrientation(PrintOrientation::Portrait)?;
-        } else {
-            feeder.SetPageSize(size)?;
-            feeder.SetPageOrientation(orientation)?;
+        let select = |size, orientation| select_page(|| feeder.SetPageSize(size), || feeder.SetPageOrientation(orientation));
+        let largest = largest_area(current, |size, orientation| feeder.IsPageSizeSupported(size, orientation), select, || cfg.MaxScanArea());
+        match largest.1 {
+            Some((best, orientation)) if apply => select(best, orientation)?,
+            _ => select(size, orientation)?,
         }
         Ok(largest.2)
     }
@@ -517,7 +551,7 @@ impl OpenDevice {
                     select_page_size(
                         s.paper,
                         |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
-                        |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
+                        |size| select_page(|| feeder.SetPageSize(size), || feeder.SetPageOrientation(PrintOrientation::Portrait)),
                     );
                 }
                 ImageScannerScanSource::Feeder
@@ -773,17 +807,29 @@ const MOST_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The completed spool files, held by hard links in a folder of their own beside the spool: making a link reads no
 /// bytes, so a stop is not kept waiting, and the bytes stay reachable if the driver removes its file once cancelled.
+/// The folder is named after the spool (`<spool>-held-…`), so one an ended process left is found with it, and it is
+/// removed as a spool is: one that cannot be removed is tried again by a later scan.
 struct HeldFiles {
-    _dir: tempfile::TempDir,
+    dir: Option<tempfile::TempDir>,
     root: std::path::PathBuf,
     identified: bool,
     names: Vec<std::ffi::OsString>,
 }
 
+impl Drop for HeldFiles {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            remove_spool(dir);
+        }
+    }
+}
+
 fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
     let paths = completed_paths(root, completed)?;
     let parent = root.parent().ok_or("The scan folder has no parent folder.")?;
-    let dir = tempfile::Builder::new().prefix("craft-scan-held-").tempdir_in(parent).map_err(|e| e.to_string())?;
+    let mut prefix = root.file_name().ok_or("The scan folder has no name.")?.to_owned();
+    prefix.push("-held-");
+    let dir = tempfile::Builder::new().prefix(&prefix).tempdir_in(parent).map_err(|e| e.to_string())?;
     let held = dir.path().canonicalize().map_err(|e| e.to_string())?;
     let mut names = Vec::new();
     for path in paths {
@@ -791,7 +837,7 @@ fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
         fs::hard_link(&path, held.join(&name)).map_err(|e| e.to_string())?;
         names.push(name);
     }
-    Ok(HeldFiles { _dir: dir, root: held, identified: names.len() == completed as usize, names })
+    Ok(HeldFiles { dir: Some(dir), root: held, identified: names.len() == completed as usize, names })
 }
 
 fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
@@ -1011,6 +1057,9 @@ impl WindowsScan {
     }
 
     fn fail(&mut self, error: &ScanError) {
+        if self.failure.is_none() {
+            self.windows_code = error.windows_code();
+        }
         self.failure.get_or_insert(error.kind());
         self.warn(error.message());
     }
@@ -1052,10 +1101,33 @@ impl WindowsScan {
     /// The scan failed with `error`, keeping what `recovery` saved; a recovery that failed is said too.
     fn failed_with(&mut self, error: &ScanError, recovery: Result<(), ScanError>) {
         self.failure = Some(error.kind());
+        self.windows_code = error.windows_code();
         self.warning = Some(match recovery {
             Ok(()) => error.to_string(),
             Err(detail) => crate::error::joined(error.message(), detail.message()),
         });
+    }
+
+    /// Windows could not give the job's final file list (`error`). A scan nothing has explained yet keeps the completed
+    /// pages still in the spool (`keep`), with that error as its reason. One a stop already explains keeps that; if the
+    /// job ended in Windows' own error (`status`), its reason and code are kept too, so a jam during a stop is still
+    /// reported as a jam. A stop Windows confirmed as cancelled stays a cancel.
+    fn results_unavailable(&mut self, status: AsyncStatus, error: &ScanError, keep: impl FnOnce(&mut Self, &ScanError)) {
+        if self.warning.is_none() {
+            keep(self, error);
+            return;
+        }
+        if status != AsyncStatus::Error {
+            return;
+        }
+        if self.windows_code.is_none() {
+            self.windows_code = error.windows_code();
+        }
+        // The stop's failure stands in for a cancel Windows did not confirm: its own reason is the better answer.
+        if self.stop == Some(StopOutcome::Failed) && self.failure == Some(ErrorKind::Other) {
+            self.failure = Some(error.kind());
+        }
+        self.warn(error.message());
     }
 
     fn record_stop(&mut self, status: Option<AsyncStatus>) {
@@ -1080,7 +1152,9 @@ impl WindowsScan {
     fn finish(self) -> Result<Self, ScanError> {
         if self.files.is_empty() {
             let message = self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into());
-            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message).with_stop(self.source, self.stop))
+            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message)
+                .with_stop(self.source, self.stop)
+                .with_windows_code(self.windows_code))
         } else {
             Ok(self)
         }
@@ -1119,7 +1193,8 @@ fn recover_lost(
     };
     let stopped = stop();
     let reason = describe(error);
-    let error = ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}"));
+    let error =
+        ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")).with_windows_code(reason.windows_code());
     match held {
         Some(mut held) => {
             let more = held.hold_more(root, completed());
@@ -1202,9 +1277,9 @@ fn describe(error: &windows::core::Error) -> ScanError {
         WIA_ERROR_MULTI_FEED => (ErrorKind::DoubleFeed, "Two sheets fed at once. Load the pages again and scan."),
         WIA_ERROR_COVER_OPEN => (ErrorKind::CoverOpen, "A cover or door on the scanner is open. Close it and scan again."),
         WIA_ERROR_OFFLINE => (ErrorKind::Offline, "The scanner is not connected or is turned off."),
-        _ => return ScanError::from(error.to_string()),
+        _ => return ScanError::from(error.to_string()).with_windows_code(Some(error.code().0)),
     };
-    ScanError::new(kind, text)
+    ScanError::new(kind, text).with_windows_code(Some(error.code().0))
 }
 
 /// A job Windows did not confirm as stopped: its spool folder and the device's lease, held until Windows reports the
@@ -1233,10 +1308,67 @@ static LEFTOVER: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::n
 /// The most folders remembered; past it one is left where it is, under the chosen spool directory.
 const MOST_LEFTOVER: usize = 64;
 
+/// Win32 file access and sharing flags (`winnt.h`, `fileapi.h`), as `std::os::windows::fs::OpenOptionsExt` takes them.
+const DELETE: u32 = 0x0001_0000;
+/// Listing a directory's contents: read access, which takes part in Windows' sharing checks as reading attributes alone does not.
+const FILE_LIST_DIRECTORY: u32 = 0x0001;
+const FILE_SHARE_READ: u32 = 0x0001;
+const FILE_SHARE_WRITE: u32 = 0x0002;
+const FILE_SHARE_DELETE: u32 = 0x0004;
+/// Needed to open a directory.
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// A handle on each scan folder of this process that the scan still uses, opened without letting another process
+/// delete the folder: Windows closes it when this process ends, however it ends, so [`scan_folder_in_use`] can tell
+/// a folder an ended process left from one a running scan still writes into.
+static OWNED: std::sync::Mutex<Vec<(std::path::PathBuf, fs::File)>> = std::sync::Mutex::new(Vec::new());
+
+/// Open the handle that marks `folder` as used by this process.
+fn own(folder: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let handle = fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)?;
+    OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((folder.to_owned(), handle));
+    Ok(())
+}
+
+/// Remove `folder` and its contents, once no job can still write into it. Its handle is closed first, as it keeps the
+/// folder itself from being deleted, and stays closed when the folder remains: no scan uses it any more. Only a
+/// removal, or a lookup that finds the folder gone, counts as removed; a folder that cannot be looked up remains.
+fn remove_owned(folder: &Path) -> bool {
+    OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(path, _)| path != folder);
+    fs::remove_dir_all(folder).is_ok() || fs::symlink_metadata(folder).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether a `craft-scan-` folder under the chosen directory may still be in use: a scan, in this process or another,
+/// still writes into it or still holds it for a job Windows has not confirmed as stopped. The scanning process keeps a
+/// handle on its folder that does not let another process delete it, and Windows closes that handle when the process
+/// ends, however it ends. The system's scanner service writes a scan's data only into streams the scanning process
+/// supplies ([`IWiaTransferCallback::GetNextStream`](https://learn.microsoft.com/en-us/windows/win32/wia/-wia-iwiatransfercallback-getnextstream)),
+/// so once that process has ended, nothing writes into the folder any more. This asks Windows whether the folder can
+/// be opened for deletion: a folder that is gone is not in use, and any other answer than yes, another program's
+/// handle or a folder this user may not delete included, counts as in use. Delete a left folder, and the
+/// `<folder>-held-…` folders named after it, only once this says no, also after a restart.
+pub fn scan_folder_in_use(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    match fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+    {
+        Ok(_) => false,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Remove a spool folder, and remember it if it cannot be removed now: dropping the `TempDir` would not say.
 fn remove_spool(dir: tempfile::TempDir) -> bool {
     let path = dir.keep();
-    if fs::remove_dir_all(&path).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
+    if !remove_owned(&path) {
         let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if left.len() < MOST_LEFTOVER && !left.contains(&path) {
             left.push(path);
@@ -1257,6 +1389,9 @@ struct Spool {
 impl Spool {
     fn create(parent: &Path) -> Result<Self, ScanError> {
         let dir = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(parent).map_err(|e| e.to_string())?;
+        // A folder this process cannot mark as its own would count as free to another instance while the scan still
+        // writes into it, so the scan does not start.
+        own(dir.path()).map_err(|e| format!("Could not mark the scan folder as in use ({e}), so the scan did not start."))?;
         Ok(Self::new(dir))
     }
 
@@ -1281,7 +1416,7 @@ impl Spool {
         };
         let name = self.path.file_name()?.to_string_lossy();
         Some(format!(
-            "{reason} After the scanner stops, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
+            "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name}, and any folder whose name starts with {name}-held-, if they remain. They may contain scanned documents."
         ))
     }
 
@@ -1302,7 +1437,7 @@ impl Drop for Spool {
 /// Try again to remove the spool folders earlier cleanups left.
 fn retry_leftovers() {
     let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    left.retain(|path| fs::remove_dir_all(path).is_err() && path.exists());
+    left.retain(|path| !remove_owned(path));
 }
 
 /// Give a job Windows did not confirm as stopped its spool folder and the device's lease. `schedule` arranges for
@@ -1345,8 +1480,8 @@ static UNWATCHED: std::sync::Mutex<Vec<Unwatched>> = std::sync::Mutex::new(Vec::
 
 /// Watch `pending`'s job on a thread `builder` makes, releasing it once `status` reports the job ended. If the system
 /// will not start the thread, the job is kept for [`look_in_on_unwatched`] instead, and the error says why.
-/// A watch thread's work. The thread reads the job's status, so `init` initializes the Windows Runtime first, for as
-/// long as it watches. If it cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a
+/// A watch thread's work. The thread reads the job's status, so `init` makes the Windows Runtime ready first. If it
+/// cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a
 /// later scan to look in on from its own thread.
 fn watch_with_runtime<G>(
     init: impl FnOnce() -> windows::core::Result<G>,
@@ -1372,7 +1507,7 @@ fn watch_on(
 ) -> std::io::Result<()> {
     let deadline = Instant::now() + WATCH_LIMIT;
     let (watched, read) = (pending.clone(), status.clone());
-    match builder.spawn(move || watch_with_runtime(apartment, watched, read, deadline, interval)) {
+    match builder.spawn(move || watch_with_runtime(runtime, watched, read, deadline, interval)) {
         Ok(_) => Ok(()),
         Err(e) => {
             remember_unwatched(pending, status);
@@ -1434,9 +1569,7 @@ pub(crate) fn look_in_on_unwatched(key: &str) {
         let Some(index) = jobs.iter().position(|job| job.keys.iter().any(|k| k == key)) else { return };
         jobs.swap_remove(index)
     };
-    if let Ok(_apartment) = apartment()
-        && job_ended((job.status)())
-    {
+    if runtime().is_ok() && job_ended((job.status)()) {
         job.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
     } else {
         UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(job);
@@ -1600,9 +1733,10 @@ impl OpenDevice {
             source: settings.source,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
-        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| ScanError::from(e.to_string())))?;
+        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e)))?;
         let requested = Instant::now();
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
@@ -1726,6 +1860,7 @@ impl OpenDevice {
                     source: settings.source,
                     warning: None,
                     stop: None,
+                    windows_code: None,
                     failure: None,
                 };
                 hand_over(&mut abandoned, folder.hand_over(), lease, release_on_completion, watch);
@@ -1760,8 +1895,9 @@ impl OpenDevice {
                     }
                 }
             }
-            Err(error) if scan.warning.is_none() => scan.keep_completed(&root, files.load(Ordering::Acquire), &describe(&error)),
-            Err(_) => {}
+            Err(error) => scan.results_unavailable(status, &describe(&error), |scan, error| {
+                scan.keep_completed(&root, files.load(Ordering::Acquire), error);
+            }),
         }
         scan.finish()
     }
@@ -1783,41 +1919,6 @@ mod tests {
 
     use super::*;
 
-    // On a controlled worker, an implicit MTA still permits an STA initialization.
-    fn rejects_sta() -> bool {
-        MichiuComContext::new_ro_single()
-            .is_err_and(|e| e.sys_error_info().is_some_and(|info| info.hresult == windows::Win32::Foundation::RPC_E_CHANGED_MODE))
-    }
-
-    #[test]
-    fn a_thread_joins_the_runtime_only_while_its_guard_lives() {
-        std::thread::spawn(|| {
-            let outer = apartment().unwrap();
-            assert!(rejects_sta());
-            drop(apartment().unwrap());
-            assert!(rejects_sta(), "nested cleanup ended the caller's apartment");
-            drop(outer);
-            drop(MichiuComContext::new_ro_single().unwrap());
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[test]
-    fn a_driver_query_respects_a_callers_single_threaded_apartment() {
-        std::thread::spawn(|| {
-            let caller = MichiuComContext::new_ro_single().unwrap();
-            drop(apartment().unwrap());
-            assert!(
-                MichiuComContext::new_ro_multi()
-                    .is_err_and(|e| { e.sys_error_info().is_some_and(|info| info.hresult == windows::Win32::Foundation::RPC_E_CHANGED_MODE) })
-            );
-            drop(caller);
-            drop(MichiuComContext::new_ro_multi().unwrap());
-        })
-        .join()
-        .unwrap();
-    }
     #[test]
     fn only_a_cancel_can_be_cleared_by_a_final_list_of_the_files_already_delivered() {
         let (cancel, undoable) = stop_reason(false, false, true);
@@ -1829,6 +1930,18 @@ mod tests {
         assert!(!undoable, "an inactivity stop was cleared by the final list");
         let (limit, undoable) = stop_reason(true, false, true);
         assert!(limit.kind() == ErrorKind::Limit && !undoable);
+    }
+
+    #[test]
+    fn a_probe_fault_is_the_answer_when_no_source_offers_a_profile() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        let busy = || windows::core::Error::from(WIA_ERROR_BUSY);
+        // The glass has nothing to offer, and the feeder's probe finds the device busy with another program's job.
+        let fault = surviving::<u32, _>([Ok(Vec::new()), Err(busy()), Ok(Vec::new())]).err().flatten().expect("the fault was dropped");
+        assert_eq!(describe(&fault).kind(), ErrorKind::Busy);
+        // A source that did offer profiles is the answer, whatever another's probe met.
+        assert_eq!(surviving([Err(busy()), Ok(vec![1u32])]).ok(), Some(vec![1]));
+        assert!(surviving::<u32, windows::core::Error>([Ok(Vec::new())]).is_err_and(|fault| fault.is_none()));
     }
 
     #[test]
@@ -2013,6 +2126,7 @@ mod tests {
             source,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let mut feeder = scan(Source::Feeder);
@@ -2069,6 +2183,31 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_folder_is_in_use_while_its_scan_holds_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let plain = tempfile::tempdir_in(parent.path()).unwrap();
+        assert!(!scan_folder_in_use(plain.path()), "a folder no scan holds counted as in use");
+        let spool = Spool::create(parent.path()).unwrap();
+        let path = spool.path().to_owned();
+        let held = scan_folder_in_use(&path);
+        assert!(spool.cleanup().is_none(), "the scan could not remove its own folder");
+        assert!(held, "a folder its scan still held counted as free");
+        assert!(!scan_folder_in_use(&path), "a removed folder counted as in use");
+    }
+
+    #[test]
+    fn a_folder_whose_handle_was_closed_is_free_though_it_remains() {
+        // Windows closes a process's handles when it ends, however it ends: closing the handle here leaves the folder
+        // as an ended scan's process does.
+        let folder = tempfile::tempdir().unwrap();
+        own(folder.path()).unwrap();
+        let held = scan_folder_in_use(folder.path());
+        OWNED.lock().unwrap().retain(|(path, _)| path != folder.path());
+        assert!(held, "a folder this process held counted as free");
+        assert!(folder.path().exists() && !scan_folder_in_use(folder.path()), "a folder whose handle was closed counted as in use");
+    }
+
+    #[test]
     fn spool_uses_the_selected_temporary_folder_and_cleans_only_its_own_files() {
         let parent = tempfile::tempdir().unwrap();
         let first = Spool::create(parent.path()).unwrap();
@@ -2090,9 +2229,11 @@ mod tests {
         let path = dir.path().to_owned();
         // The driver still holds a page open, without letting it be deleted, when Windows reports the job done.
         let held = fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(path.join("page.jpg")).unwrap();
+        own(&path).unwrap();
         let mut outstanding = Outstanding { folder: Some(dir), lease: Some((guard::lease(&key).unwrap(), None)) };
         outstanding.release();
         assert!(path.exists());
+        assert!(!scan_folder_in_use(&path), "a folder whose job had ended still counted as in use");
         let remembered = || LEFTOVER.lock().unwrap().contains(&path);
         assert!(remembered(), "the folder left behind is remembered for a later try");
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "the device was released all the same");
@@ -2152,6 +2293,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let key = format!("windows-test-{}", line!());
@@ -2215,22 +2357,8 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_reads_the_job_status_on_a_thread_that_initialized_the_windows_runtime() {
-        let key = format!("windows-test-{}", line!());
-        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
-        let (seen, reads) = std::sync::mpsc::channel();
-        let status: JobStatus = Arc::new(move || {
-            let _ = seen.send(rejects_sta());
-            Ok(AsyncStatus::Completed)
-        });
-        watch_on(std::thread::Builder::new(), pending, status, Duration::ZERO).unwrap();
-        let initialized = reads.recv_timeout(Duration::from_secs(10)).expect("the watch read the status");
-        assert!(initialized, "the watcher called the Windows Runtime without initializing it");
-    }
-
-    #[test]
     fn the_scan_folder_lookup_does_not_start_after_a_cancel_and_finds_the_folder_otherwise() {
-        let _apartment = apartment().unwrap();
+        runtime().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let refused = storage_folder(dir.path(), &|| true).expect_err("a cancelled scan looked up its folder");
         assert_eq!(refused.kind(), ErrorKind::Cancelled);
@@ -2333,6 +2461,7 @@ mod tests {
                 source: Source::Feeder,
                 warning: None,
                 stop: None,
+                windows_code: None,
                 failure: None,
             };
             let report = |event: ScanEvent| assert!(matches!(event, ScanEvent::Scanning), "the host's progress callback failed");
@@ -2499,6 +2628,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_that_ends_in_a_jam_keeps_the_jam_with_the_stop() {
+        let jam = describe(&windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_PAPER_JAM));
+        for pages in [0, 1] {
+            let mut scan = feeder_scan();
+            scan.files.extend((0..pages).map(|n| (format!("page-{n}.png"), vec![42])));
+            scan.fail(&stop_reason(false, false, true).0);
+            scan.record_stop(Some(AsyncStatus::Error));
+            scan.results_unavailable(AsyncStatus::Error, &jam, |_, _| panic!("a stopped scan was explained again"));
+            let (code, warning, kind, stop) = match scan.finish() {
+                Ok(kept) => (kept.windows_code, kept.warning.unwrap_or_default(), None, kept.stop),
+                Err(error) => (error.windows_code(), error.message().to_owned(), Some(error.kind()), error.stop_outcome().map(|(_, s)| s)),
+            };
+            assert_eq!(code, jam.windows_code(), "the jam's code was dropped ({pages} pages)");
+            assert!(warning.contains(jam.message()), "the jam went unsaid ({pages} pages): {warning}");
+            assert_eq!(stop, Some(StopOutcome::Failed));
+            assert!(kind.is_none_or(|kind| kind == ErrorKind::PaperJam), "{kind:?}");
+        }
+        // A cancel Windows confirmed stays a cancel, whatever the final list query met.
+        let mut scan = feeder_scan();
+        scan.fail(&stop_reason(false, false, true).0);
+        scan.record_stop(Some(AsyncStatus::Canceled));
+        scan.results_unavailable(AsyncStatus::Canceled, &jam, |_, _| panic!("a stopped scan was explained again"));
+        assert_eq!(scan.finish().err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
     fn a_terminal_job_only_confirms_cancellation_when_windows_says_cancelled() {
         for (status, outcome) in [
             (AsyncStatus::Completed, StopOutcome::Completed),
@@ -2586,6 +2741,7 @@ mod tests {
             let result = lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(status), |_| panic!("terminal job handed off"));
             let failure = result.err().unwrap();
             assert_eq!(failure.kind(), ErrorKind::Offline);
+            assert_eq!(failure.windows_code(), Some(error.code().0));
             assert_eq!(failure.stop_outcome(), Some((Source::Feeder, outcome)));
         }
     }
@@ -2698,6 +2854,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let key = format!("windows-test-{}", line!());
@@ -2735,6 +2892,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
@@ -2840,6 +2998,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its file once cancelled.
@@ -2871,6 +3030,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // As a driver may once cancelled: its completed file goes.
@@ -2896,6 +3056,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
@@ -2929,6 +3090,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
@@ -2970,8 +3132,22 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         }
+    }
+
+    #[test]
+    fn the_windows_code_comes_from_the_failure_whose_kind_the_scan_reports() {
+        // The first failure decides the scan's kind; a later one only adds to the warning. Its code must come with it,
+        // so kind and code describe one failure.
+        let first = describe(&windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+        let later = describe(&windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY));
+        let mut scan = feeder_scan();
+        scan.fail(&first);
+        scan.fail(&later);
+        let Err(failed) = scan.finish() else { panic!("a scan with no page succeeded") };
+        assert_eq!((failed.kind(), failed.windows_code()), (first.kind(), first.windows_code()));
     }
 
     #[test]
@@ -3107,20 +3283,28 @@ mod tests {
     #[test]
     fn a_feeder_offers_the_largest_page_size_it_takes_not_the_one_selected() {
         let (letter, legal) = (Size { Width: 8.5, Height: 11.0 }, Size { Width: 8.5, Height: 14.0 });
-        // Letter is selected and page-size detection is off, so the feeder reports Letter's area until Legal is chosen.
-        // It takes Legal, and cannot say whether it takes A4.
+        let a3 = Size { Width: 297.0 / 25.4, Height: 420.0 / 25.4 };
+        // Letter is selected and page-size detection is off, so the feeder reports Letter's area until another size is
+        // chosen. It takes Legal and A3, a size no fixed paper names, and cannot say whether it takes A4.
         let selected = std::cell::Cell::new(PrintMediaSize::NorthAmericaLetter);
-        let largest = largest_area(
+        let (full, best, areas) = largest_area(
             letter,
-            |size| if size == PrintMediaSize::IsoA4 { Err("busy") } else { Ok(true) },
-            |size| {
+            |size, _| if size == PrintMediaSize::IsoA4 { Err("busy") } else { Ok(true) },
+            |size, _| {
                 selected.set(size);
                 Ok(())
             },
-            || Ok(if selected.get() == PrintMediaSize::NorthAmericaLegal { legal } else { letter }),
+            || {
+                Ok(match selected.get() {
+                    PrintMediaSize::NorthAmericaLegal => legal,
+                    PrintMediaSize::IsoA3 => a3,
+                    _ => letter,
+                })
+            },
         );
-        assert_eq!(largest.1, Some(PrintMediaSize::NorthAmericaLegal));
-        assert!(largest.0.Height >= legal.Height, "the feeder's Legal area was left out: {largest:?}");
+        assert_eq!(best.map(|(size, _)| size), Some(PrintMediaSize::IsoA3));
+        assert!(full.Height >= a3.Height && full.Width >= a3.Width, "the feeder's A3 area was left out: {full:?}");
+        assert!(areas.contains(&legal), "the feeder's Legal area was left out: {areas:?}");
     }
 
     #[test]
@@ -3142,8 +3326,8 @@ mod tests {
         let selected = std::cell::Cell::new(letter);
         let (full, _, areas) = largest_area(
             letter,
-            |size| Ok::<_, ()>(size != PrintMediaSize::NorthAmericaLegal),
-            |size| {
+            |size, _| Ok::<_, ()>(size != PrintMediaSize::NorthAmericaLegal),
+            |size, _| {
                 selected.set(if size == PrintMediaSize::IsoA4 { a4 } else { letter });
                 Ok(())
             },
@@ -3205,6 +3389,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let detail = || Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
@@ -3228,6 +3413,7 @@ mod tests {
             source: Source::Glass,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         assert!(read_files([Err("final list unavailable".into())], &root, &mut scan).is_err());
@@ -3256,6 +3442,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         fs::write(root.join("page-2.png"), [2]).unwrap();
@@ -3286,6 +3473,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         held.read(&mut scan).expect("the held bytes are read");
@@ -3326,6 +3514,7 @@ mod tests {
                 source: Source::Feeder,
                 warning: None,
                 stop: None,
+                windows_code: None,
                 failure: None,
             };
             held.read(&mut scan).expect("the held bytes are read");
@@ -3349,6 +3538,7 @@ mod tests {
             source: Source::Glass,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let mut only = scan(Vec::new());

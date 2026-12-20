@@ -6,7 +6,34 @@ and SANE drivers on Linux through the system's `scanimage`. Not available on was
 
 On Linux, install `scanimage` separately. The system's `/bin/cat` holds the driver's process group
 during cancellation by waiting on a private pipe. It receives no scanner data. The driver starts
-only after the group is ready. Neither program ships with this crate.
+only after the group is ready. Neither program ships with this crate. `SaneJob::acquire` has
+`scanimage` write its pages to a unique folder under the process temporary directory;
+`SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
+independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
+write past them between checks. The crate removes the folder when the scan ends, and the warning or
+error names it if that fails. A driver still stopping then keeps its folder until no process of its
+group is left; the warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
+first, remains under the chosen directory and may contain document files. The driver runs in its own
+process group, which can include helpers that outlive `scanimage`, and does not end with the app. So
+the app, a restarted one included, deletes such a folder only once `linux_scan::scan_folder_in_use`
+says no: before the driver starts, the folder names its driver's group and the process that ran the
+scan (a scan whose folder cannot be named does not start), and the function
+answers yes while any process of that group runs, while that process runs if it is another one, as
+another instance does until it has collected its pages, or when it cannot tell, as for a folder
+written from another process namespace, such as another container sharing the directory, from another
+system sharing it, or before this system last started. `linux_scan::scan_folder_from_another_boot`
+says whether a folder's marker names another boot ID than the one the app sees now. That is no proof
+of a restart: another system sharing the directory has its own boot ID, and so may a container, as
+systemd-nspawn gives each container start a random one, while its scan still runs. Only an app that
+knows neither uses the directory may take a yes to mean the folder was left before a restart and
+delete it; any other folder stays protected. It asks the
+system with an empty signal, which reaches another user's processes even where `/proc` hides them;
+only "no such process" counts as ended. Within one
+process, check only folders no scan of its own is still running in. A finished scan or query, a
+clean one included, stops any member of its driver's group that outlives the driver. If the system does not show its
+processes in `/proc`, a stopped scan's folder and device reservation are kept for the life of the
+process. A folder left to be removed once its driver stops, which then cannot be removed, is named by
+`linux_scan::take_unremoved_scan_folders` with the reason, once each.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the
@@ -17,21 +44,29 @@ only after the group is ready. Neither program ships with this crate.
   [Wi-Fi MulticastLock](https://developer.android.com/reference/android/net/wifi/WifiManager.MulticastLock)
   for the entire browse, releasing it afterward. Otherwise Wi-Fi can silently discard replies.
   It is available on Linux, Android and macOS. On other platforms, including iOS, BSD and Windows,
-  `browse` reports `ErrorKind::Unsupported`. Use an installed scanner where available or pass
+  `browse` reports `ErrorKind::Unsupported`, as it does where the system refuses to bind a socket to an
+  interface (a Linux or Android kernel without the option, or one that keeps it for privileged
+  processes). Use an installed scanner where available or pass
   a known local eSCL address to `Scanner::new`.
 - `Scanner`: an eSCL client. `capabilities` reads the scanner's sources, colour modes, resolutions and scan areas
   without starting a job; `acquire` and `acquire_with_progress` run one job with the caller's `Settings` and
   return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address, and what a
   model's finished-job image count counts (`ImageCount`), when the app knows it. The capabilities
   retain the supplying peer through confirmation and acquisition, including when an app reconstructs
-  the client. If peers conflict, refresh capabilities and confirm the settings again. To select a
-  replacement scanner, start with a new client. The hostname remains available for TLS.
+  the client. If peers conflict, refresh capabilities and confirm the settings again. A client keeps
+  the peer it first reached, so it does not follow a scanner to a new address. When the same scanner
+  moves to a new address, or to select a replacement scanner, start with a new client, read fresh
+  capabilities and confirm the settings again. The hostname remains available for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
   Windows uses the system scanner API, and `twain` reaches a scanner whose driver is available only through
   TWAIN. `twain` loads the TWAIN manager the user installed (`TWAINDSM.dll`) from the Windows system folder at run
   time and ships, links and reads none of it. A 64-bit app can use only 64-bit TWAIN drivers.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
-  calling thread and release it before leaving that thread's apartment. Only acquisition submits a job.
+  calling thread. A thread outside any apartment joins the process's multithreaded apartment; a
+  caller's own apartment is kept. This works on 32-bit and 64-bit Windows. Only acquisition submits a job.
+  A failure Windows reported carries its code in `ScanError::windows_code` (and `WindowsScan::windows_code`
+  when pages survived). Windows can report a failure as an unspecified error (`0x80004005`) with nothing
+  scanned: ask the user to check the sheets and offer a retry rather than treating it as final.
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
   `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
   with an independently enforced storage quota. Keep it available until the driver stops.
@@ -40,8 +75,13 @@ only after the group is ready. Neither program ships with this crate.
   and can exceed those limits between checks or keep writing after cancellation. Applications
   that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
-  the selected directory. After the driver stops, delete that folder if it remains, including after
-  a restart. It may contain document files. A later scan retries failed deletions in the same process.
+  the selected directory. It may contain document files. A stop keeps the completed pages through
+  hard links in a sibling folder named after it (`<folder>-held-…`); delete that one with it. The
+  scanning process holds each of its folders open so that no other process can delete it, and Windows
+  closes that handle when the process ends, however it ends; the scanner service writes only into
+  streams that process supplies. So an app, a restarted one included, deletes a left `craft-scan-`
+  folder only once `windows_scan::scan_folder_in_use` says no. A scan whose folder cannot be held does
+  not start. A later scan retries failed deletions in the same process.
   Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
@@ -52,7 +92,8 @@ only after the group is ready. Neither program ships with this crate.
 ## Testing discovery
 
 The default tests use synthetic routing replies and loopback sockets. On Linux or macOS with a
-connected non-loopback IPv4 subnet of prefix length 1 through 30, run
+connected non-loopback IPv4 subnet of prefix length 1 through 30 that has a host address no local
+interface uses, run
 `cargo test -p craft-scanner --features route-tests real_route_backend` to exercise the system
 lookup. The route query does not require a scanner or send it a packet.
 

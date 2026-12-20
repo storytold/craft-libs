@@ -20,6 +20,12 @@ fn socket(addr: SocketAddr, link: u32) -> io::Result<Socket> {
     Ok(socket)
 }
 
+/// Whether this system lets a TCP socket be held to the interface `link`, as every discovered connection is. A kernel
+/// without the option, or one that keeps it for privileged processes, refuses; nothing is sent.
+pub(super) fn holds_link(link: u32) -> bool {
+    socket(SocketAddr::from(([0, 0, 0, 0], 0)), link).is_ok()
+}
+
 pub(super) fn connect(details: &ConnectionDetails, addr: SocketAddr, link: u32) -> Result<Option<Box<dyn Transport>>, ureq::Error> {
     let socket = socket(addr, link)?;
     socket.connect_timeout(&addr.into(), *details.timeout.after).map_err(|e| failure(e, details.timeout))?;
