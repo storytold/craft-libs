@@ -91,7 +91,7 @@ pub fn split_format_suffix(name: &str) -> Option<(&str, &str)> {
 
 /// Whether `face` is of the technology a suffix from [`split_format_suffix`] names: TrueType for
 /// TT, TTF and TTC, the others for OTF, any for T1.
-pub(crate) fn has_technology(face: &FaceInfo, suffix: &str) -> bool {
+pub fn has_technology(face: &FaceInfo, suffix: &str) -> bool {
     match suffix {
         "T1" => true,
         "OTF" => format_suffix(face) == "OTF",

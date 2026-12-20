@@ -60,7 +60,8 @@ pub use metric::metric_family_candidates;
 pub use outline::{FontOutline, GlyphPen, OutlineError};
 pub use plan_cache::ShapePlanCache;
 pub use scan::{
-    FaceInfo, LocalizedName, Outlines, Source, format_suffix, is_font_file, split_format_suffix, style_italic, style_weight, style_width,
+    FaceInfo, LocalizedName, Outlines, Source, format_suffix, has_technology, is_font_file, split_format_suffix, style_italic, style_weight,
+    style_width,
 };
 pub use segments::SegmentBoundary;
 pub use shape::{RunGlyph, RunInput, ShapeRunError, shape_run};

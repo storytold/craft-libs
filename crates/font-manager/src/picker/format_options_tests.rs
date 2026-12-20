@@ -120,6 +120,57 @@ fn a_family_of_two_technologies_lists_a_row_per_technology_only_with_distinct_du
     assert_eq!(*family.borrow(), "Dual Sans (OTF)", "the pick carries the suffix");
 }
 
+/// With `distinct_duplicates`, an active host set that names a family keeps the family's rows per technology.
+#[trial]
+fn a_host_set_naming_a_split_family_keeps_its_rows() {
+    use craft_font_manager::picker::{FamilySet, FontFilters};
+    let faces = [
+        face("Dual Sans", "DualSansTT-Regular", Kind::TrueType),
+        face("Dual Sans", "DualSans-Regular", Kind::Cff),
+        face("Other Mono", "OtherMono-Regular", Kind::TrueType),
+        face("Plain Serif", "PlainSerif-Regular", Kind::TrueType),
+    ];
+    let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    // The host keeps canonical lowercase names.
+    let members = vec!["dual sans".to_owned(), "other mono".to_owned()];
+    let mut family = "Other Mono".to_owned();
+    let mut filters = FontFilters::default();
+    filters.sets = vec!["document".to_owned()];
+    let mut settings = FontPickerSettings::default();
+    settings.preview = FontPreviewSize::None;
+    let mut fx = Fixture::new(move |ui| {
+        let sets = [FamilySet::new("document", "Document", &members)];
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .sets(&sets)
+            .distinct_duplicates(true)
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(!painted(&fx, "Plain Serif"), "the set narrows the list");
+    assert!(painted(&fx, "Dual Sans (TT)") && painted(&fx, "Dual Sans (OTF)"), "the family the set names keeps both rows");
+}
+
+/// A family of two technologies stays one row when another family has the name of one of its rows, so each row's
+/// pick names one family.
+#[trial]
+fn a_family_named_like_a_row_keeps_the_other_family_whole() {
+    let faces = [
+        face("Dual Sans", "DualSansTT-Regular", Kind::TrueType),
+        face("Dual Sans", "DualSans-Regular", Kind::Cff),
+        face("Dual Sans (TT)", "DualSansLiteral-Regular", Kind::TrueType),
+        face("Other Mono", "OtherMono-Regular", Kind::TrueType),
+    ];
+    let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let (fx, _) = opened(catalog, "Other Mono", |picker| picker.distinct_duplicates(true));
+    let rows = |text: &str| fx.texts().iter().filter(|painted| painted.text == text).count();
+    assert_eq!(rows("Dual Sans (TT)"), 1, "the family of that name has one row");
+    assert!(painted(&fx, "Dual Sans") && !painted(&fx, "Dual Sans (OTF)"), "the other family keeps one row");
+}
+
 /// A family whose regular face draws in colour shows its outline format's badge, or with `color_format` the colour
 /// badge instead.
 #[trial]

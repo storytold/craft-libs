@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, CatalogView, FaceInfo, LocalizedName, Outlines, format_suffix, split_format_suffix};
+use craft_font_catalog::{Catalog, CatalogView, FaceInfo, LocalizedName, Outlines, format_suffix, has_technology, split_format_suffix};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -239,6 +239,8 @@ pub struct FamilyInfos {
     listed: Option<Arc<[String]>>,
     /// The families, in lower case, listed as one row per technology (`"<family> (TT)"`, `"<family> (OTF)"`).
     split: HashSet<String>,
+    /// The rows of the split families, in lower case, each with its family in lower case and its technology's suffix.
+    split_rows: HashMap<String, (String, &'static str)>,
 }
 
 /// Where a picker's families come from beyond the catalog as it is ([`FontPicker`]'s `view`, `distinct_duplicates` and
@@ -372,7 +374,8 @@ impl FamilyInfos {
     }
 
     /// The family data of `catalog` as `lookup` lists it. A split family keeps its whole family's data under its own
-    /// name too, so a name without a suffix stays a known family.
+    /// name too, so a name without a suffix stays a known family. A family stays one row when another family has the
+    /// name of one of its rows, which names that family to the catalog.
     pub(super) fn with_lookup(catalog: &Catalog, lookup: Lookup) -> FamilyInfos {
         // Grouped ignoring ASCII case as the catalog groups families. Each spelling of the family's faces finds the
         // family's data; the first face's spelling is the catalog's ([`Catalog::families`]).
@@ -380,8 +383,11 @@ impl FamilyInfos {
         for face in lookup.faces(catalog).iter() {
             groups.entry(face.family.to_ascii_lowercase()).or_default().push(face.clone());
         }
+        let named: HashSet<String> = groups.keys().cloned().collect();
+        let row_key = |lower: &str, suffix: &str| suffixed(lower, suffix).to_ascii_lowercase();
         let mut families: HashMap<String, Info> = HashMap::new();
         let mut split: HashSet<String> = HashSet::new();
+        let mut split_rows: HashMap<String, (String, &'static str)> = HashMap::new();
         for (lower, mut faces) in groups {
             let mut spellings: Vec<String> = Vec::new();
             for face in &faces {
@@ -394,8 +400,7 @@ impl FamilyInfos {
                 faces.retain(|f| !f.is_hidden());
             }
             let Some(info) = family_info(&faces, lookup.color) else { continue };
-            if lookup.split && two_technologies(&faces) {
-                split.insert(lower);
+            if lookup.split && two_technologies(&faces) && ["OTF", "TT"].iter().all(|suffix| !named.contains(&row_key(&lower, suffix))) {
                 for suffix in ["OTF", "TT"] {
                     let of_technology: Vec<FaceInfo> = faces.iter().filter(|face| format_suffix(face) == suffix).cloned().collect();
                     let Some(mut row) = family_info(&of_technology, lookup.color) else { continue };
@@ -405,7 +410,9 @@ impl FamilyInfos {
                     for spelling in &spellings {
                         families.insert(suffixed(spelling, suffix), row.clone());
                     }
+                    split_rows.insert(row_key(&lower, suffix), (lower.clone(), suffix));
                 }
+                split.insert(lower);
             }
             for spelling in spellings {
                 families.insert(spelling, info.clone());
@@ -435,6 +442,7 @@ impl FamilyInfos {
             lookup,
             listed,
             split,
+            split_rows,
         }
     }
 
@@ -444,14 +452,34 @@ impl FamilyInfos {
         self.listed.clone().unwrap_or_else(|| catalog.listed_families())
     }
 
-    /// The faces of `family` where the picker looks; a split family's row has the faces of its technology.
+    /// The faces of `family` where the picker looks; a split family's row has the faces of its technology. Another
+    /// name of a split family with a format suffix that no family has (`"<family> (TTF)"`, stored by another tool) has
+    /// the faces the catalog resolves it to: the family's faces of that technology.
     pub(super) fn styles(&self, catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
-        if let Some((base, suffix)) = split_format_suffix(family).filter(|(base, _)| self.split.contains(&base.to_ascii_lowercase())) {
+        if let Some((base, suffix)) = self.row(family) {
             let mut faces = self.lookup.styles(catalog, base);
             faces.retain(|face| format_suffix(face) == suffix);
             return faces;
         }
-        self.lookup.styles(catalog, family)
+        let faces = self.lookup.styles(catalog, family);
+        if faces.is_empty()
+            && let Some((base, suffix)) = split_format_suffix(family).filter(|(base, _)| self.split.contains(&base.to_ascii_lowercase()))
+        {
+            let mut faces = self.lookup.styles(catalog, base);
+            faces.retain(|face| has_technology(face, suffix));
+            return faces;
+        }
+        faces
+    }
+
+    /// The family and technology suffix of a split family's row `family`; `None` for any other name.
+    fn row(&self, family: &str) -> Option<(&str, &'static str)> {
+        self.split_rows.get(&family.to_ascii_lowercase()).map(|(base, suffix)| (base.as_str(), *suffix))
+    }
+
+    /// The place of `family` in `set`: its own, else, for a split family's row, its family's.
+    fn set_position(&self, set: &FamilySet<'_>, family: &str) -> Option<usize> {
+        set.position(family).or_else(|| set.position(self.row(family)?.0))
     }
 
     /// The candidates for `listing`, the best match first and ties in the interface language's order, and whether this
@@ -1179,7 +1207,7 @@ fn list_with_read(
     // The sets narrow the rows before the script and property filters, so families outside them queue no reads.
     let on = active(listing.sets, filters);
     for set in &on {
-        rows.retain(|r| set.position(&r.family).is_some());
+        rows.retain(|r| infos.set_position(set, &r.family).is_some());
     }
     // Weight and width come from the scan, so they narrow the rows before the script read.
     if filters.properties.weight.is_some() || filters.properties.width.is_some() {
@@ -1209,7 +1237,7 @@ fn list_with_read(
     }
     // The first set that is on and ordered gives the order; the others only filter.
     if let Some(set) = on.iter().find(|set| set.ordered) {
-        rows.sort_by_cached_key(|r| set.position(&r.family));
+        rows.sort_by_cached_key(|r| infos.set_position(set, &r.family));
     }
     let mut comparable = true;
     if let Some(reference_family) = filters.similar.as_deref() {
