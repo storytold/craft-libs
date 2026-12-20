@@ -6,7 +6,7 @@ No feature is enabled by default.
 
 | Feature | Provides |
 | --- | --- |
-| `read` | Bounded opening, the patched Hayro syntax types and `inspect` (what a page paints: paths with overprint, text positions, clips) |
+| `read` | Bounded opening, the patched Hayro syntax types and `inspect` (what a page paints: paths with overprint, text positions, clips, marked content; annotations with their destinations and actions; the structure tree, layers and named destinations) |
 | `interpret` | `read` plus an app-owned Device interpreter, fonts and CMaps |
 | `raster` | `interpret` plus premultiplied RGBA8 rendering |
 | `write` | Guarded Krilla authoring; no shared reader dependency |

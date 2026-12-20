@@ -1,6 +1,6 @@
 //! `inspect`: what a page paints, read back from hand-written content streams.
 #![cfg(feature = "read")]
-use craft_pdf::inspect::{Error, Limits, PageContent, PageRect};
+use craft_pdf::inspect::{Document, Error, Limits, PageContent, PageRect, StructKid};
 
 /// `inspect` with the default limits, on bytes.
 fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, Error> {
@@ -488,4 +488,125 @@ fn content_the_reader_cannot_read_is_truncated() {
     ]);
     let pages = inspect(&unknown, Some(0)).unwrap_or_else(|e| panic!("{e}"));
     assert!(pages[0].truncated, "an unknown filter: {:?}", pages[0]);
+}
+
+/// `document` on bytes.
+fn document(bytes: &[u8]) -> Document {
+    let pdf = craft_pdf::open_slice(bytes, None).unwrap_or_else(|e| panic!("open: {e}"));
+    craft_pdf::inspect::document(&pdf)
+}
+
+fn inspect_one(pdf: &[u8]) -> PageContent {
+    match inspect(pdf, Some(0)) {
+        Ok(mut pages) if pages.len() == 1 => pages.remove(0),
+        other => panic!("one page: {other:?}"),
+    }
+}
+
+/// A figure tagged with an application's own structure type reads as a Figure with its alt text,
+/// and the MCID it names is the one on the path it tags; artifact content carries no MCID.
+#[test]
+fn a_tagged_figure_has_its_alt_text_and_marks_its_path() {
+    let content = "/Figure << /MCID 0 >> BDC 10 10 20 20 re f EMC /Artifact BMC 0 0 100 5 re f EMC \
+                   /P << /MCID 1 >> BDC BT 1 0 0 1 20 150 Tm (a) Tj ET EMC";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Contents 4 0 R /StructParents 0 >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /StructTreeRoot /K 6 0 R /RoleMap << /Picture /Figure >> >>".into(),
+        "<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R 8 0 R] >>".into(),
+        "<< /Type /StructElem /S /Picture /P 6 0 R /Pg 3 0 R /Alt (A red square) /K 0 >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /K << /Type /MCR /Pg 3 0 R /MCID 1 >> >>".into(),
+    ]);
+    let doc = document(&pdf);
+    assert!(doc.marked && !doc.truncated, "{doc:?}");
+    let top = doc.structure.as_deref().unwrap_or_default();
+    let [root] = top else { panic!("one top element: {doc:?}") };
+    let [StructKid::Element(figure), StructKid::Element(para)] = root.kids.as_slice() else { panic!("two elements: {root:?}") };
+    assert_eq!((figure.role.as_str(), figure.standard.as_deref()), ("Picture", Some("Figure")), "the RoleMap maps the type: {figure:?}");
+    assert_eq!(figure.alt.as_deref(), Some("A red square"));
+    let [StructKid::Content { page: Some(0), mcid, .. }] = figure.kids.as_slice() else { panic!("the figure marks content on the page: {figure:?}") };
+    assert!(matches!(para.kids.as_slice(), [StructKid::Content { page: Some(0), mcid: 1, .. }]), "an MCR names its page and MCID: {para:?}");
+
+    let page = inspect_one(&pdf);
+    let tagged = page.paths.iter().find(|p| p.mcid == Some(*mcid)).unwrap_or_else(|| panic!("the figure's MCID is on a path: {page:?}"));
+    assert!(!tagged.artifact, "{tagged:?}");
+    assert!(page.paths.iter().any(|p| p.artifact && p.mcid.is_none()), "the artifact path: {page:?}");
+    assert!(page.texts.iter().all(|t| t.mcid == Some(1) && !t.artifact), "the paragraph's text: {page:?}");
+}
+
+/// A GoTo link lands on the page its destination names, and a destination given by name resolves
+/// through the file's name tree.
+#[test]
+fn links_resolve_their_destination_pages() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [(Intro) [4 0 R /Fit]] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [10 150 60 170] /A << /S /GoTo /D [4 0 R /XYZ null null 2] >> >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 60 30] /Dest (Intro) >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let [goto, named] = page.annotations.as_slice() else { panic!("two links: {page:?}") };
+    let whole = [0.0, 0.0, page.size[0], page.size[1]];
+    assert!(inside(goto.rect, whole) && goto.rect[1] < named.rect[1], "the higher link is nearer the top: {page:?}");
+    let action = goto.action.as_ref().unwrap_or_else(|| panic!("{goto:?}"));
+    let dest = action.dest.as_ref().unwrap_or_else(|| panic!("{action:?}"));
+    assert_eq!((action.kind.as_str(), dest.page, dest.fit.as_deref()), ("GoTo", Some(1), Some("XYZ")), "{action:?}");
+    assert!(dest.params.first() == Some(&None) && dest.params.get(2) == Some(&Some(2.0)), "null keeps the viewer's left: {dest:?}");
+    let dest = named.dest.as_ref().unwrap_or_else(|| panic!("{named:?}"));
+    assert_eq!((dest.name.as_deref(), dest.page), (Some("Intro"), Some(1)), "{dest:?}");
+
+    let doc = document(&pdf);
+    assert!(doc.structure.is_none() && doc.destinations.iter().any(|d| d.name == "Intro" && d.dest.page == Some(1)), "{doc:?}");
+}
+
+/// A button's release action and the actions chained after it, in order: it shows another
+/// button by reference and turns on the layer that button is in, which is off when the file opens.
+#[test]
+fn a_next_chain_keeps_its_order_and_targets() {
+    let chain = "/U << /S /Named /N /NextPage /Next [<< /S /Hide /T 6 0 R /H false >> \
+                 << /S /SetOCGState /State [/ON 5 0 R] /Next << /S /URI /URI (https://example.com/) >> >>] >>";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Annots [4 0 R 6 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /T (A) /Rect [10 10 50 30] /AA << {chain} >> >>"),
+        "<< /Type /OCG /Name (B layer) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /T (B) /Rect [10 50 50 70] /OC 5 0 R /F 2 >>".into(),
+        "<< /T (form) /Kids [6 0 R] >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let [a, b] = page.annotations.as_slice() else { panic!("two widgets: {page:?}") };
+    assert_eq!((b.field.as_deref(), b.layers.as_slice()), (Some("form.B"), ["B layer".to_string()].as_slice()), "{b:?}");
+    let [release] = a.events.as_slice() else { panic!("one event: {a:?}") };
+    let first = &release.action;
+    assert_eq!((release.event.as_str(), first.kind.as_str(), first.name.as_deref()), ("U", "Named", Some("NextPage")), "{first:?}");
+    let [show, layer] = first.next.as_slice() else { panic!("two chained actions: {first:?}") };
+    assert_eq!((show.kind.as_str(), show.hide), ("Hide", Some(false)), "{show:?}");
+    let [target] = show.targets.as_slice() else { panic!("{show:?}") };
+    assert!(target.object.is_some() && target.object == b.object && target.field == b.field, "the Hide names button B: {target:?} {b:?}");
+    let [on] = layer.layer_states.as_slice() else { panic!("{layer:?}") };
+    assert_eq!((on.state.as_str(), on.layers.as_slice()), ("ON", b.layers.as_slice()), "{layer:?}");
+    assert!(matches!(layer.next.as_slice(), [uri] if uri.kind == "URI"), "the chain goes on after the layer: {layer:?}");
+
+    let doc = document(&pdf);
+    assert!(matches!(doc.layers.as_slice(), [l] if l.name == "B layer" && !l.visible), "{doc:?}");
+}
+
+/// An action whose `/Next` is itself ends the chain, as truncated, instead of looping.
+#[test]
+fn an_action_that_follows_itself_is_truncated() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A 5 0 R >>".into(),
+        "<< /S /Named /N /NextPage /Next 5 0 R >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let action = page.annotations.first().and_then(|a| a.action.as_ref()).unwrap_or_else(|| panic!("{page:?}"));
+    assert!(page.truncated && action.next.is_empty(), "{page:?}");
 }

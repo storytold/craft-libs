@@ -12,18 +12,29 @@
 //! applied; rects are `[x, y, w, h]`. Bounds are those of the path's points and control points,
 //! without the stroke width. Form XObjects are read through, with their matrix and resources;
 //! their BBox clips what they draw. Text render modes that clip (4 to 7) add no clip.
+//!
+//! Each page also lists its annotations, with their destinations and actions, and each painted
+//! entry says whether it is marked content tagged `/Artifact` and which MCID marks it, so a
+//! test can match it to the structure tree that [`document`] reads.
 
 use crate::syntax::Pdf;
 use crate::syntax::content::TypedIter;
 use crate::syntax::content::ops::TypedInstruction as Op;
-use crate::syntax::object::dict::keys::{BBOX, FORM, MATRIX, OP, OP_NS, RESOURCES, SUBTYPE, TRIM_BOX};
-use crate::syntax::object::{Dict, Name, ObjectIdentifier, Rect as PdfRect, Stream};
+use crate::syntax::object::dict::keys::{BBOX, FORM, MATRIX, MCID, OP, OP_NS, RESOURCES, SUBTYPE, TRIM_BOX};
+use crate::syntax::object::{Dict, Name, Object, ObjectIdentifier, Rect as PdfRect, Stream};
 use crate::syntax::page::{Resources, Rotation};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod document;
+pub use document::{
+    Action, Annotation, Destination, Document, Event, Layer, LayerState, NamedDestination, StructElement, StructKid, Target, document,
+};
+
 /// Deepest nesting of Form XObjects read.
 const MAX_FORM_DEPTH: usize = 12;
+/// Deepest marked-content nesting.
+const MAX_MARKS: usize = 1024;
 /// Deepest graphics state stack: the `q` saves at once, plus one state for the page and one for
 /// each form being drawn.
 const MAX_SAVES: usize = 1024;
@@ -55,7 +66,8 @@ impl Default for Limits {
 pub type PageRect = [f64; 4];
 
 /// What one page paints, in content order within each list.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PageContent {
     /// The page's width and height in points.
@@ -64,13 +76,18 @@ pub struct PageContent {
     pub texts: Vec<TextPaint>,
     /// Each clip path set by `W` or `W*`, by its bounds.
     pub clips: Vec<PageRect>,
-    /// Part of the page was not read: a [`Limits`] budget ran out on it, it nests forms or saves
-    /// graphics states deeper than the reader follows, or content could not be decoded or was cut
-    /// short.
+    /// The page's annotations, in `/Annots` order.
+    pub annotations: Vec<Annotation>,
+    /// Part of the page was not read: a [`Limits`] budget ran out on it, it nests forms, saves
+    /// graphics states or nests marked content deeper than the reader follows, it has more
+    /// annotations, actions or action targets than the reader follows, content could not be
+    /// decoded or was cut short, or the file has more named destinations than the reader follows
+    /// (so a name may not resolve).
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PathPaint {
     /// The path's own bounds, before clipping.
@@ -83,9 +100,14 @@ pub struct PathPaint {
     pub overprint_stroke: bool,
     /// Intersection of the active clips' bounds, not the exact clip geometry.
     pub clip: Option<PageRect>,
+    /// Inside marked content tagged `/Artifact`.
+    pub artifact: bool,
+    /// The MCID of the innermost marked content that gives one.
+    pub mcid: Option<i64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct TextPaint {
     /// The baseline origin at the operator, including text rise. Glyph advances are not applied,
@@ -97,6 +119,8 @@ pub struct TextPaint {
     pub overprint_fill: bool,
     pub overprint_stroke: bool,
     pub clip: Option<PageRect>,
+    pub artifact: bool,
+    pub mcid: Option<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -124,6 +148,7 @@ pub fn inspect(pdf: &Pdf, page: Option<usize>, limits: Limits) -> Result<Vec<Pag
         space: PageSpace { trim: PdfRect::ZERO, quarter_turns: 0, unit: 1.0 },
         content: PageContent::default(),
         stack: Vec::new(),
+        marks: Vec::new(),
         path: None,
         clip_next: false,
         entries: limits.max_entries,
@@ -132,6 +157,7 @@ pub fn inspect(pdf: &Pdf, page: Option<usize>, limits: Limits) -> Result<Vec<Pag
         walked: limits.max_walked_bytes,
         forms: HashMap::new(),
     };
+    let links = document::Links::new(pdf);
     let mut out = Vec::new();
     for (i, p) in pages.iter().enumerate() {
         if page.is_some_and(|n| n != i) {
@@ -166,7 +192,9 @@ pub fn inspect(pdf: &Pdf, page: Option<usize>, limits: Limits) -> Result<Vec<Pag
         walker.walked = walker.walked.saturating_sub(data.len());
         let body = if cut { whole_tokens(&data) } else { &data };
         walker.run(&mut TypedIter::new(body), p.resources(), pdf, 0);
-        walker.content.truncated |= cut;
+        let (annotations, annots_cut) = document::annotations(p, &walker.space, &links);
+        walker.content.annotations = annotations;
+        walker.content.truncated |= cut || annots_cut || links.truncated();
         out.push(std::mem::take(&mut walker.content));
     }
     Ok(out)
@@ -288,10 +316,19 @@ impl Default for State {
     }
 }
 
+/// One level of marked content, with what it inherits from the levels around it.
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    artifact: bool,
+    mcid: Option<i64>,
+}
+
 struct Walker {
     space: PageSpace,
     content: PageContent,
     stack: Vec<State>,
+    /// The open marked-content levels, innermost last.
+    marks: Vec<Mark>,
     /// Bounds of the path being built, in user space of the page.
     path: Option<Bounds>,
     /// `W`/`W*` was given: the path clips once it is painted or ended.
@@ -320,6 +357,21 @@ impl Walker {
         self.space.rect(b)
     }
 
+    fn mark(&self) -> Mark {
+        self.marks.last().copied().unwrap_or_default()
+    }
+
+    /// `BMC` or `BDC` with tag `tag` and, for `BDC`, its properties.
+    fn begin_mark(&mut self, tag: &Name<'_>, props: Option<Dict<'_>>) {
+        if self.marks.len() >= MAX_MARKS {
+            self.content.truncated = true;
+            return;
+        }
+        let outer = self.mark();
+        let mcid = props.and_then(|p| p.get::<i64>(MCID)).or(outer.mcid);
+        self.marks.push(Mark { artifact: outer.artifact || tag.as_ref() == b"Artifact", mcid });
+    }
+
     /// Takes one entry from the budget: false, and the page `truncated`, when none is left.
     fn take_entry(&mut self) -> bool {
         if self.entries == 0 {
@@ -346,6 +398,7 @@ impl Walker {
         {
             let s = self.stack.last().cloned().unwrap_or_default();
             let clip = s.clip.map(|c| self.page_rect(c));
+            let mark = self.mark();
             self.content.paths.push(PathPaint {
                 rect: self.page_rect(b),
                 fill,
@@ -353,6 +406,8 @@ impl Walker {
                 overprint_fill: fill && s.overprint_fill,
                 overprint_stroke: stroke && s.overprint_stroke,
                 clip,
+                artifact: mark.artifact,
+                mcid: mark.mcid,
             });
         }
         if std::mem::take(&mut self.clip_next)
@@ -382,6 +437,7 @@ impl Walker {
         // ISO 32000-1:2008 §9.3.7: text rise moves the baseline in unscaled text space.
         let [x, y] = s.tm.then(&s.ctm).apply(0.0, s.rise);
         let clip = s.clip.map(|c| self.page_rect(c));
+        let mark = self.mark();
         self.content.texts.push(TextPaint {
             at: self.space.point(x, y),
             fill,
@@ -389,6 +445,8 @@ impl Walker {
             overprint_fill: fill && s.overprint_fill,
             overprint_stroke: stroke && s.overprint_stroke,
             clip,
+            artifact: mark.artifact,
+            mcid: mark.mcid,
         });
     }
 
@@ -476,6 +534,7 @@ impl Walker {
 
     fn run<'a>(&mut self, ops: &mut TypedIter<'_>, resources: &Resources<'a>, pdf: &Pdf, depth: usize) {
         let base = self.stack.len();
+        let marks_base = self.marks.len();
         while let Some(op) = ops.next() {
             if self.ops == 0 {
                 self.content.truncated = true;
@@ -541,6 +600,20 @@ impl Walker {
                         self.form(&stream, resources, pdf, depth);
                     }
                 }
+                Op::BeginMarkedContent(m) => self.begin_mark(m.0, None),
+                Op::BeginMarkedContentWithProperties(m) => {
+                    let props = match m.1 {
+                        Object::Dict(d) => Some(d.clone()),
+                        Object::Name(n) => resources.properties.get::<Dict<'_>>(n.as_ref()),
+                        _ => None,
+                    };
+                    self.begin_mark(m.0, props);
+                }
+                Op::EndMarkedContent(_) => {
+                    if self.marks.len() > marks_base {
+                        self.marks.pop();
+                    }
+                }
                 Op::BeginText(_) => {
                     let s = self.state();
                     (s.tm, s.tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
@@ -572,5 +645,6 @@ impl Walker {
             }
         }
         self.stack.truncate(base.max(1));
+        self.marks.truncate(marks_base);
     }
 }

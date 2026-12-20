@@ -15,6 +15,8 @@ pub mod spool_raster;
 #[cfg(feature = "interpret")]
 pub use hayro_interpret as interpret;
 mod link;
+#[cfg(any(feature = "crypt", feature = "read"))]
+mod pdfdoc;
 pub mod settings;
 #[cfg(feature = "read")]
 pub use hayro_syntax as syntax;
