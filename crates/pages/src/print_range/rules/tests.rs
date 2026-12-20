@@ -76,6 +76,12 @@ fn groups_labels_and_positions_resolve_by_precedence() {
     let comma = PageResolver::new(12, names, RangeRules { group_separator: ',', ..layout_rules() });
     assert!(comma.reference("Front,ii").is_err());
     assert_eq!(comma.select(Some("Front,ii"), Subset::All, false).unwrap(), [0, 1, 2]);
+    let trailing = [group("Body,", 0, &["1", "2"])];
+    let trailing = PageNames { labels: &[], groups: &trailing };
+    assert_eq!(
+        select_pages_with(2, Some("body"), trailing, &RangeRules { group_separator: ',', ..layout_rules() }, Subset::All, false).unwrap(),
+        [0, 1]
+    );
     // The default rules keep `(n)` as the marker, exact case and repeats.
     let exact = PageResolver::new(12, names, RangeRules::default());
     assert_eq!(exact.select(Some("(4), 4, 4"), Subset::All, false).unwrap(), [3, 6, 6]);

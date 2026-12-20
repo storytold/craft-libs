@@ -254,7 +254,7 @@ impl<'a> PageResolver<'a> {
             number_limit = number_limit.max(numbers.limit);
             let last = g.first + pages - 1;
             breaks.extend([g.first, last + 1]);
-            let name = sep.map_or(g.name.as_str(), |sep| g.name.trim_end_matches(sep));
+            let name = g.name.trim_end_matches(rules.group_separator);
             if !name.is_empty() {
                 group_names.entry(name, fold).or_insert(groups.len());
             }
