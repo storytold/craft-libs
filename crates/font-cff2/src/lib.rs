@@ -157,6 +157,12 @@ pub fn encode(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], by
     };
     let cff2 = cff2_table(programs, store, byte_limit)?;
     let (store, remap) = metrics.build();
+    // The builder packs the two-byte column count into the low 15 bits.
+    // Our deltas are i16, so the four-byte column flag cannot be valid here,
+    // including when the builder merges region sets from different glyphs.
+    if store.item_variation_data.iter().any(|data| data.as_ref().is_some_and(|data| data.word_delta_count & 0x8000 != 0)) {
+        return Err("Too many two-byte HVAR variation columns.".into());
+    }
     let mapping = |indexes: &[u32]| -> Result<DeltaSetIndexMap, String> {
         indexes
             .iter()
@@ -321,3 +327,4 @@ fn cff2_table(programs: Vec<Vec<u8>>, store: Vec<u8>, byte_limit: usize) -> Resu
     output.extend(store);
     Ok(output)
 }
+
