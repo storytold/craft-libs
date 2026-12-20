@@ -133,13 +133,35 @@ Replace a time bound with a deterministic check: count the work done or assert a
 
 `design/time-bounds.toml` lists the files that had time bounds when the check was added, with a count per file. The check fails when a file has more findings than its entry (a file that is not listed counts from zero) and prints the new findings. When a fix removes a site, the check passes and names the file: lower its count, or delete the file's table when the count reaches 0. Do not raise a count or regenerate the file to make room for a new bound. CI's Linux lint leg runs `cargo run --locked -q -p craft-design-lint -- time-bounds` on every pull request. The `--all` option lists every site without failing and counts the files sent to the parser. The library report also counts the markers it recognizes, including malformed and unused markers.
 
+## Tests that pass on one system, by luck of timing, or without a check
+
+```
+craft-design-lint test-lint [--root DIR] [--baseline FILE | --write-baseline FILE | --all]
+```
+
+`test-lint` scans the same test code as `time-bounds`. `time-bounds` without options also runs it, so CI's Linux lint leg checks both on every pull request.
+
+| Rule | Flags | Write instead |
+|---|---|---|
+| `test/temp-path-text` | an equality assertion between the text of a temporary folder's path (`dir.path().display().to_string()`) and an entry of a JSON report (`folders["read_folder"]`). A program that canonicalizes its folders reports `/private/var/..` on macOS and a `\\?\` path on Windows | canonicalize both sides |
+| `test/committed-text` | an equality assertion between the whole text of a committed file (`include_str!`, `include_bytes!`, or a read of a path built from `CARGO_MANIFEST_DIR` and literals) and text that is not computed from a committed file, when `.gitattributes` does not fix the file's line endings. A Windows checkout can give the file CRLF | add `<path> text eol=lf` to `.gitattributes`, or compare lines |
+| `test/thread-jobs` | `Host::builder(..)` without `.jobs(..)`, in a test that settles or idles a fixture and reads `texture_id`, itself or through functions of its file. The default jobs run on threads, so a picture can arrive after the fixture stops | `.jobs(Arc::new(InlineJobs))` |
+| `test/control-click` | a click while a test holds Control without Alt or Command, in a function that names no operating system. On macOS it is a secondary click | give the fixture a fixed system, or expect what macOS does |
+| `test/no-assertion` | a test with no assertion, panic, `unwrap`, `expect` or `?` that calls no function of the crate's test code or of a test kit that has one. Exempt are `#[should_panic]` and `#[ignore]` tests, tests that only name types, and tests whose name or file name has the word `hostile`, `panic`, `crash` or `overflow`, or a form such as `panics` or `overflowing` | assert what the code returns or changes |
+| `test/sleep` | `thread::sleep` in the body of a test. A sleep in a loop that waits for a condition, in a closure or in a helper function is not flagged | wait for a channel, a flag or the state itself, or drive a controllable clock |
+| `test/marker` | a marker of one of these rules that has no reason, is malformed, or covers nothing | |
+
+The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the server measures this idle time)`, covers only the rule it names. It covers the same lines as a `time-bound` marker.
+
+`design/test-lint.toml` lists the files that had findings when the check was added, with a count per file and rule. It works like `design/time-bounds.toml`: the check fails when a count rises and prints the new findings. Do not raise a count to make room for a new one.
+
 ## Workspace check
 
 `craft-design-lint structure --config design-lint.toml` from the repository root runs the structure checks and, over the config's paths, every rule of the egui-ban and API tables. The layer map is the rules' scope: a file's layer comes from the map, "allowed in" locations from spec 24.1 (`runtime::egui` and its submodules), egui linkage from `cargo metadata` dependencies, and `harness = false` targets from the `[[test]]` tables. Exit code 1 on any error. `cargo test -p craft-design-lint --test workspace` runs the same check.
 
 ## Structure checks
 
-`craft-design-lint structure [--root DIR] [--config design-lint.toml]` runs the repository-wide checks of spec chapter 24 from `cargo metadata --no-deps` and the files under `design/`. Every file starts with `config_version = 1`. Findings are rustc-style lines; exit code 1 on any error.
+`craft-design-lint structure [--root DIR] [--config design-lint.toml]` runs the repository-wide checks of spec chapter 24 from `cargo metadata --no-deps` and the files under `design/`. Without `--config`, the repository's `design-lint.toml` supplies exemption sites when it exists. With `--config`, the command also runs the workspace check described above. Every file starts with `config_version = 1`. Findings are rustc-style lines; exit code 1 on any error.
 
 | Rule | Reports |
 |---|---|

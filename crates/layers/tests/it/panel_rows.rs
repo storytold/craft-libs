@@ -1,14 +1,16 @@
 //! `LayersPanel` rows the app reads back: the hovered layer, a Smart Filter row selected on its own, its Blending
-//! Options button, a frame's masks after its content thumbnail: linked and dragged by their own index, and the glyph
-//! before a blend label.
+//! Options button, a frame's masks after its content thumbnail: linked and dragged by their own index, a header-less
+//! mask-effects group, and the glyph before a blend label.
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
-use craft_layers::ui::tree::{BlendIcon, LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
-use craft_ui::contract::Tracked;
+use craft_layers::ui::tree::{
+    BlendIcon, LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, MaskInfo, SubRow, SubRowGroup, SubRows,
+};
+use craft_ui::contract::{Entry, PlainData, Tracked};
 use craft_ui::list::{ThumbPoints, ThumbSize};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -22,11 +24,13 @@ const PANEL: Vec2 = Vec2::new(420.0, 560.0);
 /// The smart object of [`tree`].
 const SMART: u32 = 2;
 
-/// The app around the panel: the tree it shows, what it reported and the layer it last called hovered.
+/// The app around the panel: the tree it shows, what it reported, the layer it last called hovered and the row it asks
+/// the panel to rename, kept until the panel takes the request.
 struct App {
     tree: Tracked<FakeLayers>,
     events: Vec<LayersEvent<u32>>,
     hovered: Option<u32>,
+    rename: Option<LayerRowKey<u32>>,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -46,7 +50,9 @@ fn tree() -> FakeLayers {
         row.options = true;
         row
     };
-    layer.smart_filters = Some(SubRows::new(SubRow::new("Smart Filters"), vec![filter("Gaussian Blur"), filter("Sharpen")]));
+    let mut filters = SubRows::new(SubRow::new("Smart Filters"), vec![filter("Gaussian Blur"), filter("Sharpen")]);
+    filters.reorderable = true;
+    layer.smart_filters = Some(filters);
     tree.add(None, LayerInfo::new("Background", LayerKind::Pixel), false);
     tree.selection = LayerSelection::new(vec![1], Some(1), LayerPart::Pixels);
     tree
@@ -69,19 +75,25 @@ fn rig(tree: FakeLayers) -> (Fixture, Shared) {
 /// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows, and the panel's saved
 /// `settings`, when given.
 fn rig_with(tree: FakeLayers, tint: Option<DataColor>, settings: Option<LayersSettings>) -> (Fixture, Shared) {
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None, rename: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
-        let App { tree, events, hovered } = &mut *app;
+        let App { tree, events, hovered, rename } = &mut *app;
         let mut panel = LayersPanel::new(tree);
+        if let Some(row) = rename.clone() {
+            panel = panel.start_rename(row);
+        }
         if let Some(color) = tint {
             panel = panel.hover_tint(color);
         }
-        let out = match &settings {
-            Some(settings) => panel.settings(settings).show(ui),
-            None => panel.show(ui),
-        };
+        if let Some(settings) = &settings {
+            panel = panel.settings(settings);
+        }
+        let out = panel.show(ui);
+        if out.requests_taken {
+            *rename = None;
+        }
         for event in &out.events {
             apply(tree, event);
         }
@@ -220,6 +232,21 @@ fn a_frames_mask_chain_links_the_mask_after_the_content() {
         .filter_map(|event| if let LayersEvent::MaskLink { layer, part, linked, .. } = event { Some((layer, part, linked)) } else { None })
         .collect();
     assert_eq!(links, [(1, LayerPart::LayerMask, false)]);
+}
+
+/// A mask without a link to its layer shows no chain before its thumbnail: nothing names a link to toggle.
+#[trial]
+fn a_mask_without_a_link_shows_no_chain() {
+    let mut frame = LayerInfo::new("Frame 1", LayerKind::Frame);
+    frame.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true).without_link());
+    let mut tree = FakeLayers::default();
+    tree.add(None, frame, false);
+    let (fixture, _app) = rig(tree);
+    assert!(fixture.by_label("Frame 1").is_some(), "the row shows");
+    assert!(
+        fixture.by_label("Unlink layer mask of Frame 1").is_none() && fixture.by_label("Link layer mask of Frame 1").is_none(),
+        "no chain names a link"
+    );
 }
 
 /// A frame's layer mask thumbnail, after its content thumbnail, drags the mask: dropped on another layer it moves there.
@@ -442,6 +469,74 @@ fn a_smart_filter_row_dragged_onto_another_smart_object_moves_there() {
     assert_eq!(moved, [vec![SMART]], "{events:?}");
 }
 
+/// A host that keeps the trait's own rules: it answers only what every tree must.
+#[derive(PlainData)]
+struct DefaultRules(FakeLayers);
+
+impl LayerTree for DefaultRules {
+    type Id = u32;
+
+    fn children(&self, parent: Option<&u32>) -> Vec<u32> {
+        self.0.children(parent)
+    }
+
+    fn parent(&self, id: &u32) -> Option<u32> {
+        self.0.parent(id)
+    }
+
+    fn is_open(&self, id: &u32) -> bool {
+        self.0.is_open(id)
+    }
+
+    fn sub_rows_open(&self, id: &u32, group: SubRowGroup) -> bool {
+        self.0.sub_rows_open(id, group)
+    }
+
+    fn info(&self, id: &u32) -> LayerInfo {
+        self.0.info(id)
+    }
+
+    fn selection(&self) -> LayerSelection<u32> {
+        self.0.selection()
+    }
+
+    fn sub_rows(&self, id: &u32, group: SubRowGroup) -> Option<SubRows> {
+        self.0.sub_rows(id, group)
+    }
+
+    fn properties(&self) -> Option<LayerProperties> {
+        self.0.properties()
+    }
+
+    fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>> {
+        self.0.blend_modes(group, current)
+    }
+}
+
+/// The Smart Filter transfers (rows, target, copy) a panel over `tree` reports when the Gaussian Blur row is dragged
+/// to the row `onto` and released `share` of the way down it.
+fn filter_transfers<T: LayerTree<Id = u32> + 'static>(tree: T, onto: &str, share: f32) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
+    let tree = Tracked::new(tree);
+    let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(LayersPanel::new(&tree).show(ui).events));
+    fixture.room(PANEL);
+    fixture.settle();
+    let from = node(&fixture, "Gaussian Blur").center();
+    let row = node(&fixture, onto).rect;
+    let to = egui::pos2(row.center().x, row.top() + row.height() * share);
+    events.borrow_mut().clear();
+    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Transfer(t), .. }) => Some((t.rows.clone(), t.to, t.copy)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The transfers a drag of the "Gaussian Blur" Smart Filter row reports when released over the lower part of the row
 /// named `onto`.
 fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
@@ -457,6 +552,33 @@ fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec
             _ => None,
         })
         .collect()
+}
+
+/// A Smart Filter row dragged onto a pixel layer's row moves nothing by default (the trait's own rule), as only a
+/// smart object takes Smart Filters; once the tree takes them on that layer (`LayerTree::accepts_filter_drop`, an app
+/// that converts the layer on the drop), the same drag moves the filter there.
+#[trial]
+fn a_smart_filter_row_drops_on_a_pixel_layer_only_where_the_tree_takes_it() {
+    let mut tree = tree();
+    let photo = tree.add(None, LayerInfo::new("Photo", LayerKind::Pixel), false);
+    let refused = filter_transfers(DefaultRules(tree.clone()), "Photo", 0.75);
+    assert!(refused.is_empty(), "a pixel layer refuses by default: {refused:?}");
+    tree.filter_targets.push(photo);
+    let taken = filter_transfers(tree, "Photo", 0.75);
+    assert_eq!(taken, [(vec![LayerRowKey::Filters(SMART, Some(0))], photo, false)], "a layer the tree takes");
+}
+
+/// A Smart Filter row released on the top half of its own smart object's row stays on that layer, even where the tree
+/// takes Smart Filters on the layer above: that half means the gap above the row, which would hand the filter up.
+#[trial]
+fn a_smart_filter_row_released_on_its_own_layers_top_half_goes_nowhere_else() {
+    let mut tree = tree();
+    let title = 1;
+    tree.filter_targets.push(title);
+    let onto_title = filter_transfers(tree.clone(), "Title", 0.75);
+    assert_eq!(onto_title, [(vec![LayerRowKey::Filters(SMART, Some(0))], title, false)], "the tree takes the layer above");
+    let own = filter_transfers(tree, "Smart Object", 0.25);
+    assert!(own.is_empty(), "released on its own layer's top half: {own:?}");
 }
 
 /// A Smart Filter row dropped onto a pixel layer moves there only when the tree says that layer takes Smart Filters,
@@ -509,7 +631,9 @@ fn long(count: usize) -> (FakeLayers, u32) {
     let id = tree.add(None, smart, false);
     let layer = tree.layer_mut(id);
     layer.effects_open = true;
-    layer.smart_filters = Some(SubRows::new(SubRow::new("Smart Filters"), vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]));
+    let mut filters = SubRows::new(SubRow::new("Smart Filters"), vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]);
+    filters.reorderable = true;
+    layer.smart_filters = Some(filters);
     tree.selection = LayerSelection::new(vec![1], Some(1), LayerPart::Pixels);
     (tree, id)
 }
@@ -555,6 +679,73 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     }
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
+}
+
+/// "Rust" with its mask's effect stack open as a reorderable group with no header row, each item renamable and
+/// removable, above "Base"; returns the tree and "Rust".
+fn headless() -> (FakeLayers, u32) {
+    let mut tree = FakeLayers::default();
+    let id = tree.add(None, LayerInfo::new("Rust", LayerKind::Pixel), false);
+    tree.add(None, LayerInfo::new("Base", LayerKind::Pixel), false);
+    let item = |label: &str| {
+        let mut row = sub_row(label);
+        row.renamable = true;
+        row.removable = true;
+        row
+    };
+    let mut stack = SubRows::headless(vec![item("Edge Wear"), item("Noise"), item("Invert")]);
+    stack.reorderable = true;
+    let layer = tree.layer_mut(id);
+    layer.effects_open = true;
+    layer.mask_effects = Some(stack);
+    tree.selection = LayerSelection::new(vec![id], Some(id), LayerPart::Pixels);
+    (tree, id)
+}
+
+/// A mask-effects group with no header lists its items right under their layer, top first; a stacking key on a selected
+/// item moves it within the group counted from its first item; the keyed rename request opens an item's rename field
+/// and its commit names the item; and an item's remove part deletes that item though Delete is off for the rows.
+#[trial]
+fn a_headless_mask_effects_group_lists_its_items_reorders_top_first_and_renames_in_place() {
+    let (tree, rust) = headless();
+    let (mut fixture, app) = rig(tree);
+    take(&app);
+    let rows = ["Rust", "Edge Wear", "Noise", "Invert", "Base"].map(|label| node(&fixture, label).rect);
+    assert!(rows.windows(2).all(|pair| pair[0].top() < pair[1].top()), "the items follow their layer top first: {rows:?}");
+    assert!(rows[1].top() - rows[0].bottom() < rows[2].height() / 2.0, "no header row stands between the layer and its first item: {rows:?}");
+
+    fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+    assert_eq!(picked_rows(&take(&app)), [Some(LayerRowKey::MaskEffects(rust, Some(0)))], "the click names the item");
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+    let events = take(&app);
+    let moves: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.layer, mv.group, mv.from, mv.to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, [(rust, SubRowGroup::MaskEffects, 0, 1)], "Send Backward moves the top item one down: {events:?}");
+
+    app.borrow_mut().rename = Some(LayerRowKey::MaskEffects(rust, Some(1)));
+    fixture.settle();
+    fixture.type_text("Grain");
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let events = take(&app);
+    let renames: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Rename { row, text, .. } => Some((row.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(renames, [(LayerRowKey::MaskEffects(rust, Some(1)), String::from("Grain"))], "the item renames in place: {events:?}");
+
+    fixture.click(&node(&fixture, "Remove Invert")).idle(2);
+    let events = take(&app);
+    let deleted: Vec<_> = events.iter().filter_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None }).collect();
+    assert_eq!(deleted, [vec![LayerRowKey::MaskEffects(rust, Some(2))]], "the remove part deletes its own item: {events:?}");
 }
 
 /// A host's row tint no theme paints: photocraft#18994's measured Yellow Panel Color on a hovered row, (148, 148, 76).
@@ -646,7 +837,7 @@ fn a_panel_without_a_hover_tint_keeps_the_theme_hover_fill() {
 fn selected_fills(tint: Option<DataColor>) -> (Vec<Color32>, Vec<Color32>) {
     let mut selected = tree();
     selected.selection = LayerSelection::new(vec![BACKGROUND], Some(BACKGROUND), LayerPart::Pixels);
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(selected), events: Vec::new(), hovered: None }));
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(selected), events: Vec::new(), hovered: None, rename: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();

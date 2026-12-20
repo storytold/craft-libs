@@ -9,7 +9,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, request_rename,
+    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, commit_rename, request_rename,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -168,6 +168,31 @@ fn a_collection_part_keeps_its_drag_outside_the_row() {
     );
 }
 
+/// A row's part opener answers in the pass the row first shows, at the part's place: a view that hangs a menu from it
+/// is complete in that pass, so its replay in the next frame shows the menu's opener too.
+#[trial]
+fn a_part_opener_answers_in_the_first_pass() {
+    let (log, source) = (Log::new(), Count(2));
+    let answers = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    frames.idle(1, |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut openers = Vec::new();
+            let list = Probe::new(SelectMode::Single).id_salt("opener-list");
+            let out = list.show_items(ui, &source, &mut |key, item| {
+                if *key == 0 {
+                    openers.push(item.part_opener(CHILD_A));
+                }
+                ProbeRow::new(*key, log).children()
+            });
+            answers.borrow_mut().push(openers.last().and_then(|opener| out.opener(*opener)).map(|response| response.rect));
+            log.take(out);
+        });
+    });
+    let first = answers.borrow().first().copied().flatten().expect("the opener answers in the first pass");
+    assert!(log.rect(0).expand(SAME).contains_rect(first), "the opener lies on its row: {first:?} in {:?}", log.rect(0));
+}
+
 /// What the stub rename editor reports for a typed Enter: the key, the text typed, the modifiers held with it, and how
 /// often the editor was shown.
 struct Typing {
@@ -247,6 +272,12 @@ impl<'a> Probe<'a> {
 
     fn scrolled(mut self, scroll: Bind<'a, ScrollPos>) -> Self {
         self.scroll = Some(scroll);
+        self
+    }
+
+    /// The host's current items, in the host's order.
+    fn current_keys(mut self, keys: Vec<usize>) -> Self {
+        self.items = self.items.current_keys(keys);
         self
     }
 }
@@ -780,6 +811,56 @@ fn a_lead_that_leaves_the_source_takes_the_hosts_current_item_unreported() {
     assert_eq!(lead(&events), Some(11), "the lead stood on the current item: Down steps to the row after it");
 }
 
+/// Several current items: every listed key reports itself current in the access tree and no other row does; a lead
+/// whose key leaves the source goes to the first listed key the source still holds, in the host's order rather than
+/// the display order, without a report.
+#[trial]
+fn several_current_items_each_show_the_mark_and_the_lead_falls_back_to_the_first() {
+    // The mark: listed out of display order, so a mark read from the first key only, or from display order, shows.
+    let words = Words::flat(&["apple", "apricot", "banana", "blueberry", "cherry", "date"]);
+    let listed = vec![4_usize, 1];
+    let log = Log::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).current_keys(listed.clone()).id_salt("marked");
+            // Each row is named by its word, so the access tree tells which rows report themselves current.
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log).label(words.words[*key])));
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.tree();
+    let mut marked: Vec<String> =
+        tree.keys().into_iter().filter(|node| tree.current_of(*node)).filter_map(|node| tree.name_of(node).map(str::to_owned)).collect();
+    marked.sort_unstable();
+    let mut expected: Vec<String> = listed.iter().map(|&at| words.words[at].to_owned()).collect();
+    expected.sort_unstable();
+    assert_eq!(marked, expected, "each listed key reports itself current, and only those");
+
+    // The fallback: the first listed key is not in the source, the second comes after the third in display order.
+    let rows = RefCell::new(vec![10_usize, 11, 12, 13, 14]);
+    let current = vec![99_usize, 13, 11];
+    let log = Log::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let rows = rows.borrow();
+        let source = keyed(&rows, |row| *row);
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).current_keys(current.clone()).id_salt("fallback");
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, ORIGIN + Vec2::new(5.0, ROW_H * 2.5), &mut show);
+    assert_eq!(log.leads().last(), Some(&12), "the press made row 12 the lead");
+    log.events.borrow_mut().clear();
+    rows.borrow_mut().retain(|row| *row != 12);
+    frames.idle(2, &mut show);
+    assert!(log.leads().is_empty(), "the host's own current item is not reported back");
+    press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    assert_eq!(log.leads().last(), Some(&14), "the lead stood on the first listed key the source holds (13), not the first in display order (11)");
+}
+
 /// 17.3, I1: the lead row above the view grows (an auto row it measures taller): the rows in view stay where they
 /// were, in the frame it grows, and the frame after runs no extra pass. Guards the collection's scroll anchor: its
 /// position follows the first row at or after the view's start.
@@ -960,6 +1041,38 @@ fn enter_on_an_untyped_rename_commits_only_a_proposed_draft() {
     };
     assert_eq!(renamed("proposed"), ["proposed"], "Enter accepts the proposed draft");
     assert!(renamed("b").is_empty(), "a draft equal to the row's text reports no commit");
+}
+
+/// Guards `request_rename` keeping a pending `commit_rename`: a host that commits the open rename and starts another
+/// in the same pass keeps the typed name, and the new rename opens after the commit.
+#[trial]
+fn a_commit_then_a_start_in_one_pass_keeps_the_typed_name() {
+    let (log, enter, words) = (Log::new(), Cell::new(false), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").renaming("proposed", &enter);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    commit_rename::<usize>(&frames.ctx, log.id());
+    request_rename(&frames.ctx, log.id(), &2_usize);
+    frames.idle(3, &mut show);
+    let renames: Vec<String> = log
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Begin { .. }) => Some("begin".to_owned()),
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(format!("commit {} {}", after.key, after.name)),
+            CollectionEvent::Rename(EditEvent::Cancel { .. }) => Some("cancel".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(renames, ["begin", "commit 1 proposed", "begin"], "the first rename commits its name, then the second opens");
 }
 
 /// Shift+Enter in a rename field applies the name as a commit and the rename goes on, each Shift+Enter its own gesture;

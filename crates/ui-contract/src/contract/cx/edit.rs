@@ -75,7 +75,9 @@ pub trait Edit {
     /// binding with nothing in it, and a component with no value.
     fn value(&self) -> Option<&Self::Value>;
 
-    /// What the binding's check says about the shown value.
+    /// What the binding's check says about the shown value. From the apply step on, a refused `Set` supplies the
+    /// validity for the pass until a later accepted `Set` or `Commit` lands. A `Commit` that changes nothing leaves the
+    /// refusal, and a later proposal can change the shown value while the refusal stays.
     fn validity(&self) -> Validity<Self::Value>;
 
     /// Where this pass's gesture stands.
@@ -98,7 +100,11 @@ pub trait Edit {
     /// gesture cancelled. A value equal to the gesture's last reported `Update` reports nothing again.
     fn propose(&mut self, v: Self::Value);
 
-    /// A one-shot change outside a gesture.
+    /// A one-shot change outside a gesture. It does nothing on a read-only or disabled component. Otherwise,
+    /// [`value`](Self::value) shows `v` at once. If the binding's check refuses the `Set`, the apply step restores the
+    /// prior value. [`validity`](Self::validity) reports the refusal for the pass until a later accepted `Set` or
+    /// `Commit` lands. A `Commit` that changes nothing leaves the refusal, and a later proposal can change the shown
+    /// value while the refusal stays.
     fn set(&mut self, v: Self::Value);
 
     /// Opens a gesture.
@@ -120,12 +126,29 @@ pub(crate) struct ValueCx<'r, 'a, V> {
     pub(crate) shown: &'r mut Option<Arc<V>>,
     pub(crate) mixed: &'r mut bool,
     pub(crate) events: &'r mut Vec<EditEvent<V>>,
+    pub(crate) shown_before_edits: &'r mut Option<(Option<Arc<V>>, bool)>,
 }
 
 impl<'a, C: Component> Cx<'a, C> {
+    /// Commits a running edit and blocks its still-held scrub press until release.
+    /// The press block leaves keyboard edits and the next pointer press available.
+    pub fn commit_and_block_held_scrub(&mut self) {
+        let held = self.core.press_held();
+        self.vals().commit();
+        if held {
+            crate::contract::steps::block_held_scrub(self.core);
+        }
+    }
+
     /// The value half of this `Cx`.
     fn vals(&mut self) -> ValueCx<'_, 'a, ValueOf<C>> {
-        ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events }
+        ValueCx {
+            core: &mut *self.core,
+            shown: &mut self.shown,
+            mixed: &mut self.mixed,
+            events: &mut self.events,
+            shown_before_edits: &mut self.shown_before_edits,
+        }
     }
 
     fn gesture_slot(&mut self) -> &mut Gesture<ValueOf<C>> {
@@ -156,6 +179,19 @@ fn before_of<V: Value>(shown: &Option<Arc<V>>, mixed: bool) -> Mixed<V> {
 }
 
 impl<V: Value> ValueCx<'_, '_, V> {
+    /// Notes the shown value and mixed flag before the first edit queued since the last apply step.
+    fn record_shown_before_edits(&mut self) {
+        if self.shown_before_edits.is_none() {
+            *self.shown_before_edits = Some((self.shown.clone(), *self.mixed));
+        }
+    }
+
+    /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
+    pub(crate) fn queue(&mut self, event: EditEvent<V>) {
+        self.record_shown_before_edits();
+        self.events.push(event);
+    }
+
     fn gesture_slot(&mut self) -> &mut Gesture<V> {
         let id = gesture_key(self.core.id);
         self.core.memory.shown(id)
@@ -197,10 +233,10 @@ impl<V: Value> ValueCx<'_, '_, V> {
             slot.reported = Some(v.clone());
         }
         if started {
-            self.events.push(EditEvent::begin(id, before, label, doc_key));
+            self.queue(EditEvent::begin(id, before, label, doc_key));
         }
         if report {
-            self.events.push(EditEvent::update(id, v.clone()));
+            self.queue(EditEvent::update(id, v.clone()));
         }
         *self.shown = Some(Arc::new(v));
         *self.mixed = false;
@@ -251,6 +287,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
                 let began = slot.before.clone().filter(|_| !reason.document_moved());
                 *slot = slot.ended(dead);
                 if let Some(before) = began.clone() {
+                    self.record_shown_before_edits();
                     *self.shown = match before {
                         Mixed::Same(value) => Some(Arc::new(value)),
                         Mixed::Mixed => None,
@@ -274,7 +311,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
         }
         let before = self.before();
         let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
-        self.events.push(EditEvent::set(before, v.clone(), label, doc_key));
+        self.queue(EditEvent::set(before, v.clone(), label, doc_key));
         *self.shown = Some(Arc::new(v));
         *self.mixed = false;
     }
@@ -292,7 +329,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
             slot.id = fresh;
             slot.before = Some(before.clone());
             let id = slot.id;
-            self.events.push(EditEvent::begin(id, before, label, doc_key));
+            self.queue(EditEvent::begin(id, before, label, doc_key));
         }
     }
 
@@ -305,11 +342,12 @@ impl<V: Value> ValueCx<'_, '_, V> {
         let ended = slot.ended(false);
         let running = std::mem::replace(slot, ended);
         let (id, Some(before)) = (running.id, running.before) else { return };
-        match (running.proposal, before) {
-            (Some(after), before) => self.events.push(EditEvent::commit(id, before, after)),
-            (None, Mixed::Same(held)) => self.events.push(EditEvent::commit(id, Mixed::Same(held.clone()), held)),
-            (None, Mixed::Mixed) => self.events.push(EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed))),
-        }
+        let event = match (running.proposal, before) {
+            (Some(after), before) => EditEvent::commit(id, before, after),
+            (None, Mixed::Same(held)) => EditEvent::commit(id, Mixed::Same(held.clone()), held),
+            (None, Mixed::Mixed) => EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed)),
+        };
+        self.queue(event);
     }
 
     /// [`Edit::cancel`].
@@ -330,7 +368,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
             }
         }
         let restored = running.before.clone().filter(|_| !reason.document_moved());
-        self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
+        self.queue(EditEvent::cancel(running.id, reason, restored.clone()));
         if let Some(before) = restored {
             *self.shown = match before {
                 Mixed::Same(value) => Some(Arc::new(value)),

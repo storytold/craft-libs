@@ -105,7 +105,7 @@ impl Reader {
         if let Some(d) = dest {
             match d {
                 Dest::Bookmark => {
-                    self.bkmk = Some((self.depth(), String::new()));
+                    self.capture_bookmark(w == "bkmkend");
                 }
                 Dest::Pict => {
                     self.pict_depth = Some(self.depth());
@@ -399,7 +399,7 @@ impl Reader {
             "fldinst" => Some(Dest::FldInst),
             // Transparent wrapper: read the nested pict without changing the destination.
             "pict" => Some(Dest::Pict),
-            "bkmkstart" => Some(Dest::Bookmark),
+            "bkmkstart" | "bkmkend" => Some(Dest::Bookmark),
             "atrfstart" | "atrfend" | "atnid" | "atnauthor" | "atndate" | "atntime" | "atnref"
                 if self.marks_on
                     && self.hf.is_none()
@@ -417,8 +417,8 @@ impl Reader {
                 }))
             }
             "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf" | "footnote" | "annotation" | "pntext"
-            | "listtext" | "object" | "nonshppict" | "xe" | "tc" | "txe" | "private" | "bkmkend" | "atnid" | "atnauthor" | "comment" | "shpinst"
-            | "do" | "operator" | "company" | "manager" | "category" | "hlinkbase" | "revtime" | "printim" | "buptim" | "version" | "nofpages"
+            | "listtext" | "object" | "nonshppict" | "xe" | "tc" | "txe" | "private" | "atnid" | "atnauthor" | "comment" | "shpinst" | "do"
+            | "operator" | "company" | "manager" | "category" | "hlinkbase" | "revtime" | "printim" | "buptim" | "version" | "nofpages"
             | "nofwords" | "nofchars" | "edmins" | "vern" | "themedata" | "colorschememapping" | "latentstyles" | "datastore" | "xmlnstbl"
             | "rsidtbl" | "generator" | "mmathPr" | "pgdsctbl" | "filetbl" | "listpicture" | "userprops" | "docvar" | "objdata" | "fontemb"
             | "fontfile" | "panose" | "falt" | "mhtmltag" | "htmltag" | "pnseclvl" | "background" | "sp" | "pn" | "pgptbl" => Some(Dest::Skip),
@@ -475,7 +475,7 @@ impl Reader {
     }
 
     fn skip_ignorable_destination(&mut self, word: &str, starred: bool, first_in_group: bool) -> bool {
-        if !starred || !first_in_group || matches!(word, "fldinst" | "bkmkstart") {
+        if !starred || !first_in_group || matches!(word, "fldinst" | "bkmkstart" | "bkmkend") {
             return false;
         }
         self.st.dest = Dest::Skip;

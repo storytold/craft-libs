@@ -4,6 +4,8 @@ use craft_host::Picked;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
+use craft_host::WriteIntent;
+
 use crate::browser_files::{page_or_download, rejected};
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -41,17 +43,19 @@ fn a_rejected_picker_downloads_once_unless_cancelled() {
 /// the app: an app embedded in a file manager saves back into it, not into the downloads folder.
 #[wasm_bindgen_test]
 fn a_write_goes_to_the_embedding_page_and_downloads_only_without_one() {
-    let page = |name: &str, bytes: &[u8], save_as: bool| Some(if save_as { Err(format!("{name} {}", bytes.len())) } else { Ok(()) });
+    let page = |name: &str, bytes: &[u8], intent: WriteIntent| {
+        Some(if intent == WriteIntent::SaveAs { Err(format!("{name} {}", bytes.len())) } else { Ok(()) })
+    };
     let mut downloads = 0;
     assert_eq!(
-        page_or_download(Some(&page), "a.pdf", b"pdf", false, || {
+        page_or_download(Some(&page), "a.pdf", b"pdf", WriteIntent::Save, || {
             downloads += 1;
             Ok(())
         }),
         Ok(true)
     );
     assert_eq!(
-        page_or_download(Some(&page), "a.pdf", b"pdf", true, || {
+        page_or_download(Some(&page), "a.pdf", b"pdf", WriteIntent::SaveAs, || {
             downloads += 1;
             Ok(())
         }),
@@ -59,22 +63,44 @@ fn a_write_goes_to_the_embedding_page_and_downloads_only_without_one() {
         "the page's refusal is the write's"
     );
     assert_eq!(downloads, 0, "a page that answers is the only save");
-    let unhosted = |_: &str, _: &[u8], _: bool| None;
+    let unhosted = |_: &str, _: &[u8], _: WriteIntent| None;
     assert_eq!(
-        page_or_download(Some(&unhosted), "a.pdf", b"pdf", false, || {
+        page_or_download(Some(&unhosted), "a.pdf", b"pdf", WriteIntent::Save, || {
             downloads += 1;
             Ok(())
         }),
         Ok(false)
     );
     assert_eq!(
-        page_or_download(None, "a.pdf", b"pdf", false, || {
+        page_or_download(None, "a.pdf", b"pdf", WriteIntent::Save, || {
             downloads += 1;
             Ok(())
         }),
         Ok(false)
     );
     assert_eq!(downloads, 2, "without a page each write downloads once");
+}
+
+/// The intent-aware page is told which of Save, Save As and Copy a write is.
+#[wasm_bindgen_test]
+fn a_write_tells_the_page_its_intent() {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use craft_host::Files;
+
+    use crate::browser_files::BrowserFiles;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let by_page = seen.clone();
+    let files = BrowserFiles::new(|| {}).page_saves_for(move |_, _, intent| {
+        by_page.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(intent);
+        Some(Ok(()))
+    });
+    for intent in [WriteIntent::Save, WriteIntent::SaveAs, WriteIntent::Copy] {
+        assert_eq!(files.write(Path::new("a.pdf"), b"pdf", intent), Ok(true));
+    }
+    assert_eq!(*seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner), [WriteIntent::Save, WriteIntent::SaveAs, WriteIntent::Copy]);
 }
 
 /// A page save must finish inside the gesture and record its file before any picker or download starts.
@@ -145,6 +171,8 @@ fn a_save_goes_to_the_embedding_page_with_save_as_and_records_its_file() -> Resu
     }
     let hosted_pickers = picker_calls.get();
     let hosted_downloads = downloads.get();
+    assert_eq!(files.write(Path::new(name), bytes, WriteIntent::Copy), Ok(false), "Copy uses the download route");
+    assert_eq!(downloads.get(), hosted_downloads + 1, "the browser downloaded the copy exactly once");
 
     let unhosted = BrowserFiles::new(|| {}).page_saves(|_, _, _| None);
     let request = PickRequest::save("document").file_name(name);
@@ -169,6 +197,6 @@ fn a_save_goes_to_the_embedding_page_with_save_as_and_records_its_file() -> Resu
     assert_eq!(picker_calls.get(), 1, "a page that declines leaves the picker available");
     assert_eq!(cancelled, Some(Picked::Cancelled));
     assert_eq!(downloaded, Some(Picked::Downloaded(name.to_owned())));
-    assert_eq!(downloads.get(), 1, "without a page or picker the save downloads once");
+    assert_eq!(downloads.get(), 2, "the copy and the save without a page or picker each download once");
     Ok(())
 }

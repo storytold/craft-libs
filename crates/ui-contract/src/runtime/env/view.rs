@@ -6,8 +6,9 @@ use super::units::Units;
 use super::values::{MotionPolicy, Scale};
 use super::{Held, ItemFacts, Scoped};
 use crate::runtime::commands::CommandChain;
+use crate::style::AppIconArt;
 use craft_host::Host;
-use craft_host::target::ShellInfo;
+use craft_host::target::{Os, Runtime, ShellInfo};
 use craft_i18n::{AgeStyle, Counted, Direction, WordSet};
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::Mode;
@@ -134,6 +135,16 @@ impl<'a> EnvView<'a> {
         &self.scoped.commands
     }
 
+    /// The operating system of the scope (`EnvKey` covers it without subscribing to `Input::Shell`).
+    pub fn os(&self) -> Os {
+        self.scoped.os
+    }
+
+    /// The target runtime (`Native` or `Web`), fixed for the session without subscribing to `Input::Shell`.
+    pub fn runtime(&self) -> Runtime {
+        self.scoped.shell.runtime
+    }
+
     /// The platform and the running viewport's window facts: the OS, the capabilities and the window's kind,
     /// chrome, state, insets and focus.
     pub fn shell(&self) -> &'a ShellInfo {
@@ -150,6 +161,20 @@ impl<'a> EnvView<'a> {
     /// The app's `Host`, from `FrameInput.host`.
     pub fn host(&self) -> Option<&'a Arc<Host>> {
         self.scoped.host.as_ref()
+    }
+
+    /// The running app's icon: the entry for the host's app ([`AppInfo::id`](craft_host::AppInfo::id)) in the
+    /// app-icon set the scope's theme names, else the icon the app ships ([`Host::app_icon`]); `None` when it has
+    /// neither. What `AppIcon::app` draws and the window icon shows.
+    pub fn app_icon(&self) -> Option<Arc<AppIconArt>> {
+        let app = self.scoped.host.as_ref().map(|host| host.app().id);
+        app.and_then(|app| self.app_icon_of(app)).or_else(|| self.scoped.shipped_app_icon.clone())
+    }
+
+    /// The entry for the app `app` (its `AppInfo::id`) in the app-icon set the scope's theme names; `None` when the
+    /// theme names no loaded set or the set has no entry for `app`, and that app shows its shipped icon.
+    pub fn app_icon_of(&self, app: &str) -> Option<Arc<AppIconArt>> {
+        self.scoped.tokens.app_icons()?.get(app).cloned()
     }
 
     /// A clone of the innermost app value, else `T::root()`.

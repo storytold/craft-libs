@@ -1142,3 +1142,88 @@ fn a_menu_without_check_rows_reserves_no_mark_column() {
     let (plain, beside_check) = (cut_start(false), cut_start(true));
     assert!(plain < beside_check, "with no check row the label starts nearer the edge: {plain} against {beside_check}");
 }
+
+/// A greyed row with a label colour keeps its tint across the row; the pointer resting on it draws the row plain, and the
+/// tint returns when the pointer leaves (photocraft#25066).
+#[trial]
+fn a_greyed_tinted_row_keeps_its_tint_until_the_pointer_rests_on_it() {
+    let magenta = craft_theme::Rgba::rgb(0xCC, 0x33, 0xCC);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("File").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Revert").enabled(false).tint(magenta).show(ui);
+            MenuItem::new("Close Others").enabled(true).tint(magenta).show(ui);
+            MenuItem::new("Plain").enabled(false).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let greyed = fixture.by_label("Revert").expect("the greyed row").rect;
+    let enabled = fixture.by_label("Close Others").expect("the enabled row").rect;
+    let plain = fixture.by_label("Plain").expect("the uncoloured greyed row").rect;
+    let away = egui::pos2(greyed.min.x - 400.0, greyed.center().y);
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
+    let tint = fills_in(&shapes, enabled);
+    assert!(!tint.is_empty(), "the enabled coloured row shows its tint");
+    assert_eq!(fills_in(&shapes, greyed), tint, "the greyed row shows the same tint as the enabled one");
+    assert!(fills_in(&shapes, plain).is_empty(), "a greyed row with no colour stays plain");
+    fixture.frame(vec![pointer::moved(greyed.center())]);
+    fixture.settle();
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(greyed.center())]);
+    assert!(fills_in(&shapes, greyed).is_empty(), "with the pointer on it the greyed row shows neither colour nor highlight");
+    fixture.frame(vec![pointer::moved(away)]);
+    fixture.settle();
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
+    assert_eq!(fills_in(&shapes, greyed), tint, "the tint returns when the pointer leaves");
+}
+
+/// Where the parts of an iconless menu lie under the root value `gutters`: the row "Cut", its label and its shortcut
+/// "Ctrl+X", and the arrow the submenu row "More" paints (the rightmost shape in that row other than text).
+fn gutter_parts(gutters: craft_ui::menu::MenuGutters) -> (Rect, Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(gutters);
+                overrides.values.set(MenuIcons::Hidden);
+            },
+            |ui| {
+                Menu::inline("File").show(ui, |ui, _| {
+                    MenuItem::new("Cut").shortcut("Ctrl+X").show(ui);
+                    Menu::submenu_row(ui, "More", |ui, _| {
+                        MenuItem::new("Paste").show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let row = fixture.by_label("Cut").expect("the row Cut shows").rect;
+    let more = fixture.by_label("More").expect("the submenu row shows").rect;
+    let (label, shortcut) = (run(&fixture, "Cut").expect("the label shows"), run(&fixture, "Ctrl+X").expect("the shortcut shows"));
+    let label_more = run(&fixture, "More").expect("the submenu label shows");
+    let arrow = fixture
+        .frame_shapes()
+        .iter()
+        .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+        .map(egui::Shape::visual_bounding_rect)
+        .filter(|bounds| bounds.is_positive() && more.contains_rect(bounds.shrink(0.5)) && bounds.min.x > label_more.max.x)
+        .max_by(|a, b| a.max.x.total_cmp(&b.max.x))
+        .expect("the submenu row paints its arrow");
+    (row, label, shortcut, arrow)
+}
+
+/// Under `craft_ui::menu::MenuGutters::Both` (PhotoCraft's) a menu keeps a slot at both ends of its rows, as a classic desktop menu
+/// does: a menu with no mark still starts its labels a slot in, its labels start as far in from one edge as its
+/// shortcuts end from the other, and a submenu row's arrow sits past the shortcuts instead of in their column.
+#[trial]
+fn both_menu_gutters_keep_even_edges_and_put_the_arrow_past_the_shortcuts() {
+    let (row, label, shortcut, arrow) = gutter_parts(craft_ui::menu::MenuGutters::Both);
+    let (start, end) = (label.left() - row.left(), row.right() - shortcut.right());
+    assert!((start - end).abs() < 1.0, "the label starts as far in as the shortcut ends: {start} against {end}");
+    assert!(arrow.left() >= shortcut.right(), "the arrow sits past the shortcuts: {arrow:?} against {shortcut:?}");
+    let (fit_row, fit_label, fit_shortcut, fit_arrow) = gutter_parts(craft_ui::menu::MenuGutters::Fit);
+    assert!(label.left() - row.left() > fit_label.left() - fit_row.left(), "a menu with no mark still keeps a start slot");
+    assert!(fit_arrow.left() < fit_shortcut.right(), "by default the arrow ends where the shortcuts end: {fit_arrow:?} against {fit_shortcut:?}");
+}
