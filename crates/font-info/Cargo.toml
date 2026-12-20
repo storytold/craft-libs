@@ -14,4 +14,4 @@ workspace = true
 skrifa.workspace = true
 
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = "0.55"
