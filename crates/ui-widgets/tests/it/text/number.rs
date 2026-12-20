@@ -6234,6 +6234,34 @@ fn closed_number_popup_opens_on_switch(restoring: bool, by_press: bool, opened_b
 }
 
 #[trial]
+fn open_number_popup_closes_on_an_edit_target_change() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0usize));
+    let shown_target = target.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = Some(50.0);
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .id_salt("amount")
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .edit_target(shown_target.get())
+            .show(ui);
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Slider").expect("the popup's actual arrow");
+    fixture.click(&arrow).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the arrow opens the old target's slider");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "the target change closes the old target's slider");
+    fixture.click(&arrow).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "one click on the arrow opens the new target's slider");
+}
+
+#[trial]
 fn closed_number_popup_keeps_an_opening_from_the_edit_target_change() {
     for restoring in [false, true] {
         for by_press in [false, true] {
