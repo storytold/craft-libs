@@ -87,8 +87,10 @@ fn save_for_web_color_table(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let start = SaveForWebOptions { format: WebFormat::Gif, colors: 8, ..SaveForWebOptions::default() };
     let flags = extras(data, false, false);
     let ((options, open), options_open_at) = data.value_at("web-table", (start, true));
-    let dialog =
-        SaveForWebDialog::new("poster.psd", size(), pictures, options_open_at.bind(options)).opened(options_open_at.bind(open)).marks(story_marks());
+    let dialog = SaveForWebDialog::new("poster.psd", size(), pictures, options_open_at.bind(options))
+        .opened(options_open_at.bind(open))
+        .marks(story_marks())
+        .table_files();
     with_extras(dialog, flags).show(ui).into()
 }
 
@@ -110,7 +112,7 @@ fn story_slices() -> &'static [WebSlice] {
         (0..3u32)
             .map(|at| {
                 let left = at as f32 * 120.0;
-                WebSlice { number: at + 1, rect: Rect::from_min_max(pos2(left, 0.0), pos2(left + 120.0, PICTURE[1] as f32)) }
+                WebSlice::new(at + 1, Rect::from_min_max(pos2(left, 0.0), pos2(left + 120.0, PICTURE[1] as f32)))
             })
             .collect()
     })

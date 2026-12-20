@@ -305,7 +305,7 @@ impl Component for ComboBox<'_> {
         let current = cx.value().and_then(|text| options.iter().position(|option| option.value() == Some(text)));
         let name = cx.label();
         let decorate = self.decorate.as_ref();
-        let rows = EntryRows::new(options, &labels);
+        let rows = EntryRows::new(options, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
         let mut over_rows = false;
         let mut under_pointer: Option<usize> = None;
         let list = cx.id.with("options");

@@ -65,6 +65,11 @@ pub trait Device<'a> {
     /// `begin_marked_content`; the text replaces everything drawn up to the matching
     /// `end_marked_content`.
     fn actual_text(&mut self, _text: &[u8]) {}
+    /// Craft patch (language): the `/Lang` of the marked content sequence that just began
+    /// (ISO 32000-2 §14.9.2), as the text string's raw bytes: the language of the text drawn
+    /// up to the matching `end_marked_content`. Called right after `begin_marked_content` (and
+    /// `actual_text`, when the sequence has both).
+    fn language(&mut self, _lang: &[u8]) {}
     /// Called at the end of a marked content sequence (EMC).
     fn end_marked_content(&mut self) {}
     /// PdfCraft patch (29): the page's annotations are about to be drawn (until
@@ -140,6 +145,12 @@ pub trait Device<'a> {
     /// Craft patch (flatten): the transparency group just pushed is isolated (`/I true`), until
     /// the matching `pop_transparency_group`.
     fn set_isolated(&mut self) {}
+    /// Craft patch (viewport cull): whether this device shows nothing outside the interpreting
+    /// context's area (its canvas, narrowed by the clips in force), so an XObject placed wholly
+    /// outside that area may be skipped before it is decoded. The default keeps every XObject.
+    fn culls_outside_view(&mut self) -> bool {
+        false
+    }
 }
 
 /// A device that discards all drawing operations.

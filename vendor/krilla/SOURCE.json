@@ -122,7 +122,7 @@
     {
       "path": "src/content.rs",
       "upstream_sha256": "9e59b2c77b73b36caedacfe80894d1cce7fd6fe6f7438ea24fda2019391a980c",
-      "sha256": "e477e77d7209bc837b045f448b502fcce81047d91b8b27ab49e26a9410e74322"
+      "sha256": "0329a47416f19cd36f8711149027d97c07a393b0025f02ff7e646d303ac384cd"
     },
     {
       "path": "src/data.rs",
@@ -267,7 +267,7 @@
     {
       "path": "src/interchange/tagging/fmt.rs",
       "upstream_sha256": "81dba7794077e93340c2e3d14e78457c0fd66b47b98a3291b458a4792e31ca54",
-      "sha256": "81dba7794077e93340c2e3d14e78457c0fd66b47b98a3291b458a4792e31ca54"
+      "sha256": "2b2be891f67780d8c92716949793d9f92e605026ee6d420f1967848d159fbacf"
     },
     {
       "path": "src/interchange/tagging/generate.toml",
@@ -277,17 +277,17 @@
     {
       "path": "src/interchange/tagging/generated.rs",
       "upstream_sha256": "5aa6865ce77ddf6209163f88be21aaf3d5c83ba95ab89edeff6ccfe9a27c24d9",
-      "sha256": "5aa6865ce77ddf6209163f88be21aaf3d5c83ba95ab89edeff6ccfe9a27c24d9"
+      "sha256": "f4bd0df4ffcd9adf03215169b7078f966f47c7699e6a6f325d5021c802245cf9"
     },
     {
       "path": "src/interchange/tagging/mod.rs",
       "upstream_sha256": "3ca36fab92b870d0b96a74601192269bb248d3880a99ea6cca740347bebed4ea",
-      "sha256": "3ca36fab92b870d0b96a74601192269bb248d3880a99ea6cca740347bebed4ea"
+      "sha256": "ab999a2096bf5cd79e4f4f863f1b19de90527eb39a6dffc2e82255eba4577ecd"
     },
     {
       "path": "src/interchange/tagging/tag.rs",
       "upstream_sha256": "d2777f89eeca52893eb55c079bb460369a80be0d6c923b4d7a994bc1111c9be7",
-      "sha256": "d2777f89eeca52893eb55c079bb460369a80be0d6c923b4d7a994bc1111c9be7"
+      "sha256": "cc257ee97d70288683a467c9088d95a3d44a765f19942e1d65688f45c4d5b9d5"
     },
     {
       "path": "src/lib.rs",
@@ -317,7 +317,7 @@
     {
       "path": "src/serialize.rs",
       "upstream_sha256": "4f2c439dbd20006eea112e056b2f1a5ba98a1ede9227a45f66a6df46fb1a07e8",
-      "sha256": "b57d0438b9f050ee69759f7c0a5e232e2680df293b16a37f830f96f199c1ea3a"
+      "sha256": "fbecfa33f0e6d7aedd5de3540f307f45d9d4d728acfd939bbae61f26ae9a9404"
     },
     {
       "path": "src/stream.rs",
@@ -367,7 +367,7 @@
     {
       "path": "src/text/group.rs",
       "upstream_sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05",
-      "sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05"
+      "sha256": "25fd23beda859efbe2de7f2089442c69933c6113d04498e39af70dd2959e1d64"
     },
     {
       "path": "src/text/mod.rs",

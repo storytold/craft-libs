@@ -52,8 +52,13 @@ impl NodeAction {
 
 /// Everything one node says, decided by `runtime::access`.
 pub(crate) struct NodeSpec {
+    /// The node's stable script name, written as the AccessKit author id.
+    pub author_id: Option<std::sync::Arc<str>>,
     pub role: NodeRole,
     pub rect: Option<Rect>,
+    /// The part of the screen the node can show in: the clip of the `Ui` it runs in, which a scrolling body narrows
+    /// to its view. The tree keeps `rect` as the bounds; the update the platform gets has them clamped into it.
+    pub clip: Rect,
     pub hidden: bool,
     pub label: Option<String>,
     pub description: Option<String>,
@@ -87,6 +92,8 @@ pub(crate) struct NodeSpec {
     pub selected: Option<bool>,
     pub invalid: bool,
     pub busy: bool,
+    /// A state no AccessKit flag names, in words (AccessKit's state description).
+    pub state: Option<String>,
     pub disabled: bool,
     pub read_only: bool,
     pub required: bool,
@@ -104,8 +111,10 @@ impl NodeSpec {
 
     pub(crate) fn new(role: NodeRole) -> Self {
         NodeSpec {
+            author_id: None,
             role,
             rect: None,
+            clip: Rect::EVERYTHING,
             hidden: false,
             label: None,
             description: None,
@@ -134,6 +143,7 @@ impl NodeSpec {
             selected: None,
             invalid: false,
             busy: false,
+            state: None,
             disabled: false,
             read_only: false,
             required: false,
@@ -150,6 +160,25 @@ fn ids(ids: &[Id]) -> Vec<accesskit::NodeId> {
 
 fn bounds(rect: Rect) -> accesskit::Rect {
     accesskit::Rect { x0: f64::from(rect.min.x), y0: f64::from(rect.min.y), x1: f64::from(rect.max.x), y1: f64::from(rect.max.y) }
+}
+
+/// The part of `bounds` inside `clip`, as assistive technology gets it. A node scrolled wholly out of view keeps bounds
+/// of no area on the view's nearest edge, so a hit test there does not find it under the controls beside the view; a
+/// node under a clip that shows nothing (`Rect::NOTHING`) keeps no area at its middle.
+pub(crate) fn clipped(bounds: accesskit::Rect, clip: Rect) -> accesskit::Rect {
+    let (x0, x1) = shown_along((bounds.x0, bounds.x1), (f64::from(clip.min.x), f64::from(clip.max.x)));
+    let (y0, y1) = shown_along((bounds.y0, bounds.y1), (f64::from(clip.min.y), f64::from(clip.max.y)));
+    accesskit::Rect { x0, y0, x1, y1 }
+}
+
+/// The part of the span `(min, max)` inside the span `(from, to)` along one axis.
+fn shown_along((min, max): (f64, f64), (from, to): (f64, f64)) -> (f64, f64) {
+    if from <= to {
+        let start = min.max(from).min(to);
+        return (start, max.min(to).max(start));
+    }
+    let middle = min + (max - min) / 2.0;
+    (middle, middle)
 }
 
 fn write_numeric(node: &mut accesskit::Node, numeric: &Numeric) {
@@ -177,6 +206,9 @@ pub(crate) fn write_name(node: &mut accesskit::Node, text: &str) {
 
 fn write_identity(node: &mut accesskit::Node, spec: &NodeSpec) {
     node.set_role(spec.role);
+    if let Some(key) = &spec.author_id {
+        node.set_author_id(key.to_string());
+    }
     if let Some(rect) = spec.rect {
         node.set_bounds(bounds(rect));
     }
@@ -296,6 +328,9 @@ fn write_states(node: &mut accesskit::Node, spec: &NodeSpec) {
     if spec.invalid {
         node.set_invalid(accesskit::Invalid::True);
     }
+    if let Some(state) = &spec.state {
+        node.set_state_description(state.clone());
+    }
     if spec.ltr_axis {
         node.set_text_direction(accesskit::TextDirection::LeftToRight);
     }
@@ -333,10 +368,13 @@ fn write_actions(node: &mut accesskit::Node, spec: &NodeSpec) {
 pub(crate) fn write_node(ctx: &Context, id: Id, spec: &NodeSpec) {
     crate::runtime::egui::widgets::note_node(ctx, id);
     super::note_written(ctx, id);
-    ctx.accesskit_node_builder(id, |node| {
+    let written = ctx.accesskit_node_builder(id, |node| {
         write_identity(node, spec);
         write_relations(node, spec);
         write_states(node, spec);
         write_actions(node, spec);
     });
+    if written.is_some() && spec.rect.is_some() && spec.clip != Rect::EVERYTHING {
+        super::note_clip(ctx, id, spec.clip);
+    }
 }
