@@ -150,7 +150,7 @@ fn a_wheel_over_the_nested_text_field_keeps_it_in_its_row() {
         let (caption, text, clip) = geometry(&fixture).expect("scrolling does not lose the visible code");
         assert!((clip.top() - caption.top()).abs() < 24.0, "caption {caption:?}, text clip {clip:?}");
         assert!(clip.intersects(text), "visible text {text:?} lies in its clip {clip:?}");
-        moved |= (text.top() - initial_text.top()).abs() > 8.0;
+        moved |= ((text.top() - clip.top()) - (initial_text.top() - viewport.top())).abs() > 8.0;
     }
-    assert!(moved, "the wheel actually scrolled the code or form");
+    assert!(moved, "the wheel actually scrolled the code within its viewport");
 }

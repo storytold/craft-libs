@@ -2278,7 +2278,7 @@ impl BodyHooks<'_> {
         // An enclosing field labels the viewport, whose first line stays at its top. The
         // scrolled descendants would otherwise report a moving baseline and displace the
         // viewport itself. Labels opened inside the scroll region still line up normally.
-        if run.real && scroll.vertical_on() && scope::in_label(run.ctx) {
+        if run.real && scroll.vertical_on() && self.last_extent.1 > region.seen.height() + 0.5 && scope::in_label(run.ctx) {
             let env = crate::primitives::text::TextEnv {
                 tokens: &run.env.tokens,
                 direction: run.env.text_direction,
