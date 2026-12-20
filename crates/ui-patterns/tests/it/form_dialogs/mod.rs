@@ -36,3 +36,5 @@ pub(crate) mod scale_styles_menu;
 pub(crate) mod section_list;
 pub(crate) mod size_model;
 pub(crate) mod text_edit_menu;
+
+pub mod wrapped_focus;
