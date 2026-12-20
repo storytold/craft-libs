@@ -232,12 +232,14 @@ pub(crate) fn bind_artifact_version(app: &App, release: &Release, asset: &Asset)
 /// the download is checked against. A `+` may be written plainly or as `%2B`
 /// ([`release::same_download_url`]).
 ///
-/// This crate's tests accept a loopback link as well, as their downloads come from a server on
-/// 127.0.0.1.
+/// With this crate's `local-mirror` feature, the developer's loopback mirror is accepted too. The
+/// consumer confines those links (the launcher's feed parser does) and must turn the feature on
+/// itself (`craft-update/local-mirror`): its own feature of that name doesn't. This crate's tests
+/// accept loopback as well, as their downloads come from a server on 127.0.0.1.
 pub fn check_download_link(app: &App, release: &Release, asset: &Asset) -> Result<(), String> {
     let repo = if release.repo.is_empty() { app.repo } else { release.repo.as_str() };
     let own = |a: &Asset| {
-        (cfg!(test) && crate::http::is_loopback(&a.url))
+        (cfg!(any(test, feature = "local-mirror")) && crate::http::is_loopback(&a.url))
             || release::expected_download_url(repo, &release.tag, &a.name).is_some_and(|expected| release::same_download_url(&a.url, &expected))
     };
     if own(asset) && release.sums_asset().is_none_or(own) {
@@ -805,12 +807,14 @@ fn run_as_root(args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 /// What `pkexec`'s exit code says about the command it ran.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 fn root_outcome(code: Option<i32>) -> Result<(), String> {
     match code {
         Some(0) => Ok(()),
-        // pkexec: 126 = the password prompt was dismissed, 127 = not authorized.
-        Some(126 | 127) => Err("cancelled".into()),
+        // pkexec: 126 = the password prompt was dismissed.
+        Some(126) => Err(CANCELLED.into()),
+        // pkexec: 127 = not authorized, no authentication agent to show the prompt, or another pkexec error.
+        Some(127) => Err("the system installer stopped with error 127 (usually refused permission or no polkit authentication agent)".into()),
         Some(c) => Err(format!("the system installer stopped with error {c}")),
         None => Err("the system installer was interrupted".into()),
     }
@@ -851,6 +855,42 @@ fn kill_on_cancel(stop: &Stop) -> impl Fn() -> Result<(), String> + '_ {
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+
+/// Retries only the disk-image helper's known busy replies. The injected wait keeps the policy's
+/// tests independent of macOS and wall-clock delays; the real caller uses `thread::sleep`.
+#[cfg(any(target_os = "macos", test))]
+fn retry_busy_detach(detach: impl FnMut() -> Result<(), String>, wait: impl FnMut(std::time::Duration)) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    retry_busy_detach_with_elapsed(detach, wait, || started.elapsed())
+}
+
+/// Counts time spent in the helper as well as backoff, so a slow failure cannot multiply the
+/// ordinary/force helper timeouts. An already started detach keeps its original limits.
+#[cfg(any(target_os = "macos", test))]
+fn retry_busy_detach_with_elapsed(
+    mut detach: impl FnMut() -> Result<(), String>,
+    mut wait: impl FnMut(std::time::Duration),
+    mut elapsed: impl FnMut() -> std::time::Duration,
+) -> Result<(), String> {
+    let window = std::time::Duration::from_secs(8);
+    let mut result = detach();
+    for millis in [500, 1000, 2000, 4000] {
+        let Err(reason) = &result else { return result };
+        if !reason.contains("Resource busy") && !reason.contains("Resource temporarily unavailable") {
+            return result;
+        }
+        let delay = std::time::Duration::from_millis(millis);
+        if elapsed().saturating_add(delay) > window {
+            break;
+        }
+        wait(delay);
+        if elapsed() >= window {
+            break;
+        }
+        result = detach();
+    }
+    result
+}
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -898,6 +938,45 @@ fn reinstall_command_ui(program: &Path, msi: &Path, context: &[&str], quiet: boo
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn msi_log(msi: &Path) -> PathBuf {
     msi.with_extension("log")
+}
+
+/// How much of the end of an installer log [`installed_package_damaged`] reads. The failed
+/// action is followed only by rollback and the property dump, so the cause is near the end.
+const MSI_LOG_TAIL: u64 = 4 << 20;
+
+/// Whether the installer log at `log` shows the update failing because Windows Installer's own
+/// saved copy of the *installed* version is damaged (#3810). That copy is needed to remove the old
+/// version, so the update can't succeed, however often it is retried, until the old version's
+/// registration is repaired or removed. A missing or unreadable log reads as `false`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn installed_package_damaged(log: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(log) else { return false };
+    let mut bom = [0; 2];
+    let utf16 = file.read_exact(&mut bom).is_ok() && bom == [0xFF, 0xFE];
+    let Ok(len) = file.seek(SeekFrom::End(0)) else { return false };
+    // An even start keeps UTF-16 code units whole.
+    let start = len.saturating_sub(MSI_LOG_TAIL) & !1;
+    let mut tail = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.take(MSI_LOG_TAIL).read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    let text = if utf16 {
+        String::from_utf16_lossy(&tail.as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&tail).into_owned()
+    };
+    installed_package_damaged_in(&text)
+}
+
+/// [`installed_package_damaged`] on the log's text: removing the old version
+/// (`RemoveExistingProducts`) failed, and the log says why: the old version's saved package
+/// couldn't be opened (`Error 1714` with `System Error 1620`) or its database is corrupt.
+fn installed_package_damaged_in(log: &str) -> bool {
+    let removal_failed = log.lines().any(|l| l.contains("Action ended") && l.contains("RemoveExistingProducts. Return value 3"));
+    let damaged =
+        log.contains("Database string pool is corrupted") || log.lines().any(|l| l.contains("Error 1714") && l.contains("System Error 1620"));
+    removal_failed && damaged
 }
 
 /// Windows Installer's storage APIs can fail on paths through junctions or symlinks (#338).

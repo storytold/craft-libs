@@ -2,7 +2,8 @@
 //!
 //! Request: `{"id": 1, "method": "ui.click", "params": {"x": 10, "y": 20}}` on one line. Reply:
 //! `{"id": 1, "ok": true, "result": …}` or `{"id": 1, "ok": false, "error": "…"}` on one line,
-//! at most [`MAX_RESPONSE_BYTES`]. Validators reject unknown fields, wrong types, unknown choices
+//! at most the server's `ServerLimits::max_response` ([`MAX_RESPONSE_BYTES`] by default).
+//! Validators reject unknown fields, wrong types, unknown choices
 //! and out-of-range numbers before a method acts, with PhotoCraft's `control/params.rs` messages
 //! (``unknown button `x` (left, right, secondary, middle)``, `params.rs:187`).
 
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// Longest reply, in bytes (the newline included); a longer one is replaced by an error reply.
+/// Default `ServerLimits::max_response`, in bytes including the newline; longer replies become errors.
 pub const MAX_RESPONSE_BYTES: usize = 8 << 20;
 /// Largest PNG a headless render may return or write: `automation PNG exceeds {MAX_PNG_BYTES}
 /// bytes` otherwise (PhotoCraft `crates/automation/src/budgets.rs:15`, checked at `:42`). The
@@ -80,22 +81,22 @@ fn encode_with_limit(value: &Value, maximum: usize) -> std::io::Result<Vec<u8>> 
     Ok(writer.bytes)
 }
 
-/// Write `reply` as one line, replacing a reply over [`MAX_RESPONSE_BYTES`] by an error reply with
-/// the same `id` and `response exceeds {MAX_RESPONSE_BYTES} bytes; operation may have completed`.
-/// The whole reply is encoded before anything is written, so no partial reply goes out.
-pub fn write_reply(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
-    let encoded = match encode_with_limit(reply, MAX_RESPONSE_BYTES - 1) {
+/// Write `reply` as one line under `max` bytes, including its newline ([`MAX_RESPONSE_BYTES`] by default).
+/// An oversized reply becomes a same-id error naming `max` and warning that the operation may have completed.
+/// If neither fits, return an encoding error without writing. A zero cap is `InvalidInput`.
+/// Encoding completes before writing so a budget failure cannot send a partial reply.
+pub fn write_reply(out: &mut impl Write, reply: &Value, max: usize) -> std::io::Result<()> {
+    let budget = max.checked_sub(1).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "response cap cannot hold a newline"))?;
+    let encoded = match encode_with_limit(reply, budget) {
         Ok(bytes) => bytes,
         Err(_) => {
             let error = json!({
                 "id": reply.get("id").cloned().unwrap_or(Value::Null),
                 "ok": false,
-                "error": format!("response exceeds {MAX_RESPONSE_BYTES} bytes; operation may have completed"),
+                "error": format!("response exceeds {max} bytes; operation may have completed"),
             });
-            // Request ids arriving over the wire fit in MAX_REQUEST_BYTES, but a caller can build a
-            // reply directly, so the error is bounded too.
-            encode_with_limit(&error, MAX_RESPONSE_BYTES - 1)
-                .unwrap_or_else(|_| b"{\"id\":null,\"ok\":false,\"error\":\"response budget exceeded\"}".to_vec())
+            // An arbitrary id can exhaust even the error's budget; replacing it would misroute a reply.
+            encode_with_limit(&error, budget)?
         }
     };
     out.write_all(&encoded)?;

@@ -3,14 +3,14 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::overlay::OverlayFit;
+use crate::contract::overlay::{OverlayFit, PlacementChange};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, NoValue, Outcome, Overlay, Pad,
     Props as _, Role, SaveKey, Show as _, Sizing, WordSetCx as _,
 };
 use crate::runtime::env::Label;
 use crate::runtime::memory::{Remember as _, sub};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, TitleRow};
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
@@ -49,6 +49,11 @@ pub struct DocumentWindowOutput {
     /// Whether the window took the size a zoom edit asked for in this pass (`Fits`: the host centres the document) or
     /// the work area capped it (`Capped`: the zoomed spot stays); `None` when nothing was asked or sent.
     pub wrapped: Option<Wrapped>,
+    /// Where the user's move or resize took the window in this pass, in the space
+    /// [`first_placed`](DocumentWindow::first_placed) takes: on a cancel, where it was before the gesture. Native
+    /// windows report their outer position and inner size. `None` when nothing moved it, or while the native window
+    /// is maximized, minimized or full screen, so the caller keeps its normal placement for restore.
+    pub placed: Option<Rect>,
 }
 
 /// How a window answered the size a zoom edit asked for ([`DocumentWindow::wrap_in`]).
@@ -102,6 +107,7 @@ pub struct DocumentWindow<'a> {
     #[prop(flag)]
     raise: bool,
     closed: Option<CloseReason>,
+    placed: Option<Rect>,
 }
 
 impl<'a> DocumentWindow<'a> {
@@ -140,14 +146,15 @@ impl<'a> DocumentWindow<'a> {
 
     /// A window titled `title`, resizable, with the installed decision's frame.
     pub fn new(title: impl Into<Label>) -> Self {
-        let fallback = Overlay::floating().resizable(true).fit(OverlayFit::Resizable).body_scroll(false);
+        let fallback = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).body_scroll(false);
         let props = ContainerProps::new()
             .surface(SurfaceKind::Background)
             .pad(Pad::None)
             .sizing(Sizing::Fill)
             .header(HeaderRegion::new().band(DragBand::Move))
             .mount(Mount::viewport_with(fallback, WindowSpec::document()));
-        DocumentWindow { common: Common::new(), props, open: Bind::given(true), activate: None, raise: false, closed: None }.label(title)
+        DocumentWindow { common: Common::new(), props, open: Bind::given(true), activate: None, raise: false, closed: None, placed: None }
+            .label(title)
     }
 
     /// Changes the layer the window falls back to, for the settings without a setter of their own: the smallest and
@@ -161,9 +168,10 @@ impl<'a> DocumentWindow<'a> {
         self
     }
 
-    /// Where the window is, as its outer rect in desktop points. A saved placement comes first. The window is kept
-    /// at `rect` while the app shows it, so an app whose user moves the window keeps `rect` where the window went
-    /// (its [`WindowHost::facts`]); else the window goes back at the next pass.
+    /// Where the window is: its outer top-left and inner size in desktop points, or its layer rect on the fallback.
+    /// A saved placement comes first. The window is kept at `rect` while the app shows it, so an app whose user moves
+    /// the window keeps the placement [`DocumentWindowOutput::placed`] reports; else the window goes back at the next
+    /// pass. The size is the content size from the first pass, before the native window reports its frame.
     #[must_use]
     pub fn first_placed(self, rect: Rect) -> Self {
         self.overlay(|overlay| overlay.placed(rect))
@@ -258,12 +266,26 @@ impl Component for DocumentWindow<'_> {
     fn finish(mut self, mut cx: Cx<'_, Self>) -> DocumentWindowOutput {
         let host = WindowHost::of(&cx.ctx);
         let viewport = host.viewport_of(cx.id);
-        if self.raise
-            && let Some(viewport) = viewport
-        {
-            host.act(viewport, WindowAction::Focus);
+        if self.raise {
+            match viewport {
+                Some(viewport) => {
+                    host.act(viewport, WindowAction::Focus);
+                }
+                None => overlay::raise(&cx.ctx, cx.id),
+            }
         }
-        let focused = viewport.and_then(|viewport| host.facts(viewport)).is_some_and(|facts| facts.focused);
+        let facts = viewport.and_then(|viewport| host.facts(viewport));
+        let focused = facts.is_some_and(|facts| facts.focused);
+        let placed = self.placed.and_then(|rect| {
+            let Some(facts) = facts else { return Some(rect) };
+            if facts.state != WindowState::Normal {
+                return None;
+            }
+            // Native gestures report outer bounds; first_placed takes an inner size. Feeding the frame back as
+            // content would add the system borders on each pass. Keep the outer position, as the placement store does.
+            let frame = facts.outer.map_or(Vec2::ZERO, |outer| (outer.size() - facts.inner.size()).max(Vec2::ZERO));
+            Some(Rect::from_min_size(rect.min, (rect.size() - frame).max(Vec2::ZERO)))
+        });
         let had_focus = std::mem::replace(&mut cx.keep::<HadFocus>().0, focused);
         let focus_gained = focused && !had_focus;
         if focus_gained && let Some(activate) = self.activate.as_mut() {
@@ -279,6 +301,7 @@ impl Component for DocumentWindow<'_> {
             cascade: cx.style.cascade,
             focus_gained,
             wrapped,
+            placed,
         }
     }
 }
@@ -301,5 +324,9 @@ impl Container for DocumentWindow<'_> {
 
     fn closed(&mut self, why: CloseReason) {
         self.closed.get_or_insert(why);
+    }
+
+    fn placement_changed(&mut self, change: &PlacementChange) {
+        self.placed = Some(change.rect);
     }
 }

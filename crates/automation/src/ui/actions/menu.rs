@@ -1,4 +1,4 @@
-//! The panel menu's commands and the row context menus (Keyboard Shortcuts, Color; Save Set…).
+//! The panel menu's commands and the row context menus.
 
 use craft_keymap::Platform;
 use craft_ui::contract::{CommandSet, ContextMenuRequest, Props as _, Show as _, ShowContainer as _};
@@ -6,6 +6,7 @@ use craft_ui::display::Divider;
 use craft_ui::list::label_color_label;
 use craft_ui::menu::{Menu, MenuItem, PanelRow};
 use craft_ui::runtime::commands::{CommandRef, CommandState};
+use craft_ui::runtime::env::Label;
 use egui::{Response, Ui};
 
 use super::body::{Body, delete_event};
@@ -25,6 +26,9 @@ pub struct ActionsMenuFacts {
     pub waiting: bool,
     /// Allow Tool Recording is on.
     pub tool_recording: bool,
+    /// Delete is off while recording, steps included, as the host's
+    /// [`locks_delete_while_recording`](super::ActionsHost::locks_delete_while_recording) has it.
+    pub locks_delete_while_recording: bool,
 }
 
 impl ActionsMenuFacts {
@@ -54,6 +58,12 @@ impl ActionsMenuFacts {
     /// Allow Tool Recording is on.
     pub fn tool_recording(mut self, tool_recording: bool) -> Self {
         self.tool_recording = tool_recording;
+        self
+    }
+
+    /// Delete is off while recording, steps included.
+    pub fn locks_delete_while_recording(mut self, locked: bool) -> Self {
+        self.locks_delete_while_recording = locked;
         self
     }
 }
@@ -151,7 +161,8 @@ fn current_set(state: &ActionsPanelState, list: &ActionList) -> Option<String> {
 impl ActionsPanelCommands {
     /// The state of the command for the app's command input: New Action… and New Set… not while
     /// recording, Set Options… needs a current set, Play needs an action or a selected set, Batch…
-    /// a selected or first action, Delete follows the footer's Delete, Duplicate a deletable
+    /// a selected or first action, Delete a selection (while recording only a step, and none when
+    /// `facts` [lock it](ActionsMenuFacts::locks_delete_while_recording)), Duplicate a deletable
     /// selection or a set (not while recording), Record Again a selected step (not while
     /// recording), Insert Menu Item… and Insert Stop… a selected action or step, Insert Path the
     /// same with a path selected, Save an action or a selected set, Clear All an action or a set and
@@ -173,7 +184,8 @@ impl ActionsPanelCommands {
             ActionsPanelCommands::Play => state.enabled((any || set_selected) && !recording),
             ActionsPanelCommands::StopRecording => state.enabled(recording),
             ActionsPanelCommands::Delete => {
-                state.enabled(panel.selected.as_ref().is_some_and(|selected| delete_event(selected, recording).is_some()))
+                let locked = facts.locks_delete_while_recording;
+                state.enabled(panel.selected.as_ref().is_some_and(|selected| delete_event(selected, recording, locked).is_some()))
             }
             ActionsPanelCommands::InsertStop => state.enabled(on_row),
             ActionsPanelCommands::Batch => state.enabled(play_target(panel.selected.as_ref(), list).is_some()),
@@ -183,7 +195,7 @@ impl ActionsPanelCommands {
             ActionsPanelCommands::Reset | ActionsPanelCommands::Replace => state.enabled(library_idle),
             ActionsPanelCommands::ButtonMode => state.enabled(!recording).checked(panel.settings.button_mode),
             ActionsPanelCommands::Duplicate => {
-                let deletable = panel.selected.as_ref().is_some_and(|selected| delete_event(selected, false).is_some());
+                let deletable = panel.selected.as_ref().is_some_and(|selected| delete_event(selected, false, false).is_some());
                 state.enabled(!recording && (deletable || set_selected))
             }
             ActionsPanelCommands::RecordAgain => state.enabled(!recording && matches!(panel.selected, Some(ActionSelection::Step(..)))),
@@ -197,7 +209,7 @@ impl ActionsPanelCommands {
     /// Runs the command: Button Mode toggles it in `panel` and returns
     /// [`ActionsMenuAction::SettingsChanged`]; every other command returns its event (New Action…
     /// is [`ActionsEvent::NewAction`]; Play plays the selection as the footer's Play does; Delete
-    /// is refused during a recording as the footer's is). `None` when the command has nothing to
+    /// takes only a step during a recording, and nothing when `facts` lock it). `None` when the command has nothing to
     /// do in this state. `facts` is what [`state`](Self::state) was given.
     pub fn run(self, panel: &mut ActionsPanelState, list: &ActionList, facts: ActionsMenuFacts) -> Option<ActionsMenuAction> {
         let recording = facts.recording;
@@ -216,7 +228,7 @@ impl ActionsPanelCommands {
             }
             ActionsPanelCommands::StartRecording => ActionsEvent::BeginRecording { into: selected_action(selected, list) },
             ActionsPanelCommands::StopRecording => ActionsEvent::StopRecording,
-            ActionsPanelCommands::Delete => delete_event(selected?, recording)?,
+            ActionsPanelCommands::Delete => delete_event(selected?, recording, facts.locks_delete_while_recording)?,
             ActionsPanelCommands::InsertStop => selected_action(selected, list).map(|_| ActionsEvent::InsertStop)?,
             ActionsPanelCommands::Batch => ActionsEvent::Batch(play_target(selected, list)?.0),
             ActionsPanelCommands::Load => ActionsEvent::Load,
@@ -276,7 +288,7 @@ pub fn panel_rows(facts: ActionsMenuFacts, offered: &dyn Fn(ActionsPanelCommands
 /// The shortcut as the context menu has made it so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PendingShortcut {
-    /// 0 for none, else 1..=12.
+    /// 0 for none, else 1..=15.
     key: u8,
     shift: bool,
     command: bool,
@@ -291,7 +303,7 @@ impl PendingShortcut {
 /// The menu a context request opened, kept until the next request.
 #[derive(Clone, Debug)]
 pub(super) enum OpenMenu {
-    /// A set's menu: Save Set….
+    /// A set's menu.
     Set(String),
     /// An action's menu, with the shortcut as the menu has made it from the host's.
     Action { index: usize, shortcut: PendingShortcut },
@@ -318,34 +330,59 @@ impl OpenMenu {
 }
 
 /// Shows the menu the last request chose, hanging from `opener` (the list), and reports what its
-/// rows ran:
-/// - On an action: Keyboard Shortcuts (a caption), None and F1 to F12 as radio rows, then Shift and
-///   Command (Ctrl off macOS) check rows, enabled only with a key; the check rows keep the menu
-///   open so both can be ticked, and each tick is reported as it is made with the shortcut as it
-///   stands. A separator, then Color: a submenu of None, Red, Orange, Yellow, Green, Blue, Violet
-///   and Gray with the current one marked.
-/// - On a set: Save Set….
+/// rows ran. Rows that start or change something are off while an action plays or records, as the
+/// footer's are; Delete follows the footer's Delete.
+/// - On an action: Play and Record; Duplicate and Delete; Action Options… and Batch…. Then
+///   Keyboard Shortcuts (a caption), None and F1 to F15 as radio rows, then Shift and Command (Ctrl
+///   off macOS) check rows, enabled only with a key; the check rows keep the menu open so both can
+///   be ticked, and each tick is reported as it is made with the shortcut as it stands. Last Color:
+///   a submenu of None, Red, Orange, Yellow, Green, Blue, Violet and Gray with the current one
+///   marked.
+/// - On a set: New Action…, New Set…, Duplicate Set and Delete Set; Set Options…; Save Set….
 pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session: &mut Session) -> Vec<ActionsEvent> {
-    let Body { list, words, list_words, .. } = *body;
+    let Body { list, host, words, list_words, .. } = *body;
+    let recording = host.is_some_and(|host| host.recording().is_some());
+    let playing = host.is_some_and(|host| host.playing());
+    let idle = !recording && !playing;
+    let hosted = host.is_some();
+    // The row menus open on sets and actions only, which Delete never takes while recording.
+    let deletable = |row: &ActionSelection| delete_event(row, recording, false).filter(|_| !playing);
     let mut events = Vec::new();
     match session.menu.as_mut() {
         None => {}
         Some(OpenMenu::Set(name)) => {
+            let set = ActionSelection::Set(name.clone());
             Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
-                if MenuItem::new(words.save_set.clone()).show(ui).ran {
-                    events.push(ActionsEvent::Save { set: Some(name.clone()) });
-                }
+                let events = &mut events;
+                event_row(ui, events, &words.menu_new_action, (hosted && idle).then_some(ActionsEvent::NewAction));
+                event_row(ui, events, &words.menu_new_set, idle.then_some(ActionsEvent::NewSet));
+                event_row(ui, events, &words.duplicate_set, idle.then(|| ActionsEvent::Duplicate(set.clone())));
+                event_row(ui, events, &words.delete_set, deletable(&set));
+                Divider::horizontal().show(ui);
+                event_row(ui, events, &words.set_options, Some(ActionsEvent::SetOptions(name.clone())));
+                Divider::horizontal().show(ui);
+                event_row(ui, events, &words.save_set, Some(ActionsEvent::save(Some(name.clone()))));
             });
         }
         Some(OpenMenu::Action { index, shortcut }) => {
             let (action, current) = (*index, list.action(*index).map(|held| held.color).unwrap_or_default());
+            let selection = ActionSelection::Action(action);
             Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
+                event_row(ui, &mut events, &words.menu_play, (hosted && idle).then(|| ActionsEvent::play(action, 0)));
+                event_row(ui, &mut events, &words.menu_record, (hosted && idle).then(|| ActionsEvent::begin_recording(Some(action))));
+                Divider::horizontal().show(ui);
+                event_row(ui, &mut events, &words.duplicate, idle.then(|| ActionsEvent::Duplicate(selection.clone())));
+                event_row(ui, &mut events, &words.delete, deletable(&selection));
+                Divider::horizontal().show(ui);
+                event_row(ui, &mut events, &words.action_options, Some(ActionsEvent::ActionOptions(action)));
+                event_row(ui, &mut events, &words.batch, Some(ActionsEvent::Batch(action)));
+                Divider::horizontal().show(ui);
                 MenuItem::new(words.keyboard_shortcuts.clone()).enabled(false).show(ui);
                 if MenuItem::new(words.none.clone()).radio_mark(shortcut.key == 0).show(ui).ran {
                     shortcut.key = 0;
                     events.push(ActionsEvent::AssignShortcut { action, choice: shortcut.choice() });
                 }
-                for key in 1..=12u8 {
+                for key in 1..=15u8 {
                     if MenuItem::new(format!("F{key}")).radio_mark(shortcut.key == key).show(ui).ran {
                         shortcut.key = key;
                         events.push(ActionsEvent::AssignShortcut { action, choice: shortcut.choice() });
@@ -374,4 +411,11 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
         }
     }
     events
+}
+
+/// A row of a row menu, enabled while it has an event, which it reports when it runs.
+fn event_row(ui: &mut Ui, events: &mut Vec<ActionsEvent>, label: &Label, event: Option<ActionsEvent>) {
+    if MenuItem::new(label.clone()).enabled(event.is_some()).show(ui).ran {
+        events.extend(event);
+    }
 }

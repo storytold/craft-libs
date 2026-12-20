@@ -6,6 +6,7 @@
 use crate::Error;
 use crate::bytes::Reader;
 use serde::Serialize;
+use std::collections::HashMap;
 
 pub const RES_STRING_POOL: u16 = 0x0001;
 pub const RES_XML: u16 = 0x0003;
@@ -20,8 +21,10 @@ const XML_RESOURCE_MAP: u16 = 0x0180;
 const MAX_STRINGS: usize = 1_000_000;
 /// Longest string kept (characters).
 const MAX_STRING: usize = 64 * 1024;
+/// Default budget for copied resource and XML values, and the base string-pool byte cap.
+pub(crate) const MAX_RETAINED_VALUE_BYTES: usize = 64 << 20;
 /// Base budget for decoded string bytes; larger chunks allow at most three times their size.
-const BASE_POOL_BYTES: usize = 64 << 20;
+const BASE_POOL_BYTES: usize = MAX_RETAINED_VALUE_BYTES;
 /// Most extra UTF-8 length candidates examined across one string pool.
 const MAX_RECOVERY_PROBES: usize = 65_536;
 /// Most XML nodes decoded.
@@ -54,6 +57,8 @@ pub struct StringPool {
     pub utf8: bool,
     /// Strings the pool declared (may exceed `strings.len()` when capped).
     pub declared: usize,
+    /// Entries left empty because the UTF-8 recovery probe budget ran out.
+    pub recovery_omitted: usize,
 }
 
 impl StringPool {
@@ -104,12 +109,13 @@ impl StringPool {
         let strings_reader = Reader::new(string_bytes);
         let mut strings = Vec::with_capacity(count.min(MAX_STRINGS).min(65_536));
         let mut bytes_left = BASE_POOL_BYTES.max(size.saturating_mul(3));
+        let mut recovery_omitted = 0;
         for i in 0..count.min(MAX_STRINGS) {
             let at = r.u32_le(hdr + i * 4).ok_or_else(|| Error::Truncated("string offsets".into()))? as usize;
             let s = if at >= string_bytes.len() {
                 None
             } else if utf8 {
-                utf8_string(&strings_reader, at, string_bytes.len(), recovery_left)
+                utf8_string(&strings_reader, at, string_bytes.len(), recovery_left, &mut recovery_omitted)
             } else {
                 utf16_string(&strings_reader, at, string_bytes.len())
             };
@@ -120,7 +126,7 @@ impl StringPool {
             bytes_left -= s.len();
             strings.push(s);
         }
-        Ok(StringPool { strings, utf8, declared: count })
+        Ok(StringPool { strings, utf8, declared: count, recovery_omitted })
     }
 }
 
@@ -134,7 +140,7 @@ fn utf8_len(r: &Reader<'_>, at: usize) -> Option<(usize, usize)> {
     }
 }
 
-fn utf8_string(r: &Reader<'_>, at: usize, end: usize, recovery_left: &mut usize) -> Option<String> {
+fn utf8_string(r: &Reader<'_>, at: usize, end: usize, recovery_left: &mut usize, recovery_omitted: &mut usize) -> Option<String> {
     let (_chars, n1) = utf8_len(r, at)?;
     let (mut bytes, n2) = utf8_len(r, at.checked_add(n1)?)?;
     let start = at.checked_add(n1 + n2)?;
@@ -146,7 +152,11 @@ fn utf8_string(r: &Reader<'_>, at: usize, end: usize, recovery_left: &mut usize)
         }
         // The declared candidate costs one read per entry, already bounded by MAX_STRINGS.
         if bytes >= 0x8000 {
-            *recovery_left = recovery_left.checked_sub(1)?;
+            if *recovery_left == 0 {
+                *recovery_omitted += 1;
+                return None;
+            }
+            *recovery_left -= 1;
         }
         if r.u8(terminator)? == 0 {
             break;
@@ -154,7 +164,111 @@ fn utf8_string(r: &Reader<'_>, at: usize, end: usize, recovery_left: &mut usize)
         bytes = bytes.checked_add(0x8000)?;
     }
     let b = r.slice(start, bytes.min(MAX_STRING * 4))?;
-    Some(String::from_utf8_lossy(b).into_owned())
+    Some(cesu8_to_string(b))
+}
+
+fn cesu8_to_string(bytes: &[u8]) -> String {
+    // AOSP decodes the UTF-8 string pool as CESU-8: astral characters are
+    // serialised as two 3-byte surrogate encodings, and every reader joins
+    // the pair into one character. Decode leniently, combining surrogate
+    // halves, while replacing any other invalid byte sequence like
+    // `String::from_utf8_lossy` would.
+    fn is_cont(b: u8) -> bool {
+        b & 0xc0 == 0x80
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            out.push(b0 as char);
+            i += 1;
+            continue;
+        }
+        // 2-byte sequence.
+        if (0xc2..=0xdf).contains(&b0) && i + 1 < bytes.len() && is_cont(bytes[i + 1]) {
+            let cp = ((b0 & 0x1f) as u32) << 6 | (bytes[i + 1] & 0x3f) as u32;
+            if let Some(c) = char::from_u32(cp) {
+                out.push(c);
+                i += 2;
+                continue;
+            }
+        }
+        // 3-byte sequence (possibly one CESU-8 surrogate half).
+        if (0xe0..=0xef).contains(&b0) && i + 2 < bytes.len() && is_cont(bytes[i + 1]) && is_cont(bytes[i + 2]) {
+            let cp = ((b0 & 0x0f) as u32) << 12 | ((bytes[i + 1] & 0x3f) as u32) << 6 | (bytes[i + 2] & 0x3f) as u32;
+            if (0xd800..=0xdbff).contains(&cp) && i + 6 <= bytes.len() {
+                let b3 = bytes[i + 3];
+                if (0xe0..=0xef).contains(&b3) && is_cont(bytes[i + 4]) && is_cont(bytes[i + 5]) {
+                    let cp2 = ((b3 & 0x0f) as u32) << 12 | ((bytes[i + 4] & 0x3f) as u32) << 6 | (bytes[i + 5] & 0x3f) as u32;
+                    if (0xdc00..=0xdfff).contains(&cp2) {
+                        let scalar = 0x10000 + ((cp - 0xd800) << 10) + (cp2 - 0xdc00);
+                        if let Some(c) = char::from_u32(scalar) {
+                            out.push(c);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                }
+            }
+            // Below U+0800 the 3-byte form is overlong, and a lone surrogate half has no
+            // scalar value; leave both to the replacement path.
+            if cp >= 0x800
+                && let Some(c) = char::from_u32(cp)
+            {
+                out.push(c);
+                i += 3;
+                continue;
+            }
+        }
+        // 4-byte sequence.
+        if (0xf0..=0xf4).contains(&b0) && i + 3 < bytes.len() && is_cont(bytes[i + 1]) && is_cont(bytes[i + 2]) && is_cont(bytes[i + 3]) {
+            let cp = ((b0 & 0x07) as u32) << 18
+                | ((bytes[i + 1] & 0x3f) as u32) << 12
+                | ((bytes[i + 2] & 0x3f) as u32) << 6
+                | (bytes[i + 3] & 0x3f) as u32;
+            // Below U+10000 the 4-byte form is overlong; leave it to the replacement path.
+            if cp >= 0x10000
+                && let Some(c) = char::from_u32(cp)
+            {
+                out.push(c);
+                i += 4;
+                continue;
+            }
+        }
+        // Invalid sequence: replace its maximal valid prefix with one U+FFFD, the way
+        // `String::from_utf8_lossy` does.
+        let second_ok = |range: std::ops::RangeInclusive<u8>| bytes.get(i + 1).is_some_and(|b| range.contains(b));
+        let third_ok = bytes.get(i + 2).is_some_and(|&b| is_cont(b));
+        let prefix = match b0 {
+            0xe0..=0xef => {
+                let range = match b0 {
+                    0xe0 => 0xa0..=0xbf,
+                    0xed => 0x80..=0x9f,
+                    _ => 0x80..=0xbf,
+                };
+                1 + usize::from(second_ok(range))
+            }
+            0xf0..=0xf4 => {
+                let range = match b0 {
+                    0xf0 => 0x90..=0xbf,
+                    0xf4 => 0x80..=0x8f,
+                    _ => 0x80..=0xbf,
+                };
+                if !second_ok(range) {
+                    1
+                } else if third_ok {
+                    3
+                } else {
+                    2
+                }
+            }
+            _ => 1,
+        };
+        out.push('\u{fffd}');
+        i += prefix;
+    }
+    out
 }
 
 fn utf16_string(r: &Reader<'_>, at: usize, end: usize) -> Option<String> {
@@ -171,6 +285,56 @@ fn utf16_string(r: &Reader<'_>, at: usize, end: usize) -> Option<String> {
         units.push(r.u16_le(start + i * 2)?);
     }
     Some(String::from_utf16_lossy(&units))
+}
+
+/// Record that a string pool was capped or omitted recovery entries.
+pub(crate) fn report_partial_string_pool(pool: &StringPool, prefix: &str, truncated: &mut bool, warnings: &mut Vec<String>) {
+    if pool.strings.len() < pool.declared {
+        *truncated = true;
+        warnings.push(format!("{prefix} was capped at {} of {} strings", pool.strings.len(), pool.declared));
+    }
+    if pool.recovery_omitted > 0 {
+        *truncated = true;
+        warnings.push(format!("{prefix} omitted {} strings after the UTF-8 recovery budget was exhausted", pool.recovery_omitted));
+    }
+}
+
+/// Charge `value` against a retained-byte budget. When it does not fit, report truncation once
+/// and return `None`, so a later shorter value can still be kept.
+pub(crate) fn retain_value(
+    left: &mut usize,
+    value: String,
+    truncated: &mut bool,
+    warned: &mut bool,
+    warnings: &mut Vec<String>,
+    warning: &str,
+) -> Option<String> {
+    if value.len() > *left {
+        if !*warned {
+            warnings.push(warning.to_string());
+            *warned = true;
+        }
+        *truncated = true;
+        None
+    } else {
+        *left -= value.len();
+        Some(value)
+    }
+}
+
+pub(crate) struct ValueBudget {
+    left: usize,
+    warned: bool,
+}
+
+impl ValueBudget {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self { left: max_bytes, warned: false }
+    }
+
+    pub(crate) fn take(&mut self, value: String, truncated: &mut bool, warnings: &mut Vec<String>, warning: &str) -> Option<String> {
+        retain_value(&mut self.left, value, truncated, &mut self.warned, warnings, warning)
+    }
 }
 
 /// A typed value (`Res_value`): data type and 32-bit data.
@@ -313,10 +477,10 @@ pub fn framework_attr(id: u32) -> Option<&'static str> {
 
 /// Decode a binary XML file.
 pub fn parse(data: &[u8]) -> Result<Document, Error> {
-    parse_with_limits(data, MAX_NODES, MAX_DEPTH)
+    parse_with_limits(data, MAX_NODES, MAX_DEPTH, MAX_RETAINED_VALUE_BYTES)
 }
 
-fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize) -> Result<Document, Error> {
+fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_bytes: usize) -> Result<Document, Error> {
     let r = Reader::new(data);
     let (t, h, size) = chunk(&r, 0).ok_or_else(|| Error::Truncated("binary XML header".into()))?;
     if t != RES_XML {
@@ -329,6 +493,7 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize) -> Result<
     let mut pos = h;
     let mut depth = 0usize;
     let mut ns_stack: Vec<(String, String)> = Vec::new();
+    let mut value_budget = ValueBudget::new(max_value_bytes);
     while pos < size {
         let Some((ct, ch, cs)) = chunk(&r, pos) else {
             doc.truncated = true;
@@ -354,10 +519,7 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize) -> Result<
         match ct {
             RES_STRING_POOL => match StringPool::parse(data, pos) {
                 Ok(p) => {
-                    if p.strings.len() < p.declared {
-                        doc.truncated = true;
-                        doc.warnings.push(format!("string pool was capped at {} of {} strings", p.strings.len(), p.declared));
-                    }
+                    report_partial_string_pool(&p, "string pool", &mut doc.truncated, &mut doc.warnings);
                     doc.pool = p;
                 }
                 Err(e) => doc.warnings.push(format!("string pool: {e}")),
@@ -431,6 +593,9 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize) -> Result<
                     } else {
                         raw.format(&doc.pool)
                     };
+                    let value = value_budget
+                        .take(value, &mut doc.truncated, &mut doc.warnings, "XML value budget reached; remaining values were omitted")
+                        .unwrap_or_default();
                     attributes.push(Attribute {
                         namespace: ans,
                         name: aname,
@@ -450,6 +615,9 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize) -> Result<
             }
             XML_CDATA => {
                 let text = r.u32_le(pos + ch).and_then(|i| doc.pool.get(i)).unwrap_or("").to_string();
+                let text = value_budget
+                    .take(text, &mut doc.truncated, &mut doc.warnings, "XML value budget reached; remaining values were omitted")
+                    .unwrap_or_default();
                 doc.nodes.push(Node::Text { depth, text });
             }
             _ => {}
@@ -466,38 +634,121 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-impl Document {
-    fn prefix_for(&self, uri: &str) -> Option<&str> {
-        self.namespaces.iter().find(|(_, u)| u == uri).map(|(p, _)| p.as_str())
+/// The prefix bindings in scope while rendering, indexed both by prefix and by
+/// URI so an attribute's prefix is found without scanning every binding.
+#[derive(Default)]
+struct Scope {
+    by_prefix: HashMap<String, String>,
+    by_uri: HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl Scope {
+    fn get(&self, prefix: &str) -> Option<&String> {
+        self.by_prefix.get(prefix)
     }
 
+    /// Binds `prefix` to `uri` and returns the URI it was bound to before.
+    fn bind(&mut self, prefix: String, uri: String) -> Option<String> {
+        let old = self.by_prefix.insert(prefix.clone(), uri.clone());
+        if let Some(o) = &old {
+            self.forget(o, &prefix);
+        }
+        self.by_uri.entry(uri).or_default().insert(prefix);
+        old
+    }
+
+    fn unbind(&mut self, prefix: &str) {
+        if let Some(o) = self.by_prefix.remove(prefix) {
+            self.forget(&o, prefix);
+        }
+    }
+
+    fn forget(&mut self, uri: &str, prefix: &str) {
+        if let Some(set) = self.by_uri.get_mut(uri) {
+            set.remove(prefix);
+            if set.is_empty() {
+                self.by_uri.remove(uri);
+            }
+        }
+    }
+
+    /// The smallest prefix bound to `uri`, which keeps the output deterministic.
+    fn prefix_for(&self, uri: &str) -> Option<&str> {
+        self.by_uri.get(uri).and_then(|s| s.iter().next()).map(String::as_str)
+    }
+}
+
+impl Document {
     /// An XML text rendition (for reading, not byte-exact source).
     pub fn to_xml(&self, max_bytes: usize) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        let mut first = true;
+        // `in_scope` maps each prefix to the URI declared for it on the
+        // current element or an ancestor. `pending` holds the bindings opened
+        // since the last start element, and `undo` records, per open element,
+        // what to restore when it closes. Each element therefore costs only
+        // the namespace events that belong to it.
+        let mut in_scope = Scope::default();
+        let mut pending: Vec<(String, String)> = Vec::new();
+        let mut undo: Vec<Vec<(String, Option<String>)>> = Vec::new();
         for n in &self.nodes {
             if out.len() > max_bytes {
                 out.push_str("<!-- truncated -->\n");
                 break;
             }
             match n {
+                Node::Namespace { prefix, uri } => {
+                    pending.push((prefix.clone(), uri.clone()));
+                }
                 Node::Start { depth, name, attributes, .. } => {
+                    // Keep the last binding for each prefix opened here, so a
+                    // re-bound prefix resolves to its innermost URI.
+                    let mut index: HashMap<String, usize> = HashMap::new();
+                    let mut opened: Vec<(String, String)> = Vec::new();
+                    for (p, u) in pending.drain(..) {
+                        match index.get(&p) {
+                            Some(&i) => opened[i].1 = u,
+                            None => {
+                                index.insert(p.clone(), opened.len());
+                                opened.push((p, u));
+                            }
+                        }
+                    }
+                    // Declare only bindings that differ from what is in scope.
+                    let mut to_declare: Vec<(String, String)> = Vec::new();
+                    let mut restore: Vec<(String, Option<String>)> = Vec::new();
+                    for (p, u) in opened {
+                        if in_scope.get(&p) != Some(&u) {
+                            let old = in_scope.bind(p.clone(), u.clone());
+                            restore.push((p.clone(), old));
+                            to_declare.push((p, u));
+                        }
+                    }
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push('<');
                     out.push_str(name);
-                    if first {
-                        for (p, u) in &self.namespaces {
-                            out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
-                        }
-                        first = false;
+                    for (p, u) in &to_declare {
+                        out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
                     }
                     for a in attributes {
-                        let p = a.namespace.as_deref().and_then(|u| self.prefix_for(u)).map(|p| format!("{p}:")).unwrap_or_default();
+                        // Use a prefix bound to this URI in the current scope; the
+                        // smallest one keeps the output deterministic.
+                        let p = a.namespace.as_deref().and_then(|u| in_scope.prefix_for(u)).map(|p| format!("{p}:")).unwrap_or_default();
                         out.push_str(&format!(" {p}{}=\"{}\"", a.name, esc(&a.value)));
                     }
                     out.push_str(">\n");
+                    undo.push(restore);
                 }
                 Node::End { depth, name } => {
+                    // Namespace events left over inside this element bind nothing.
+                    pending.clear();
+                    for (p, old) in undo.pop().unwrap_or_default().into_iter().rev() {
+                        match old {
+                            Some(u) => {
+                                in_scope.bind(p, u);
+                            }
+                            None => in_scope.unbind(&p),
+                        }
+                    }
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push_str(&format!("</{name}>\n"));
                 }
@@ -506,7 +757,6 @@ impl Document {
                     out.push_str(&esc(text));
                     out.push('\n');
                 }
-                Node::Namespace { .. } => {}
             }
         }
         out
@@ -568,9 +818,13 @@ mod tests {
 
     #[test]
     fn shared_offsets_spend_a_pool_byte_budget() {
-        for utf8 in [true, false] {
+        // Each parse keeps 64 MiB of strings: the gate runs the UTF-8 pool with the appended bytes
+        // (the budget and the appended bytes together), nightly all four.
+        let full = craft_testkit::hostile::divisor() == 1;
+        let (encodings, appends): (&[bool], &[bool]) = if full { (&[true, false], &[false, true]) } else { (&[true], &[true]) };
+        for &utf8 in encodings {
             let mut data = shared_ascii_pool(utf8, 8192);
-            for appended in [false, true] {
+            for &appended in appends {
                 if appended {
                     // Unrelated bytes after the chunk cannot buy more retained copies.
                     data.resize(24 << 20, 0);
@@ -639,6 +893,7 @@ mod tests {
         assert_eq!(parsed.get(1), parsed.get(0));
         assert_eq!(parsed.get(2), Some(""));
         assert_eq!(parsed.get(3), Some("ok"));
+        assert_eq!(parsed.recovery_omitted, 1);
     }
 
     #[test]
@@ -655,6 +910,7 @@ mod tests {
         assert_eq!(parsed.get(1).map(str::len), Some(0x8000));
         assert_eq!(parsed.get(2), Some(""));
         assert_eq!(parsed.get(3), Some("ok"));
+        assert_eq!(parsed.recovery_omitted, 1);
     }
 
     #[test]
@@ -670,6 +926,56 @@ mod tests {
             assert_eq!(left, remaining);
             assert_eq!(parsed.get(0).map(str::len), Some(length));
             assert_eq!(parsed.get(1), Some("ok"));
+            assert_eq!(parsed.recovery_omitted, usize::from(length == 0));
+        }
+    }
+
+    #[test]
+    fn cesu8_surrogate_pairs_decode_to_astral_characters() {
+        let data = pool_with_offsets(&[0], b"\x04\x08a\xed\xa0\xbd\xed\xb8\x80b\x00");
+        let pool = StringPool::parse(&data, 0).unwrap();
+        assert_eq!(pool.get(0), Some("a😀b"));
+        assert_eq!(pool.get(0).map(str::chars).map(Iterator::count), Some(3));
+    }
+
+    #[test]
+    fn overlong_utf8_pool_sequences_decode_to_replacement_characters() {
+        // Overlong 3-byte (E0 80 80) and 4-byte (F0 80 80 80) forms of U+0000 are invalid UTF-8;
+        // each byte becomes U+FFFD, as `String::from_utf8_lossy` does, instead of a NUL.
+        let r = '\u{fffd}';
+        for overlong in [&b"\xe0\x80\x80"[..], b"\xe0\x9f\xbf", b"\xf0\x80\x80\x80", b"\xf0\x8f\xbf\xbf"] {
+            let bytes = [b"a", overlong, b"b"].concat();
+            let want: String = std::iter::once('a').chain(std::iter::repeat_n(r, overlong.len())).chain(std::iter::once('b')).collect();
+            assert_eq!(cesu8_to_string(&bytes), want, "{overlong:02x?}");
+            assert_eq!(cesu8_to_string(&bytes), String::from_utf8_lossy(&bytes), "{overlong:02x?}");
+        }
+        // Through the pool: the overlong form never yields a NUL.
+        let data = pool_with_offsets(&[0], b"\x05\x05a\xe0\x80\x80b\x00");
+        let pool = StringPool::parse(&data, 0).unwrap();
+        assert_eq!(pool.get(0), Some("a\u{fffd}\u{fffd}\u{fffd}b"));
+        // The shortest 3-byte and 4-byte forms and CESU-8 surrogate pairs still decode.
+        assert_eq!(cesu8_to_string(b"\xe0\xa0\x80\xf0\x90\x80\x80\xed\xa0\xbd\xed\xb8\x80"), "\u{800}\u{10000}\u{1f600}");
+    }
+
+    #[test]
+    fn malformed_pool_sequences_get_the_same_replacements_as_from_utf8_lossy() {
+        for bad in [
+            &b"\xed\xa0\x80"[..],
+            b"\xed\xb8\x80",
+            b"\xed\xa0\xbd\x41",
+            b"\xe2\x82A",
+            b"\xe2\x82",
+            b"\xe2",
+            b"\xf0\x9f\x98A",
+            b"\xf0\x9f\x98",
+            b"\xf0\x9f",
+            b"\xf4\x90\x80\x80",
+            b"\xc3A",
+            b"\xc0\x80",
+            b"\xff\xfe",
+        ] {
+            let bytes = [b"a", bad, b"b"].concat();
+            assert_eq!(cesu8_to_string(&bytes), String::from_utf8_lossy(&bytes), "{bad:02x?}");
         }
     }
 
@@ -681,10 +987,10 @@ mod tests {
         assert_eq!(left, 7);
         assert_eq!(parsed.get(0), Some(""));
         assert_eq!(parsed.get(1), Some("ok"));
+        assert_eq!(parsed.recovery_omitted, 0);
     }
 
-    #[test]
-    fn default_pool_budget_stops_repeated_recovery_before_later_long_strings() {
+    fn utf8_recovery_exhausted_pool() -> (Vec<u8>, usize) {
         let mut strings = vec![b'x'; 2 * 0x8000 + 16];
         strings[..4].copy_from_slice(&[0x80, 0, 0x80, 0]);
         let long = append_legacy_ascii(&mut strings, 0x8000);
@@ -694,13 +1000,78 @@ mod tests {
         let repeated = MAX_RECOVERY_PROBES / 3 + 1;
         let mut offsets = vec![0; repeated];
         offsets.extend([long, short]);
-        let data = pool_with_offsets(&offsets, &strings);
+        (pool_with_offsets(&offsets, &strings), repeated)
+    }
+
+    #[test]
+    fn default_pool_budget_stops_repeated_recovery_before_later_long_strings() {
+        let (data, repeated) = utf8_recovery_exhausted_pool();
         let parsed = StringPool::parse(&data, 0).unwrap();
         assert_eq!(parsed.declared, repeated + 2);
         assert_eq!(parsed.strings.len(), repeated + 2);
         assert!(parsed.strings[..repeated].iter().all(String::is_empty));
         assert_eq!(parsed.get(repeated as u32), Some(""));
         assert_eq!(parsed.get((repeated + 1) as u32), Some("ok"));
+        assert!(parsed.recovery_omitted > 0);
+    }
+
+    #[test]
+    fn xml_and_resource_tables_disclose_recovery_omissions() {
+        let (pool, repeated) = utf8_recovery_exhausted_pool();
+        let short_index = (repeated + 1) as u32;
+        {
+            let doc = parse(&pool_container(RES_XML, 8, &pool)).unwrap();
+            assert!(doc.truncated);
+            assert!(doc.warnings.iter().any(|w| w.contains("string pool") && w.contains("UTF-8 recovery budget")));
+            assert_eq!(doc.pool.get(short_index), Some("ok"));
+            assert!(doc.pool.recovery_omitted > 0);
+        }
+        let table = crate::arsc::parse(&pool_container(2, 12, &pool), crate::arsc::Limits::default()).unwrap();
+        assert!(table.truncated);
+        assert!(table.warnings.iter().any(|w| w.contains("global string pool") && w.contains("UTF-8 recovery budget")));
+        for (field, label) in [(268, "type"), (276, "key")] {
+            let mut package = pool_container(0x0200, 288, &pool);
+            package[8..12].copy_from_slice(&0x7fu32.to_le_bytes());
+            package[field..field + 4].copy_from_slice(&288u32.to_le_bytes());
+            let table = crate::arsc::parse(&pool_container(2, 12, &package), crate::arsc::Limits::default()).unwrap();
+            assert!(table.truncated, "{label}");
+            assert!(
+                table.warnings.iter().any(|w| w.contains(&format!("{label} string pool")) && w.contains("UTF-8 recovery budget")),
+                "{label}: {:?}",
+                table.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn xml_value_budget_omits_long_copies_and_keeps_a_later_short_value() {
+        let long = "x".repeat(16);
+        let attrs = vec![
+            fx::AxAttr { name: "a", res_id: None, val: fx::AxVal::Str(&long) },
+            fx::AxAttr { name: "b", res_id: None, val: fx::AxVal::Str(&long) },
+            fx::AxAttr { name: "c", res_id: None, val: fx::AxVal::Str("ok") },
+        ];
+        let bytes = fx::axml(&[fx::AxNode::Start("root", attrs), fx::AxNode::End("root")]);
+        let complete = parse(&bytes).unwrap();
+        assert!(!complete.truncated);
+        let Node::Start { attributes, .. } = complete.nodes.iter().find(|n| matches!(n, Node::Start { name, .. } if name == "root")).unwrap() else {
+            panic!("expected the root start");
+        };
+        assert_eq!(
+            attributes.iter().map(|a| (a.name.as_str(), a.value.as_str())).collect::<Vec<_>>(),
+            [("a", long.as_str()), ("b", long.as_str()), ("c", "ok")]
+        );
+
+        let partial = parse_with_limits(&bytes, MAX_NODES, MAX_DEPTH, 20).unwrap();
+        assert!(partial.truncated);
+        assert!(partial.warnings.iter().any(|w| w.contains("value budget")));
+        let Node::Start { attributes, .. } = partial.nodes.iter().find(|n| matches!(n, Node::Start { name, .. } if name == "root")).unwrap() else {
+            panic!("expected the root start");
+        };
+        assert_eq!(
+            attributes.iter().map(|a| (a.name.as_str(), a.value.as_str())).collect::<Vec<_>>(),
+            [("a", long.as_str()), ("b", ""), ("c", "ok")]
+        );
     }
 
     fn chunk_at(data: &[u8], kind: u16) -> usize {
@@ -757,11 +1128,11 @@ mod tests {
     #[test]
     fn dropping_a_close_event_marks_the_document_partial() {
         let bytes = fx::axml(&[fx::AxNode::Start("root", vec![]), fx::AxNode::End("root")]);
-        let complete = parse_with_limits(&bytes, 3, 1).unwrap();
+        let complete = parse_with_limits(&bytes, 3, 1, MAX_RETAINED_VALUE_BYTES).unwrap();
         assert!(!complete.truncated);
         assert!(matches!(complete.nodes.last(), Some(Node::End { depth: 0, .. })));
 
-        let partial = parse_with_limits(&bytes, 2, 1).unwrap();
+        let partial = parse_with_limits(&bytes, 2, 1, MAX_RETAINED_VALUE_BYTES).unwrap();
         assert!(partial.truncated);
         assert_eq!(partial.nodes, complete.nodes[..2]);
     }
@@ -770,19 +1141,155 @@ mod tests {
     fn nesting_limit_keeps_an_exact_prefix_instead_of_saturating_depth() {
         let bytes =
             fx::axml(&[fx::AxNode::Start("root", vec![]), fx::AxNode::Start("child", vec![]), fx::AxNode::End("child"), fx::AxNode::End("root")]);
-        let complete = parse_with_limits(&bytes, 5, 2).unwrap();
+        let complete = parse_with_limits(&bytes, 5, 2, MAX_RETAINED_VALUE_BYTES).unwrap();
         assert!(!complete.truncated);
         assert!(matches!(complete.nodes[3], Node::End { depth: 1, .. }));
         assert!(matches!(complete.nodes[4], Node::End { depth: 0, .. }));
 
-        let partial = parse_with_limits(&bytes, 5, 1).unwrap();
+        let partial = parse_with_limits(&bytes, 5, 1, MAX_RETAINED_VALUE_BYTES).unwrap();
         assert!(partial.truncated);
         assert_eq!(partial.nodes, complete.nodes[..2]);
     }
 
     #[test]
+    fn to_xml_emits_duplicate_namespace_declarations_once() {
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() },
+                Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() },
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("android".into(), ANDROID_NS.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert_eq!(xml.matches("xmlns:android=").count(), 1);
+    }
+
+    #[test]
+    fn to_xml_declares_rebound_prefixes_on_their_own_scope() {
+        let u1 = "http://example.com/one";
+        let u2 = "http://example.com/two";
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "foo".into(), uri: u1.into() },
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::Namespace { prefix: "foo".into(), uri: u2.into() },
+                Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::End { depth: 1, name: "child".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("foo".into(), u1.into()), ("foo".into(), u2.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        // The outer declaration carries the first URI, the inner one carries the
+        // second, so attributes resolve to the right namespace in each scope.
+        assert!(xml.contains("<root xmlns:foo=\"http://example.com/one\">"));
+        assert!(xml.contains("<child xmlns:foo=\"http://example.com/two\">"));
+        assert_eq!(xml.matches("xmlns:foo=").count(), 2);
+    }
+
+    fn ns_attr(uri: &str) -> Attribute {
+        Attribute {
+            namespace: Some(uri.into()),
+            name: "k".into(),
+            resource_id: None,
+            value: "v".into(),
+            value_type: "string",
+            raw: ResValue { data_type: 0, data: 0 },
+        }
+    }
+
+    #[test]
+    fn to_xml_attribute_prefixes_come_from_the_scope_of_the_element() {
+        let u1 = "urn:1";
+        let u2 = "urn:2";
+        let start = |depth, name: &str, attributes| Node::Start { depth, name: name.into(), namespace: None, line: 0, attributes };
+        // Siblings bind different prefixes to the same URI.
+        let doc = Document {
+            nodes: vec![
+                start(0, "root", vec![]),
+                Node::Namespace { prefix: "x".into(), uri: u1.into() },
+                start(1, "a", vec![ns_attr(u1)]),
+                Node::End { depth: 1, name: "a".into() },
+                Node::Namespace { prefix: "y".into(), uri: u1.into() },
+                start(1, "b", vec![ns_attr(u1)]),
+                Node::End { depth: 1, name: "b".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("x".into(), u1.into()), ("y".into(), u1.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert!(xml.contains("<a xmlns:x=\"urn:1\" x:k=\"v\">"), "{xml}");
+        assert!(xml.contains("<b xmlns:y=\"urn:1\" y:k=\"v\">"), "{xml}");
+
+        // A descendant swaps two prefixes.
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "foo".into(), uri: u1.into() },
+                Node::Namespace { prefix: "bar".into(), uri: u2.into() },
+                start(0, "root", vec![ns_attr(u1), ns_attr(u2)]),
+                Node::Namespace { prefix: "foo".into(), uri: u2.into() },
+                Node::Namespace { prefix: "bar".into(), uri: u1.into() },
+                start(1, "child", vec![ns_attr(u1), ns_attr(u2)]),
+                Node::End { depth: 1, name: "child".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("foo".into(), u1.into()), ("bar".into(), u2.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert!(xml.contains(" foo:k=\"v\" bar:k=\"v\">\n  <child"), "{xml}");
+        assert!(xml.contains("<child xmlns:foo=\"urn:2\" xmlns:bar=\"urn:1\" bar:k=\"v\" foo:k=\"v\">"), "{xml}");
+    }
+
+    #[test]
+    fn to_xml_attribute_lookup_does_not_scan_every_binding() {
+        let mut nodes = Vec::new();
+        for i in 0..20_000 {
+            nodes.push(Node::Namespace { prefix: format!("p{i}"), uri: format!("urn:{i}") });
+        }
+        let attributes = (0..20_000)
+            .map(|i| {
+                let mut a = ns_attr(&format!("urn:{}", 19_999 - i));
+                a.name = format!("k{i}");
+                a
+            })
+            .collect();
+        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes });
+        nodes.push(Node::End { depth: 0, name: "root".into() });
+        let doc = Document { nodes, ..Default::default() };
+        let started = std::time::Instant::now();
+        let xml = doc.to_xml(usize::MAX);
+        assert!(xml.contains(" p19999:k0=\"v\" p19998:k1=\"v\""));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5)); // time-bound: allow(regression guard for quadratic to_xml cost; the 5 s cap is orders of magnitude above the linear run)
+    }
+
+    #[test]
+    fn to_xml_cost_per_element_does_not_grow_with_earlier_namespace_events() {
+        let mut nodes = Vec::new();
+        for _ in 0..50_000 {
+            nodes.push(Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() });
+        }
+        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] });
+        for _ in 0..50_000 {
+            nodes.push(Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] });
+            nodes.push(Node::End { depth: 1, name: "child".into() });
+        }
+        nodes.push(Node::End { depth: 0, name: "root".into() });
+        let doc = Document { nodes, namespaces: vec![("android".into(), ANDROID_NS.into())], ..Default::default() };
+        let started = std::time::Instant::now();
+        let xml = doc.to_xml(usize::MAX);
+        assert_eq!(xml.matches("xmlns:android=").count(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5)); // time-bound: allow(regression guard for quadratic to_xml cost; the 5 s cap is orders of magnitude above the linear run)
+    }
+
+    #[test]
     fn values_format() {
-        let p = StringPool { strings: vec!["x".into()], utf8: false, declared: 1 };
+        let p = StringPool { strings: vec!["x".into()], utf8: false, declared: 1, recovery_omitted: 0 };
         assert_eq!(ResValue { data_type: 0x05, data: (16 << 8) | 1 }.format(&p), "16dp");
         assert_eq!(ResValue { data_type: 0x12, data: 0xffff_ffff }.format(&p), "true");
         assert_eq!(ResValue { data_type: 0x1c, data: 0xff00_ff00 }.format(&p), "#ff00ff00");

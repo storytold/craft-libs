@@ -96,7 +96,7 @@ macro_rules! stays {
 
 // A scalar is a length, a fraction, a zoom, a time or a count, which a replay at another place never changes, so the
 // audit compares it exactly; a coordinate is a `Pos2` or a `Rect`.
-stays!(craft_behavior::PartRef, craft_behavior::Sense);
+stays!(craft_behavior::PartRef, craft_behavior::Sense, craft_behavior::WheelRoom, crate::runtime::env::Label);
 stays!((), bool, f32, f64, u8, u16, u32, u64, usize, i32, i64, String, Arc<str>, &'static str, egui::Id, egui::LayerId, egui::TextureId);
 
 impl<T: Shift> Shift for Option<T> {
@@ -128,6 +128,16 @@ impl<T: Shift, const N: usize> Shift for [T; N] {
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
         std::array::from_fn(|index| self[index].snapped(&to[index], within))
+    }
+}
+
+impl<T: Shift> Shift for Arc<[T]> {
+    fn shifted(&self, by: &RecordShift) -> Self {
+        if by.is_none() { Arc::clone(self) } else { self.iter().map(|value| value.shifted(by)).collect() }
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        snapped_items(self.iter(), to.iter(), within).into()
     }
 }
 
