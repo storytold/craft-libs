@@ -467,6 +467,12 @@ fn a_stored_part_is_a_range_of_the_file() {
     assert_eq!(pkg.spent(), 0, "larger than the total, and charged nothing");
     assert_eq!(pkg.stored_range("ppt/slides/slide1.xml").unwrap(), None, "deflated");
     assert_eq!(pkg.stored_range("ppt/media/media2.mp4").unwrap(), None);
+    // With data before the archive (a self-extractor's stub), the range is still one of the file.
+    let mut file = vec![0xAA; 1000];
+    file.extend_from_slice(&z);
+    let mut pkg = SeekablePackage::open(Cursor::new(&file), &limits(100, 100), INDEX).unwrap();
+    let range = pkg.stored_range("ppt/media/media1.mp4").unwrap().expect("a stored part");
+    assert_eq!(&file[range.start as usize..(range.start + range.len) as usize], &video[..]);
 }
 
 /// A stored entry whose sizes claim more bytes than the file holds gives no range past its end.
