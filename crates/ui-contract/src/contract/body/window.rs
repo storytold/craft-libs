@@ -297,11 +297,9 @@ impl Limits {
     fn resized(&self, rect: Rect, dx: i8, dy: i8, delta: Vec2) -> Rect {
         let axis = |low: f32, high: f32, edge: i8, delta: f32, min: f32, max: f32, bounds: Option<(f32, f32)>| {
             let (bounds_low, bounds_high) = bounds.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
-            // Reconstructing an endpoint from the current extent can round to a different coordinate.
-            let at_min = min == high - low;
             match edge {
-                -1 => ((low + delta).max((high - max).max(bounds_low)).min(if at_min { low } else { high - min }), high),
-                1 => (low, (high + delta).min((low + max).min(bounds_high)).max(if at_min { high } else { low + min })),
+                -1 => ((low + delta).max((high - max).max(bounds_low)).min(high - min), high),
+                1 => (low, (high + delta).min((low + max).min(bounds_high)).max(low + min)),
                 _ => (low, high),
             }
         };
