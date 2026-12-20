@@ -1284,20 +1284,43 @@ fn hulls_apart(a: &CubicBez, b: &CubicBez, touch: f64) -> bool {
     sides(pa).into_iter().chain(sides(pb)).any(|d| apart(d) || apart(kurbo::Vec2::new(-d.y, d.x)))
 }
 
+/// Area of one axis-aligned rectangle with four distinct corners in boundary order.
+/// Both fill rules agree on its interior. Tiny sides and large-coordinate inputs that use
+/// a scaled sweep tolerance keep the normalization path, where nearby edges may collapse.
+fn rectangle_area(path: &BezPath) -> Option<f64> {
+    use kurbo::PathEl::{ClosePath, LineTo, MoveTo};
+    let [MoveTo(a), LineTo(b), LineTo(c), LineTo(d), LineTo(end), ClosePath] = path.elements() else { return None };
+    if a != end {
+        return None;
+    }
+    let horizontal_first = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+    let vertical_first = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+    if !horizontal_first && !vertical_first {
+        return None;
+    }
+    let eps = eps_for([path]).ok()?;
+    if eps > 1e-6 {
+        return None;
+    }
+    let (width, height) = ((c.x - a.x).abs(), (c.y - a.y).abs());
+    // Use only rectangles comfortably wider than the tolerance in both dimensions.
+    (width > 16.0 * eps && height > 16.0 * eps).then_some(width * height)
+}
+
 /// [`area`] that reports a refused input instead of an area of zero.
 pub fn try_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
-    let c = normalize_bez(&fill_bezpath(path), rule)?;
+    let bp = fill_bezpath(path);
+    if let Some(area) = rectangle_area(&bp) {
+        return Ok(area);
+    }
+    let c = normalize_bez(&bp, rule)?;
     Ok(c.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
 }
 
-/// Unsigned filled area of a path under a fill rule (normalises first, so it is exact for
-/// self-overlapping input).
+/// Unsigned filled area of a path under a fill rule. Normalization finds the exact filled area
+/// for self-overlapping input; a single simple rectangle needs only its dimensions.
 pub fn area(path: &PathData, rule: FillRule) -> f64 {
-    let bp = fill_bezpath(path);
-    match normalize_bez(&bp, rule) {
-        Ok(c) => c.contours().map(|ct| ct.path.area()).sum::<f64>().abs(),
-        Err(_) => 0.0,
-    }
+    try_area(path, rule).unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -1356,8 +1379,14 @@ mod tests {
         curved.subpaths[0].anchors[0].h_out = Point::new(2.0, -5.0);
         let repeated = PathData::new(vec![rectangle.subpaths[0].clone(), rectangle.subpaths[0].clone()]);
         for (label, path) in [
-            ("tiny", tiny), ("crossing", crossing), ("duplicate", duplicate), ("sloped", sloped),
-            ("nonfinite", nonfinite), ("distant", distant), ("curved", curved), ("repeated", repeated),
+            ("tiny", tiny),
+            ("crossing", crossing),
+            ("duplicate", duplicate),
+            ("sloped", sloped),
+            ("nonfinite", nonfinite),
+            ("distant", distant),
+            ("curved", curved),
+            ("repeated", repeated),
             ("empty", PathData::default()),
         ] {
             for rule in [FillRule::NonZero, FillRule::EvenOdd] {
