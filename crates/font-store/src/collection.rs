@@ -350,14 +350,19 @@ mod tests {
         let collection = CollectionRef::new(&packed)?;
         for (index, tag) in [(0, b"name"), (0, b"glyf"), (0, b"loca"), (0, b"head"), (1, b"CFF ")] {
             let font = collection.get(index)?;
-            let record = font.table_directory().table_records().iter().position(|record| record.tag() == Tag::new(tag)).ok_or("Missing fixture table")?;
+            let record =
+                font.table_directory().table_records().iter().position(|record| record.tag() == Tag::new(tag)).ok_or("Missing fixture table")?;
             let offset = HEADER_BYTES + index as usize * 4;
             let directory = u32::from_be_bytes(packed[offset..offset + 4].try_into()?) as usize;
             let entry = directory + HEADER_BYTES + record * RECORD_BYTES;
             for field in [8, 12] {
                 let mut malformed = packed.clone();
                 malformed[entry + field..entry + field + 4].copy_from_slice(&u32::MAX.to_be_bytes());
-                assert_eq!(list_collection_faces(&malformed), Err(FontCollectionReadError::InvalidCollection), "face {index}, {tag:?}, field {field}");
+                assert_eq!(
+                    list_collection_faces(&malformed),
+                    Err(FontCollectionReadError::InvalidCollection),
+                    "face {index}, {tag:?}, field {field}"
+                );
             }
         }
         Ok(())
