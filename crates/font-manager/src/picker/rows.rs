@@ -478,10 +478,11 @@ fn summary_row(ui: &mut egui::Ui, label: Option<Label>, line: f32, width: Option
 }
 
 /// The `Chips` layout's summary line (`chips_summary`): the active filters as [`filtering_label`] names them, Similar
-/// fonts among them, and `count` ("41 of 812") when a search or a filter narrows the list; `None` when neither shows.
-fn chips_summary_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWords, count: Option<(usize, usize)>) -> Option<Label> {
+/// fonts among them, and `count`, the shown and total numbers formatted ("41 of 812"), when a search or a filter narrows
+/// the list; `None` when neither shows.
+fn chips_summary_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWords, count: Option<(String, String)>) -> Option<Label> {
     let filtering = filtering_label(filters, sets, words);
-    let count = count.map(|(shown, total)| words.count.fill(&[("shown", shown.to_string().as_str()), ("total", total.to_string().as_str())]));
+    let count = count.map(|(shown, total)| words.count.fill(&[("shown", shown.as_str()), ("total", total.as_str())]));
     match (filtering, count) {
         (Some(filtering), Some(count)) => {
             Some(Label::from(words.filtering_count.fill(&[("filtering", filtering.as_str()), ("count", count.as_str())])))
@@ -1232,9 +1233,13 @@ fn chips_summary_line(
     let words = cx.words::<FontPickerWords>();
     let matches = found.similar.as_ref().map_or(found.families.len(), |group| group.from);
     let shown = found.families.iter().take(matches).filter(|row| !listed_again(row)).count();
-    let total = infos.listed(catalog).len() + picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
+    let served: HashSet<&String> = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).collect();
+    let total = infos.listed(catalog).len() + served.len();
     let wanted = (!query.trim().is_empty() || narrowing.any()).then_some((shown, total));
-    let count = summary_count(cx, wanted, information_loading);
+    let count = summary_count(cx, wanted, information_loading).map(|(shown, total)| {
+        let format = cx.env.format();
+        (format.integer(shown as u64), format.integer(total as u64))
+    });
     let active: Vec<Label> = picker
         .sets
         .iter()
