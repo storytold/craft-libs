@@ -327,4 +327,3 @@ fn cff2_table(programs: Vec<Vec<u8>>, store: Vec<u8>, byte_limit: usize) -> Resu
     output.extend(store);
     Ok(output)
 }
-
