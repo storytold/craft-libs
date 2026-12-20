@@ -366,10 +366,10 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     Some(PathData::new(subpaths))
 }
 
-/// Where a run along `sp` that ends at `p` ends: the parameter of the first pass of `sp` within
-/// `tol` of `p` going from `from`, a point of the run, on (`ahead`) or back, unrolled past the ends
-/// of a closed `sp`. `sp` passes `p` more than once where it crosses itself. None when it doesn't
-/// pass there.
+/// Where a run along `sp` that ends at `p` ends: the closest parameter on the first pass of `sp`
+/// within `tol` of `p` going from `from`, a point of the run, on (`ahead`) or back, unrolled past
+/// the ends of a closed `sp`. `sp` passes `p` more than once where it crosses itself. None when it
+/// doesn't pass there.
 fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f64> {
     use kurbo::ParamCurveNearest;
     let n = sp.segment_count() as isize;
@@ -379,6 +379,8 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
         (false, true) => n - 1 - first,
         (false, false) => first,
     };
+    let mut best = None;
+    let mut best_distance = f64::INFINITY;
     for step in 0..=turns {
         #[cfg(test)]
         super::index::note_work(1);
@@ -393,6 +395,10 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
             _ => {}
         }
         let seg = sp.segment(k.rem_euclid(n) as usize);
+        // Once a pass is found, continue only across joints within `tol` of `p`.
+        if best.is_some() && seg.eval(if ahead { 0.0 } else { 1.0 }).distance(p) > tol {
+            break;
+        }
         // One curve can pass `p` twice, so look again before each pass found.
         let mut found = None;
         while hi - lo > 1e-12 {
@@ -422,11 +428,19 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
                 lo = u + step;
             }
         }
-        if found.is_some() {
-            return found;
+        // Follow the first pass across adjacent segments while they get closer to `p`.
+        if let Some(u) = found {
+            let distance = seg.eval(u - k as f64).distance(p);
+            if distance >= best_distance {
+                break;
+            }
+            best = Some(u);
+            best_distance = distance;
+        } else if best.is_some() {
+            break;
         }
     }
-    None
+    best
 }
 
 /// The run of `piece` (a Shape Builder edge or line piece) around the point of it nearest `at`,

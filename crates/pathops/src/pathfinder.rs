@@ -1901,6 +1901,35 @@ mod tests {
     }
 
     #[test]
+    fn cut_out_takes_the_whole_line_with_a_short_end_segment() {
+        let [a, b, c] = [(0.0, 0.0), (0.02, 0.0), (100.0, 0.0)].map(Point::from);
+        for points in [[a, b, c], [c, b, a]] {
+            let path = PathData::single(SubPath::polyline(&points, false));
+            for ends in [[a, c], [c, a]] {
+                let piece = SubPath::polyline(&ends, false);
+                let rest = crate::cut_out(&path, &piece, false, 0.03).unwrap();
+                assert!(rest.subpaths.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn cut_out_stops_at_the_first_pass_near_the_end() {
+        let [a, b, c] = [(0.0, 0.0), (110.0, 0.0), (100.0, 0.01)].map(Point::from);
+        let path = PathData::single(SubPath::polyline(&[a, b, c], false));
+        let piece = SubPath::polyline(&[a, c], false);
+        let rest = crate::cut_out(&path, &piece, false, 0.03).unwrap();
+        assert_eq!(rest.subpaths.len(), 1);
+        let left = &rest.subpaths[0];
+        assert!(!left.closed);
+        assert_eq!(left.anchors.len(), 3);
+        assert!(left.anchors[0].p.distance(Point::new(100.0, 0.0)) < 0.03);
+        assert_eq!(left.anchors[1].p, b);
+        assert_eq!(left.anchors[2].p, c);
+        assert!((rest.to_bezpath().perimeter(1e-6) - 20.0).abs() < 0.1);
+    }
+
+    #[test]
     fn cut_out_distinguishes_equal_length_routes() {
         let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
         for shared in [20.0, 100.0] {
