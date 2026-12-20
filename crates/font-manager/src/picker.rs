@@ -38,6 +38,7 @@ use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
 use serde::{Deserialize, Serialize};
 
+pub use crate::classify::{FontClass, FontScript};
 use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
@@ -177,49 +178,6 @@ craft_ui::words! {
     }
 }
 
-/// Photoshop's font classes, in its filter menu order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum FontClass {
-    /// Serif faces.
-    Serif,
-    /// Slab serif faces.
-    SlabSerif,
-    /// Sans serif faces.
-    SansSerif,
-    /// Script faces.
-    Script,
-    /// Monospaced faces.
-    Monospace,
-    /// Handwritten faces.
-    Handwritten,
-    /// Blackletter faces.
-    Blackletter,
-    /// Decorative faces.
-    Decorative,
-}
-
-impl FontClass {
-    /// Every class, in menu order.
-    pub const ALL: [FontClass; 8] = [
-        FontClass::Serif,
-        FontClass::SlabSerif,
-        FontClass::SansSerif,
-        FontClass::Script,
-        FontClass::Monospace,
-        FontClass::Handwritten,
-        FontClass::Blackletter,
-        FontClass::Decorative,
-    ];
-
-    /// The class of a family from its PANOSE and OS/2 data, else from its name; `None` when the
-    /// face can't be read.
-    pub fn of(catalog: &Catalog, family: &str) -> Option<FontClass> {
-        rank::class_of(catalog, family)
-    }
-}
-
 /// Photoshop's Font Preview Size (Type › Font Preview Size): how large the sample in each row is,
 /// or none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -275,101 +233,6 @@ impl<'a> SampleText<'a> {
 fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPickerSettings>) -> Option<&'s SampleText<'a>> {
     let key = settings.and_then(|s| s.sample_text.as_deref());
     texts.iter().find(|text| Some(text.key) == key).or_else(|| texts.first())
-}
-
-/// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
-/// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
-/// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
-/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum FontScript {
-    /// The basic Latin letters.
-    Latin,
-    /// Chinese, Japanese or Korean fonts.
-    EastAsian,
-    /// Japanese kana and CJK.
-    Japanese,
-    /// Thai.
-    Thai,
-    /// Devanagari.
-    Devanagari,
-    /// Bengali.
-    Bengali,
-    /// Gurmukhi.
-    Gurmukhi,
-    /// Gujarati.
-    Gujarati,
-    /// Odia.
-    Odia,
-    /// Tamil.
-    Tamil,
-    /// Telugu.
-    Telugu,
-    /// Kannada.
-    Kannada,
-    /// Malayalam.
-    Malayalam,
-}
-
-impl FontScript {
-    /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 13] = [
-        FontScript::Latin,
-        FontScript::EastAsian,
-        FontScript::Japanese,
-        FontScript::Thai,
-        FontScript::Devanagari,
-        FontScript::Bengali,
-        FontScript::Gurmukhi,
-        FontScript::Gujarati,
-        FontScript::Odia,
-        FontScript::Tamil,
-        FontScript::Telugu,
-        FontScript::Kannada,
-        FontScript::Malayalam,
-    ];
-
-    /// The script other than Latin that the picker reads and `language` (a code such as `ja`, `zh-Hant` or `pa-Arab`)
-    /// is written in: its script subtag when it has one, else its language's usual script. `None` for a language
-    /// written in Latin or in a script the picker does not read.
-    pub fn of_language(language: &str) -> Option<FontScript> {
-        // A single-character subtag starts an extension or private use, whose subtags name no script.
-        let mut subtags = language.split(['-', '_']).take_while(|tag| tag.len() != 1);
-        let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
-        if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
-            return match script.to_ascii_lowercase().as_str() {
-                "hans" | "hant" | "hani" | "hanb" | "hang" | "kore" => Some(FontScript::EastAsian),
-                "jpan" | "hrkt" | "hira" | "kana" => Some(FontScript::Japanese),
-                "thai" => Some(FontScript::Thai),
-                "deva" => Some(FontScript::Devanagari),
-                "beng" => Some(FontScript::Bengali),
-                "guru" => Some(FontScript::Gurmukhi),
-                "gujr" => Some(FontScript::Gujarati),
-                "orya" => Some(FontScript::Odia),
-                "taml" => Some(FontScript::Tamil),
-                "telu" => Some(FontScript::Telugu),
-                "knda" => Some(FontScript::Kannada),
-                "mlym" => Some(FontScript::Malayalam),
-                _ => None,
-            };
-        }
-        match primary.as_str() {
-            "zh" | "ko" | "yue" => Some(FontScript::EastAsian),
-            "ja" => Some(FontScript::Japanese),
-            "th" => Some(FontScript::Thai),
-            "hi" | "mr" | "ne" | "sa" | "kok" | "mai" => Some(FontScript::Devanagari),
-            "bn" | "as" => Some(FontScript::Bengali),
-            "pa" => Some(FontScript::Gurmukhi),
-            "gu" => Some(FontScript::Gujarati),
-            "or" => Some(FontScript::Odia),
-            "ta" => Some(FontScript::Tamil),
-            "te" => Some(FontScript::Telugu),
-            "kn" => Some(FontScript::Kannada),
-            "ml" => Some(FontScript::Malayalam),
-            _ => None,
-        }
-    }
 }
 
 /// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
