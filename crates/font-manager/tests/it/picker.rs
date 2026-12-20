@@ -1166,6 +1166,47 @@ fn the_open_list_shows_the_interface_languages_fonts_above_the_others() {
     assert!(cjk_row.rect.top() < inter_row.rect.top(), "the CJK family lists above Inter: {:?} {:?}", cjk_row.rect, inter_row.rect);
 }
 
+/// A picker told the interface language (`ui_language`) lists that language's fonts first under a host with no I18n;
+/// without it such a host lists in name order.
+#[trial]
+fn a_picker_told_the_interface_language_lists_its_fonts_first() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let open_list = |language: Option<&'static str>| {
+        // The rows' names as the list shows them in that language.
+        let all = family_rows(&catalog, &FamilyInfos::of(&catalog), "", None, &FontFilters::default(), &[], language.unwrap_or("en"));
+        let shown = |part: &str| all.iter().find(|row| row.family.contains(part)).expect("a family row").shown.clone();
+        let (cjk, inter) = (shown("CJK"), shown("Inter"));
+        let catalog = catalog.clone();
+        let jobs = Arc::new(craft_host::ManualJobs::new());
+        let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+        let mut settings = FontPickerSettings::default();
+        settings.language_fonts_first = true;
+        let mut family = String::new();
+        let mut fx = Fixture::new(move |ui| {
+            let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
+            if let Some(code) = language {
+                picker = picker.ui_language(code);
+            }
+            picker.show(ui);
+        });
+        fx.host(Arc::new(host));
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+        for _ in 0..3 {
+            jobs.run_all();
+            fx.settle();
+        }
+        let top = |label: &str| fx.by_label(label).expect("a family row").rect.top();
+        (top(&cjk), top(&inter))
+    };
+    let (cjk_top, inter_top) = open_list(Some("ja"));
+    assert!(cjk_top < inter_top, "told Japanese, the CJK family lists above Inter");
+    let (cjk_top, inter_top) = open_list(None);
+    assert!(inter_top < cjk_top, "untold, the host has no language and Inter lists first by name");
+}
+
 /// The `Plain` list names the language's group with a heading of its own, between the recents and all fonts, and it
 /// does not wait for the group: while the script reads are still to run it lists without loading.
 #[trial]

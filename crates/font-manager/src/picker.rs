@@ -1215,6 +1215,9 @@ pub struct FontPicker<'a> {
     /// default: the whole catalog.
     #[prop]
     view: Option<&'a CatalogView>,
+    /// The interface language ([`ui_language`](Self::ui_language)). None by default: the host's I18n language, else
+    /// English.
+    ui_language: Option<String>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1279,6 +1282,7 @@ impl<'a> FontPicker<'a> {
             format_marks: FormatMarks::default(),
             distinct_duplicates: false,
             view: None,
+            ui_language: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1294,6 +1298,20 @@ impl<'a> FontPicker<'a> {
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
         self
+    }
+
+    /// The interface language as a BCP 47 code (`"ja"`, `"zh-Hant"`), for a host that keeps its interface language
+    /// outside the framework host's I18n: the language's group
+    /// ([`FontPickerSettings::language_fonts_first`]) and the family names' language follow it in place of the host's.
+    #[must_use]
+    pub fn ui_language(mut self, code: impl Into<String>) -> Self {
+        self.ui_language = Some(code.into());
+        self
+    }
+
+    /// The interface language code: the one given ([`ui_language`](Self::ui_language)), else the host's.
+    fn language(&self, env: &EnvView<'_>) -> String {
+        self.ui_language.clone().unwrap_or_else(|| ui_language(env))
     }
 
     fn read_settings(&mut self, cx: &mut impl StageAccess) -> Option<FontPickerSettings> {
@@ -1367,7 +1385,7 @@ impl<'a> FontPicker<'a> {
 
     fn codec(&self, infos: Arc<FamilyInfos>, env: &EnvView<'_>, family: &str) -> FamilyCodec {
         let bracketed = (self.missing_brackets && self.is_missing(family)).then(|| family.to_owned());
-        FamilyCodec { infos, language: ui_language(env), free: self.kind == FontPickerKind::Plain, host: self.host_name(), bracketed }
+        FamilyCodec { infos, language: self.language(env), free: self.kind == FontPickerKind::Plain, host: self.host_name(), bracketed }
     }
 
     /// The name of the host row `current_host` names, which the field shows in place of the family.
@@ -1561,7 +1579,7 @@ impl<'a> FontPicker<'a> {
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog, &self.lookup());
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
-        let language = ui_language(&cx.env);
+        let language = self.language(&cx.env);
         // Without the language's group, so the steps wait on no script reads for it.
         let settings = settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
         let listing = rank::Listing {
