@@ -805,9 +805,11 @@ Breaking (migrate as shown):
   installed (`TWAINDSM.dll`) is loaded from the app's own folder or the Windows system folder at run time, never
   `PATH` or the working folder; the crate ships none of it. Each session enters a single-threaded COM apartment, so
   listing and opening are called from a thread outside the multithreaded one. `TwainScan::page_dpi` gives each
-  page's horizontal and vertical resolution, which its BMP header carries too.
+  page's horizontal and vertical resolution, which its BMP header carries too, and `TwainScan::own_window` whether
+  the driver showed its own window, where the person may have changed the settings.
   Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
-  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows.
+  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows. A glass scan is refused
+  (`ErrorKind::Unsupported`) while a feeder that can sense paper holds some, as such a driver may scan the feeder.
 - TWAIN loads nothing until the app asks, and every TWAIN call takes a `DriverMarker`. If the app stopped
   with a driver loaded, TWAIN calls return `ErrorKind::ConfirmReload` until the person agrees to load it again.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID

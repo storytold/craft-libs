@@ -2,12 +2,12 @@
 //! manager and the named driver and scans: `--features twain-hardware-tests`, with
 //!
 //! - `CRAFT_TWAIN_DEVICE`: part of the driver's product name, matching exactly one installed driver;
-//! - a page on the glass, and at least two sheets in the feeder, for the cancelled feeder scan. The recovery glass
-//!   scan needs the feeder empty after the cancel, as a driver that feeds out the rest of the sheets on a cancel
-//!   leaves it.
+//! - a driver that senses paper in its feeder, a page on the glass, and at least two sheets in the feeder, for the
+//!   cancelled feeder scan. The recovery scan is
+//!   of the glass when the cancel left the feeder empty, else of the sheets left in it.
 //!
-//! Build for the driver's width: a 32-bit driver needs `--target i686-pc-windows-msvc`. Run with `--nocapture` to see
-//! each step. The steps share one process and one marker, so they are one test.
+//! The test is ignored unless asked for, as `--all-features` builds include it: run it with `--ignored`. Build for the
+//! driver's width: a 32-bit driver needs `--target i686-pc-windows-msvc`. Run with `--nocapture` to see each step. The steps share one process and one marker, so they are one test.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -56,6 +56,7 @@ fn rested(key: &str) {
 }
 
 #[test]
+#[ignore = "requires a TWAIN driver, its scanner and CRAFT_TWAIN_DEVICE"]
 fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_marker() {
     let wanted = std::env::var("CRAFT_TWAIN_DEVICE").expect("set CRAFT_TWAIN_DEVICE to part of the driver's product name");
     let dir = tempfile::tempdir().unwrap();
@@ -116,12 +117,18 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     assert_eq!(marker.left_over().unwrap(), None, "a clean cancel left the marker");
     println!("4. feeder {feeder:?} cancelled: kept {} page(s), stop {:?}, warning {:?}", cancelled.files.len(), cancelled.stop, cancelled.warning);
 
-    // 5. After the device's rest, the next scan starts normally: a glass scan, now the feeder is empty, returns the
-    // glass's one page.
+    // 5. After the device's rest, the next scan starts normally: a glass scan returns the glass's one page once the
+    // cancel left the feeder empty, as a driver that feeds out the rest of the sheets does; while sheets remain, the
+    // glass is refused as in step 3 and a feeder scan takes them.
     rested(&scanner.key);
-    let again = scanner.prepare(glass).unwrap().acquire(|| false, |_| {}).expect("the recovery scan runs: empty the feeder");
-    assert!(again.files.len() == 1 && readable(&again.files[0].1), "{} recovery glass pages", again.files.len());
+    let (again, source) = match scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) {
+        Err(e) if e.kind() == ErrorKind::Unsupported => (scanner.prepare(feeder).unwrap().acquire(|| false, |_| {}), Source::Feeder),
+        glass_scan => (glass_scan, Source::Glass),
+    };
+    let again = again.expect("the recovery scan runs");
+    assert!(!again.files.is_empty() && again.files.iter().all(|(_, f)| readable(f)), "unreadable recovery page");
+    assert!(source != Source::Glass || again.files.len() == 1, "{} recovery glass pages", again.files.len());
     assert_eq!(again.stop, None);
     assert_eq!(marker.left_over().unwrap(), None, "the recovery scan left the marker");
-    println!("5. recovery glass {glass:?}: {} page(s), {} dpi, warning {:?}", again.files.len(), again.dpi, again.warning);
+    println!("5. recovery {source:?} scan: {} page(s), {} dpi, warning {:?}", again.files.len(), again.dpi, again.warning);
 }

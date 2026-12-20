@@ -819,7 +819,7 @@ pub struct TwainScan {
     /// The first failure, whose kind a scan with no page reports.
     failure: Option<ErrorKind>,
     /// The driver showed its own window, where the person may have changed the settings.
-    own_window: bool,
+    pub own_window: bool,
     /// The caller asked to stop and the scan acted on it.
     stopping: bool,
 }
