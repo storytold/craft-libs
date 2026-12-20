@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::compute_checksum;
 use skrifa::raw::{CollectionRef, TableProvider};
@@ -73,8 +73,17 @@ pub fn list_collection_faces(bytes: &[u8]) -> Result<Vec<FontCollectionFace>, Fo
         if usize::from(directory.num_tables()) != records.len() {
             return Err(InvalidCollection);
         }
-        let names = font.name().ok();
         remaining = remaining.checked_sub(records.len()).ok_or(TooComplex)?;
+        let mut tags = BTreeSet::new();
+        for record in records {
+            let offset = record.offset() as usize;
+            let end = offset.checked_add(record.length() as usize).ok_or(InvalidCollection)?;
+            // Collection offsets are absolute and table bytes may be shared across faces.
+            if end > bytes.len() || !tags.insert(record.tag()) {
+                return Err(InvalidCollection);
+            }
+        }
+        let names = font.name().ok();
         remaining = remaining.checked_sub(names.as_ref().map_or(0, |table| table.name_record().len())).ok_or(TooComplex)?;
         if let Some(table) = &names {
             // A font can repeat long strings across records and multiple faces. Account for
