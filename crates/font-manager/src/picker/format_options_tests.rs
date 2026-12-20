@@ -169,6 +169,16 @@ fn a_family_named_like_a_row_keeps_the_other_family_whole() {
     let rows = |text: &str| fx.texts().iter().filter(|painted| painted.text == text).count();
     assert_eq!(rows("Dual Sans (TT)"), 1, "the family of that name has one row");
     assert!(painted(&fx, "Dual Sans") && !painted(&fx, "Dual Sans (OTF)"), "the other family keeps one row");
+
+    // The catalog finds other names than a family's own by their letters and digits: "Dual Sans (TT)" names this one.
+    let faces = [
+        face("Dual Sans", "DualSansTT-Regular", Kind::TrueType),
+        face("Dual Sans", "DualSans-Regular", Kind::Cff),
+        face("Dual Sans TT", "DualSansPlain-Regular", Kind::TrueType),
+    ];
+    let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let (fx, _) = opened(catalog, "Dual Sans TT", |picker| picker.distinct_duplicates(true));
+    assert!(!painted(&fx, "Dual Sans (TT)"), "no row is named like another family");
 }
 
 /// A family whose regular face draws in colour shows its outline format's badge, or with `color_format` the colour
@@ -252,12 +262,38 @@ fn document_fonts_in_a_view_find_the_documents_own_fonts() {
 /// technology's face stands in for it, and it stays missing.
 #[trial]
 fn document_fonts_with_a_format_suffix_need_that_technology() {
-    let catalog = catalog_of(&[&face("Mono Sans", "MonoSans-Regular", Kind::TrueType)]);
+    let catalog = catalog_of(&[&face("Mono Sans", "MonoSans-Regular", Kind::TrueType), &legacy_face("Legacy Sans", "Legacy Sans (OTF)")]);
     let fonts = [
         DocumentFont::new("Mono Sans (TT)", "Regular", None),
         DocumentFont::new("Mono Sans (OTF)", "Regular", None),
         DocumentFont::new("Mono Sans (OTF)", "Regular", Some("MonoSans-Regular (OTF)")),
+        // A face's own name that ends like a suffix names that face.
+        DocumentFont::new("Legacy Sans (OTF)", "Regular", None),
     ];
     let status: Vec<FontStatus> = document_fonts(&catalog, &fonts).into_iter().map(|row| row.status).collect();
-    assert_eq!(status, [FontStatus::Installed, FontStatus::Missing, FontStatus::Missing]);
+    assert_eq!(status, [FontStatus::Installed, FontStatus::Missing, FontStatus::Missing, FontStatus::Installed]);
+}
+
+/// A TrueType face in Regular of the typographic family `family` (name ID 16) whose legacy family (ID 1) is `legacy`.
+fn legacy_face(family: &str, legacy: &str) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::{NameId, Tag};
+
+    let records = vec![
+        NameRecord::new(3, 1, 0x409, NameId::new(1), legacy.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} Regular").into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), "LegacyFace-Regular".to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(16), family.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(17), "Regular".to_owned().into()),
+    ];
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&Os2 { us_weight_class: 400, us_width_class: 5, ..Default::default() }).expect("OS/2");
+    builder.add_table(&Maxp::new(1)).expect("maxp");
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
 }

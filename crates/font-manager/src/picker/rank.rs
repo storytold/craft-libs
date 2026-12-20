@@ -374,8 +374,9 @@ impl FamilyInfos {
     }
 
     /// The family data of `catalog` as `lookup` lists it. A split family keeps its whole family's data under its own
-    /// name too, so a name without a suffix stays a known family. A family stays one row when another family has the
-    /// name of one of its rows, which names that family to the catalog.
+    /// name too, so a name without a suffix stays a known family. A family stays one row when a face has the name of
+    /// one of its rows as any name the catalog finds it by before a format suffix, so that row's pick would name that
+    /// face to the catalog.
     pub(super) fn with_lookup(catalog: &Catalog, lookup: Lookup) -> FamilyInfos {
         // Grouped ignoring ASCII case as the catalog groups families. Each spelling of the family's faces finds the
         // family's data; the first face's spelling is the catalog's ([`Catalog::families`]).
@@ -383,7 +384,7 @@ impl FamilyInfos {
         for face in lookup.faces(catalog).iter() {
             groups.entry(face.family.to_ascii_lowercase()).or_default().push(face.clone());
         }
-        let named: HashSet<String> = groups.keys().cloned().collect();
+        let named: HashSet<String> = groups.values().flatten().flat_map(crate::missing::face_names).map(crate::missing::name_key).collect();
         let row_key = |lower: &str, suffix: &str| suffixed(lower, suffix).to_ascii_lowercase();
         let mut families: HashMap<String, Info> = HashMap::new();
         let mut split: HashSet<String> = HashSet::new();
@@ -400,7 +401,10 @@ impl FamilyInfos {
                 faces.retain(|f| !f.is_hidden());
             }
             let Some(info) = family_info(&faces, lookup.color) else { continue };
-            if lookup.split && two_technologies(&faces) && ["OTF", "TT"].iter().all(|suffix| !named.contains(&row_key(&lower, suffix))) {
+            if lookup.split
+                && two_technologies(&faces)
+                && ["OTF", "TT"].iter().all(|suffix| !named.contains(&crate::missing::name_key(&suffixed(&lower, suffix))))
+            {
                 for suffix in ["OTF", "TT"] {
                     let of_technology: Vec<FaceInfo> = faces.iter().filter(|face| format_suffix(face) == suffix).cloned().collect();
                     let Some(mut row) = family_info(&of_technology, lookup.color) else { continue };

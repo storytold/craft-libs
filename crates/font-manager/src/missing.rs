@@ -125,12 +125,12 @@ fn rows_of(
         if rows.iter().any(|r| r.font == *font) {
             continue;
         }
-        let named_face = |ps: &str| by_postscript_name(ps).is_some_and(|face| of_named_technology(ps, face.postscript_name.as_deref(), &face));
+        let named_face = |ps: &str| by_postscript_name(ps).is_some_and(|face| of_named_technology(ps, &face));
         let status = if font.family.is_empty() || font.postscript_name.as_deref().is_some_and(named_face) {
             FontStatus::Installed
         } else {
             match resolve(&font.family, &font.style) {
-                Some((face, _)) if !of_named_technology(&font.family, Some(&face.family), &face) => FontStatus::Missing,
+                Some((face, _)) if !of_named_technology(&font.family, &face) => FontStatus::Missing,
                 Some((_, Match::Exact)) => FontStatus::Installed,
                 Some((face, Match::NearestStyle)) => FontStatus::OtherStyle(face.style),
                 None => FontStatus::Missing,
@@ -142,13 +142,33 @@ fn rows_of(
 }
 
 /// Whether `face`, found for `name`, is of the technology a format suffix of `name` names (`"Minion Pro (OTF)"`); true
-/// when `name` has no suffix or is the face's own name `own`. A face of another technology only stands in for the
-/// font, which stays missing.
-fn of_named_technology(name: &str, own: Option<&str>, face: &FaceInfo) -> bool {
+/// when `name` has no suffix or is one of the face's own names ([`face_names`]), which the catalog finds before it reads
+/// a suffix. A face of another technology only stands in for the font, which stays missing.
+fn of_named_technology(name: &str, face: &FaceInfo) -> bool {
     match split_format_suffix(name) {
-        Some((_, suffix)) if !own.is_some_and(|own| own.eq_ignore_ascii_case(name)) => has_technology(face, suffix),
+        Some((_, suffix)) if !face_names(face).any(|own| name_key(own) == name_key(name)) => has_technology(face, suffix),
         _ => true,
     }
+}
+
+/// The names the catalog finds `face` by before it reads a format suffix ([`Catalog::resolve`]): its family, legacy,
+/// WWS, localized, full and PostScript names.
+pub(crate) fn face_names(face: &FaceInfo) -> impl Iterator<Item = &str> {
+    [
+        Some(face.family.as_str()),
+        face.legacy_family.as_deref(),
+        face.wws_family.as_deref(),
+        face.full_name.as_deref(),
+        face.postscript_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(face.localized_families.iter().map(|n| n.name.as_str()))
+}
+
+/// `name` as the catalog compares other names than a family's own: its letters and digits, in lower case.
+pub(crate) fn name_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// One warning per missing family for the open job's warning list, in document order, worded by
