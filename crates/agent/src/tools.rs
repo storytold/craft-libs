@@ -97,12 +97,24 @@ pub trait AgentTools {
     /// Run one tool with its arguments (a JSON object), confined to `roots`.
     fn call(&mut self, name: &str, args: &Value, roots: &Roots) -> ToolResult;
 
+    /// [`call`](Self::call) for an app whose tools hand their work on (to a queue the window runs
+    /// later): `wanted` says whether the call is still wanted, so work it has not started yet can be
+    /// dropped once the turn was stopped or is over. The default runs [`call`](Self::call).
+    fn call_while(&mut self, name: &str, args: &Value, roots: &Roots, wanted: &Wanted) -> ToolResult {
+        let _ = wanted;
+        self.call(name, args, roots)
+    }
+
     /// What the app tells the agent about the document with each request (its name, the
     /// selection, the current layer), or `None` for nothing.
     fn context(&mut self) -> Option<String> {
         None
     }
 }
+
+/// Whether a tool call is still wanted: `false` once its turn was stopped or is over, or the
+/// read-only mode came on and refuses it.
+pub type Wanted = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The tool set an agent gets while the app is in a mode that only reads (FigCraft's Developer
 /// Mode): only these tools are listed and run, and the agent is told so.

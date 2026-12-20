@@ -338,7 +338,7 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<Run>, call_id: &str
     // The window gets to the call later: Stop, the run's end or the read-only mode may come first.
     let (turn, own, held) = (gate.clone(), stamp.clone(), (name.to_string(), args.clone()));
     let wanted = move || live(&turn.turn, &own) && !(turn.reading_only() && turn.context.read_only_refusal(&held.0, &held.1).is_some());
-    let result = remote.call_while(name, args, Box::new(wanted));
+    let result = remote.call_while(name, args, Arc::new(wanted));
     // The run ended while the window had the call: its answer still goes to the program, but the
     // panel (maybe showing the next chat by now) and the next run's edit mark hear nothing of it.
     while_live(gate, stamp, || {

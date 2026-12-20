@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use craft_mcp::roots::Roots;
 use serde_json::Value;
 
-use crate::tools::{AgentTools, ToolResult};
+use crate::tools::{AgentTools, ToolResult, Wanted};
 
 /// What the agent asks of the window.
 enum Ask {
@@ -25,10 +25,6 @@ enum Answer {
     Tools(Vec<Value>),
     Result(ToolResult),
 }
-
-/// Whether a request is still wanted when the UI thread gets to it (its turn not stopped or over,
-/// the call not barred by a read-only mode that came on meanwhile).
-type Wanted = Box<dyn Fn() -> bool + Send>;
 
 /// One request from the agent's threads, waiting for the UI thread.
 struct Pending {
@@ -95,7 +91,7 @@ fn answer(pending: Pending, tools: &mut dyn AgentTools, roots: &Roots) {
         Ask::Call { .. } if stale => {
             Answer::Result(ToolResult::error("Not run: the turn ended, or the read-only mode came on, before the window got to it"))
         }
-        Ask::Call { name, args } => Answer::Result(tools.call(&name, &args, roots)),
+        Ask::Call { name, args } => Answer::Result(tools.call_while(&name, &args, roots, &pending.wanted)),
     };
     // The agent may have stopped waiting (Stop, a time-out): nothing to tell then.
     let _ = pending.reply.send(answer);
@@ -114,7 +110,7 @@ impl Remote {
 
     /// The app's tools, as MCP lists them.
     pub fn tools(&self) -> Result<Vec<Value>, String> {
-        match self.ask(Ask::Tools, Box::new(|| true))? {
+        match self.ask(Ask::Tools, Arc::new(|| true))? {
             Answer::Tools(t) => Ok(t),
             Answer::Result(r) => Err(r.joined_text()),
         }
@@ -122,12 +118,13 @@ impl Remote {
 
     /// Run one of the app's tools in the window.
     pub fn call(&self, name: &str, args: &Value) -> ToolResult {
-        self.call_while(name, args, Box::new(|| true))
+        self.call_while(name, args, Arc::new(|| true))
     }
 
     /// Run one of the app's tools in the window, unless `wanted` says no when the window gets to it
     /// (the turn that asked was stopped or is over): a call that has not started then runs nothing.
-    pub fn call_while(&self, name: &str, args: &Value, wanted: Box<dyn Fn() -> bool + Send>) -> ToolResult {
+    /// The tool gets `wanted` too ([`AgentTools::call_while`]).
+    pub fn call_while(&self, name: &str, args: &Value, wanted: Wanted) -> ToolResult {
         match self.ask(Ask::Call { name: name.to_string(), args: args.clone() }, wanted) {
             Ok(Answer::Result(r)) => r,
             Ok(Answer::Tools(_)) => ToolResult::error("the window answered another request"),
@@ -182,7 +179,7 @@ mod tests {
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stopped.clone();
         let agent =
-            std::thread::spawn(move || remote.call_while("make", &json!({}), Box::new(move || !flag.load(std::sync::atomic::Ordering::Relaxed))));
+            std::thread::spawn(move || remote.call_while("make", &json!({}), Arc::new(move || !flag.load(std::sync::atomic::Ordering::Relaxed))));
         // Stop comes while the call waits for the window.
         let mut tools = Seen(Vec::new());
         let roots = Roots::default();
@@ -207,6 +204,40 @@ mod tests {
         assert_eq!(remote.call("make", &json!({})).first_text(), "made");
         drop(remote);
         assert_eq!(server.join().expect("server thread"), 1, "the call ran once and the thread ended");
+    }
+
+    #[test]
+    fn a_tool_that_hands_its_work_on_learns_when_the_call_is_no_longer_wanted() {
+        /// Hands its work to a queue the window runs later: Stop comes meanwhile.
+        struct Queued {
+            stop: Arc<std::sync::atomic::AtomicBool>,
+            seen: Vec<bool>,
+        }
+        impl AgentTools for Queued {
+            fn tools(&mut self) -> Vec<Value> {
+                Vec::new()
+            }
+            fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> ToolResult {
+                ToolResult::error("call_while runs instead")
+            }
+            fn call_while(&mut self, _name: &str, _args: &Value, _roots: &Roots, wanted: &Wanted) -> ToolResult {
+                self.seen.push(wanted());
+                self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.seen.push(wanted());
+                ToolResult::text("queued")
+            }
+        }
+        let (bridge, remote) = pair(Arc::new(|| {}));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let agent =
+            std::thread::spawn(move || remote.call_while("make", &json!({}), Arc::new(move || !flag.load(std::sync::atomic::Ordering::Relaxed))));
+        let mut tools = Queued { stop, seen: Vec::new() };
+        while bridge.serve(&mut tools, &Roots::default()) == 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(agent.join().expect("agent thread").first_text(), "queued");
+        assert_eq!(tools.seen, vec![true, false], "the tool sees the Stop that came after it started");
     }
 
     #[test]

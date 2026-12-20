@@ -318,7 +318,7 @@ impl Agent {
         let (stop, context, read_only, turn_read_only, held) =
             (cancel.clone(), self.context.clone(), self.read_only.clone(), self.turn_read_only.clone(), review.clone());
         let wanted = move || !stop.load(Ordering::Relaxed) && !refused_now(&context, &read_only, &turn_read_only, &held);
-        let result = self.remote.call_while(&review.tool, &review.args, Box::new(wanted));
+        let result = self.remote.call_while(&review.tool, &review.args, Arc::new(wanted));
         let image = result.first_image().filter(|_| !result.is_error);
         out(ChatEvent::ToolEnd {
             id,
@@ -459,6 +459,59 @@ mod tests {
         assert!(a.system().ends_with("rules"));
         a.turn_read_only.store(true, Ordering::Relaxed);
         assert!(a.system().contains("READ ONLY"));
+    }
+
+    /// A turn's mode changes, interrupted by Stop or a failure, and the chat reopened: each resumed
+    /// request says the mode whenever the program may not know it (from FigCraft's Developer Mode).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_interrupted_mode_change_is_said_again_until_a_turn_completes() {
+        enum End {
+            Ran,
+            Stopped,
+            Failed,
+        }
+        let dir = std::env::temp_dir().join(format!("craft-agent-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("chat.json");
+        for kind in CliKind::ALL {
+            let mut a = agent(kind);
+            let mut turn = |read_only: bool, note: Option<&str>, end: End| {
+                a.turn_read_only.store(read_only, Ordering::Relaxed);
+                let request = a.request("next", a.cli_session.is_some());
+                match note {
+                    Some(note) => assert!(request.starts_with(note) && request.ends_with("next"), "{kind:?}: {request}"),
+                    None => assert_eq!(request, "next", "{kind:?}"),
+                }
+                let outcome = crate::cli::Outcome {
+                    session: Some("s-1".into()),
+                    usage: Usage::default(),
+                    stopped: matches!(end, End::Stopped),
+                    error: matches!(end, End::Failed).then(|| "could not start".to_string()),
+                };
+                let _ = a.took(kind, read_only, outcome, &|_| {});
+            };
+            let codex = |note| (kind == CliKind::Codex).then_some(note);
+            turn(false, None, End::Ran);
+            // The program got the read-only note and started answering before Stop; then straight back.
+            turn(true, Some("READ ONLY"), End::Stopped);
+            turn(false, Some("EDIT AGAIN"), End::Ran);
+            turn(false, codex("EDIT AGAIN"), End::Ran);
+            // Into the mode again, until a turn completes.
+            turn(true, Some("READ ONLY"), End::Stopped);
+            turn(true, Some("READ ONLY"), End::Failed);
+            turn(true, Some("READ ONLY"), End::Ran);
+            turn(true, codex("READ ONLY"), End::Ran);
+            // Stopped on the way out, then the chat is reopened in the mode: the mode is unknown.
+            turn(false, Some("EDIT AGAIN"), End::Stopped);
+            a.save_history(&path).expect("saved");
+            let mut back = agent(kind);
+            back.load_history(&path).expect("loaded");
+            back.turn_read_only.store(true, Ordering::Relaxed);
+            assert!(back.request("next", back.cli_session.is_some()).starts_with("READ ONLY"), "{kind:?} resumed in the mode");
+            assert_eq!(back.request("first", false), "first", "a new conversation gets the mode with its instructions");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

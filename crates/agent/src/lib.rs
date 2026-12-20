@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 pub use craft_mcp::roots::Roots;
 pub use session::{Agent, ChatEvent, Resume, approval_detail};
 pub use skills::{Skill, SkillBook};
-pub use tools::{AgentContext, AgentTools, ReadOnly, Review, Shown, ToolResult};
+pub use tools::{AgentContext, AgentTools, ReadOnly, Review, Shown, ToolResult, Wanted};
 
 /// What a turn answers where no program can be started (the web build).
 pub const UNSUPPORTED: &str = "command-line agents run only in the desktop app: a web page can't start Claude Code, Codex or OpenCode";
