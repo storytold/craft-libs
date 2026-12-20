@@ -3280,7 +3280,9 @@ impl Lane<'_> {
             let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
             // The moved clips' own edges are no targets: they move with the drag.
             let (start, start_hit) = self.snapped(first + raw, moving);
-            let (offset, hit) = if start != first + raw {
+            // An exact landing is a hit: `snapped` reports the target even when the first edge
+            // already stands on it, and the last edge must not pull the group off it.
+            let (offset, hit) = if start_hit.is_some() {
                 (start - first, start_hit)
             } else {
                 let (end, end_hit) = self.snapped(last + raw, moving);
@@ -3306,7 +3308,14 @@ impl Lane<'_> {
                 // `pressed.moving` once its capture holds them: it snaps as a Selection move of that
                 // group does. Before the panel fills them (the lane's own first update) the pointer's
                 // frame time stands.
-                let (delta, hit) = group_offset(&pressed.moving).unwrap_or((self.rate_snap(moved), None));
+                let (delta, hit) = group_offset(&pressed.moving).unwrap_or_else(|| {
+                    // No held clip on this lane to measure by (the press lane holds no picked
+                    // clip): the captured starts still limit the move, so the earliest clip
+                    // the move carries cannot cross the sequence start.
+                    let raw = self.rate_snap(moved);
+                    let limit = pressed.bounds.iter().map(|(_, start)| *start).min();
+                    (limit.map_or(raw, |min| raw.max(-min)), None)
+                });
                 let edit = ClipEdit::Move {
                     clips: Vec::new(),
                     delta,
