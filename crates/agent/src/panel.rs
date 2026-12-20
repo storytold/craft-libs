@@ -268,6 +268,7 @@ impl AgentPanelState {
         self.save();
         self.folder = folder;
         self.entries.clear();
+        self.clear_failed = None;
         self.usage = Usage::default();
         let mut connection = None;
         if let Some(path) = self.transcript_path()
@@ -1014,7 +1015,8 @@ mod tests {
         // Not as a failed request: its Try again would offer the old request again.
         assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
         assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Failed, .. })), "the left turn's card still runs");
-        s.folder = None;
+        s.set_folder(None);
+        assert!(s.clear_failed.is_none(), "the old chat's error shows under another one");
         let _ = std::fs::remove_file(&blocked);
     }
 

@@ -30,7 +30,8 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 /// The largest header block accepted.
 const MAX_HEADERS: usize = 64 * 1024;
 /// How long a call waits for the person's Allow before it is refused.
-const ALLOW_WAIT: Duration = Duration::from_secs(600);
+/// Short under test, so a wait that misses its run's end shows as a time-out, not a hang.
+const ALLOW_WAIT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(600) };
 
 /// How often a wait for an Allow looks whether its turn is still on.
 const ALLOW_POLL: Duration = Duration::from_millis(100);
@@ -268,86 +269,102 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<Run>, call_id: &str
         end(false, context.tool_title(name, args), &reason);
         Some(ToolResult::error(format!("Not run: {reason}")))
     };
-    // A call from a turn that was stopped or is over runs nothing, and shows no card in the next.
-    if !live(&gate.turn, stamp) {
-        return ToolResult::error("Not run: the user stopped the agent");
-    }
-    (gate.sink)(ChatEvent::ToolStart { id: call_id.to_string(), name: name.to_string(), args: args.clone() });
-    // Loading a skill only reads, whatever the app's read-only set lists.
-    if name == crate::skills::TOOL_NAME {
-        let (text, ok) = crate::skills::call(&gate.skills, args);
-        end(ok, context.tool_title(name, args), &text);
-        return if ok { ToolResult::text(text) } else { ToolResult::error(text) };
-    }
-    if gate.reading_only()
-        && let Some(refusal) = refused()
-    {
-        return refusal;
+    let stopped = || ToolResult::error("Not run: the user stopped the agent");
+    // A call from a run that was stopped or is over runs nothing, and shows no card in the next.
+    let early = while_live(gate, stamp, || {
+        (gate.sink)(ChatEvent::ToolStart { id: call_id.to_string(), name: name.to_string(), args: args.clone() });
+        // Loading a skill only reads, whatever the app's read-only set lists.
+        if name == crate::skills::TOOL_NAME {
+            let (text, ok) = crate::skills::call(&gate.skills, args);
+            end(ok, context.tool_title(name, args), &text);
+            return Some(if ok { ToolResult::text(text) } else { ToolResult::error(text) });
+        }
+        if gate.reading_only() { refused() } else { None }
+    });
+    match early {
+        None => return stopped(),
+        Some(Some(done)) => return done,
+        Some(None) => {}
     }
     if let Some(reason) = context.approval(name, args)
         && gate.permission.load(Ordering::Relaxed) == 0
     {
+        // The card's id is its run's own: JSON-RPC ids start again in every run of the program.
+        let card = format!("{:p}-{call_id}", Arc::as_ptr(stamp));
         let (tx, rx) = channel();
-        (gate.sink)(ChatEvent::Permission { id: call_id.to_string(), name: name.to_string(), args: args.clone(), reason: reason.clone(), reply: tx });
-        // The wait ends with the turn too: this thread serves every request, the next turn's included.
+        let permission = ChatEvent::Permission { id: card.clone(), name: name.to_string(), args: args.clone(), reason: reason.clone(), reply: tx };
+        if while_live(gate, stamp, || (gate.sink)(permission)).is_none() {
+            return stopped();
+        }
+        // The wait ends with the run too: this thread serves every request, the next run's included.
         let asked = std::time::Instant::now();
+        let mut ended = false;
         let answer = loop {
             match rx.recv_timeout(ALLOW_POLL) {
                 Ok(allow) => break Some(allow),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if live(&gate.turn, stamp) && asked.elapsed() < ALLOW_WAIT => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !live(&gate.turn, stamp) => {
+                    ended = true;
+                    break None;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if asked.elapsed() < ALLOW_WAIT => {}
                 Err(e) => {
                     log::debug!("no answer to the permission request: {e}");
                     break None;
                 }
             }
         };
+        if answer.is_none() {
+            // Taken down even after the run's end: no later card has its id.
+            (gate.sink)(ChatEvent::PermissionExpired { id: card });
+        }
         match answer {
-            Some(true) => {}
-            Some(false) => {
-                end(false, name.to_string(), "Denied by the user");
-                return ToolResult::error(format!("Not run: the user denied this action ({reason})"));
-            }
-            None if !live(&gate.turn, stamp) => {
-                (gate.sink)(ChatEvent::PermissionExpired { id: call_id.to_string() });
-                return ToolResult::error("Not run: the user stopped the agent");
-            }
+            None if ended => return stopped(),
             None => {
-                (gate.sink)(ChatEvent::PermissionExpired { id: call_id.to_string() });
-                end(false, name.to_string(), "Not answered in time");
+                while_live(gate, stamp, || end(false, name.to_string(), "Not answered in time"));
                 return ToolResult::error(format!("Not run: the user did not answer in time ({reason})"));
             }
-        }
-        // Stop, or the read-only mode, may have come while the Allow was waiting.
-        if !live(&gate.turn, stamp) {
-            end(false, name.to_string(), "Stopped by the user");
-            return ToolResult::error("Not run: the user stopped the agent");
-        }
-        if gate.reading_only()
-            && let Some(refusal) = refused()
-        {
-            return refusal;
+            Some(false) => {
+                while_live(gate, stamp, || end(false, name.to_string(), "Denied by the user"));
+                return ToolResult::error(format!("Not run: the user denied this action ({reason})"));
+            }
+            // Stop, the run's end or the read-only mode may have come while the Allow was waiting.
+            Some(true) => match while_live(gate, stamp, || if gate.reading_only() { refused() } else { None }) {
+                None => return stopped(),
+                Some(Some(done)) => return done,
+                Some(None) => {}
+            },
         }
     }
-    // The window gets to the call later: Stop, the turn's end or the read-only mode may come first.
+    // The window gets to the call later: Stop, the run's end or the read-only mode may come first.
     let (turn, own, held) = (gate.clone(), stamp.clone(), (name.to_string(), args.clone()));
     let wanted = move || live(&turn.turn, &own) && !(turn.reading_only() && turn.context.read_only_refusal(&held.0, &held.1).is_some());
     let result = remote.call_while(name, args, Box::new(wanted));
     // The run ended while the window had the call: its answer still goes to the program, but the
     // panel (maybe showing the next chat by now) and the next run's edit mark hear nothing of it.
-    // The run can't end in between: its end waits for this read guard, so `Done` comes after.
-    let Ok(now) = gate.turn.read() else { return result };
-    if stamp.stopped() || !Arc::ptr_eq(&now, stamp) {
-        return result;
-    }
-    if !result.is_error && context.mutating(name, args) {
-        gate.edited.store(true, Ordering::Relaxed);
-    }
-    end(!result.is_error, context.tool_title(name, args), &result.joined_text());
-    for shown in &result.shown {
-        (gate.sink)(ChatEvent::Shown(shown.clone()));
-    }
-    drop(now);
+    while_live(gate, stamp, || {
+        if !result.is_error && context.mutating(name, args) {
+            gate.edited.store(true, Ordering::Relaxed);
+        }
+        end(!result.is_error, context.tool_title(name, args), &result.joined_text());
+        for shown in &result.shown {
+            (gate.sink)(ChatEvent::Shown(shown.clone()));
+        }
+    });
     result
+}
+
+/// Run `f`, which reports to the panel, only while the call's run is the current one and was not
+/// stopped, holding the turn's read guard throughout: the run's end waits for it, so nothing `f`
+/// sends comes after the run's `Done`. `f` must not call [`live`]: a second read can wait behind
+/// the end's write and never return.
+fn while_live<T>(gate: &Gate, stamp: &Arc<Run>, f: impl FnOnce() -> T) -> Option<T> {
+    let now = gate.turn.read().ok()?;
+    if stamp.stopped() || !Arc::ptr_eq(&now, stamp) {
+        return None;
+    }
+    let out = f();
+    drop(now);
+    Some(out)
 }
 
 /// Serve one keep-alive connection until it closes or sends something unreadable. Each request is
