@@ -266,6 +266,7 @@ craft-objects = { workspace = true, optional = true }
 craft-font-info = { workspace = true, optional = true }
 craft-publish = { workspace = true, optional = true }
 craft-machine = { workspace = true, optional = true }
+craft-font-cff2 = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
 
 [features]
@@ -556,6 +557,8 @@ flow = ["dep:craft-flow"]
 
 font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
+
+font-cff2 = ["dep:craft-font-cff2"]
 
 font-color = ["dep:craft-font-color"]
 

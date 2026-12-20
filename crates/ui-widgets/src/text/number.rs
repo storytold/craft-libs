@@ -791,6 +791,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// Identifies the target of this field's edit, for a control reused across drawings or selections.
     /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
     /// two bound values are equal. Late composition commits cannot enter the new target's draft.
+    /// An open popup slider closes, and the rest of its held press cannot edit either target.
     /// The field keeps its identity and focus.
     #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {

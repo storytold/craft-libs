@@ -22,6 +22,13 @@ use std::ops::RangeInclusive;
 #[derive(Clone, Copy, Default)]
 struct SliderOpening(f64);
 
+/// The semantic target whose popup gesture and rollback snapshots belong to this field.
+#[derive(Clone, Default)]
+struct SliderTarget {
+    seen: bool,
+    key: Option<egui::IdSalt>,
+}
+
 /// Whether a keep-last slider has an adopted gesture still running in its number field.
 #[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
@@ -108,8 +115,30 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         value.named().map(NumberPick::Choice).or_else(|| value.number().filter(|value| value.is_finite()).map(NumberPick::Number))
     }
 
+    /// Drops the old target's slider state when the edit target changed since the last pass. Returns whether that
+    /// closed the old target's popup. An opening asked for in this pass, over a closed popup, is the new target's.
+    fn retire_old_slider(&self, cx: &mut Cx<'_, Self>, popup: PopupHandle) -> bool {
+        let target = cx.memory::<SliderTarget>();
+        let changed = target.seen && target.key != self.options.edit_target;
+        *target = SliderTarget { seen: true, key: self.options.edit_target };
+        if !changed {
+            return false;
+        }
+        // The text part retired the parent edit. Never adopt the old child or its rollback into the new binding.
+        *cx.memory::<SliderStep<V>>() = SliderStep::default();
+        cx.memory::<AdoptedSliderGesture>().0 = false;
+        let began_open = popup.is_open(cx) != popup.changed(cx);
+        if began_open {
+            popup.close_and_refresh(cx);
+        }
+        began_open
+    }
+
     pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
         let popup = cx.popup("slider");
+        if self.retire_old_slider(cx, popup) {
+            return;
+        }
         // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
         let open = popup.is_open(cx);
         let held = cx.value().cloned();
