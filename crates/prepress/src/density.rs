@@ -37,7 +37,8 @@ pub fn neutral_density_from_l(l_star: f32) -> f32 {
 /// [`MIN_NEUTRAL_DENSITY`]`..=`[`MAX_NEUTRAL_DENSITY`], rounded to three decimals (half away
 /// from zero). `None` outside the range; a value is checked before it is rounded.
 pub fn checked_neutral_density(value: f64) -> Option<f32> {
-    let range = f64::from(MIN_NEUTRAL_DENSITY)..=f64::from(MAX_NEUTRAL_DENSITY);
+    // Decimal bounds: `f64::from(0.001_f32)` is a little above 0.001 and would refuse it.
+    let range = 0.001..=10.0;
     (value.is_finite() && range.contains(&value)).then(|| round_density(value))
 }
 
@@ -62,6 +63,7 @@ mod tests {
         for bad in [0.0, 0.0004, -1.0, 10.0004, 1e9, f64::NAN, f64::INFINITY] {
             assert_eq!(checked_neutral_density(bad), None, "{bad}");
         }
+        assert!(checked_neutral_density(0.001).is_some() && checked_neutral_density(10.0).is_some(), "the bounds are accepted");
         let kept = checked_neutral_density(0.12345).unwrap_or_default();
         assert!((kept - 0.123).abs() < 1e-6, "rounded to three decimals: {kept}");
     }
