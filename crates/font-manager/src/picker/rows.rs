@@ -52,13 +52,15 @@ const LEAST_ROWS: usize = 3;
 /// The column of the sample in the family's face.
 const SAMPLE: ColumnKey = ColumnKey::new("sample");
 
-/// The headings of the `Plain` list.
+/// The headings of the `Plain` list, and the heading of the similar group of a search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Heading {
     Recent,
     /// Over the group of the families that cover the interface language's script.
     Language(FontScript),
     All,
+    /// Over the families most like the one a search names (`similar_in_search`).
+    Similar,
 }
 
 /// Which gap a gap slot is: the one after a host group (before the next group or the families), the one after the
@@ -219,7 +221,7 @@ fn listed_again(row: &FamilyRow) -> bool {
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
 /// group that has rows; then the family rows with a gap after the recents, after the language's group and after the
 /// emoji section (headings over the recents, the language's group and the families under `layout.sections`), or the
-/// matching styles, and the action rows at the end.
+/// matching styles, a heading over the similar group of a search, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -228,7 +230,7 @@ fn slots(
     expanded: &[String],
     layout: &Layout,
 ) -> Vec<Slot> {
-    let RankedRows { families: rows, styles } = found;
+    let RankedRows { families: rows, styles, similar } = found;
     let recents = rows.iter().take_while(|row| row.recent).count();
     let grouped = rows.iter().skip(recents).take_while(|row| row.language_group).count();
     let emoji = rows.iter().skip(recents + grouped).take_while(|row| row.emoji).count();
@@ -255,6 +257,9 @@ fn slots(
     }
 
     for (at, row) in rows.into_iter().enumerate() {
+        if similar.as_ref().is_some_and(|group| group.from == at) {
+            slots.push(Slot::Heading(Heading::Similar));
+        }
         if let Some(faces) = styles.as_ref().and_then(|styles| styles.get(&row.family)) {
             slots.extend(faces.iter().map(|face| Slot::Style {
                 family: row.family.clone(),
@@ -439,6 +444,12 @@ fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>]
         }
         (None, filtering) => filtering,
     };
+    summary_row(ui, label, line, width);
+}
+
+/// The summary line's row: `label`, cut at `width` when given, in a row at least `line` points high that keeps its
+/// room while there is no label.
+fn summary_row(ui: &mut egui::Ui, label: Option<Label>, line: f32, width: Option<f32>) {
     Row::new().fill_width().least_height(LeastHeight::Points(line)).show(ui, |ui, _| {
         let Some(label) = label.clone() else { return };
         match width {
@@ -452,6 +463,60 @@ fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>]
             }
         }
     });
+}
+
+/// The `Chips` layout's summary line (`chips_summary`): the active filters as [`filtering_label`] names them, Similar
+/// fonts among them, and `count` ("41 of 812") when a search or a filter narrows the list; `None` when neither shows.
+fn chips_summary_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWords, count: Option<(usize, usize)>) -> Option<Label> {
+    let filtering = filtering_label(filters, sets, words);
+    let count = count.map(|(shown, total)| words.count.fill(&[("shown", shown.to_string().as_str()), ("total", total.to_string().as_str())]));
+    match (filtering, count) {
+        (Some(filtering), Some(count)) => {
+            Some(Label::from(words.filtering_count.fill(&[("filtering", filtering.as_str()), ("count", count.as_str())])))
+        }
+        (Some(filtering), None) => Some(filtering),
+        (None, Some(count)) => Some(Label::from(count)),
+        (None, None) => None,
+    }
+}
+
+/// The least time between two changes of the `Chips` summary count while font information still loads, in seconds.
+const SUMMARY_PAUSE: f64 = 0.25;
+
+/// The count the `Chips` summary line shows this pass: `wanted`, except that while font information still `loading`,
+/// a change within [`SUMMARY_PAUSE`] of the last one waits, with a repaint asked for when the pause ends.
+fn summary_count(cx: &mut Cx<'_, FontPicker<'_>>, wanted: Option<(usize, usize)>, loading: bool) -> Option<(usize, usize)> {
+    let now = cx.response.ctx.input(|input| input.time);
+    let typing = cx.memory::<Typing>();
+    if typing.summary_count == wanted {
+        return wanted;
+    }
+    let wait = SUMMARY_PAUSE - (now - typing.summary_at);
+    if loading && wait > 0.0 && typing.summary_count.is_some() && wanted.is_some() {
+        let shown = typing.summary_count;
+        cx.response.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        return shown;
+    }
+    typing.summary_count = wanted;
+    typing.summary_at = now;
+    wanted
+}
+
+/// Announces the `Chips` summary line (polite) when it changes while the list is open: not on an opening's first pass,
+/// and not when the line empties. A closed list forgets the line.
+fn announce_summary(cx: &mut Cx<'_, FontPicker<'_>>, open: bool, label: Option<&Label>) {
+    let said = label.map(|label| label.as_str().to_owned());
+    let typing = cx.memory::<Typing>();
+    if !open {
+        typing.summary_said = None;
+        return;
+    }
+    let before = typing.summary_said.replace(said.clone());
+    if let (Some(before), Some(text)) = (before, said)
+        && before.as_deref() != Some(text.as_str())
+    {
+        craft_ui::contract::announce(&cx.response.ctx, text, craft_ui::contract::Politeness::Polite);
+    }
 }
 
 /// Class first, then toggles in icon order, the optional host axes, then the Appearance properties. Hidden classes
@@ -688,8 +753,8 @@ struct PreviewChoices<'s, 'a> {
 
 /// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; Font Technology,
 /// Variable and, when `properties` is given, the Appearance chip, which opens the property dropdowns under it and,
-/// turned off, clears them; and a line, at least `line` points high, with the similar chip while Show Similar Fonts is
-/// on.
+/// turned off, clears them; a line, at least `line` points high, with the similar chip while Show Similar Fonts is
+/// on; and with `summary` given (`chips_summary`), the summary line under it, as high, showing `summary`'s label.
 fn filter_chips(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
@@ -697,6 +762,7 @@ fn filter_chips(
     scripts: &[FontScript],
     mut properties: Option<&mut bool>,
     (words, line): (&FontPickerWords, f32),
+    summary: Option<Option<Label>>,
 ) {
     Stack::new().show(ui, |ui, _| {
         if !scripts.is_empty() {
@@ -746,22 +812,26 @@ fn filter_chips(
                 filters.similar = None;
             }
         });
+        if let Some(label) = &summary {
+            summary_row(ui, label.clone(), line, None);
+        }
     });
 }
 
-/// The filter area of a bound list: the `Chips` filters, or the filter bar with the property rows under it when
-/// `properties` is given. `line` is the height of the line each keeps for what only an active filter shows.
+/// The filter area of a bound list: the `Chips` filters, with the summary line when `summary` is given, or the filter
+/// bar with the property rows under it when `properties` is given. `line` is the height of the line each keeps for
+/// what only an active filter shows.
 fn filter_area(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
     chips: bool,
-    (sets, scripts): (&[FamilySet<'_>], &[FontScript]),
+    (sets, scripts, summary): (&[FamilySet<'_>], &[FontScript], Option<Option<Label>>),
     properties: Option<&mut bool>,
     (hide_classes, family): (&mut bool, &str),
     (words, line, width): (&FontPickerWords, f32, Option<f32>),
 ) {
     if chips {
-        filter_chips(ui, filters, sets, scripts, properties, (words, line));
+        filter_chips(ui, filters, sets, scripts, properties, (words, line), summary);
     } else {
         filter_bar(ui, filters, hide_classes, family, scripts, words);
         if properties.is_some() {
@@ -1175,6 +1245,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         served: picker.served,
         sets,
         emoji: picker.emoji_section && !plain,
+        similar_in_search: !plain && picker.similar_in_search,
     };
     let open = popup.is_open(cx);
     if !open {
@@ -1189,6 +1260,23 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let style_search = found.styles.is_some();
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len(), script: FontScript::of_language(&language_code) };
     let shown_host = host_rows(picker.host, &query, &folder);
+    let similar_heading = found.similar.as_ref().map(|group| group.shown.clone());
+    // The `Chips` summary line: the count is of the families a search or a filter leaves, without the recents and the
+    // similar group, of every listed family.
+    let summary = if chips && has_filters && picker.chips_summary {
+        let matches = found.similar.as_ref().map_or(found.families.len(), |group| group.from);
+        let shown = found.families.iter().take(matches).filter(|row| !listed_again(row)).count();
+        let total = catalog.listed_families().len() + picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
+        let wanted = (!query.trim().is_empty() || narrowing.any()).then_some((shown, total));
+        let count = summary_count(cx, wanted, information_loading);
+        let active: Vec<Label> =
+            sets.iter().filter(|set| set.enabled && narrowing.sets.iter().any(|key| key == set.key)).map(|set| cx.env.resolve(&set.label)).collect();
+        let label = chips_summary_label(&narrowing, &active, &words, count);
+        announce_summary(cx, open, label.as_ref());
+        Some(label)
+    } else {
+        None
+    };
     // The sections at the top, the recents, the language's group and the emoji families, show when the list opens.
     let has_recents = !plain && found.families.first().is_some_and(|row| listed_again(row) || row.emoji);
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
@@ -1233,6 +1321,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
+    // The `Chips` summary line keeps its room too.
+    let kept_room = if summary.is_some() { kept_room + kept_line + cx.style.row_gap } else { kept_room };
     let (overlay, beyond) = menu_overlay(cx.response.ctx.content_rect().size(), kept_room);
     let overlay = overlay.list(families);
     let faces_at = &*cx;
@@ -1253,7 +1343,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             }
             if let Some(filters) = filters.as_mut() {
                 let open = properties.then_some(&mut properties_open);
-                filter_area(ui, filters, chips, (sets, scripts), open, (&mut hide_classes, &reference), (&words, kept_line, rows_width));
+                filter_area(
+                    ui,
+                    filters,
+                    chips,
+                    (sets, scripts, summary.clone()),
+                    open,
+                    (&mut hide_classes, &reference),
+                    (&words, kept_line, rows_width),
+                );
             }
             let previews = chips && !plain && previews_shown(preview_size);
             if previews {
@@ -1337,6 +1435,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                 ListRow::new(Label::from(name)).section_heading()
                             }
                             Slot::Heading(Heading::All) => ListRow::new(words.all_fonts.clone()).section_heading(),
+                            Slot::Heading(Heading::Similar) => {
+                                let name = words.similar_group.fill(&[("family", similar_heading.as_deref().unwrap_or_default())]);
+                                ListRow::new(Label::from(name)).section_heading()
+                            }
                             Slot::Action(at) => ListRow::new(actions[*at].clone()).option().depth(0),
                             Slot::Style { family, shown, caption, face } => {
                                 let line = ListRow::new(caption.clone()).cells(item.cells()).in_label_column().option().check(false);
@@ -1517,6 +1619,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
         // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
         picker.picked_style = if typed_family { None } else { row_style(catalog, drafting && !query.trim().is_empty(), row_clicked, family, style) };
+        picker.style_row_picked = style.is_some() && !typed_family;
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
         // the press held ends, so the field shows the picked family's name.

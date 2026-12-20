@@ -242,6 +242,17 @@ pub(super) struct RankedRows {
     pub(super) families: Vec<FamilyRow>,
     /// Present for a style search, even when only a host-provided family without faces matched.
     pub(super) styles: Option<Arc<StyleMatches>>,
+    /// The group "Similar to <family>" at the end of `families` (`Listing::similar_in_search`).
+    pub(super) similar: Option<SimilarGroup>,
+}
+
+/// The families similar to a family the query names, at the end of a list.
+#[derive(Clone)]
+pub(super) struct SimilarGroup {
+    /// The named family's name as the list shows it.
+    pub(super) shown: String,
+    /// Where the group starts in the list's families.
+    pub(super) from: usize,
 }
 
 /// What the ranked candidates depend on: the catalog, the query, the name language and the stars and served families.
@@ -389,7 +400,7 @@ impl FamilyInfos {
             let (a_name, b_name) = if browse { (&a.family, &b.family) } else { (&a.shown, &b.shown) };
             a_rank.cmp(b_rank).then_with(|| language.collator.compare(a_name, b_name))
         });
-        let rows = RankedRows { families: ranked.into_iter().map(|(_, row)| row).collect(), styles: styles.map(Arc::new) };
+        let rows = RankedRows { families: ranked.into_iter().map(|(_, row)| row).collect(), styles: styles.map(Arc::new), similar: None };
         if cache.len() >= RANKINGS_HELD {
             cache.remove(0);
         }
@@ -882,6 +893,9 @@ pub(super) struct Listing<'a> {
     pub(super) sets: &'a [FamilySet<'a>],
     /// The installed emoji families form a section after the recents while nothing is typed and no filter is on.
     pub(super) emoji: bool,
+    /// A query that is one family's whole name lists that family first and the families most like it after the
+    /// matches ([`similar_in_search`]).
+    pub(super) similar_in_search: bool,
 }
 
 /// Whether `family` is an emoji family: its name holds "emoji", ignoring ASCII case (Noto Color Emoji, Segoe UI Emoji,
@@ -1012,7 +1026,7 @@ fn list_with_read(
     let settings = listing.settings;
     let english = settings.is_some_and(|s| s.names_in_english);
     let matcher = Matcher::new(language.folder, listing.query);
-    let (RankedRows { families: mut rows, styles }, ranked_now) = infos.ranked(catalog, listing, language, english);
+    let (RankedRows { families: mut rows, styles, .. }, ranked_now) = infos.ranked(catalog, listing, language, english);
     if filters.favorites {
         rows.retain(|r| r.starred);
     }
@@ -1101,7 +1115,62 @@ fn list_with_read(
         }
         rows.splice(0..0, first);
     }
-    (RankedRows { families: rows, styles }, comparable, ranked_now)
+    let similar = if listing.similar_in_search && narrowed && filters.similar.is_none() {
+        similar_in_search(catalog, infos, listing, language, &mut rows, (read, group_read))
+    } else {
+        None
+    };
+    (RankedRows { families: rows, styles, similar }, comparable, ranked_now)
+}
+
+/// For a query that is one listed family's whole name (ignoring case, as the catalog names it or as the list shows it):
+/// moves that family, when the filters keep it, to the top of `rows`, and adds the group "Similar to <family>" after
+/// them: up to [`SIMILAR_COUNT`] other families that pass the filters and are not already in `rows`, nearest first by
+/// the distance Show Similar Fonts uses ([`Traits::difference`]), ties in the browse list's order. `None`, with `rows`
+/// unchanged, for a query that names no family, a family whose tables say nothing of how it looks, or an empty group.
+fn similar_in_search(
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    rows: &mut Vec<FamilyRow>,
+    (read, group_read): (&impl Fn(&str, ReadKind) -> Option<FontRead>, &impl Fn(&str) -> Option<FontRead>),
+) -> Option<SimilarGroup> {
+    let typed = language.folder.key(listing.query.trim());
+    if typed.is_empty() {
+        return None;
+    }
+    let english = listing.settings.is_some_and(|s| s.names_in_english);
+    let shown =
+        |family: &str| infos.families.get(family).map_or_else(|| family.to_owned(), |info| shown_name(info, family, listing.language, english));
+    let listed = catalog.listed_families();
+    let reference = listed.iter().find(|family| {
+        infos.families.contains_key(*family) && (language.folder.key(family) == typed || language.folder.key(&shown(family.as_str())) == typed)
+    })?;
+    let traits = infos.traits(reference).filter(|t| t.class.is_some() || t.panose.iter().any(|d| *d > 1))?;
+    // The candidates are the browse list under the same filters, without the language's group, which would read
+    // every family's scripts.
+    let settings = listing.settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
+    let browse = Listing { query: "", search_styles: false, settings: settings.as_ref(), emoji: false, similar_in_search: false, ..*listing };
+    let (candidates, _, _) = list_with_read(catalog, infos, &browse, language, true, read, group_read);
+    let shown_already: HashSet<&str> = rows.iter().map(|r| r.family.as_str()).collect();
+    let mut scored: Vec<(f32, FamilyRow)> = candidates
+        .families
+        .into_iter()
+        .filter(|r| !r.recent && !r.language_group && r.family != *reference && !shown_already.contains(r.family.as_str()))
+        .filter_map(|r| Some((traits.difference(&infos.traits(&r.family)?), r)))
+        .collect();
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some(at) = rows.iter().position(|r| r.family == *reference) {
+        let row = rows.remove(at);
+        rows.insert(0, row);
+    }
+    let from = rows.len();
+    rows.extend(scored.into_iter().take(SIMILAR_COUNT).map(|(_, r)| r));
+    Some(SimilarGroup { shown: shown(reference), from })
 }
 
 /// The rows of `rows` whose family covers the script `language` is written in, in their order and marked as the
