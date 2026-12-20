@@ -3365,3 +3365,74 @@ fn range_typed_precision_preserves_native_label_scrubs() {
         assert_eq!(values.number("configured"), values.number("native"), "unit={unit:?}: typing precision preserves the label scrub");
     }
 }
+
+// Whole-only applies to popup ranges; the native inline range deliberately does not take that row option.
+fn typing_precision_endpoint_value(typed: bool, popup: bool, negative: bool, arrow_step: bool) -> f64 {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let (low, high, opening, endpoint) = if negative { (-100.4, 0.0, -50.0, -100.4) } else { (0.0, 100.4, 50.0, 100.4) };
+    let mut row = Param::new("amount", "Amount", ParamKind::range(low, high, opening, SliderScale::Linear)).whole_only();
+    if typed {
+        row = row.typed_decimals(2);
+    }
+    if arrow_step {
+        row = row.arrow_step(1.0);
+    }
+    if popup {
+        row = row.popup_slider();
+    }
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("whole-typed-endpoint", "Whole endpoint", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    type_into(&mut fixture, "Amount", &endpoint.to_string());
+    fields.borrow().number("amount").expect("the committed endpoint")
+}
+
+#[trial]
+fn typing_precision_whole_popup_endpoint_still_rounds_to_whole() {
+    for negative in [false, true] {
+        let native = typing_precision_endpoint_value(false, true, negative, false);
+        let expected = if negative { -100.0 } else { 100.0 };
+        assert_eq!(native, expected, "positive control: the native whole-only popup rounds its endpoint");
+        let configured = typing_precision_endpoint_value(true, true, negative, false);
+        assert_eq!(configured, native, "typing precision must preserve whole-only popup rounding");
+    }
+}
+
+#[trial]
+fn typing_precision_inline_range_preserves_its_documented_fractional_endpoint() {
+    for negative in [false, true] {
+        let expected = if negative { -100.4 } else { 100.4 };
+        assert_eq!(typing_precision_endpoint_value(true, false, negative, false), expected, "whole-only deliberately does not apply to an inline range");
+    }
+}
+
+
+#[trial]
+fn typing_precision_whole_popup_with_arrow_offsets_keeps_its_endpoint_whole() {
+    for negative in [false, true] {
+        let expected = if negative { -100.0 } else { 100.0 };
+        let actual = typing_precision_endpoint_value(true, true, negative, true);
+        assert_eq!(actual, expected, "typed precision preserves whole-only policy with arrow-step offsets too");
+    }
+}
+
+
+#[trial]
+fn typing_precision_inline_slider_value_text_matches_its_number_field() {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = Param::new("amount", "Amount", ParamKind::range(0.0, 100.0, 12.345, SliderScale::Linear)).typed_decimals(3);
+        ParamDialog::new("typed-inline-value", "Inline value", vec![row]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the native field");
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the inline slider");
+    assert_eq!(fixture.tree().value_of(field.node), Some("12.345"), "the field exposes its configured precision");
+    assert_eq!(fixture.tree().value_of(slider.node), fixture.tree().value_of(field.node), "the inline slider already forwards typing precision");
+    assert_eq!(fields.borrow().number("amount"), Some(12.345), "readout precision does not change the value");
+}

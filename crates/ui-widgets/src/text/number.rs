@@ -457,7 +457,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     commit_decimals: Option<usize>,
     /// Decimal places for text input, independent of step and scrub precision. The readout uses them up to twelve
-    /// places unless a codec or fixed display supplies its format.
+    /// places unless a codec or fixed display supplies its format. Whole-only input still rounds to whole numbers,
+    /// including at a fractional range end.
     #[prop]
     typing_decimals: Option<usize>,
     /// The precision used for wheel offsets and scrubs.
@@ -1181,7 +1182,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: None,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
-            exact_ends: matches!(self.offset_precision, OffsetPrecision::Stored(_)) || self.typing_decimals.is_some(),
+            exact_ends: match self.typing_decimals {
+                Some(_) => !self.whole_only,
+                None => matches!(self.offset_precision, OffsetPrecision::Stored(_)),
+            },
             truncate: self.truncate_typed,
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
