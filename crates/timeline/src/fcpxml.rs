@@ -1560,20 +1560,25 @@ impl Exp<'_, '_> {
         let rate = seq.settings.frame_rate;
         let mut written = 0;
         // Split touching clips at one-sided fades, so import does not infer two endpoints.
-        for items in track.items.chunk_by(|a, b| {
+        'storylines: for mut items in track.items.chunk_by(|a, b| {
             a.end() != b.start
                 || !track.transitions.iter().any(|tr| (tr.from == Some(a.id) && tr.to.is_none()) || (tr.from.is_none() && tr.to == Some(b.id)))
         }) {
-            let Some(first) = items.first() else { continue };
-            let Some(parent) = els.iter_mut().find(|e| e.start <= first.start && first.start < e.end) else {
-                self.report.warn_limited(self.report_limit, "a secondary storyline could not be attached; its clips and transitions were dropped");
-                continue;
+            // Anchor the storyline at the first clip covered by a primary element.
+            let (first, parent) = loop {
+                let Some((first, rest)) = items.split_first() else { continue 'storylines };
+                if let Some(parent) = els.iter_mut().find(|e| e.start <= first.start && first.start < e.end) {
+                    break (first, parent);
+                }
+                self.report.warn_limited(self.report_limit, "a connected clip could not be attached and was dropped");
+                items = rest;
             };
             let local = parent.local + (first.start - parent.start);
             let mut story = format!("<spine lane=\"{lane}\" offset=\"{}\">\n", fmt_time(local, rate));
             // Import takes the first child's offset as this storyline's local origin.
             // Children and transitions use sequence-relative time, without tcStart.
             let mut cursor = first.start;
+            let mut previous = None;
             for it in items {
                 if it.start > cursor {
                     story.push_str(&format!(
@@ -1582,7 +1587,9 @@ impl Exp<'_, '_> {
                         fmt_time(it.start - cursor, rate)
                     ));
                 }
-                for tr in track.transitions.iter().filter(|tr| tr.to == Some(it.id) && tr.from.is_none_or(|id| items.iter().any(|i| i.id == id))) {
+                // Import infers endpoints from immediate neighbours. A gap would turn a dissolve into a fade.
+                let adjacent = previous.filter(|_| cursor == it.start);
+                for tr in track.transitions.iter().filter(|tr| tr.to == Some(it.id) && (tr.from.is_none() || tr.from == adjacent)) {
                     story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
                     story.push('\n');
                     written += 1;
@@ -1596,12 +1603,13 @@ impl Exp<'_, '_> {
                     written += 1;
                 }
                 cursor = it.end();
+                previous = Some(it.id);
             }
             story.push_str("</spine>\n");
             parent.children.push(story);
         }
         if written != track.transitions.len() {
-            self.report.warn_limited(self.report_limit, "secondary storyline transitions without matching clips were dropped");
+            self.report.warn_limited(self.report_limit, "secondary storyline transitions with missing or non-adjacent clips were dropped");
         }
     }
 

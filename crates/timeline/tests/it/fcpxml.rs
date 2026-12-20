@@ -522,6 +522,49 @@ fn secondary_transitions_roundtrip_on_their_video_tracks() {
 }
 
 #[trial]
+fn secondary_dissolve_across_a_gap_is_reported_instead_of_becoming_a_fade() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Separated clips");
+    let a = media(&mut p, "one.mov", true, false, r);
+    let b = media(&mut p, "two.mov", true, false, r);
+    let s = sequence(&mut p, "Cut", r, true);
+    let video = TrackKind::Video;
+    clip(&mut p, s, video, 0, a, 0..200, 300);
+    let from = clip(&mut p, s, video, 1, a, 30..90, 40);
+    let to = clip(&mut p, s, video, 1, b, 120..180, 80);
+    transition(&mut p, s, (video, 1), "dip_to_black", (Some(to), None), 170..180, TransitionAlign::EndAtCut);
+    let expected = structure(&p, s, video);
+    transition(&mut p, s, (video, 1), "cross_dissolve", (Some(from), Some(to)), 110..130, TransitionAlign::CenterAtCut);
+
+    let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
+    assert!(report.mentions("non-adjacent"), "{report}");
+    let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert_eq!(structure(&imp.project, only_seq(&imp), video), expected);
+}
+
+#[trial]
+fn secondary_clips_after_an_unattachable_prefix_keep_their_timing_and_fade() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Leading clips");
+    let a = media(&mut p, "one.mov", true, false, r);
+    let b = media(&mut p, "two.mov", true, false, r);
+    let s = sequence(&mut p, "Cut", r, true);
+    let video = TrackKind::Video;
+    clip(&mut p, s, video, 0, a, 0..200, 300);
+    let to = clip(&mut p, s, video, 1, b, 20..30, 80);
+    transition(&mut p, s, (video, 1), "dip_to_black", (None, Some(to)), 20..25, TransitionAlign::StartAtCut);
+    let expected = structure(&p, s, video);
+    clip(&mut p, s, video, 1, a, -30..-15, 20);
+    clip(&mut p, s, video, 1, a, -10..10, 40);
+
+    let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
+    let dropped: u32 = report.warnings().filter(|w| w.message.contains("could not be attached")).map(|w| w.count).sum();
+    assert_eq!(dropped, 2, "{report}");
+    let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert_eq!(structure(&imp.project, only_seq(&imp), video), expected);
+}
+
+#[trial]
 fn export_still_reports_unsupported_audio_transitions() {
     let (mut p, s) = project_with_secondary_transitions();
     let audio = p.sequence(s).unwrap().audio_tracks[1].items[0].id;
