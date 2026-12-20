@@ -336,7 +336,10 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let core = v.core();
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
-            if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
+            // The release frame's own movement counts at its speed, like a Drag pass: a release that arrives
+            // in the same frame as a move would otherwise commit that move unaccelerated.
+            let time = crate::runtime::pointer::frame_raw(&core.ctx).time;
+            if let Some(next) = drag.value_accelerated(start, &press, rtl, segments, time) {
                 v.scrub_to(start, next);
             }
             v.commit();

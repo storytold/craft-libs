@@ -204,18 +204,28 @@ impl ValueDrag {
         }
         let (_, pos) = Self::points(press)?;
         let along = f64::from(self.along(pos));
+        let sign = if self.axis == Axis::Y || rtl { -1.0 } else { 1.0 };
         match segments.sample {
-            None => segments.sample = Some((along, time)),
-            // A second pass in the same instant has no speed; its travel counts with the next pass.
+            None => {
+                segments.sample = Some((along, time));
+                segments.pending = None;
+            }
+            // A second pass in the same instant has no speed; its travel counts with the next pass, weighted
+            // by the factor held on this pass, so a modifier change before time advances cannot rescale it.
             Some((last_along, last_time)) if time > last_time => {
-                let sign = if self.axis == Axis::Y || rtl { -1.0 } else { 1.0 };
                 let gain = acceleration_factor((along - last_along).abs() / (time - last_time)) - 1.0;
+                let (weighted, from) = segments.pending.unwrap_or((0.0, last_along));
+                let weighted = weighted + (along - from) * sign * rate * factor;
                 if let Some(segment) = segments.segment.as_mut() {
-                    segment.bonus += (along - last_along) * sign * rate * gain * factor;
+                    segment.bonus += weighted * gain;
                 }
                 segments.sample = Some((along, time));
+                segments.pending = None;
             }
-            Some(_) => {}
+            Some((sample_along, _)) => {
+                let (weighted, from) = segments.pending.unwrap_or((0.0, sample_along));
+                segments.pending = Some((weighted + (along - from) * sign * rate * factor, along));
+            }
         }
         // The bonus rides on the unclamped value and `fit` runs once on the total, so either bound stays reachable.
         Some(self.fit(segments.segment.map_or(raw, |segment| segment.value_at(travel))))
@@ -368,6 +378,11 @@ pub struct DragSegments {
     last: f64,
     /// The pointer's last `(position along the axis, time)` sample of an accelerating drag.
     sample: Option<(f64, f64)>,
+    /// Travel made since that sample by passes that did not advance time, already weighted by the modifier
+    /// factor held on each such pass, and the pointer position the last of them reached: when time does
+    /// advance, the speed bonus is earned on this weighted travel at the factors it was made under, not at
+    /// the factor held on the later pass.
+    pending: Option<(f64, f64)>,
 }
 
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
@@ -545,6 +560,20 @@ mod tests {
         assert_eq!(pass(&mut accel, 110.0, 0.10, Mods::NONE), Some(4010.0));
         // Only travel made after the release counts at the new factor: 100 points at 4x, 100 + 100 x (4 - 1).
         assert_eq!(pass(&mut accel, 210.0, 0.15, Mods::NONE), Some(4410.0));
+    }
+
+    #[test]
+    fn deferred_travel_keeps_the_factor_it_was_made_under() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
+        let mut accel = DragSegments::default();
+        let pass = |accel: &mut DragSegments, x: f32, time: f64, mods: Mods| {
+            on.value_accelerated(0.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, accel, time)
+        };
+        assert_eq!(pass(&mut accel, 0.0, 0.0, Mods::NONE), Some(0.0), "the first pass only seeds the speed sample");
+        assert_eq!(pass(&mut accel, 20.0, 0.0, Mods::NONE), Some(20.0), "a pass in the same instant has no speed yet");
+        // The 20 points were made at the plain factor; Shift arriving with the first timed pass must not
+        // rescale them: 20 of travel plus a bonus of 20 x (4 - 1) at the plain factor, not x 10.
+        assert_eq!(pass(&mut accel, 20.0, 0.01, Mods::SHIFT), Some(80.0));
     }
 
     #[test]
