@@ -147,8 +147,17 @@ fn a_word_taken_off_and_saved_comes_back_when_another_process_adds_it() {
     craft_proof::remove_word(&word);
 }
 
+/// Another process's lock: the lock file, open with the shared OS lock a live holder keeps.
+fn hold_lock(path: &Path, text: &str) -> std::fs::File {
+    let lock = craft_proof::lock_file(path);
+    std::fs::write(&lock, text).unwrap();
+    let holder = std::fs::File::open(&lock).unwrap();
+    holder.try_lock_shared().unwrap();
+    holder
+}
+
 #[test]
-fn a_held_dictionary_lock_is_reported_and_never_broken() {
+fn a_held_dictionary_lock_is_reported_and_kept() {
     let dir = tempfile::tempdir().unwrap();
     let ours = dir.path().join("custom-dictionary.txt");
     let theirs = dir.path().join("custom-dictionary.de.txt");
@@ -161,12 +170,13 @@ fn a_held_dictionary_lock_is_reported_and_never_broken() {
     assert_eq!(craft_proof::lock_dictionary(&ours, "Test App").unwrap(), LockOutcome::Locked, "taking our own lock again is fine");
 
     let held = "OtherApp 4242 2026-12-01T08:30:00Z\n";
-    std::fs::write(craft_proof::lock_file(&theirs), held).unwrap();
-    let LockOutcome::HeldBy(holder) = craft_proof::lock_dictionary(&theirs, "Test App").unwrap() else { panic!("another app holds it") };
-    assert_eq!((holder.app.as_str(), holder.pid), ("OtherApp", Some(4242)));
-    assert!(holder.since.is_some_and(|t| t.timestamp() < chrono_now()), "its time is read back");
+    let holder = hold_lock(&theirs, held);
+    let LockOutcome::HeldBy(other) = craft_proof::lock_dictionary(&theirs, "Test App").unwrap() else { panic!("another app holds it") };
+    assert_eq!((other.app.as_str(), other.pid), ("OtherApp", Some(4242)));
+    assert!(other.since.is_some_and(|t| t.timestamp() < chrono_now()), "its time is read back");
     assert!(!craft_proof::unlock_dictionary(&theirs).unwrap(), "another process's lock stays");
     assert_eq!(std::fs::read_to_string(craft_proof::lock_file(&theirs)).unwrap(), held);
+    drop(holder);
 
     assert!(craft_proof::unlock_dictionary(&ours).unwrap());
     assert!(craft_proof::dictionary_lock(&ours).is_none());
@@ -181,10 +191,34 @@ fn a_held_dictionary_lock_is_reported_and_never_broken() {
 
     // A lock file replaced by another process's is no longer ours: it is reported and kept.
     assert_eq!(craft_proof::lock_dictionary(&ours, "Test App").unwrap(), LockOutcome::Locked);
-    std::fs::write(craft_proof::lock_file(&ours), held).unwrap();
+    std::fs::remove_file(craft_proof::lock_file(&ours)).unwrap();
+    let holder = hold_lock(&ours, held);
     assert!(matches!(craft_proof::lock_dictionary(&ours, "Test App").unwrap(), LockOutcome::HeldBy(_)));
     assert!(!craft_proof::unlock_dictionary(&ours).unwrap());
     assert_eq!(std::fs::read_to_string(craft_proof::lock_file(&ours)).unwrap(), held);
+    drop(holder);
+}
+
+#[test]
+fn a_lock_file_nobody_holds_is_taken_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("custom-dictionary.txt");
+    // What a crashed app leaves: the lock file, with no OS lock on it.
+    std::fs::write(craft_proof::lock_file(&path), "CrashedApp 4242 2026-12-01T08:30:00Z and more text than this process writes\n").unwrap();
+    assert_eq!(craft_proof::lock_dictionary(&path, "Test App").unwrap(), LockOutcome::Locked);
+    let lock = craft_proof::dictionary_lock(&path).expect("the lock file exists");
+    assert_eq!((lock.app.as_str(), lock.pid), ("Test-App", Some(std::process::id())), "the holder line is rewritten");
+
+    // The lock taken over is held: the same file under another path name can't take it too.
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let other_path = dir.path().join("sub").join("..").join("custom-dictionary.txt");
+    let LockOutcome::HeldBy(holder) = craft_proof::lock_dictionary(&other_path, "Other App").unwrap() else { panic!("one taker holds it") };
+    assert_eq!(holder.app, "Test-App");
+    assert!(!craft_proof::unlock_dictionary(&other_path).unwrap(), "a lock taken under another name stays");
+    assert!(craft_proof::lock_file(&path).exists());
+
+    assert!(craft_proof::unlock_dictionary(&path).unwrap());
+    assert!(!craft_proof::lock_file(&path).exists());
 }
 
 fn chrono_now() -> i64 {

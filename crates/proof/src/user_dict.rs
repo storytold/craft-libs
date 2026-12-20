@@ -725,14 +725,21 @@ pub struct DictionaryLock {
 pub enum LockOutcome {
     /// This process holds the lock (it took it now or earlier).
     Locked,
-    /// Another process, or an earlier run, holds it; it is left alone.
+    /// Another process holds it, or this one under another path; it is left alone.
     HeldBy(DictionaryLock),
 }
 
-/// Lock files this process created, with what it wrote in each, so [`unlock_dictionary`]
-/// removes only a lock file that is still its own.
-fn own_locks() -> &'static std::sync::Mutex<HashMap<PathBuf, String>> {
-    static L: OnceLock<std::sync::Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+/// A lock this process holds: the text it wrote and the open lock file, which keeps a shared OS
+/// lock on it until it is dropped.
+struct OwnLock {
+    text: String,
+    file: std::fs::File,
+}
+
+/// Locks this process holds, so a second [`lock_dictionary`] on the same path reports
+/// [`LockOutcome::Locked`] and [`unlock_dictionary`] removes only a lock file that is its own.
+fn own_locks() -> &'static std::sync::Mutex<HashMap<PathBuf, OwnLock>> {
+    static L: OnceLock<std::sync::Mutex<HashMap<PathBuf, OwnLock>>> = OnceLock::new();
     L.get_or_init(Default::default)
 }
 
@@ -741,6 +748,9 @@ const MAX_LOCK_APP_CHARS: usize = 256;
 /// Most bytes of a lock file read: more than this process ever writes (the app name, a pid and
 /// a time), so its own lock reads back whole.
 const MAX_LOCK_FILE_BYTES: u64 = MAX_LOCK_APP_CHARS as u64 * 4 + 64;
+/// How often [`lock_dictionary`] starts over when the lock file is replaced or removed while it
+/// takes the lock.
+const LOCK_ATTEMPTS: usize = 3;
 
 /// The text of the lock file `lock` (at most [`MAX_LOCK_FILE_BYTES`] of it); `None` when there is
 /// none. Other read errors come back, so a lock this process holds isn't taken for gone.
@@ -750,22 +760,62 @@ fn lock_text(lock: &Path) -> std::io::Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_LOCK_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    read_lock_text(&file).map(Some)
 }
 
-/// Lock the dictionary at `path` for this process: create [`lock_file`] exclusively, holding
-/// `<app> <pid> <RFC 3339 time>` (spaces in `app` become `-`, and it is cut to 256 characters).
-/// A lock that already exists is never broken, however old: it comes back as
-/// [`LockOutcome::HeldBy`]. A lock this process took counts as its own only while the file still
-/// holds what it wrote. Errors are the file system's (a read-only folder, or the lock file can't
-/// be read, which leaves a lock this process holds its own); on the web, `Unsupported`.
+/// The text of the open lock file `file`, read from its start.
+fn read_lock_text(mut file: &std::fs::File) -> std::io::Result<String> {
+    use std::io::Seek;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCK_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Do `a` and `b` describe the same file? Where std gives no file identity (Windows), the same
+/// length and modification time stand in for it.
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        a.len() == b.len() && a.modified().ok() == b.modified().ok()
+    }
+}
+
+/// Does `lock` still name the open file `file`? False when it is gone or names another file.
+fn names_file(lock: &Path, file: &std::fs::File) -> std::io::Result<bool> {
+    match std::fs::metadata(lock) {
+        Ok(at_path) => Ok(same_file(&file.metadata()?, &at_path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Is `own` still the lock at `lock`: the path names its file and the file holds its text?
+fn still_own(lock: &Path, own: &OwnLock) -> std::io::Result<bool> {
+    Ok(names_file(lock, &own.file)? && lock_text(lock)?.as_ref() == Some(&own.text))
+}
+
+/// Lock the dictionary at `path` for this process. The lock is [`lock_file`], holding
+/// `<app> <pid> <RFC 3339 time>` (spaces in `app` become `-`, and it is cut to 256 characters),
+/// which this process keeps open with a shared OS lock until [`unlock_dictionary`] or its exit.
+///
+/// A lock file with a holder (its OS lock taken) comes back as [`LockOutcome::HeldBy`]. A lock
+/// file nobody holds is taken over: the app that wrote it is gone, so a crashed or force-quit
+/// app's lock clears itself, since its OS lock goes with the process. A lock this process took
+/// is [`LockOutcome::Locked`] again while the file is still the one it wrote. On a volume without
+/// file locks, a lock file that exists is never taken over. Errors are the file system's (a
+/// read-only folder, or the lock file can't be read, which leaves a lock this process holds its
+/// own); on the web, `Unsupported`.
 pub fn lock_dictionary(path: &Path, app: &str) -> std::io::Result<LockOutcome> {
     let lock = lock_file(path);
     let mut own = own_locks().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(text) = own.get(&lock) {
-        if lock_text(&lock)?.as_ref() == Some(text) {
+    if let Some(held) = own.get(&lock) {
+        if still_own(&lock, held)? {
             return Ok(LockOutcome::Locked);
         }
         own.remove(&lock);
@@ -776,43 +826,105 @@ pub fn lock_dictionary(path: &Path, app: &str) -> std::io::Result<LockOutcome> {
     let app: String = app.chars().take(MAX_LOCK_APP_CHARS).map(|c| if c.is_whitespace() || c.is_control() { '-' } else { c }).collect();
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let text = format!("{app} {} {now}\n", std::process::id());
-    match craft_atomic::write_new(&lock, text.as_bytes()) {
-        Ok(()) => {
-            own.insert(lock, text);
-            Ok(LockOutcome::Locked)
+    for _ in 0..LOCK_ATTEMPTS {
+        match take_lock(&lock, &text)? {
+            Taken::Yes(file) => {
+                own.insert(lock, OwnLock { text, file });
+                return Ok(LockOutcome::Locked);
+            }
+            Taken::Held => return Ok(held_by(path, lock)),
+            Taken::Moved => {}
         }
-        // A lock file written but not flushed to disk is in place: it is ours all the same.
-        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
-            own.insert(lock, text);
-            Ok(LockOutcome::Locked)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(LockOutcome::HeldBy(dictionary_lock(path).unwrap_or(DictionaryLock { file: lock, app: String::new(), pid: None, since: None })))
-        }
-        Err(e) => Err(e),
     }
+    Ok(held_by(path, lock))
 }
 
-/// Remove the lock this process holds on the dictionary at `path`. A lock file that no longer
-/// holds what this process wrote (another process's) is left alone. Returns whether a lock was
-/// removed. A lock file that can't be read is an error, and the lock stays this process's, so
-/// the caller can try again.
+/// What one attempt of [`take_lock`] did.
+enum Taken {
+    /// This process holds the lock file, open with a shared OS lock.
+    Yes(std::fs::File),
+    /// Another holder has it.
+    Held,
+    /// The lock file was replaced or removed meanwhile: try again.
+    Moved,
+}
+
+/// One attempt at taking the lock file `lock` with `text`. It is created whole when missing.
+/// Holders keep a shared OS lock, so getting the exclusive one means nobody holds the file: it is
+/// rewritten with `text` under that lock, which is then traded for a shared one. Reading `text`
+/// back through the handle proves no other process took the file over between the two.
+fn take_lock(lock: &Path, text: &str) -> std::io::Result<Taken> {
+    use std::fs::TryLockError;
+    use std::io::Write;
+    let created = match craft_atomic::write_new(lock, text.as_bytes()) {
+        Ok(()) => true,
+        // A lock file written but not flushed to disk is in place all the same.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e),
+    };
+    let file = match std::fs::OpenOptions::new().read(true).write(true).open(lock) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Taken::Moved),
+        // A lock file this process can't write is another's, and it can't be taken over.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(Taken::Held),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(Taken::Held),
+        // Without file locks nothing tells a live holder from a gone one: only a lock file this
+        // attempt created is this process's.
+        Err(TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            return Ok(if created && names_file(lock, &file)? { Taken::Yes(file) } else { Taken::Held });
+        }
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    if !names_file(lock, &file)? {
+        return Ok(Taken::Moved);
+    }
+    file.set_len(0)?;
+    (&file).write_all(text.as_bytes())?;
+    file.unlock()?;
+    match file.try_lock_shared() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(Taken::Held),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    if read_lock_text(&file)? != text {
+        return Ok(Taken::Held);
+    }
+    Ok(if names_file(lock, &file)? { Taken::Yes(file) } else { Taken::Moved })
+}
+
+/// [`LockOutcome::HeldBy`] for the dictionary at `path` with lock file `lock`.
+fn held_by(path: &Path, lock: PathBuf) -> LockOutcome {
+    LockOutcome::HeldBy(dictionary_lock(path).unwrap_or(DictionaryLock { file: lock, app: String::new(), pid: None, since: None }))
+}
+
+/// Remove the lock this process holds on the dictionary at `path`: remove its lock file while it
+/// still holds the OS lock, then release that. A lock file this process doesn't hold, or that is
+/// no longer the one it wrote (another process's), is left alone. Returns whether a lock was
+/// removed. A lock file that can't be read or removed is an error, and the lock stays this
+/// process's, so the caller can try again.
 pub fn unlock_dictionary(path: &Path) -> std::io::Result<bool> {
     let lock = lock_file(path);
     let mut own = own_locks().lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(text) = own.get(&lock).cloned() else { return Ok(false) };
-    let still_ours = lock_text(&lock)?.as_ref() == Some(&text);
-    own.remove(&lock);
-    if !still_ours {
+    let Some(held) = own.get(&lock) else { return Ok(false) };
+    if !still_own(&lock, held)? {
+        own.remove(&lock);
         return Ok(false);
     }
     match std::fs::remove_file(&lock) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => {
-            own.insert(lock, text);
-            Err(e)
+        Ok(()) => {
+            own.remove(&lock);
+            Ok(true)
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            own.remove(&lock);
+            Ok(false)
+        }
+        Err(e) => Err(e),
     }
 }
 
