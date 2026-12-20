@@ -75,7 +75,7 @@ impl BodyHooks<'_> {
             scoped.direction = Direction::Ltr;
         }
         // A container that paints a fill reads in that fill's ink, so what it holds (an app icon's accent parts, text with
-        // no colour of its own) does too: OnDark on a brand rail or scrim, OnPanel on a panel nested inside one. A frame
+        // no colour of its own) does too: OnAccentFill on a brand rail, OnDark on a scrim, OnPanel on a panel nested inside one. A frame
         // paints no fill, and a container with no surface paints none either: both keep the ink they sit in.
         scoped.ink = match props.surface {
             None | Some(SurfaceKind::Frame) => core.ink,

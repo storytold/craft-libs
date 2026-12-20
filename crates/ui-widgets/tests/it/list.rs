@@ -2799,6 +2799,22 @@ fn a_revealed_row_past_unbuilt_rows_taller_than_the_estimate_shows_wholly_in_one
     assert!(in_view(&fixture, "Photo 00"), "the first row scrolls back wholly into view");
 }
 
+/// A search result opened in its long folder shows the files both before and after it.
+#[trial]
+fn a_centered_reveal_shows_both_neighbours() {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..80).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").reveal(60).center_reveal(true).show_items(ui, &source, &mut |key, _| ListRow::new(format!("File {key}")));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let view = fixture.by_label("Files").expect("the list's node").rect;
+    for key in 59..=61 {
+        assert!(fixture.by_label(&format!("File {key}")).is_some_and(|row| view.contains_rect(row.rect)), "file {key} fully in view");
+    }
+}
+
 /// A row that comes back just above the first row in view (an undo that restores it) and is revealed in the same pass
 /// shows: the reveal names it as the anchor, so the anchor rule does not keep the row that was first in view in place
 /// and push the revealed row out above the view.
@@ -4579,6 +4595,33 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }
 
+/// A row representing a slot is the whole target. The midpoint of the preceding row used
+/// to choose the gap after that row, leaving the dragged slot at its original position.
+#[trial]
+fn moving_onto_a_slot_takes_its_position_from_either_direction() {
+    use craft_ui::contract::ReorderRule;
+    for from in [2, 0] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let held = events.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Slots").reorder(ReorderRule::new().onto_row()).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let start = fixture.by_label(NAMES[from]).expect("source").rect.center();
+        let end = fixture.by_label(NAMES[1]).expect("target").rect.center();
+        fixture.drag_hold_at(start, end - start).release_at(end).settle();
+        let moved = events.borrow().iter().any(|event| {
+            matches!(event,
+            CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. })
+                if after.key == from && after.to == 1)
+        });
+        assert!(moved, "the source moves to the middle row: {:?}", events.borrow());
+    }
+}
+
 /// A list of the three rows with grips that reorders, and every event it reported.
 fn grip_rig() -> (Fixture, Events) {
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -5147,4 +5190,27 @@ fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
     let sectioned: Vec<egui::Rect> = sectioned.into_iter().flatten().collect();
     assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
     assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
+}
+
+/// A heading in a list with a row menu takes no menu button: hovered at the end where a row's button shows, it paints
+/// none and exposes none, as it declares none.
+#[trial]
+fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
+    const ROWS: [&str; 3] = ["Built-in", "Studio Light", "Studio Dark"];
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(ROWS[*key]));
+        let list = List::new("Themes").row_menu();
+        list.show_items(ui, &source, &mut |key, _| match key {
+            0 => ListRow::new(ROWS[0]).caption_head(),
+            _ => ListRow::new(ROWS[*key]),
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let heading = fixture.by_label(ROWS[0]).expect("the heading shows").rect;
+    let end = heading.right_center() - Vec2::new(12.0, 0.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
+    assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
+    assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
 }

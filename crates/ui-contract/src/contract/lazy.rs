@@ -391,6 +391,7 @@ fn build_place(
         room,
         clip: ui.clip_rect(),
         layer,
+        parent: ui.unique_id(),
         layout: *ui.layout(),
         pixels_per_point: ctx.pixels_per_point(),
         atlas: ctx.fonts(|fonts| fonts.atlas_generation()),

@@ -324,7 +324,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             edge: cx.color(colors.line.control_edge),
             ink: cx.ink(craft_ui::style::Ink::OnPanel),
             playing: cx.tone(craft_theme::variant::Tone::Good),
-            queued: cx.color(colors.accent.solid),
+            queued: cx.color(colors.accent.indicator),
         }
     }
 

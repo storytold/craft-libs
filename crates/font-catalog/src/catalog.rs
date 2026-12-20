@@ -565,6 +565,7 @@ pub struct Catalog {
     scanned: Mutex<Arc<[Face]>>,
     stamp: Mutex<Stamp>,
     generation: AtomicU64,
+    scans: AtomicU64,
     /// Locked while [`Catalog::publish`] moves the generation on, so it and the history agree.
     history: Mutex<History>,
     added: Mutex<Added>,
@@ -833,6 +834,7 @@ impl Catalog {
             scanned: Mutex::new(Arc::from([])),
             stamp: Mutex::new(Stamp::default()),
             generation: AtomicU64::new(0),
+            scans: AtomicU64::new(0),
             history: Mutex::new(History::default()),
             added: Mutex::new(Added::default()),
             pending: AtomicBool::new(false),
@@ -1134,6 +1136,12 @@ impl Catalog {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// Number of completed scans, including scans that found no index changes. A caller
+    /// caching a failed file read can retry after a rescan even if the revision is unchanged.
+    pub fn completed_scans(&self) -> u64 {
+        self.scans.load(Ordering::Acquire)
+    }
+
     /// What changed since `generation` (a value of [`Catalog::generation`]): the families added,
     /// removed and changed, so an app re-resolves only the names those affect and lays out only
     /// the documents that use them. Take the generation before resolving a document's fonts, so a
@@ -1305,6 +1313,21 @@ impl Catalog {
     /// [`Catalog::add_static`] gets a copy of its static bytes, shared while it is held; [`Catalog::face_data`] uses
     /// them without copying.
     pub fn load(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        self.load_within(face, u64::MAX)
+    }
+
+    /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
+    /// Reads at most one byte past `max` even if the file has grown or been replaced since the scan.
+    /// `u64::MAX` is [`Catalog::load`]: a resource fork past its 256 MiB read cap gives the fonts of that prefix.
+    ///
+    /// # Errors
+    ///
+    /// [`Catalog::load`]'s, and [`FontFileError::TooLarge`] when the face's bytes are more than `max`.
+    pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
+        let within = |bytes: Arc<[u8]>| match bytes.len() as u64 {
+            size if size > max => Err(FontFileError::TooLarge { size, max }),
+            _ => Ok(bytes),
+        };
         if let Some(blob) = face.blob {
             let mut added = lock(&self.added);
             let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
@@ -1315,14 +1338,16 @@ impl Catalog {
                     held
                 }),
             };
-            return Ok(FontData { bytes, index: face.index });
+            return Ok(FontData { bytes: within(bytes)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
         if crate::suitcase::is_suitcase(path) {
-            let font = crate::suitcase::read_fonts(path).into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
-            return Ok(FontData { bytes: font.into(), index: 0 });
+            // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
+            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path) } else { crate::suitcase::read_fonts_within(path, max)? };
+            let font = fonts.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
+            return Ok(FontData { bytes: within(font.into())?, index: 0 });
         }
-        Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
+        Ok(FontData { bytes: within(self.file_bytes(path, face, max.min(MAX_LOAD))?)?, index: face.index })
     }
 
     /// `face` as a single font in bytes of its own, for a caller that keeps only a part of it (a subset). For a face of
@@ -1349,7 +1374,7 @@ impl Catalog {
         self.load(face).map(FaceData::from)
     }
 
-    fn file_bytes(&self, path: &Path, face: &FaceInfo) -> Result<Arc<[u8]>, FontFileError> {
+    fn file_bytes(&self, path: &Path, face: &FaceInfo, max: u64) -> Result<Arc<[u8]>, FontFileError> {
         let slot = {
             let mut files = lock(&self.files);
             // A slot another thread holds (it reads the file) stays; the others go once their bytes are dropped.
@@ -1378,10 +1403,10 @@ impl Catalog {
             return Ok(bytes);
         }
         let size = stamp.len;
-        if size > MAX_LOAD {
-            return Err(FontFileError::TooLarge { size, max: MAX_LOAD });
+        if size > max {
+            return Err(FontFileError::TooLarge { size, max });
         }
-        let bytes: Arc<[u8]> = match read_capped(path, MAX_LOAD, stamp) {
+        let bytes: Arc<[u8]> = match read_capped(path, max, stamp) {
             Ok(bytes) => bytes.into(),
             Err(error @ (FontFileError::Io(_) | FontFileError::NotAFont)) => return indexed_bytes().ok_or(error),
             Err(error) => return Err(error),
@@ -1665,6 +1690,7 @@ impl Catalog {
             self.publish(Index::build(&added.faces, &scanned));
         }
         self.pending.store(false, Ordering::Release);
+        self.scans.fetch_add(1, Ordering::Release);
     }
 }
 

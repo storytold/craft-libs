@@ -12,7 +12,7 @@ fn page(keep_only: bool) -> Fixture {
     let favorites = vec![builtins()[0].id.clone()];
     let mut draft = SelectionChange::default();
     let mut fixture = Fixture::new(move |ui| {
-        let client = SuiteClient::memory().view();
+        let client = SuiteClient::memory().app_view(&crate::tests::app("gallery"));
         let page = AppearancePage::new(&client, Bind::bound(&mut draft)).favorites(&favorites);
         let page = if keep_only { page.can_favorite(false).size(false).contrast(false) } else { page };
         page.show(ui);
@@ -36,7 +36,7 @@ fn the_sequencer_chips_dot_is_the_themes_accent() {
         let [r, g, b, a] = rgba.0;
         egui::Color32::from_rgba_unmultiplied(r, g, b, a)
     };
-    let (accent, good) = (egui(colors.accent.solid), egui(colors.status.good.solid));
+    let (accent, good) = (egui(colors.accent.indicator), egui(colors.status.good.solid));
     assert_ne!(accent, good, "the trial's theme tells the accent from the good colour");
     let shown = theme.clone();
     let mut fixture = Fixture::new(move |ui| {

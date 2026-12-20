@@ -141,6 +141,18 @@ fn a_double_click_off_centre_resets_a_point_dial_to_its_reset_value() {
     assert_eq!(angle(&fixture), 0.0, "the double click ends at the reset value, not the pointed one");
 }
 
+#[trial]
+fn a_normalized_dial_reports_a_value_inside_a_near_turn_range() {
+    let max = 359.9999999995;
+    let mut fixture = Fixture::new(move |ui| {
+        AngleDial::new(craft_ui::contract::Bind::given(359.99999999975)).range(0.0..=max).normalize_display(true).label("Angle").show(ui);
+    });
+    fixture.settle();
+    let dial = fixture.by_label("Angle").expect("the dial");
+    let value = fixture.tree().numeric_of(dial.node).and_then(|numeric| numeric.value).expect("the dial value");
+    assert!((0.0..=max).contains(&value));
+}
+
 fn point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let start = [Mixed::Same(50.0), Mixed::Same(50.0)];
     PointPicker::new(data.bind("point", start), 0.0..=100.0, 0.0..=100.0).step(1.0).label("Point").show(ui).into()
@@ -237,6 +249,52 @@ fn relative_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ui.ctx().request_discard("the trial runs the frame twice");
     }
     output.into()
+}
+
+/// Assistive actions on a mixer dial still adjust its value when the arrow keys walk the strip.
+#[trial]
+fn a_spatial_dial_leaves_arrows_to_navigation_and_honours_accessible_steps() {
+    use craft_behavior::{NavShape, Roving};
+    use craft_ui::layout_components::Row;
+    use craft_ui::testing::focus::AccessActionKind;
+    let mut fixture = focused(|ui, data| {
+        let mut shown = None;
+        Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+            shown = Some(AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(0.0..=100.0).drag(DialDrag::Relative).show(ui));
+        });
+        shown.map(Into::into).unwrap_or_default()
+    });
+    let initial = angle(&fixture);
+    key(&mut fixture, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(angle(&fixture), initial);
+    let dial = fixture.by_label("Angle").expect("the dial");
+    fixture.access(AccessActionKind::Increment, &dial).settle();
+    assert!(angle(&fixture) > initial);
+    fixture.access(AccessActionKind::Decrement, &dial).settle();
+    assert_eq!(angle(&fixture), initial);
+}
+
+/// A reverse sweep starts at its clockwise end. Dragging down leaves that end, while the numeric
+/// direction of arrow steps and accessibility actions stays the same as on an ordinary slider.
+#[trial]
+fn a_reversed_sweep_inverts_drag_travel_but_keeps_the_numeric_scale() {
+    let mut fixture = focused(|ui, data| {
+        AngleDial::new(data.bind("angle", 0.0))
+            .label("Angle")
+            .range(0.0..=100.0)
+            .drag(DialDrag::Relative)
+            .sweep(135.0)
+            .reverse_sweep(true)
+            .show(ui)
+            .into()
+    });
+    let at = fixture.by_label("Angle").expect("the dial").rect.center();
+    let start = angle(&fixture);
+    fixture.drag_at(at, Vec2::new(0.0, 12.0));
+    let dragged = angle(&fixture);
+    assert!(dragged > start);
+    key(&mut fixture, Key::ArrowUp, Modifiers::NONE);
+    assert!(angle(&fixture) > dragged);
 }
 
 fn relative_dial_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

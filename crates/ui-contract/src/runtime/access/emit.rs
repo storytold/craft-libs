@@ -407,7 +407,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         true,
     );
     keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
-    keys::register_expanded(ctx, own.id, expanded, own.toggle);
+    let submenu = own.role == NodeRole::MenuItem && access.has_popup == Some(PopupKind::Menu) && own.toggle.is_none();
+    keys::register_expanded(ctx, own.id, expanded, own.toggle, submenu);
     if !own.enabled {
         keys::register_disabled(ctx, own.id);
     }
@@ -520,7 +521,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         false,
     );
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
-    keys::register_expanded(ctx, id, expanded, None);
+    keys::register_expanded(ctx, id, expanded, None, false);
     if !decl.enabled {
         keys::register_disabled(ctx, id);
     }

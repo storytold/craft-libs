@@ -354,6 +354,8 @@ pub struct DockGroupOutput {
     /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
     /// group.
     pub toggle_minimized: bool,
+    /// The shown panel's title in a titled header received a double click.
+    pub title_double_pressed: bool,
     /// The Float button ([`float_button`](DockGroup::float_button)) was pressed this pass: the host floats the shown
     /// panel where the group is.
     pub float: bool,
@@ -405,6 +407,7 @@ struct Reported {
     item: Option<GroupItem>,
     commands: Vec<DockCommands>,
     toggle_minimized: bool,
+    title_double_pressed: bool,
     float: bool,
     torn_off: Option<TornOff<PanelKey>>,
     drag_started: bool,
@@ -1049,6 +1052,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             item,
             commands,
             toggle_minimized,
+            title_double_pressed,
             float,
             torn_off,
             drag_started,
@@ -1066,6 +1070,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             item,
             commands,
             toggle_minimized,
+            title_double_pressed,
             float,
             torn_off,
             drag_started,
@@ -1168,8 +1173,11 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let heading_document =
             || document.map(|document| Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).elide(Elide::End));
         let heading_count = || count.as_ref().map(|count| Text::new(count.clone()).role(TypeRole::Caption).shade(Shade::Faint));
+        let title_double_pressed = std::cell::Cell::new(false);
         let title = |ui: &mut Ui, panel: &PanelTitle, sent: &mut Vec<TabEvent>| {
-            if crate::contract::clicked(&heading_tab(panel).show(ui)) {
+            let out = heading_tab(panel).show(ui);
+            title_double_pressed.set(title_double_pressed.get() || out.double_pressed);
+            if crate::contract::clicked(&out.response) {
                 sent.push(TabEvent::Picked(panel.key));
             }
             for text in heading_document().into_iter().chain(heading_count()) {
@@ -1222,7 +1230,11 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         let show = |ui: &mut Ui, member, at| {
                             let title = tab(member, at);
                             let title = if crowded { title.elide() } else { title };
-                            crate::contract::clicked(&title.show(ui))
+                            let out = title.show(ui);
+                            if at == 0 && out.double_pressed {
+                                title_double_pressed.set(true);
+                            }
+                            crate::contract::clicked(&out.response)
                         };
                         let mut titles = |ui: &mut Ui| {
                             if show(ui, panel, 0) {
@@ -1411,6 +1423,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             ui.set_min_height(room.bottom() - first_row.top());
         }
         self.extra = extra;
+        self.reported.title_double_pressed |= title_double_pressed.get();
         // A press on the group's empty body focuses its panel, as in Photoshop; an app's own egui body keeps its presses.
         if surface_pressed
             && !self.host_body
@@ -1695,12 +1708,25 @@ impl TitleTab {
     }
 }
 
+struct TitleTabOutput {
+    response: Response,
+    double_pressed: bool,
+}
+
+impl Outcome for TitleTabOutput {
+    type Value = crate::contract::NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
 impl Component for TitleTab {
     const ROLE: Role = Role::TAB;
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
     type Style = TitleTabStyle;
-    type Output = Response;
+    type Output = TitleTabOutput;
 
     fn style(cx: &StyleCx<'_>, _: TitleTabStyleKey) -> TitleTabStyle {
         let text = &cx.tokens.color.text;
@@ -1725,8 +1751,8 @@ impl Component for TitleTab {
         access.position(self.position);
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
+    fn finish(self, cx: Cx<'_, Self>) -> TitleTabOutput {
+        TitleTabOutput { response: cx.response.clone(), double_pressed: cx.press().double_pressed() }
     }
 }
 

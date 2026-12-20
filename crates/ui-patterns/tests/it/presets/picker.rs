@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, FormControls, Role, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::{ThumbAspect, ThumbPoints, ThumbSize};
-use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::patterns::presets::{PickerField, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::FacePaint;
@@ -15,6 +15,8 @@ use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, 
 use egui::{Key, Modifiers, Vec2, pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CORAL: u32 = 12;
 const TEAL: u32 = 21;
@@ -144,6 +146,58 @@ fn presets_without_pictures_open_as_a_list_of_names() {
         fixture.idle(3);
         assert!(fixture.by_role(Role::DIALOG).is_empty(), "a click on a name picks it and closes the popover");
     }
+}
+
+/// The previews a fresh picker paints when its popover opens under `style` (`None` keeps the default), after a click on
+/// Teal, a row without a picture, has picked it and closed the popover. Each call builds its own fixture, so no preview
+/// painted by an earlier popover can stand in for this one's.
+fn previews_painted_opening_with(style: Option<PresetListStyle>) -> usize {
+    let value = Rc::new(Cell::new(Some(CORAL)));
+    let shown_value = Rc::clone(&value);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let rows = PresetSource::new(
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(CORAL, "Coral", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(TEAL, "Teal", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut picked = shown_value.get();
+        {
+            let mut picker =
+                PresetPicker::new("Swatch", Bind::bound(&mut picked), &rows, Bind::bound(&mut state)).field(PickerField::Name).view(PresetView::List);
+            if let Some(style) = style {
+                picker = picker.list_style(style);
+            }
+            let _ = picker.reborrowed().show(ui);
+        }
+        shown_value.set(picked);
+    });
+    fixture.room(Vec2::new(480.0, 320.0)).settle();
+    let field = fixture.by_label("Swatch").expect("the field shows");
+    // Only the open popover's paints count, not the closed field's.
+    paints.store(0, Ordering::Relaxed);
+    fixture.click(&field).settle();
+    let painted = paints.load(Ordering::Relaxed);
+    let teal = fixture.by_label("Teal").unwrap_or_else(|| panic!("{style:?}: the popover lists a selectable Teal row"));
+    fixture.click(&teal).settle();
+    assert_eq!(value.get(), Some(TEAL), "{style:?}: the click on the row picks Teal");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "{style:?}: selection closes the popover");
+    painted
+}
+
+#[trial]
+fn the_picker_applies_list_style_without_changing_selection() {
+    // The same rig with styles that keep previews paints them, so a text-only popover that painted none did suppress them.
+    for style in [None, Some(PresetListStyle::ThumbnailRows(34))] {
+        assert!(previews_painted_opening_with(style) > 0, "{style:?}: a fresh popover paints previews");
+    }
+    assert_eq!(previews_painted_opening_with(Some(PresetListStyle::TextOnly)), 0, "a fresh text-only popover paints no previews");
 }
 
 #[trial]

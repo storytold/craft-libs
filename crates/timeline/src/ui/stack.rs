@@ -27,6 +27,7 @@ use craft_behavior::{
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::{ControlSize, Opacity, Variant};
 use craft_ui::buttons::{ActiveLook, IconButton, SwitchMeaning, ToggleButton};
+use craft_ui::choice::{Switch, SwitchLook};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
@@ -109,6 +110,9 @@ pub enum SwitchFaces {
     /// Their letters, M and S (`timeline.muteLetter`, `timeline.soloLetter`), on small buttons, as video editors letter
     /// them; each keeps its full name as its accessible name.
     Letters,
+    /// A mixer-style lamp lit on unmuted tracks. Solo keeps its icon. Only the face
+    /// is inverted, so the switch still reports and edits the track's mute state.
+    AudibleLamp,
 }
 
 /// How a track header lays out the track's name and its targeting switch, app-wide. An app sets it once at its root
@@ -1465,8 +1469,8 @@ impl Component for TrackRow<'_> {
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
-            badge: (cx.color(color.text.on_strong), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
-            badge_fill: cx.color(color.data.clip_caption),
+            badge: (cx.color(color.text.on_picture), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
+            badge_fill: cx.color(super::clips::CAPTION_CLIP.0),
             hover: cx.color(color.state.hover),
             sync_lock: (cx.color(color.text.muted), cx.color(color.text.faint)),
             lane_switch: (cx.color(color.data.yellow), cx.color(color.text.disabled)),
@@ -2081,6 +2085,10 @@ impl TrackRow<'_> {
             let look = &look;
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             if !self.shows_switch(key) {
+                continue;
+            }
+            if *key == MUTE && cx.env.get::<SwitchFaces>() == SwitchFaces::AudibleLamp {
+                ui.face(SWITCH.at(at as u64), Switch::new(Bind::given(!on)).look(SwitchLook::Lamp));
                 continue;
             }
             let face = match *look {

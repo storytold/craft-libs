@@ -280,12 +280,6 @@ pub struct Select<'a, T: Value + 'static> {
     /// focus it steps the pick as usual. The keys still step it.
     #[prop(flag)]
     no_wheel_when_focused: bool,
-    /// While the pointer gave it focus (a pick from the list, a click), the field's focus edge takes `line.focus_pick`
-    /// in place of `line.focus`, at standard contrast: the colour an app pins for its reference look. Keyboard focus
-    /// and high contrast keep `line.focus`.
-    #[style_key]
-    #[prop(flag)]
-    pick_focus_edge: bool,
     /// The wheel over the face does not pick or preview an entry, whether the list is open or closed. The open list
     /// still scrolls normally; pointer and keyboard selection still work.
     #[prop(flag)]
@@ -347,7 +341,6 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_actions: None,
             number_cell: false,
             no_wheel_when_focused: false,
-            pick_focus_edge: false,
             no_wheel_picking: false,
             look: SelectLook::Field,
             mark: None,
@@ -472,23 +465,6 @@ fn borderless(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> SurfaceLook {
     SurfaceLook::new(fill).radius(cx.surface(SurfaceKind::Well).radius).border(edge, cx.tokens.stroke.thin).border_replaces_edge()
 }
 
-/// `look` with its focus edge in `line.focus_pick` while the focus is not the keyboard's (no focus ring), at standard
-/// contrast; the keyboard's focus keeps `line.focus`.
-fn pick_focus_edge(cx: &StyleCx<'_>, mut look: SurfaceLook) -> SurfaceLook {
-    if cx.contrast() != craft_theme::Contrast::Standard {
-        return look;
-    }
-    let line = &cx.tokens.color.line;
-    let (focus, pick) = (cx.color(line.focus), cx.color(line.focus_pick));
-    if let Some(edge) = &mut look.border
-        && let Some(at) = edge.when.iter().position(|(mask, _)| mask.0 == Flags::FOCUSED)
-    {
-        edge.when[at].1 = pick;
-        edge.when.insert(at, ((Flags::FOCUSED | Flags::FOCUS_VISIBLE).into(), focus));
-    }
-    look
-}
-
 /// The closed box of a [`SelectLook::Mark`] select: no fill at rest, the hover fill under the pointer, and no edge, so
 /// the framework's focus ring marks keyboard focus.
 fn label_box(cx: &StyleCx<'_>) -> SurfaceLook {
@@ -541,7 +517,6 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         } else {
             Metrics::new()
         };
-        let surface = if key.pick_focus_edge { pick_focus_edge(cx, surface) } else { surface };
         let role = key.look.role();
         SelectStyle {
             surface,

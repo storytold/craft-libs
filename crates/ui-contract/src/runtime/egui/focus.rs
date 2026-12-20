@@ -93,6 +93,20 @@ pub(crate) fn hold(ctx: &Context, id: Id) {
     ctx.memory_mut(|memory| memory.set_focus_surrender(id, SurrenderFocusOn::Never));
 }
 
+/// The widget that holds key focus, with the keys it keeps.
+pub(crate) fn holder(ctx: &Context) -> Option<(Id, KeyFilter)> {
+    ctx.memory(|memory| {
+        let filter = memory.focus_lock_filter().unwrap_or_default();
+        let keys = KeyFilter {
+            tab: filter.tab,
+            horizontal_arrows: filter.horizontal_arrows,
+            vertical_arrows: filter.vertical_arrows,
+            escape: filter.escape,
+        };
+        memory.focused().map(|id| (id, keys))
+    })
+}
+
 /// Takes key focus from `id` if it holds it.
 pub(crate) fn surrender(ctx: &Context, id: Id) {
     ctx.memory_mut(|memory| memory.surrender_focus(id));

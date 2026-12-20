@@ -288,6 +288,12 @@ pub struct MarkerStrip<'a> {
     /// The markers' gestures: range markers (the default) or point markers.
     #[prop]
     gestures: MarkerGestures,
+    /// Each visible flag is its own Tab stop instead of sharing a roving group.
+    #[prop(flag)]
+    tab_stops: bool,
+    /// Enter seeks like a click. Ctrl+Enter (Cmd+Enter on macOS) still opens the marker.
+    #[prop(flag)]
+    enter_seeks: bool,
     /// The markers that take no drag in any gesture; their click, double click and context still report.
     #[prop]
     fixed: &'a [MarkerId],
@@ -335,6 +341,8 @@ impl<'a> MarkerStrip<'a> {
             bin: false,
             marker_keys: None,
             gestures: MarkerGestures::Range,
+            tab_stops: false,
+            enter_seeks: false,
             fixed: &[],
             row: MarkerRow::Own,
             report: Report::default(),
@@ -383,7 +391,7 @@ impl<'a> MarkerStrip<'a> {
     /// A primary press on the flag or the end of marker `id`, both the marker's: a press seeks to its start and a double
     /// press opens it, on either; Enter on the focused flag opens it too. Where `cmd_deletes`, a Cmd press seeks
     /// nothing, as its click deletes.
-    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, end: bool, cmd_deletes: bool, report: &mut Report) {
+    fn flag_press(&self, cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, end: bool, cmd_deletes: bool, report: &mut Report) {
         // `Down` comes once per press (its first pass), so a press seeks once. The second press of a double click seeks
         // again, then opens the dialog below.
         if let PressPhase::Down { start, .. } = press.phase
@@ -399,7 +407,10 @@ impl<'a> MarkerStrip<'a> {
         match cx.part_activated(part) {
             // An assistive technology's click is a press: it seeks, on the end too, which the keys don't reach.
             Some(craft_ui::runtime::commands::FireSource::Access) => report.edits.push(MarkerEdit::Pressed(id)),
-            Some(craft_ui::runtime::commands::FireSource::Key) if !end => report.edits.push(MarkerEdit::Open(id)),
+            Some(craft_ui::runtime::commands::FireSource::Key) if !end => {
+                let open = !self.enter_seeks || cx.activation().is_some_and(|a| a.mods.cmd);
+                report.edits.push(if open { MarkerEdit::Open(id) } else { MarkerEdit::Pressed(id) });
+            }
             _ => {}
         }
     }
@@ -479,9 +490,9 @@ impl Component for MarkerStrip<'_> {
             name: cx.color(tokens.color.text.normal),
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
-            tag_text: cx.color(tokens.color.text.on_accent),
+            tag_text: cx.color(tokens.color.text.on_accent_fill),
             bin_idle: cx.color(tokens.color.text.muted),
-            bin_hot: cx.color(tokens.color.accent.solid),
+            bin_hot: cx.color(tokens.color.accent.indicator),
             flag_width: tokens.size.handle.md,
             reach: tokens.size.hit.target,
             pad: tokens.space.gap.inline,
@@ -562,7 +573,7 @@ impl Component for MarkerStrip<'_> {
                 }
             }
         }
-        if any {
+        if any && !self.tab_stops {
             cx.roving(Roving::new(NavShape::Flat).arrows(Arrows::Horizontal));
         }
         if self.bin {
@@ -593,7 +604,7 @@ impl Component for MarkerStrip<'_> {
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
                 Self::menu_press(cx, marker.id, part, press, &mut report);
-                Self::flag_press(cx, marker.id, press, end, !point, &mut report);
+                self.flag_press(cx, marker.id, press, end, !point, &mut report);
                 if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
                     continue;
                 }

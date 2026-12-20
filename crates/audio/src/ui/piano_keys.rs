@@ -312,7 +312,7 @@ impl Component for PianoKeys<'_> {
         let colors = &cx.tokens.color;
         let white = cx.color(colors.data.key_white);
         let black = cx.color(colors.data.key_black);
-        let tint = colors.accent.solid.faded(Opacity::TINT);
+        let tint = colors.accent.fill.faded(Opacity::TINT);
         let scale_white = cx.color(over(tint, colors.data.key_white));
         let scale_black = cx.color(over(tint, colors.data.key_black));
         PianoKeysStyle {
@@ -330,11 +330,11 @@ impl Component for PianoKeys<'_> {
             scale_white_ink: cx.ink_on(DataColor::new(scale_white.egui())),
             scale_black_ink: cx.ink_on(DataColor::new(scale_black.egui())),
             black_edge: cx.color(colors.line.frame),
-            lit: cx.color(colors.accent.solid),
+            lit: cx.color(colors.accent.fill),
             edge: cx.color(colors.line.control_edge),
             white_ink: cx.ink_on(DataColor::new(white.egui())),
             black_ink: cx.ink_on(DataColor::new(black.egui())),
-            lit_ink: cx.color(colors.text.on_accent),
+            lit_ink: cx.color(colors.text.on_accent_fill),
         }
     }
 

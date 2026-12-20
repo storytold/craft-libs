@@ -36,6 +36,9 @@ pub struct Fader<'a> {
     /// The slider's scale.
     #[prop]
     scale: SliderScale,
+    /// Pointer fine and coarse bindings for the cap. Keys and wheel steps keep their bindings.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
     /// The labelled marks, shown when they fit.
     #[prop]
     marks: Vec<f64>,
@@ -76,6 +79,7 @@ impl<'a> Fader<'a> {
             range,
             key: None,
             scale: SliderScale::Linear,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
             marks: Vec::new(),
             thin_marks: Vec::new(),
             floor_text: None,
@@ -119,6 +123,7 @@ impl<'a> Fader<'a> {
             let mut slider = Slider::new(value.reborrowed(), self.range.clone())
                 .axis(Axis::Y)
                 .scale(self.scale)
+                .pointer_modifiers(self.pointer_modifiers)
                 .thumb(SliderThumb::Cap)
                 .sizing(Sizing::FillHeight)
                 .marks_labelled(marks.clone())

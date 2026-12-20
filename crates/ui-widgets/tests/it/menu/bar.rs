@@ -92,6 +92,75 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
+/// The bar owns its title menu and its nested submenu while they are open.
+#[trial]
+fn menu_bar_popup_ownership_follows_the_open_menu_family() {
+    use craft_ui::menu::Menu;
+    use craft_ui::runtime::overlay;
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("Filter", |ui| {
+            Menu::submenu_row(ui, "Blur", |ui, _| {
+                MenuItem::new("Gaussian Blur").show(ui);
+            });
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Windows).settle();
+    let filter = fixture.by_label("Filter").expect("the Filter title");
+    fixture.click(&filter).settle();
+    let root = overlay::top(fixture.ctx()).expect("the title menu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the bar owns its title menu");
+    let blur = fixture.by_label("Blur").expect("the submenu row");
+    fixture.frame(vec![pointer::moved(blur.center())]).advance(0.25).idle(1);
+    let submenu = overlay::top(fixture.ctx()).expect("the open submenu");
+    assert_ne!(submenu, root, "the submenu has its own layer");
+    assert_eq!(overlay::entry(fixture.ctx(), submenu).expect("the submenu layer").parent, Some(root));
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "the bar owns the submenu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the title menu is still owned");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!craft_ui::menu::bar::is_open(fixture.ctx()), "both menus close");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "a closed title menu is no longer owned");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "a closed submenu is no longer owned");
+}
+
+/// A separate popup or modal keeps its own identity even while a menu bar reports an open menu.
+#[trial]
+fn menu_bar_popup_ownership_excludes_another_layer() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Overlay, ShowContainer as _};
+    use craft_ui::popover::Popover;
+    use craft_ui::runtime::overlay::{self, Rank};
+
+    for modal in [false, true] {
+        let show_menu = Rc::new(Cell::new(false));
+        let request = show_menu.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("Edit", |ui| {
+                MenuItem::new("Paste").show(ui);
+            })];
+            let bar = MenuBar::new("Main menu", titles);
+            let bar = if request.get() { bar.open_menu(0) } else { bar };
+            bar.show(ui);
+            let popup = Popover::new("Independent layer", Bind::given(true)).at_point(egui::pos2(300.0, 100.0));
+            let popup = if modal { popup.overlay(|_| Overlay::dialog()) } else { popup };
+            popup.show(ui, |ui, _| {
+                Button::new("Independent control").show(ui);
+            });
+        });
+        fixture.os(Os::Windows).settle();
+        let other = overlay::top(fixture.ctx()).expect("the independent layer opens first");
+        let rank = overlay::entry(fixture.ctx(), other).expect("the independent layer").rank;
+        assert_eq!(rank == Rank::Popup, !modal);
+        show_menu.set(true);
+        fixture.settle();
+        assert!(craft_ui::menu::bar::is_open(fixture.ctx()), "the requested bar menu is open");
+        assert!(overlay::entry(fixture.ctx(), other).is_some_and(|entry| !entry.exiting), "the independent layer remains open");
+        assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), other), "the independent layer does not belong to the bar");
+    }
+}
 /// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
 /// names an `&` in it as written and takes no letter from it. Read as markup, the `&` was dropped and marked the
 /// letter after it.

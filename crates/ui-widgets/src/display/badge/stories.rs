@@ -46,7 +46,7 @@ fn badge_tinted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let color = &env.tokens.color;
     Row::new()
         .show(ui, |ui, _| {
-            for (number, tint) in [color.text.normal, color.accent.solid, color.surface.sunken].into_iter().enumerate() {
+            for (number, tint) in [color.text.normal, color.accent.indicator, color.surface.sunken].into_iter().enumerate() {
                 Badge::new((number + 1).to_string())
                     .shape(super::BadgeShape::Tag)
                     .tint(crate::style::DataColor::new(egui::Color32::from(craft_theme::Srgba::from(tint))))

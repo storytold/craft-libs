@@ -43,6 +43,24 @@ fn a_submenu_opens_as_soon_as_the_pointer_is_on_its_row() {
     assert!(fixture.by_label("Report.txt").is_some(), "the submenu opens without the pointer resting on its row");
 }
 
+/// The two disclosure actions are distinct from clicking a row, which always opens it.
+#[trial]
+fn access_can_open_a_submenu_and_close_it_from_one_of_its_commands() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let mut fixture = open_menu();
+    let recent = fixture.by_label("Recent").expect("the submenu row");
+    assert_eq!(fixture.tree().expanded_of(recent.node), Some(false));
+    fixture.access(AccessActionKind::Expand, &recent).settle();
+    assert_eq!(fixture.tree().expanded_of(recent.node), Some(true));
+    let command = fixture.by_label("Report.txt").expect("the submenu opened");
+    fixture.access(AccessActionKind::Focus, &command).settle();
+    assert_eq!(fixture.tree().focused_key(), command.node);
+    fixture.access(AccessActionKind::Collapse, &recent).settle();
+    assert!(fixture.by_label("Report.txt").is_none());
+    assert_eq!(fixture.tree().expanded_of(recent.node), Some(false));
+    assert_eq!(fixture.tree().focused_key(), recent.node);
+}
+
 /// A click on a submenu's row opens its submenu and leaves it open, as production's menus did: a pointer click after the
 /// pointer already opened it, and a script's click with no pointer over the menu. Guards against a click that toggled
 /// the submenu the hover had opened shut again, so a script never reached its rows (LoopCraft journeys 2 and 18).

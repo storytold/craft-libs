@@ -473,7 +473,7 @@ impl Component for Slider<'_> {
             (face, Some(grip))
         } else {
             let mut cap = knob.clone();
-            cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
+            cap.off.pressed.fill = cx.color(cx.tokens.color.accent.indicator).egui();
             (cap, None)
         };
         let mut track = cx.track();
@@ -497,7 +497,7 @@ impl Component for Slider<'_> {
             thumb,
             band: cx.tokens.size.ramp.bar,
             length,
-            trim: cx.color(cx.tokens.color.status.warn.fg),
+            trim: cx.color(cx.tokens.color.status.warn.text),
             cap,
             grip,
         }
@@ -628,7 +628,7 @@ impl Component for Slider<'_> {
                     let next = if matches!(press.phase, PressPhase::Down { .. }) {
                         absolute.at(pos, travel.rtl)
                     } else {
-                        held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true))
+                        held.press.and_then(|press_of| travel.value_with_modifiers(press_of, held.from, &press, true, self.pointer_modifiers))
                     };
                     next.map(at)
                 });
@@ -642,7 +642,7 @@ impl Component for Slider<'_> {
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, start.origin) };
-                    let next = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true));
+                    let next = held.press.and_then(|press_of| travel.value_with_modifiers(press_of, held.from, &press, true, self.pointer_modifiers));
                     *cx.memory::<Held>() = held;
                     cx.begin();
                     // The move that crossed the slop is the drag's first move: it lands in this pass.

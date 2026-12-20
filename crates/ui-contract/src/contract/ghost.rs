@@ -478,7 +478,7 @@ fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str, lands: boo
     if lands && env.get::<DragBadgeLook>() == DragBadgeLook::Status {
         // The popup surface's own corners, so the accent edge lies over the surface's border.
         let radius = surface_style(&env.tokens, SurfaceKind::Popup).radius;
-        draw.stroke(&PaintShape::Rect(outer, radius), StrokeWidth::Thin, draw.role(|color| color.accent.solid));
+        draw.stroke(&PaintShape::Rect(outer, radius), StrokeWidth::Thin, draw.role(|color| color.accent.indicator));
     }
     draw.galley(outer.min + pad, &layout);
     outer

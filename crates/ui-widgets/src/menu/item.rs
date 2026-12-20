@@ -13,7 +13,7 @@ use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
+use craft_behavior::{AccessAction, ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
@@ -753,6 +753,59 @@ impl<'a> MenuItem<'a> {
         })
     }
 
+    /// A submenu opens on click, hover or forward navigation. Assistive technology can also
+    /// ask explicitly to close it, even while the pointer still rests on its row.
+    fn update_submenu(&mut self, cx: &mut Cx<'_, Self>, level: &MenuLevel, asked: bool, forward: bool, takes_over: bool) {
+        let ctx = cx.core.ctx.clone();
+        let enabled = cx.resolved.enabled;
+        let focused = cx.is_focused();
+        let request = cx.intents().take_access_where(|r| r.target.is_none() && matches!(r.action, AccessAction::Expand | AccessAction::Collapse));
+        if enabled && request.as_ref().is_some_and(|r| r.action == AccessAction::Collapse) {
+            if level.submenu_open(cx.id) {
+                level.clear_submenu();
+                level.activate_row(cx.id);
+                cx.request_focus(crate::runtime::focus::FocusRequest::Take);
+                frame::request_repaint(&ctx);
+            }
+            return;
+        }
+        let asked = asked || (enabled && request.is_some());
+        // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
+        if !enabled && takes_over && level.clear_submenu() {
+            frame::request_repaint(&ctx);
+        }
+        // As the pointer takes over once per move, one Escape closed under a resting pointer stays closed until the
+        // pointer moves again.
+        let pointed = enabled && takes_over;
+        self.opens = asked || (enabled && forward) || pointed;
+        // A click or a typed letter lands on the row as a pointer resting on it does: it becomes the level's active
+        // row and takes the focus, so the lead of a row the keyboard focused before does not shut the submenu.
+        if asked {
+            if level.activate_row(cx.id) {
+                frame::request_repaint(&ctx);
+            }
+            if !focused {
+                cx.request_focus(crate::runtime::focus::FocusRequest::Take);
+            }
+        }
+        if self.opens {
+            let replaces_sibling = level.sibling_submenu_open(cx.id);
+            if level.open_submenu(cx.id) {
+                // An earlier row may already have drawn the old submenu in this pass.
+                if replaces_sibling && frame::discardable(&ctx) {
+                    frame::discard_pass(&ctx, "menu: a sibling replaced the open submenu");
+                }
+                frame::request_repaint(&ctx);
+            }
+        }
+        self.open = level.submenu_open(cx.id);
+        if self.open && level.descended(cx.id, focused) {
+            // The active row is in the submenu. Keep the accent on its parent so the active path stays visible.
+            self.active = false;
+            self.submenu_engaged = enabled;
+        }
+    }
+
     /// The size of the detail line under the label; zero without one or with the detail after the label.
     fn detail_under(&self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if self.detail_place == MenuDetailPlace::Under { self.detail_size(cx) } else { Vec2::ZERO }
@@ -885,7 +938,7 @@ impl Component for MenuItem<'_> {
         leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward && !self.submenu);
         let now = frame::clock(&ctx);
         let input = RowInput::of(cx, &level);
-        let (moving, hovered, focused) = (input.moving, input.hovered, input.focused);
+        let (moving, hovered) = (input.moving, input.hovered);
         // The pointer's last move headed for the open submenu of another row: this row is one it crosses on the way.
         let heading = level.aimed(cx.id);
         let rested = {
@@ -931,40 +984,7 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
-            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
-            if !enabled && takes_over && level.clear_submenu() {
-                frame::request_repaint(&ctx);
-            }
-            // As the pointer takes over once per move, one Escape closed under a resting pointer stays closed until the
-            // pointer moves again.
-            let pointed = enabled && takes_over;
-            self.opens = asked || (enabled && forward) || pointed;
-            // A click or a typed letter lands on the row as a pointer resting on it does: it becomes the level's active
-            // row and takes the focus, so the lead of a row the keyboard focused before does not shut the submenu.
-            if asked {
-                if level.activate_row(cx.id) {
-                    frame::request_repaint(&ctx);
-                }
-                if !focused {
-                    cx.request_focus(crate::runtime::focus::FocusRequest::Take);
-                }
-            }
-            if self.opens {
-                let replaces_sibling = level.sibling_submenu_open(cx.id);
-                if level.open_submenu(cx.id) {
-                    // An earlier row may already have drawn the old submenu in this pass.
-                    if replaces_sibling && frame::discardable(&ctx) {
-                        frame::discard_pass(&ctx, "menu: a sibling replaced the open submenu");
-                    }
-                    frame::request_repaint(&ctx);
-                }
-            }
-            self.open = level.submenu_open(cx.id);
-            if self.open && level.descended(cx.id, focused) {
-                // The active row is in the submenu. Keep the accent on its parent so the active path stays visible.
-                self.active = false;
-                self.submenu_engaged = enabled;
-            }
+            self.update_submenu(cx, &level, asked, forward, takes_over);
             return;
         }
         if takes_over && level.clear_submenu() {
@@ -1127,7 +1147,7 @@ impl Component for MenuItem<'_> {
             None => {}
         }
         if self.submenu {
-            access.has_popup(PopupKind::Menu);
+            access.has_popup(PopupKind::Menu).expanded(self.open);
         }
         if let Some((letter, _)) = level.mnemonic_of(cx.id) {
             access.access_key(letter);

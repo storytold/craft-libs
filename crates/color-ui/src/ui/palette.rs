@@ -1,9 +1,10 @@
 //! `SwatchPalette`: a wrapping grid of colour cells that chooses one colour. Its table of cells is
 //! `craft_ui::choice::SwatchTable`.
 
+use crate::palette::SwatchKind;
 use craft_behavior::{EditEvent, IconId, Mixed, Selection};
 use craft_theme::Srgba;
-use craft_ui::choice::{SwatchRoom, SwatchSpacing, SwatchTable, SwatchTableOutput};
+use craft_ui::choice::{CellMarks, SwatchRoom, SwatchSpacing, SwatchTable, SwatchTableOutput};
 use craft_ui::contract::{ActivateOn, Bind, Held, LeadOnOpen, ListDrag, NoValue, Outcome, Pattern, Show as _, ShowContainer as _, SpaceAction};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
@@ -81,6 +82,7 @@ pub struct SwatchPalette<'a> {
     label: Label,
     color: PaletteColor<'a>,
     swatches: &'a [(Label, Srgba)],
+    swatch_kinds: Option<&'a [SwatchKind]>,
     selected_swatch: Option<usize>,
     /// Whether the bound color selects a swatch when `selected_swatch` selects none.
     select_by_color: bool,
@@ -164,6 +166,7 @@ impl<'a> SwatchPalette<'a> {
             label: label.into(),
             color: PaletteColor::Color(Held::new(color)),
             swatches,
+            swatch_kinds: None,
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
@@ -186,6 +189,7 @@ impl<'a> SwatchPalette<'a> {
             label: label.into(),
             color: PaletteColor::Optional(color),
             swatches,
+            swatch_kinds: None,
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
@@ -204,6 +208,13 @@ impl<'a> SwatchPalette<'a> {
     /// `SwatchTable` as `cell_keys`.
     pub fn cell_keys(mut self, prefix: impl Into<Arc<str>>) -> Self {
         self.cell_keys = Some(prefix.into());
+        self
+    }
+
+    /// Supplies the kind of each swatch by its index in the palette. Entries without a kind use
+    /// `SwatchKind::Process`.
+    pub fn swatch_kinds(mut self, kinds: &'a [SwatchKind]) -> Self {
+        self.swatch_kinds = Some(kinds);
         self
     }
 
@@ -287,6 +298,7 @@ impl<'a> SwatchPalette<'a> {
             label,
             mut color,
             swatches,
+            swatch_kinds,
             selected_swatch,
             select_by_color,
             spacing,
@@ -331,6 +343,16 @@ impl<'a> SwatchPalette<'a> {
                 }
                 if let Some(columns) = per_row {
                     table = table.per_row(columns);
+                }
+                if let Some(kinds) = swatch_kinds {
+                    table = table.marks(move |&at| {
+                        let marks = CellMarks::default();
+                        match kinds.get(at).filter(|_| at < swatches.len()) {
+                            Some(SwatchKind::Global) => marks.global(true),
+                            Some(SwatchKind::Spot) => marks.spot(true),
+                            _ => marks,
+                        }
+                    });
                 }
                 if let Some(index) = preferred {
                     table = table.rows_stamp(index as u64).lead_on_open(LeadOnOpen::Selected);

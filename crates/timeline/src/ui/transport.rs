@@ -294,6 +294,8 @@ pub struct TransportBarOutput {
     pub response: Response,
     /// The button pressed this pass.
     pub pressed: Option<TransportButton>,
+    /// Opener for the requested button's context menu, retained while its menu is open.
+    pub menu: Option<(TransportButton, Response)>,
     /// The button editor changed [`TransportBarSettings`]; the app saves them.
     pub settings_changed: bool,
 }
@@ -366,6 +368,7 @@ struct TransportEntry {
 struct TransportItemsOutput {
     response: Response,
     pressed: Option<TransportButton>,
+    menu: Option<TransportButton>,
 }
 
 impl Outcome for TransportItemsOutput {
@@ -385,6 +388,8 @@ struct TransportItems {
     overflow: Vec<usize>,
     more: Option<Rect>,
     pressed: Option<TransportButton>,
+    menu: Option<TransportButton>,
+    menus: Vec<TransportButton>,
     /// Keys the buttons `<prefix>.<id>` as whole keys ([`TransportBar::button_keys`]).
     button_prefix: Option<std::sync::Arc<str>>,
     /// The app's look: its glyphs, and whether buttons that do not fit go into More.
@@ -556,11 +561,11 @@ impl Component for TransportItems {
             thin: cx.tokens.stroke.thin,
             divider_inset: cx.tokens.space.gap.inline,
             lit: {
-                let rest = cx.color(color.accent.strong);
+                let rest = cx.color(color.accent.fill);
                 Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(color.line.divider)))
             },
             on_lit: {
-                let rest = cx.color(color.text.on_strong);
+                let rest = cx.color(color.text.on_accent_fill);
                 Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(color.text.disabled)))
             },
             unlit: {
@@ -615,7 +620,11 @@ impl Component for TransportItems {
             x += self.gap_before(&shown, i, gap);
             let left = if cx.flow.is_rtl() { rect.max.x - x - sizes[at].x } else { rect.min.x + x };
             let cell = Rect::from_min_size(pos2(left, rect.center().y - sizes[at].y / 2.0), sizes[at]);
-            cx.part(TRANSPORT_ITEM.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(self.entries[at].label.clone());
+            let mut sense = Sense::CLICK | Sense::FOCUS;
+            if self.menus.contains(&self.entries[at].button) {
+                sense |= Sense::CONTEXT_CLICK;
+            }
+            cx.part(TRANSPORT_ITEM.at(at as u64), cell).sense(sense).focusable().tooltip(self.entries[at].label.clone());
             self.shown.push((at, cell));
             x += sizes[at].x;
         }
@@ -638,10 +647,23 @@ impl Component for TransportItems {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // Activations belong to this pass; an input-free rerun has none to apply again.
         cx.join_roving();
+        let mut asked = None;
         for &(at, _) in &self.shown {
+            let button = &self.entries[at].button;
+            if self.menus.contains(button) && cx.part_context_menu(TRANSPORT_ITEM.at(at as u64)).is_some() {
+                asked = Some(button.clone());
+            }
             if cx.part_activated(TRANSPORT_ITEM.at(at as u64)).is_some() {
                 self.pressed = Some(self.entries[at].button.clone());
             }
+        }
+        if !self.menus.is_empty() {
+            let open = craft_ui::contract::overlay::opened_from(&cx.ctx, cx.response.id);
+            let kept = cx.keep::<Option<TransportButton>>();
+            if asked.is_some() || !open {
+                *kept = asked;
+            }
+            self.menu = kept.clone();
         }
     }
 
@@ -707,7 +729,7 @@ impl Component for TransportItems {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
-        TransportItemsOutput { response: cx.response.clone(), pressed: self.pressed }
+        TransportItemsOutput { response: cx.response.clone(), pressed: self.pressed, menu: self.menu }
     }
 }
 
@@ -768,6 +790,9 @@ pub struct TransportBar<'a> {
     /// Whether the song side of the [`TransportButton::Mode`] switch is lit.
     #[prop]
     song: bool,
+    /// Buttons for which the host supplies a context menu via [`TransportBarOutput::menu`].
+    #[prop]
+    menus: &'a [TransportButton],
     /// The custom toggles that are on.
     #[prop]
     toggled: &'a [TransportButton],
@@ -808,6 +833,7 @@ impl<'a> TransportBar<'a> {
             editable: true,
             recording: false,
             song: false,
+            menus: &[],
             toggled: &[],
             reset_to: TransportBarSettings::default(),
             ids: &[],
@@ -830,6 +856,7 @@ impl<'a> TransportBar<'a> {
             editable,
             recording,
             song,
+            menus,
             toggled,
             reset_to,
             ids,
@@ -845,7 +872,7 @@ impl<'a> TransportBar<'a> {
         // The sequencer's capsule has no button editor.
         let editor = editable && look != TransportLook::Sequencer && held.borrow().is_some();
         let has_trailing = editor || trailing.is_some();
-        let (mut pressed, mut changed) = (None, false);
+        let (mut pressed, mut changed, mut menu) = (None, false, None);
         let trailing = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             if let Some(group) = &mut trailing {
                 group(ui, cx);
@@ -931,6 +958,8 @@ impl<'a> TransportBar<'a> {
                 overflow: Vec::new(),
                 more: None,
                 pressed: None,
+                menus: menus.to_vec(),
+                menu: None,
                 button_prefix: button_keys.clone(),
                 look,
                 song,
@@ -943,9 +972,11 @@ impl<'a> TransportBar<'a> {
             if let Some(key) = &automation_key {
                 items = items.automation_key(key.clone());
             }
-            pressed = items.show(ui).pressed;
+            let out = items.show(ui);
+            pressed = out.pressed;
+            menu = out.menu.map(|button| (button, out.response));
         });
-        TransportBarOutput { response: shown.output.response, pressed, settings_changed: changed }
+        TransportBarOutput { response: shown.output.response, pressed, menu, settings_changed: changed }
     }
 }
 

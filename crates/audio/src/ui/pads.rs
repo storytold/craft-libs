@@ -425,7 +425,7 @@ impl Component for Pad {
         let mut edge = Stateful::new(rim);
         if key.selection_edge {
             let minimum = craft_theme::non_text_contrast_min(cx.contrast());
-            let accent = |fill| c(craft_theme::ensure_contrast(colors.accent.solid, craft_theme::over(fill, colors.surface.control), minimum));
+            let accent = |fill| c(craft_theme::ensure_contrast(colors.accent.fill, craft_theme::over(fill, colors.surface.control), minimum));
             edge = edge.on(States::new(accent(state.selected), accent(state.selected_hover), accent(state.pressed), rim));
         }
         PadStyle {
@@ -435,11 +435,11 @@ impl Component for Pad {
             fill: Stateful::new(clear)
                 .off(States::new(clear, c(state.hover), c(state.pressed), clear))
                 .on(States::new(c(state.selected), c(state.selected_hover), c(state.pressed), clear))
-                .when(Flags::CHECKED, c(colors.accent.solid)),
+                .when(Flags::CHECKED, c(colors.accent.fill)),
             ink: Stateful::new(c(text.normal))
                 .off(States::new(c(text.normal), c(text.normal), c(text.normal), c(text.disabled)))
                 .on(States::new(c(text.on_selected), c(text.on_selected), c(text.on_selected), c(text.disabled)))
-                .when(Flags::CHECKED, c(text.on_accent)),
+                .when(Flags::CHECKED, c(text.on_accent_fill)),
             edge,
             dim_ink: c(text.faint),
             height,

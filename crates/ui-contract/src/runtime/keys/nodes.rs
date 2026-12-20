@@ -45,17 +45,19 @@ pub(crate) fn redirect_node(ctx: &Context, node: Id, owner: Id, part: PartRef) {
 
 /// Records the expanded state of the node registered by `register_node`: an `Expand` or `Collapse` request on a node
 /// with the state asks to change it, and acts as the node's activation. With `toggle`, the part of the owner that opens
-/// the popup and has no node of its own, the request goes to that part instead.
-pub(crate) fn register_expanded(ctx: &Context, node: Id, expanded: Option<bool>, toggle: Option<PartRef>) {
+/// the popup and has no node of its own, the request goes to that part instead. A submenu row takes the explicit
+/// action because normal activation always opens the row.
+pub(crate) fn register_expanded(ctx: &Context, node: Id, expanded: Option<bool>, toggle: Option<PartRef>, submenu: bool) {
     crate::runtime::replay::journal(
         ctx,
-        || (node, expanded, toggle),
-        |ctx, &(node, expanded, toggle)| register_expanded(ctx, node, expanded, toggle),
+        || (node, expanded, toggle, submenu),
+        |ctx, &(node, expanded, toggle, submenu)| register_expanded(ctx, node, expanded, toggle, submenu),
     );
     current(ctx, |stage| {
         if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
             entry.expanded = expanded;
             entry.toggle = toggle;
+            entry.submenu = submenu;
         }
     });
 }
@@ -93,7 +95,19 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
     current(ctx, |stage| {
         stage.nodes.insert(
             node_key(node),
-            Node { owner, part, focusable, numeric, enabled: true, keeps_focus: false, expanded: None, toggle: None, item: None, inert: false },
+            Node {
+                owner,
+                part,
+                focusable,
+                numeric,
+                enabled: true,
+                keeps_focus: false,
+                expanded: None,
+                submenu: false,
+                toggle: None,
+                item: None,
+                inert: false,
+            },
         );
     });
 }

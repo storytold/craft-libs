@@ -539,7 +539,7 @@ impl Component for StepLane<'_> {
         let colors = &tokens.color;
         let (height, off, on, edge) = if key.graph_wells {
             let well = colors.surface.sunken;
-            let bar = over(colors.accent.solid.faded(Opacity::SPAN), well);
+            let bar = over(colors.accent.fill.faded(Opacity::SPAN), well);
             (Self::GRAPH_ROWS * cx.control().height, well, cx.color(bar), colors.line.border)
         } else {
             (cx.control().height, colors.surface.control, cx.tone(Tone::Accent), colors.line.control_edge)
@@ -552,13 +552,13 @@ impl Component for StepLane<'_> {
             height,
             off: cx.color(off),
             on,
-            lit: cx.color(colors.accent.solid),
-            mark: cx.color(colors.text.on_accent),
+            lit: cx.color(colors.accent.fill),
+            mark: cx.color(colors.text.on_accent_fill),
             alternate: cx.color(over(colors.accent.soft.faded(Opacity::SPAN), colors.surface.control)),
             stripe: cx.color(colors.state.stripe),
             hover: cx.color(colors.state.hover),
             pressed: cx.color(colors.state.pressed),
-            inset_edge: cx.color(if cx.contrast() == craft_theme::Contrast::High { colors.line.outline } else { colors.line.control_edge }),
+            inset_edge: cx.color(if cx.contrast() == craft_theme::Contrast::High { colors.line.mark } else { colors.line.control_edge }),
             edge: cx.color(edge),
             centre: cx.color(colors.text.muted),
             radius: UiTokens::corner(tokens.shape.radius.sm),

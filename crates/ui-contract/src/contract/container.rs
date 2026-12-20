@@ -1137,6 +1137,9 @@ pub struct ContainerProps {
     /// Among the members of a bar (`InBar`) the container takes its content width, whatever `sizing` says: a field
     /// fills the width of a form and fits its content in a bar. Setting `sizing` clears it.
     pub content_in_bar: bool,
+    /// Centre an unwrapped row's line in the height it is given, including the room shared with
+    /// a taller sibling. Fixed extents centre their line regardless of this preference.
+    pub center_line: bool,
     /// The height the body offers its children in flow, in place of the flow's (unbounded in a scrolling body): the
     /// most a child takes. Every child takes its content height, a child that fills or scrolls at most this height,
     /// as a scrolling list is as tall as its rows until they outgrow the room. A host that shows content of either
@@ -1270,6 +1273,7 @@ impl ContainerProps {
             && self.pad_edges == other.pad_edges
             && self.sizing == other.sizing
             && self.content_in_bar == other.content_in_bar
+            && self.center_line == other.center_line
             && self.room_height == other.room_height
             && self.most_height == other.most_height
             && self.fit_rank == other.fit_rank
@@ -1307,6 +1311,7 @@ impl ContainerProps {
             pad_edges: PadEdges::All,
             sizing: Sizing::Content,
             content_in_bar: false,
+            center_line: false,
             room_height: None,
             most_height: None,
             layout: BodyLayout::Stack,

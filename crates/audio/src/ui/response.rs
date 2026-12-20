@@ -74,7 +74,7 @@ pub struct ResponsePlotStyle {
     caption: TextLook,
     /// The colours a curve paints with: `data.series`.
     series: [DataColor; 8],
-    /// The colour a curve paints with under [`PlotInk::Accent`]: `accent.solid`.
+    /// The colour a curve paints with under [`PlotInk::Accent`]: `accent.indicator`.
     accent: DataColor,
     /// The room between the plot's edge and the area the axes span: half a node's hit square, so a node on an edge shows
     /// whole; a trace's tight gap.
@@ -192,7 +192,7 @@ pub enum PlotInk {
     /// apart.
     #[default]
     Series,
-    /// The accent (`accent.solid`), as an effect editor draws the one curve the user shapes: an envelope, an
+    /// The accent (`accent.indicator`), as an effect editor draws the one curve the user shapes: an envelope, an
     /// equaliser's response.
     Accent,
 }
@@ -457,7 +457,7 @@ impl Component for ResponsePlot<'_> {
             focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
-            accent: DataColor::new(cx.color(colors.accent.solid).egui()),
+            accent: DataColor::new(cx.color(colors.accent.indicator).egui()),
             inset: if trace { cx.tokens.space.gap.tight } else { hit / 2.0 },
             hit,
             gap: cx.tokens.space.gap.inline,

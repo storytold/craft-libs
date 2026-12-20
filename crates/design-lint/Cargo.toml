@@ -12,9 +12,11 @@ publish = false
 # Files of other crates that the `workspace` test reads: the sources of every crate with a layer map in
 # `design/layers`, and the `[lint]` and `[[exempt]]` paths of `design-lint.toml`. CI selects this crate's tests
 # when one of them changes (craft-common-actions' select-platforms). The test
-# `ci_reads_cover_the_checked_paths` fails when a checked path is missing here.
+# `ci_reads_cover_the_checked_paths` fails when a checked path is missing here. `.` covers the workspace-root
+# files the tests read (`design-lint.toml`, `design/`) and the paths they join to the root at run time.
 [package.metadata.craft]
 reads = [
+    ".",
     "crates/automation/src",
     "crates/automation/tests/it",
     "crates/behavior",
@@ -47,7 +49,6 @@ reads = [
     "crates/text/tests/it",
     "crates/theme-editor/src",
     "crates/theme-store/src",
-    "crates/theme-store/tests/it",
     "crates/timeline/src",
     "crates/timeline/tests/it",
     "crates/ui",
@@ -72,6 +73,9 @@ serde_json = { workspace = true }
 syn = { version = "2", features = ["full", "visit", "visit-mut"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
 toml_edit = "0.25"
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
 
 [lints]
 workspace = true

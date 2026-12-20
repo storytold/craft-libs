@@ -128,7 +128,7 @@ pub enum WaveInk {
     /// A data mark (`data.green`), as a clip's or a browser's waveform.
     #[default]
     Data,
-    /// The accent (`accent.solid`), as a sample editor draws the one sound it edits.
+    /// The accent (`accent.indicator`), as a sample editor draws the one sound it edits.
     Accent,
 }
 
@@ -982,8 +982,8 @@ impl Component for WaveformStrip<'_> {
     fn style(cx: &StyleCx<'_>, key: WaveformStripStyleKey) -> WaveformStripStyle {
         let c = &cx.tokens.color;
         let ink = cx.color(c.text.normal);
-        let hot = cx.color(c.accent.solid);
-        let accent_hot = cx.color(c.accent.hover);
+        let hot = cx.color(c.accent.indicator);
+        let accent_hot = cx.color(c.accent.indicator_hover);
         WaveformStripStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -991,7 +991,7 @@ impl Component for WaveformStrip<'_> {
             selection_ink: hot,
             wave: cx.color(match key.ink {
                 WaveInk::Data => c.data.green,
-                WaveInk::Accent => c.accent.solid,
+                WaveInk::Accent => c.accent.indicator,
             }),
             head: playhead_color(cx),
             // Keep the guide behind low-level audio in music and video editors.

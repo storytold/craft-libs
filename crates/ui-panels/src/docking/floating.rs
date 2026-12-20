@@ -203,6 +203,9 @@ pub struct FloatingGroupOutput {
     /// Whether a double click on the title band asks to minimize the group, or restore it when it is minimized. A
     /// group with a [`WindowColumn`] reports that click in `iconic` instead.
     pub minimized_toggled: bool,
+    /// The title band itself was double-clicked. A host can distinguish this from a click on
+    /// the arrow when a window column reports [`Self::iconic`].
+    pub title_double_pressed: bool,
     /// The user asked to collapse the window's column to icons (`true`) or expand it (`false`): a click on the double
     /// arrow, or a double click on the title band. Only a group with a [`WindowColumn`] reports it.
     pub iconic: Option<bool>,
@@ -702,6 +705,7 @@ impl Component for FloatingGroup<'_> {
             placed: self.placed,
             action: self.taken,
             minimized_toggled: self.toggled && self.column.is_none(),
+            title_double_pressed: self.toggled,
             iconic,
             collapsed_width: self.collapsed_width,
             files: self.files,

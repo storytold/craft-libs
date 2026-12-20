@@ -267,6 +267,10 @@ pub struct Menu<'a> {
     step: Option<MenuStep>,
     /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
     lettered: Vec<(char, egui::Id, bool)>,
+    /// Move keyboard focus to the row named by a mnemonic and wait for
+    /// confirmation. The default runs that row as soon as the letter arrives.
+    #[prop]
+    focus_mnemonics: bool,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
@@ -308,6 +312,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            focus_mnemonics: false,
             companion: None,
             rows_key: None,
         }
@@ -364,6 +369,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            focus_mnemonics: false,
             companion: None,
             rows_key: None,
         }
@@ -438,14 +444,16 @@ impl<'a> Menu<'a> {
         })
     }
 
-    /// The side of where it hangs that the menu opens on: [`Side::Below`] by default. [`Side::Above`] opens it upward: a
-    /// context menu the pointer opened has its bottom-left corner at the pointer (bottom-right right to left). A menu
-    /// with no room on that side still moves to fit, as on the default side.
+    /// Which side of its anchor the menu prefers to hang on, instead of below it: `Side::Above` puts a context menu a
+    /// right click opened with its bottom edge at the pointer, flush with no gap, so it opens upward. A context menu
+    /// covers its anchor, the pointer, so it flips to the other side only when that side holds the whole menu;
+    /// otherwise it keeps the requested side, even if the other side is larger, and slides over the pointer. The
+    /// window keeps the menu inside it, which can also shift it sideways.
     #[must_use]
     pub fn side(self, side: Side) -> Self {
         self.with_layer(|mut overlay| {
-            if let Place::Anchored { side: hung, .. } = &mut overlay.place {
-                *hung = side;
+            if let Place::Anchored { side: at, .. } = &mut overlay.place {
+                *at = side;
             }
             overlay
         })
@@ -635,7 +643,13 @@ impl Component for Menu<'_> {
             let chord = Chord::plain(key);
             cx.claim(chord);
             if cx.take_claimed(chord) && enabled {
-                level.run(row);
+                if self.focus_mnemonics {
+                    level.activate_row(row);
+                    cx.roving_lead(row);
+                    crate::runtime::focus::request(&cx.core.ctx, crate::runtime::focus::FocusTarget::Id(row));
+                } else {
+                    level.run(row);
+                }
                 frame::request_repaint(&cx.core.ctx);
             }
         }

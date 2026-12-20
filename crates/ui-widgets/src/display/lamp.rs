@@ -168,7 +168,7 @@ pub(crate) fn lamp_face_unlit(draw: &Draw<'_>, rect: Rect, level: f32, tone: Sty
         // the middle: the face is lighter at the top.
         let radius = corner(inner);
         let top = CornerRadius { nw: radius.nw, ne: radius.ne, sw: 0, se: 0 };
-        let light = draw.role(|c| c.text.on_strong);
+        let light = draw.role(|c| c.text.on_picture);
         for band in 1..=SHEEN_BANDS {
             let height = inner.height() / 2.0 * f32::from(band) / f32::from(SHEEN_BANDS);
             let shape = PaintShape::Rect(Rect::from_min_size(inner.min, Vec2::new(inner.width(), height)), top);

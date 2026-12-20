@@ -260,7 +260,7 @@ pub enum TimelineLook {
     /// row, a grey work-area bar with brighter ends, ruler labels eight label heights apart that shade In and Out
     /// under their line, a ruler drag that snaps within a hit target, a fit that leaves 6% past the end, a docked zoom
     /// bar in its own row under the panes, a marching-ants marquee, a snap line ended by a triangle at each edge of the
-    /// panes, a selected clip outlined thick in `text.on_strong` with its name in a band at its top, a locked track
+    /// panes, a selected clip outlined thick in `text.on_picture` with its name in a band at its top, a locked track
     /// striped over its whole lane, the video pane's rows against the divider with a track's room above them, and the
     /// panel's timecode as inline text in a padded column with the marker and wrench toolbar glyphs.
     Video,
@@ -1221,7 +1221,7 @@ impl Component for TimelineView<'_> {
             look: bar.zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
             playhead: playhead_color(cx),
             snap: cx.color(cx.tokens.color.overlay.line),
-            mark: cx.color(cx.tokens.color.accent.solid),
+            mark: cx.color(cx.tokens.color.accent.indicator),
             mark_flag: cx.tokens.size.icon.glyph_sm,
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
@@ -1234,7 +1234,7 @@ impl Component for TimelineView<'_> {
                 cx.tokens.color.surface.lane
             }),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
-            drop_edge: cx.color(cx.tokens.color.accent.solid),
+            drop_edge: cx.color(cx.tokens.color.accent.indicator),
             end_room: end_room(cx.tokens),
             fit_margin: if video { VIDEO_FIT_MARGIN_SHARE } else { FIT_MARGIN_SHARE },
             fit_gutter,
@@ -1244,7 +1244,7 @@ impl Component for TimelineView<'_> {
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
             marquee_edge: cx.color(cx.tokens.color.accent.border),
             stripe: cx.color(cx.tokens.color.state.stripe),
-            loop_band: cx.color(cx.tokens.color.accent.solid),
+            loop_band: cx.color(cx.tokens.color.accent.indicator),
             selection_band: cx.color(cx.tokens.color.text.normal),
             grid_gap: cx.tokens.space.gap.inline,
             scale_pad: cx.control().pad_x,

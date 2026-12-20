@@ -94,7 +94,7 @@ struct Miniature {
     chrome: Color32,
     /// The Sequencer's well (`surface.sunken`).
     sunken: Color32,
-    /// The dot and the Sequencer's on steps (`accent.solid`).
+    /// The dot and the Sequencer's on steps (`accent.indicator`).
     accent: Color32,
     /// The Sequencer's name (`text.normal`).
     text: Color32,
@@ -127,7 +127,7 @@ impl Sampled {
             panel: egui(color.surface.panel),
             chrome: egui(color.surface.chrome),
             sunken: egui(color.surface.sunken),
-            accent: egui(color.accent.solid),
+            accent: egui(color.accent.indicator),
             text: egui(color.text.normal),
         };
         Sampled { theme: Some(theme.clone()), dark, colors }
@@ -278,7 +278,7 @@ impl<V: Value + 'static> Component for ThemeChip<'_, V> {
         let (colors, size, space) = (&tokens.color, &tokens.size, &tokens.space);
         let rest = cx.color(colors.line.border);
         let muted = cx.color(colors.text.muted);
-        let accent = cx.color(colors.accent.solid);
+        let accent = cx.color(colors.accent.indicator);
         let disabled = cx.color(colors.text.disabled);
         let mut metrics = Metrics::new();
         metrics.padding = Insets::uniform(space.pad.control);

@@ -137,6 +137,22 @@ fn scalar_contracts_a_held_thumb_press_drags_within_slop() {
     assert_eq!(moved(0.0), 50.0, "a quick press within slop leaves it");
 }
 
+/// A live parameter must never briefly jump to the coarse value as the drag starts.
+#[trial]
+fn pointer_policy_applies_on_the_first_move_past_slop() {
+    for fields in [false, true] {
+        let mut rig = Rig::new(fields, Some(fine_shift()));
+        let thumb = rig.thumb(0);
+        let end = thumb + Vec2::new(18.0, 0.0);
+        rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::moved(thumb), pointer::press(thumb)]);
+        rig.fixture.frame_held(vec![pointer::moved(end)]);
+        let moving = rig.state.borrow().values[0][0];
+        rig.fixture.frame_held(vec![pointer::release(end)]);
+        assert_eq!(moving, rig.state.borrow().values[0][0]);
+        assert!(moving > 50.0 && moving < Rig::new(fields, None).drag(0, Modifiers::NONE));
+    }
+}
+
 #[trial]
 fn scalar_contracts_pointer_policy_never_leaks_to_other_row_or_keyboard() {
     for fields in [false, true] {

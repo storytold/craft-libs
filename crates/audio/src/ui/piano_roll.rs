@@ -484,6 +484,11 @@ pub struct PianoRoll<'a> {
     /// Who runs the cell cursor's editing keys.
     #[prop]
     edit_keys: EditKeys,
+    /// Arrow combinations the visible cursor takes with [`EditKeys::Commands`].
+    /// By default it takes every combination without Alt. Hosts can reserve
+    /// additional modified arrows for their own editing commands.
+    #[prop]
+    cursor_mods: NudgeMods,
     /// A row's height, held to the key row's zoom range (`size.plot.key_row_least` to `key_row_most`); the default is
     /// `size.plot.key_row`.
     #[prop]
@@ -568,6 +573,7 @@ impl<'a> PianoRoll<'a> {
             tool: NoteTool::Draw,
             grid_cursor: CursorIcon::Crosshair.into(),
             edit_keys: EditKeys::Own,
+            cursor_mods: NO_ALT,
             key_height: f32::NAN,
             scale: None,
             scale_root: None,
@@ -1529,10 +1535,10 @@ impl Component for PianoRoll<'_> {
             divider: cx.color(tokens.color.line.divider),
             scrim: cx.color(tokens.color.surface.scrim),
             ghost: cx.color(tokens.color.overlay.ghost),
-            note: cx.color(tokens.color.accent.solid),
-            name_ink: cx.color(tokens.color.text.on_accent),
-            selected: cx.color(if music { tokens.color.text.normal } else { tokens.color.text.on_strong }),
-            outline: cx.color(tokens.color.line.outline),
+            note: cx.color(tokens.color.accent.fill),
+            name_ink: cx.color(tokens.color.text.on_accent_fill),
+            selected: cx.color(if music { tokens.color.text.normal } else { tokens.color.text.on_picture }),
+            outline: cx.color(tokens.color.line.mark),
             marquee: cx.color(tokens.color.overlay.marquee),
             cursor: cx.color(tokens.color.line.focus),
         }
@@ -1546,7 +1552,7 @@ impl Component for PianoRoll<'_> {
             (false, _) => KeyUse::of(Input::Pointer),
             (true, EditKeys::Own) => Self::KEYS,
             (true, EditKeys::Commands) => {
-                let mods = if self.cursor_shown { NO_ALT } else { NudgeMods::NONE.with(Mods::NONE) };
+                let mods = if self.cursor_shown { self.cursor_mods } else { NudgeMods::NONE.with(Mods::NONE) };
                 KeyUse::of(Input::Pointer).with_moves().with_activate(ActivateKeys::Neither).with_nudge_mods(mods)
             }
         }

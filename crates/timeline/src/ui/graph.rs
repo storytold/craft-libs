@@ -927,7 +927,7 @@ impl Component for GraphEditor<'_> {
             focus: cx.focus_look(),
             well: cx.color(c.surface.sunken),
             key: {
-                let (normal, selected) = (cx.color(c.text.normal), cx.color(c.accent.solid));
+                let (normal, selected) = (cx.color(c.text.normal), cx.color(c.accent.indicator));
                 Stateful::new(normal).on(States::new(selected, selected, selected, selected))
             },
             handle: cx.color(c.data.yellow),

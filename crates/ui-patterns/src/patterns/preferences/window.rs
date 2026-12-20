@@ -19,7 +19,7 @@ use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{Remember as _, StageAccess};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{Backdrop, CloseReason};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::TypeRole;
@@ -153,6 +153,12 @@ pub struct PreferencesWindow<'a> {
     /// Draws the window as a dialog layer even where OS windows exist.
     #[prop(flag)]
     embedded: bool,
+    /// What the window draws behind it. The default is [`Backdrop::Scrim`], which dims the app; [`Backdrop::None`] leaves
+    /// it undimmed, for a host that judges its settings (theme, UI scale) against the page behind the window. Input
+    /// below the window stays blocked either way. It only shows where the window is a layer in the app's window
+    /// ([`embedded`](PreferencesWindow::embedded) or no OS windows), not in its own OS window.
+    #[prop]
+    backdrop: Option<Backdrop>,
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -300,6 +306,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title: None,
             embedded: false,
+            backdrop: None,
             remember: None,
             mode: PreferencesMode::Staged,
             layout: PreferencesLayout::Paged,
@@ -319,6 +326,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title,
             embedded,
+            backdrop,
             remember,
             mode,
             layout,
@@ -416,6 +424,9 @@ impl<'a> PreferencesWindow<'a> {
         }
         if !embedded {
             dialog = dialog.viewport();
+        }
+        if let Some(backdrop) = backdrop {
+            dialog = dialog.backdrop(backdrop);
         }
         if let Some(key) = remember {
             dialog = dialog.remember(key);

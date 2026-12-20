@@ -190,11 +190,11 @@ impl<'a> ChannelStrip<'a> {
                 Divider::vertical().show(ui);
             })
             .output;
-        let (head, head_clicks) = match head {
-            Some(HeadOutput { response, clicks }) => (Some(response), clicks),
-            None => (None, 0),
+        let (head, head_clicks, head_mods) = match head {
+            Some(HeadOutput { response, clicks, mods }) => (Some(response), clicks, mods),
+            None => (None, 0, craft_keymap::Mods::NONE),
         };
-        ChannelStripOutput { response, head, head_clicks }
+        ChannelStripOutput { response, head, head_clicks, head_mods }
     }
 
     /// The console's column: inserts, routing, pan, mode, switches, fader and meter, over the value and the name.
@@ -331,6 +331,8 @@ pub struct ChannelStripOutput {
     /// assistive technology's click, 2 for a double click. A pass applies only its own input, so a second pass of the
     /// same frame reports 0 and a click counts once.
     pub head_clicks: u32,
+    /// Modifiers of the head activation, for extending a bank selection with Shift or toggling one strip with Cmd.
+    pub head_mods: craft_keymap::Mods,
 }
 
 /// The order of a strip's regions.
@@ -368,6 +370,11 @@ pub enum StripWidth {
 }
 
 impl StripWidth {
+    /// Width of a strip in the row, including the divider drawn after the column.
+    pub fn points(self, ui: &Ui) -> f32 {
+        self.role().points(&Env::of(ui).tokens) + Divider::vertical().measure_in(ui, Proposal::Ideal).x
+    }
+
     /// The width role of a strip of this width.
     fn role(self) -> LeastWidth {
         match self {
@@ -509,6 +516,7 @@ pub fn fader_meter<'a>(mut fader: impl FnMut(&mut Ui) + 'a, mut bridge: impl FnM
 struct HeadOutput {
     response: Response,
     clicks: u32,
+    mods: craft_keymap::Mods,
 }
 
 impl Outcome for HeadOutput {
@@ -584,7 +592,7 @@ impl Component for StripHead {
             (Some(_), _) => 1,
             (None, _) => 0,
         };
-        HeadOutput { response: cx.response.clone(), clicks }
+        HeadOutput { response: cx.response.clone(), clicks, mods: cx.activation().map_or(craft_keymap::Mods::NONE, |a| a.mods) }
     }
 }
 
@@ -765,11 +773,25 @@ impl StripRow {
         let fixed = fixed.min(ids.len());
         let env = Env::of(ui);
         // Free-width strips use the old column-of-fields estimate until they have run.
-        let estimate = strip_width.map_or(env.tokens.size.length.field.md, |width| width.role().points(&env.tokens));
+        let estimate = strip_width.map_or(env.tokens.size.length.field.md, |width| width.points(ui));
         let rtl = env.view().direction().is_rtl();
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
         // whichever is taller. With fixed strips the row also fills the width, which its scroll container takes.
         let sizing = if share || fixed > 0 { Sizing::Fill } else { Sizing::FillHeight };
+        // A console without a fixed bank or a cable rail scrolls in its caller. Place the row
+        // directly in that scroll body so its full height contributes to the scroll extent. A
+        // filling stack here would instead report the visible height and cut off the names.
+        if fixed == 0 && routes.is_empty() {
+            let row = built_apart(|| Row::new().label(label).gap(Gap::Tight).sizing(sizing));
+            let shown = row.show(ui, |ui, _| {
+                SectionGroup::scope(ui, "sections", |ui| {
+                    for (index, id) in ids.iter().enumerate() {
+                        Lazy::new(id, estimate).reveal(reveal == Some(*id)).show(ui, |ui| strips(ui, index));
+                    }
+                });
+            });
+            return StripRowOutput { response: shown.output, scroll: 0.0, revealing: false };
+        }
         // Where each strip that ran in the row's last run stands, the scroll container's view, and its id.
         let mut placed: Vec<Option<Rect>> = vec![None; ids.len()];
         let mut view = None;
@@ -809,15 +831,13 @@ impl StripRow {
                     let scrolled = scroller.show(ui, |ui, _| {
                         let inner = built_apart(|| Row::new().gap(Gap::Tight).sizing(if share { Sizing::Fill } else { Sizing::FillHeight }));
                         inner.show(ui, |ui, _| {
+                            let anchor = reveal.and_then(|id| {
+                                let target = ids[fixed..].iter().position(|item| *item == id)?;
+                                let start = if strip_width.is_some() { visible_anchor(ui, target, estimate, rtl)? } else { target };
+                                Some(fixed + start)
+                            });
                             for (index, id) in ids.iter().enumerate().skip(fixed) {
-                                let requested = reveal == Some(*id);
-                                let in_view = requested && strip_width.is_some() && {
-                                    let clip = ui.clip_rect();
-                                    let start = ui.next_widget_position().x;
-                                    let end = if rtl { start - estimate } else { start + estimate };
-                                    clip.x_range().contains(start) && clip.x_range().contains(end)
-                                };
-                                placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(requested && !in_view));
+                                placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(anchor == Some(index)));
                             }
                         });
                     });
@@ -838,6 +858,25 @@ impl StripRow {
         let scroll = owner.map_or(0.0, |owner| scroll_position(ui.ctx(), owner).x as f32);
         let revealing = owner.is_some_and(|owner| scroll_revealing(ui.ctx(), owner));
         StripRowOutput { response: shown.output, scroll, revealing }
+    }
+}
+
+/// Lazy reveals align the requested item to the leading edge. In a uniform bank, align the nearest
+/// possible strip there instead, keeping the selected strip and as many of its neighbours in sight
+/// as possible. A selection already in view should leave even a manually scrolled offset alone.
+fn visible_anchor(ui: &Ui, target: usize, width: f32, rtl: bool) -> Option<usize> {
+    let clip = ui.clip_rect();
+    let origin = ui.next_widget_position().x;
+    let offset = if rtl { origin - clip.right() } else { clip.left() - origin };
+    let pitch = (width + Gap::Tight.points(ui)).max(1.0);
+    let start = target as f32 * pitch - offset;
+    if start < -0.5 {
+        Some(target)
+    } else if start + width > clip.width() + 0.5 {
+        let before = ((clip.width() + 0.5 - width) / pitch).floor().max(0.0) as usize;
+        Some(target.saturating_sub(before))
+    } else {
+        None
     }
 }
 
@@ -957,7 +996,7 @@ impl Component for RouteCables {
         RouteCablesStyle {
             metrics: Metrics::new(),
             send: cx.color(cx.tokens.color.status.good.solid),
-            sidechain: cx.color(cx.tokens.color.accent.solid),
+            sidechain: cx.color(cx.tokens.color.accent.indicator),
             band: send_rail + gap,
             source: dot,
             sidechain_rail,

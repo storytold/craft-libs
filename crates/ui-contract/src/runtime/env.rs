@@ -19,7 +19,7 @@ use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::{pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
-use crate::style::{EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
+use crate::style::{AppIconArt, EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
 use craft_behavior::MotionMode;
 use craft_host::target::{Os, ShellInfo};
 use craft_host::{Host, Jobs};
@@ -476,6 +476,8 @@ pub struct Inherited {
     /// The container instances above that receive scoped commands.
     pub(crate) commands: CommandChain,
     pub(crate) host: Option<Arc<Host>>,
+    /// The app's shipped icon, built once from the host's (`Host::app_icon`).
+    pub(crate) shipped_app_icon: Option<Arc<AppIconArt>>,
     #[doc(hidden)]
     pub values: AppValues,
     /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
@@ -627,6 +629,13 @@ impl Scoped {
     /// take the document key role (`KeyRole::document`).
     pub(crate) fn in_view_body(&self) -> bool {
         self.scroll_owner.is_some_and(|owner| owner.view)
+    }
+
+    /// Whether a scroll owner encloses the scope and the scope's room is unbounded along y, or the innermost scroll
+    /// owner shows the scope through a view of its own. An uncapped collection here leaves its rows' scroll
+    /// to that owner.
+    pub fn in_vertical_scroll(&self) -> bool {
+        (self.scroll_owner.is_some() && self.unbounded.1) || self.in_view_body()
     }
 
     /// The height, icon side, padding, gap and field widths of a control of `size`, with the line ratio of this scope.
@@ -906,17 +915,21 @@ impl Scoped {
         })
     }
 
-    /// A key for caches that follow the whole scope, including inherited geometry.
+    /// A key for caches that follow the whole scope, including the values keyed when read. What is kept under it stands
+    /// for a run that could read any of them, so the memoized view around reads them all. A scope with an input the key
+    /// cannot follow keeps nothing: what runs there notes its own reads.
     pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
-        let (scope, follows) = self.memo_scope_key(ctx);
-        crate::runtime::replay::note_app_values(ctx, &AppValues::read_types());
-        if !self.values.has_read_keys() {
-            return (scope, follows);
+        let (mut scope, mut follows) = self.memo_scope_key(ctx);
+        if self.values.has_read_keys() {
+            let mut key = crate::contract::MemoKey::of_view(ctx);
+            key.write(&scope.to_le_bytes());
+            self.values.read_key(&mut key, None);
+            (scope, follows) = (key.finish(), follows && key.follows());
         }
-        let mut key = crate::contract::MemoKey::of_view(ctx);
-        key.write(&scope.to_le_bytes());
-        self.values.read_key(&mut key, None);
-        (key.finish(), follows && key.follows())
+        if follows {
+            crate::runtime::replay::note_app_values(ctx, &[AppValues::whole_scope()]);
+        }
+        (scope, follows)
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
@@ -1064,6 +1077,7 @@ impl Env {
                     cursor_follows_zoom: root.cursor_follows_zoom,
                     tooltips: root.tooltips,
                     canvas_pattern: root.canvas_pattern,
+                    shipped_app_icon: shipped_app_icon(ctx, host.as_ref()),
                     host,
                     values: root.values.clone(),
                     owner: crate::runtime::pass_state::context_owner(ctx),
@@ -1373,4 +1387,22 @@ struct InstalledJobs(Option<Arc<dyn Jobs>>);
 /// `craft_host::default_jobs()`.
 pub(crate) fn install_jobs(ctx: &Context, jobs: Option<Arc<dyn Jobs>>) {
     memory::with::<InstalledJobs, _>(ctx, |installed| installed.0 = jobs);
+}
+
+/// The icon `host` ships, built once per icon: the context keeps the last one with the host's source, compared by
+/// address, so a frame with the same host builds nothing.
+fn shipped_app_icon(ctx: &Context, host: Option<&Arc<Host>>) -> Option<Arc<AppIconArt>> {
+    #[derive(Default)]
+    struct Shipped(Option<(craft_host::AppIconSource, Option<Arc<AppIconArt>>)>);
+    let source = *host?.app_icon()?;
+    memory::Service::<Shipped>::run(ctx, |held| {
+        if let Some((kept, art)) = &held.0
+            && kept.same(&source)
+        {
+            return art.clone();
+        }
+        let art = AppIconArt::of_source(&source).map(Arc::new);
+        held.0 = Some((source, art.clone()));
+        art
+    })
 }

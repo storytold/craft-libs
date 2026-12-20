@@ -24,7 +24,7 @@ pub enum BarLook {
     /// The standard chrome surface.
     #[default]
     Chrome,
-    /// A pill scrim with ghost members in on-strong text.
+    /// A pill scrim with ghost members in `text.on_picture` text.
     OverPicture,
 }
 

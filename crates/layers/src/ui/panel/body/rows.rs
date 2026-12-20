@@ -153,6 +153,11 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].open
     }
 
+    /// Effects and Smart Filter rows are parts of the layer above them, not layers in it.
+    fn is_part(&self, at: usize) -> bool {
+        matches!(self.model.rows[at].key, LayerRowKey::Effects(..) | LayerRowKey::Filters(..))
+    }
+
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) | LayerRowKey::Mask(id, _) => Some(Cow::Owned(self.tree.info(id).name)),

@@ -2,7 +2,7 @@
 
 use super::{
     AtomicBool, Condvar, Conflict, Downloaded, Family, HashMap, Index, Installer, MadeAvailable, Mutex, Ordering, Path, PathBuf, Progress,
-    RemoveRequest, StoreError, UserSource, err,
+    RemoveRequest, StoreError, StoreFamily, UserSource, err,
 };
 use super::{LegalText, PreviewServiceSource, PreviewStore};
 
@@ -25,8 +25,9 @@ pub enum Call {
 }
 
 /// A font store without a network: "downloads" come from a table of file bytes by index path,
-/// and installs write them into a folder as the real store does, `<dir>/<family>/<file>`. It
-/// refuses to download while downloads are off, like the real one.
+/// and installs write them into a folder as the real store does: `<dir>/<family>/<file>` for
+/// Google Fonts, `<dir>/<family's folder>/<file>` for other sources. It records the source of each
+/// family it installed, and refuses to download while downloads are off, like the real one.
 pub struct FakeStore {
     dir: PathBuf,
     files: HashMap<String, Vec<u8>>,
@@ -54,6 +55,8 @@ pub struct FakeStore {
     choices: Mutex<HashMap<String, bool>>,
     /// What the next [`Installer::make_available`] refuses with.
     refusal: Mutex<Option<Vec<Conflict>>>,
+    /// The families it installed, with their sources.
+    installed: Mutex<Vec<StoreFamily>>,
 }
 
 impl FakeStore {
@@ -78,6 +81,7 @@ impl FakeStore {
             craft_apps_only: AtomicBool::new(false),
             choices: Mutex::new(HashMap::new()),
             refusal: Mutex::new(None),
+            installed: Mutex::new(Vec::new()),
         }
     }
 
@@ -182,13 +186,23 @@ impl FakeStore {
     }
 
     fn write(&self, family: &Family, files: Vec<Downloaded>) -> Result<(), StoreError> {
-        let dir = self.dir.join(&family.family);
+        let dir = if family.source == "google/fonts" { self.dir.join(&family.family) } else { self.dir.join(family.dir()) };
         std::fs::create_dir_all(&dir).map_err(err)?;
         for file in files {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
             std::fs::write(dir.join(name), &file.bytes).map_err(err)?;
         }
+        let mut installed = self.installed.lock().map_err(err)?;
+        if !installed.iter().any(|f| f.dir == dir) {
+            installed.push(StoreFamily::new(family.source.clone(), family.family.clone(), dir));
+        }
         Ok(())
+    }
+
+    /// The recorded family whose folder holds one of `files`.
+    fn recorded(&self, files: &[PathBuf]) -> Option<StoreFamily> {
+        let installed = self.installed.lock().ok()?;
+        installed.iter().find(|f| files.iter().any(|path| path.starts_with(&f.dir))).cloned()
     }
 
     fn in_store(&self, path: &Path) -> bool {
@@ -227,6 +241,13 @@ impl Installer for FakeStore {
             self.available.lock().map_err(err)?.retain(|f| !f.eq_ignore_ascii_case(&request.family));
             self.choices.lock().map_err(err)?.remove(&request.family.to_lowercase());
         }
+        if request.whole
+            && let Some(family) = self.recorded(&request.files)
+        {
+            std::fs::remove_dir_all(&family.dir).map_err(err)?;
+            self.installed.lock().map_err(err)?.retain(|f| f.dir != family.dir);
+            return Ok(());
+        }
         for file in &request.files {
             std::fs::remove_file(file).map_err(err)?;
         }
@@ -248,7 +269,12 @@ impl Installer for FakeStore {
         let mut users = Vec::new();
         let mut problems = Vec::new();
         for source in self.user_sources() {
-            let problem = |error: String| craft_font_store::SourceProblem { source: source.url.clone(), name: source.url.clone(), error };
+            let problem = |error: String| craft_font_store::SourceProblem {
+                source: source.url.clone(),
+                name: source.url.clone(),
+                error,
+                kind: craft_font_store::ProblemKind::Source,
+            };
             if !fetched.contains(&source.url) {
                 problems.push(problem("not downloaded yet".into()));
                 continue;
@@ -347,11 +373,19 @@ impl Installer for FakeStore {
         Ok(())
     }
 
-    /// The folders in its folder but the preview cache, as families.
+    /// The families it installed, and the other folders in its folder but the preview cache and the folders of
+    /// other sources' families, as families.
     fn store_families(&self) -> Vec<(String, Vec<PathBuf>)> {
         let previews = self.preview_cache();
-        let dirs = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && Some(e.path()) != previews);
-        dirs.map(|e| (e.file_name().to_string_lossy().into_owned(), vec![e.path()])).collect()
+        let installed = self.installed_families();
+        let dirs = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path());
+        let others = dirs.filter(|dir| dir.is_dir() && Some(dir) != previews.as_ref() && !installed.iter().any(|f| f.dir.starts_with(dir)));
+        let others = others.map(|dir| (dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), vec![dir]));
+        installed.iter().map(|f| (f.family.clone(), vec![f.dir.clone()])).chain(others).collect()
+    }
+
+    fn installed_families(&self) -> Vec<StoreFamily> {
+        self.installed.lock().map(|i| i.clone()).unwrap_or_default()
     }
 
     fn available_to_all_choice(&self, family: &str, _files: &[PathBuf]) -> Option<bool> {

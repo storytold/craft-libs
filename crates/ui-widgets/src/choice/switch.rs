@@ -129,7 +129,7 @@ impl Component for Switch<'_> {
             lamp_square: cx.tokens.size.control.sm,
             lamp_face: cx.tokens.size.icon.sm,
             field_lamp: control.height,
-            lamp_tone: cx.track_fill(cx.color(colors.accent.solid)),
+            lamp_tone: cx.track_fill(cx.color(colors.accent.indicator)),
             lamp_unlit: cx.color(colors.accent.soft),
             lamp_mark: lamp_mark(cx, colors.accent.soft),
         }

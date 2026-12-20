@@ -204,14 +204,14 @@ pub struct ValueLineLook {
 }
 
 impl ValueLineLook {
-    /// The look the tokens give: a clip's line and its keys in `text.on_strong` (they lie on the clip's strong fill, as
-    /// its name does) over a `surface.canvas` shadow, a hovered or selected key in `accent.solid`; a track's line, a
-    /// data mark over the whole lane, in `data.yellow` (`accent.solid` or `text.normal` as its ink asks). A bend shows on a segment at least `size.hit.grab` wide, as a
+    /// The look the tokens give: a clip's line and its keys in `text.on_picture` (they lie on the clip's strong fill, as
+    /// its name does) over a `surface.canvas` shadow, a hovered or selected key in `accent.indicator`; a track's line, a
+    /// data mark over the whole lane, in `data.yellow` (`accent.indicator` or `text.normal` as its ink asks). A bend shows on a segment at least `size.hit.grab` wide, as a
     /// dot of `size.handle.sm` across.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
-        let rest = cx.color(tokens.color.text.on_strong);
-        let hot = cx.color(tokens.color.accent.solid);
+        let rest = cx.color(tokens.color.text.on_picture);
+        let hot = cx.color(tokens.color.accent.indicator);
         let track = cx.color(tokens.color.data.yellow);
         let text = cx.color(tokens.color.text.normal);
         ValueLineLook {
@@ -243,7 +243,7 @@ impl ValueLineLook {
         let body = over(tint.faded(opacity), base);
         let ink = |color| cx.color(ensure_contrast(color, body, non_text_contrast_min(cx.contrast())));
         let line = ink(colors.text.normal);
-        let hot = ink(colors.accent.solid);
+        let hot = ink(colors.accent.indicator);
         Self { line, key: Stateful::new(line).off(States::new(line, hot, hot, line)), selection: hot, ..self.clone() }
     }
 

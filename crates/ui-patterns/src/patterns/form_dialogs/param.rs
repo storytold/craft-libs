@@ -18,6 +18,7 @@ use craft_host::PickRequest;
 use craft_theme::Srgba;
 use egui::{Rect, Response, Ui};
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -343,7 +344,8 @@ impl ParamKind {
         })
     }
 
-    /// Whether `value` is one this kind can hold (a remembered value must, or it is dropped).
+    /// Whether `value` fits this kind's own bounds. Use [`Param::accepts`] for a row's full acceptance policy,
+    /// including its optional independent numeric range.
     pub fn fits(&self, value: &FieldValue) -> bool {
         let number = |value: &FieldValue| match value {
             FieldValue::Number(n) => Some(*n),
@@ -622,6 +624,8 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    /// Optional number-field bounds independent of a range row's physical slider track.
+    pub(crate) numeric_range: Option<RangeInclusive<f64>>,
     pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
@@ -707,6 +711,8 @@ pub(crate) struct RowOptions {
     /// The keys a change of the row's value removes ([`Param::resets`]).
     resets: Vec<String>,
     on_change: Option<ChangeHook>,
+    /// A Range row's semantic edit target ([`Param::range_edit_target`]).
+    range_edit_target: Option<egui::Id>,
     /// All text controls in a hosted row share its draft owner, including custom controls.
     draft_owner: Option<egui::Id>,
     /// The row takes input only while the number under the key is above the bound ([`Param::enabled_above`]).
@@ -727,7 +733,8 @@ pub(crate) struct RowOptions {
     codec: Option<NumberCodec>,
     /// The step arrows of a number row's field.
     step_arrows: Option<StepArrows>,
-    /// A number row takes whole numbers only ([`Param::whole_only`]).
+    /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
+    /// ([`Param::whole_only`]).
     whole_only: bool,
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
@@ -811,7 +818,7 @@ impl RowOptions {
         self.step_arrows
     }
 
-    /// Whether a number row takes whole numbers only.
+    /// Whether a plain number row, a shared-unit number row or a popup slider row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
     }
@@ -954,6 +961,15 @@ impl PartialEq for OptionPictures {
 }
 
 impl Param {
+    /// Identifies the semantic target of a Range row's edits. A changed key retires pending text and held
+    /// slider input even when the bound number stays equal; the row keeps its control identity and focus.
+    /// Combines with the dialog's Undo/Redo revision. Other row kinds ignore this Range-only option.
+    #[must_use]
+    pub fn range_edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.options.get_or_insert_default().range_edit_target = Some(crate::runtime::memory::unique(key));
+        self
+    }
+
     /// The stable draft owner of a hosted parameter row.
     pub(crate) fn draft_owner(dialog: egui::Id, key: &str) -> egui::Id {
         dialog.with(("param", key))
@@ -1454,11 +1470,16 @@ impl Param {
         self
     }
 
-    /// The `Number` row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits
-    /// rounded to the nearest whole number with the range alert ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the
-    /// Enter that commits it leaves the dialog open, as one past the range does in such a row. It applies to a plain
-    /// number row and to one shown in a shared unit ([`Param::number_in_units`]); a row with a unit menu of its own
-    /// ([`Param::number_with_units`]) does not take it.
+    /// The row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits rounded to
+    /// the nearest whole number with the range alert
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the Enter that
+    /// commits it leaves the dialog open, as one past the range does in such a row.
+    ///
+    /// It applies to a plain number row, to a number row shown in a shared unit ([`Param::number_in_units`]) and to a
+    /// range row with a popup slider. A popup slider row also steps and snaps by whole shown units: a step of its own
+    /// is kept only when it is whole in the shown unit, otherwise the row steps by one. A range row without a popup
+    /// slider (an inline `SliderField`) and a row with a unit menu of its own ([`Param::number_with_units`]) do not
+    /// take it.
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
@@ -1472,9 +1493,7 @@ impl Param {
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
     /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
     /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
-    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
-    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
-    /// shared-unit number rows only.
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded.
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
@@ -1701,8 +1720,10 @@ impl Param {
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
-    /// stores a [`FieldValue::Int`]. A row with an [`arrow_step`](Self::arrow_step) keeps exact endpoints, including
-    /// fractional endpoints when `places` is zero.
+    /// stores a [`FieldValue::Int`], or a [`FieldValue::Number`] where an `i64` cannot hold the value. A row with an
+    /// [`arrow_step`](Self::arrow_step) keeps exact endpoints, including fractional endpoints when `places` is zero. A
+    /// whole-only length popup with different stored and shown units retains the precision needed to represent a whole
+    /// value in the shown unit.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
@@ -1756,6 +1777,26 @@ impl Param {
             let options = self.options.get_or_insert_default();
             options.range_step = Some(step);
             options.arrow_step = true;
+        }
+        self
+    }
+
+    /// Bounds of a Range row's number field, independent of its slider's track bounds. These bounds also apply to
+    /// automation and remembered values. Without this opt-in the field keeps the track's bounds.
+    ///
+    /// Both bounds must be finite and contain the full slider track; otherwise the row is unchanged. Other kinds
+    /// are unchanged. Values beyond the track remain editable in the number field, while the slider's thumb rests
+    /// at its nearer end until the slider is edited. A row without a step of its own keeps the step its track implies:
+    /// a hundredth on a track 10 wide or less, else 1.
+    #[must_use]
+    pub fn numeric_range(mut self, range: RangeInclusive<f64>) -> Self {
+        if let ParamKind::Range { min, max, .. } = &self.kind
+            && range.start().is_finite()
+            && range.end().is_finite()
+            && range.contains(min)
+            && range.contains(max)
+        {
+            self.options.get_or_insert_default().numeric_range = Some(range);
         }
         self
     }
@@ -2063,27 +2104,34 @@ impl Param {
 
     /// Store a Range value at the row's decimals, keeping arrow-step rows within their exact stored bounds.
     pub(crate) fn range_value(&self, value: f64) -> FieldValue {
-        let places = self.options.as_deref().and_then(RowOptions::range_places);
-        let bounds = match self.kind {
+        self.range_value_at(value, self.options.as_deref().and_then(RowOptions::range_places))
+    }
+
+    /// [`range_value`](Self::range_value) at `places` instead of the row's decimals (`None` keeps every digit).
+    pub(crate) fn range_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
+        let track_bounds = match self.kind {
             ParamKind::Range { min, max, .. } if self.options.as_deref().is_some_and(|option| option.arrow_step) => {
                 let (low, high) = (min.min(max), min.max(max));
                 (low <= high).then_some((low, high))
             }
             _ => None,
         };
+        let bounds =
+            self.options.as_deref().and_then(|option| option.numeric_range.as_ref()).map(|range| (*range.start(), *range.end())).or(track_bounds);
         let bound = |value: f64| bounds.map_or(value, |(low, high)| value.clamp(low, high));
         let value = bound(value);
-        let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+        // Widening the editor must not round a fractional physical-track endpoint on a slider edit.
+        let at_endpoint = [bounds, track_bounds].into_iter().flatten().any(|(low, high)| value == low || value == high);
         let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
-            let scale = 10f64.powi(places as i32);
-            bound((value * scale).round() / scale)
+            let scale = 10f64.powi(i32::try_from(places).unwrap_or(i32::MAX));
+            let rounded = (value * scale).round() / scale;
+            // A number too large to scale keeps its digits.
+            if rounded.is_finite() { bound(rounded) } else { value }
         });
-        if places == Some(0) {
-            let whole = value as i64;
-            let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
-            if !at_endpoint || whole as f64 == value {
-                return FieldValue::Int(whole);
-            }
+        // The cast saturates, so a whole value no `i64` holds stays a number. `-(i64::MIN as f64)` is the first one past them.
+        let held = i64::MIN as f64..-(i64::MIN as f64);
+        if places == Some(0) && value.fract() == 0.0 && held.contains(&value) {
+            return FieldValue::Int(value as i64);
         }
         FieldValue::Number(value)
     }
@@ -2127,7 +2175,19 @@ impl Param {
     /// units, a Files row's companions, or a custom row's companion.
     pub fn accepts(&self, key: &str, value: &FieldValue) -> bool {
         if self.key == key {
-            return self.kind.fits(value) && self.option_allowed(value);
+            let fits = if matches!(self.kind, ParamKind::Range { .. })
+                && let Some(range) = self.options.as_deref().and_then(|options| options.numeric_range.as_ref())
+            {
+                let number = match value {
+                    FieldValue::Number(number) => Some(*number),
+                    FieldValue::Int(number) => Some(*number as f64),
+                    _ => None,
+                };
+                number.is_some_and(|number| number.is_finite() && range.contains(&number))
+            } else {
+                self.kind.fits(value)
+            };
+            return fits && self.option_allowed(value);
         }
         if self.picked_color_key() == Some(key) {
             return matches!(value, FieldValue::Color(_));
@@ -2220,6 +2280,11 @@ impl Param {
 }
 
 impl RowOptions {
+    /// The explicit semantic target of a Range row's text and slider edits.
+    pub(crate) fn range_edit_target(&self) -> Option<egui::Id> {
+        self.range_edit_target
+    }
+
     /// The decimals a range row stores, or `None` for as typed.
     pub(crate) fn range_places(&self) -> Option<u32> {
         self.range_decimals
@@ -2230,7 +2295,11 @@ impl RowOptions {
     pub(crate) fn range_step(&self) -> Option<f64> {
         match (self.arrow_step, self.range_step, self.range_decimals) {
             (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
-            _ => self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32)))),
+            _ => self.range_step.or_else(|| {
+                let step = 10f64.powi(-i32::try_from(self.range_decimals?).unwrap_or(i32::MAX));
+                // Too many decimals leave no step to move by.
+                (step > 0.0).then_some(step)
+            }),
         }
     }
 

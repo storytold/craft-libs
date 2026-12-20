@@ -21,9 +21,12 @@ use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
     /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus,
-    /// while the menu it opens is open, or while it is a toggle that is `on`. A part that does not show is not painted;
-    /// it keeps its node (`trailing_nodes`).
+    /// while the menu it opens is open, or while it is a toggle that is `on`. A declared part can be
+    /// accessible before hover. Headings and spacers declare no such parts.
     pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, on: bool, selected: bool, menu_open: bool) -> bool {
+        if cx.part_if_declared(key).is_none() {
+            return false;
+        }
         !revealed
             || on
             || cx.response.hovered()
@@ -42,8 +45,17 @@ impl ListRow<'_> {
             let Some(slot) = slot else { continue };
             let shape = Rect::from_center_size(slot.center(), side);
             match &mut trailing.item {
-                TrailingItem::Text { text, strong, .. } => {
-                    ui.draw().text(*slot, &trailing_run(text, *strong).color(cx.resolve(&cx.style.cell_muted.color)));
+                TrailingItem::Text { text, strong, short, accent, .. } => {
+                    if let Some(icon) = short.as_ref().filter(|_| placed.short) {
+                        let mut icon = icon.clone();
+                        let ink = if *accent { cx.style.accent_text } else { cx.resolve(&cx.style.trailing_icon.color) };
+                        icon.color.get_or_insert(ink);
+                        ui.draw().icon(shape, &icon);
+                    } else {
+                        let ink = if *accent { cx.style.accent_text } else { cx.resolve(&cx.style.cell_muted.color) };
+                        let run = trailing_run(text, *strong).color(ink);
+                        ui.draw().text(*slot, &run);
+                    }
                 }
                 TrailingItem::Icon { icon, .. } => {
                     let mut icon = icon.clone();
@@ -122,7 +134,7 @@ impl ListRow<'_> {
                                 let ground = Rgba::from(scx.surface(cx.env.surface()).fill);
                                 let row = over(row_fill, ground);
                                 let background = toggle.fill.map_or(row, |fill| over(Rgba::from(fill.0), row));
-                                scx.icon_ink_on(DataColor::new(scx.color(background).egui()))
+                                scx.ink_on(DataColor::new(scx.color(background).egui()))
                             })
                         };
                         let outline = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
@@ -624,7 +636,7 @@ fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: R
     };
     let cell = cx.part_state(part);
     let mark = (cx.resolved.enabled && !cell.is_disabled() && state == ToggleState::Off).then_some(cx.style.lamp_mark);
-    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.solid), cx.style.toggle_box_fill, cell.t, mark);
+    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, cell.t, mark);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.
