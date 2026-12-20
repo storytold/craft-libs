@@ -56,13 +56,21 @@ impl Devices {
         Ok(())
     }
 
-    /// Take the device's slot only to change its settings: refused while a job or another change has it, but not
-    /// made to wait out a rest, which protects jobs, not settings.
+    /// Take the device's slot only to change its settings: refused while a job or another change has it, or while a
+    /// job that may still be running waits for its check, but not made to wait out a rest, which protects jobs, not
+    /// settings.
     #[cfg(any(windows, test))]
     fn hold(&mut self, key: &str) -> Result<(), ScanError> {
         let device = self.0.entry(key.to_owned()).or_default();
         if device.busy {
             return Err(ScanError::new(ErrorKind::Busy, "This scanner is already scanning. Wait for that scan to finish."));
+        }
+        if let Some(check) = device.check.as_ref().filter(|check| check.required()) {
+            return Err(ScanError::new(
+                ErrorKind::CheckRequired,
+                "The previous scan may still be running. Check that the scanner is idle before changing its settings.",
+            )
+            .with_check(check));
         }
         device.busy = true;
         Ok(())
@@ -352,6 +360,21 @@ mod tests {
         devices.hold("b").unwrap();
         devices.release("b");
         assert!(!devices.0.contains_key("b"));
+    }
+
+    #[test]
+    fn a_settings_change_waits_for_the_check_of_a_job_that_may_still_be_running() {
+        let mut devices = Devices::default();
+        let now = Instant::now();
+        devices.begin("a", now).unwrap();
+        let check = crate::DeviceCheck::pending();
+        devices.0.get_mut("a").unwrap().check = Some(check.clone());
+        devices.end("a", false, now);
+        let refused = devices.hold("a").unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::CheckRequired);
+        assert_eq!(refused.check_before_retry(), Some(&check));
+        check.confirm_idle();
+        devices.hold("a").expect("a confirmed check frees the device for settings");
     }
 
     #[test]

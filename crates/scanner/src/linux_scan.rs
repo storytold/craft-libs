@@ -390,10 +390,14 @@ impl SaneScanner {
                                 (true, None) => Deskew::Unavailable,
                             },
                             dpi: settings.dpi,
-                            // The options no setting was sent for may change before the scan; it reads them again.
+                            // The options no setting was sent for may change before the scan; the result confirms
+                            // what the pages show and reports the rest as unconfirmed.
                             hardware: Hardware {
                                 dpi: if m.dpi_readback.iter().any(|key| !m.dpi_flags.contains(key)) { m.dpi_readback.clone() } else { Vec::new() },
                                 deskew: m.deskew.clone().filter(|_| deskew.is_none()),
+                                source: m.expected.iter().any(|(option, _)| *option == "--source"),
+                                colour: m.expected.iter().any(|(option, _)| *option == "--mode"),
+                                size: sizes.iter().any(|&(_, index, ..)| index.is_none()),
                             },
                             device: self.device.clone().unwrap_or_else(|| format!("sane:{}", self.id)),
                         });
