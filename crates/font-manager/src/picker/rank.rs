@@ -1338,8 +1338,9 @@ fn language_group(infos: &FamilyInfos, rows: &[FamilyRow], language: &str, read:
 /// shows only in the unfiltered list.
 pub(super) fn host_rows(groups: &[HostFontGroup<'_>], query: &str, folder: &Folder) -> Vec<(usize, usize)> {
     let matcher = Matcher::new(folder, query);
-    let listed =
-        |row: &super::HostFontRow| matcher.is_empty() || (!matches!(row.kind, HostFontKind::Notice) && matcher.score(row.name.as_str()).is_some());
+    let listed = |row: &super::HostFontRow| {
+        matcher.is_empty() || row.kept_while_searching || (!matches!(row.kind, HostFontKind::Notice) && matcher.score(row.name.as_str()).is_some())
+    };
     groups
         .iter()
         .enumerate()

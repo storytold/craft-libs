@@ -3274,6 +3274,29 @@ fn a_search_naming_a_family_lists_similar_families_only_with_the_option() {
     assert!(others.iter().all(|family| fx.by_label(family).is_none()), "a query that names no whole family adds no group");
 }
 
+/// A host row marked `kept_while_searching` stays listed while a search that doesn't match its name narrows the list;
+/// an unmarked one goes.
+#[trial]
+fn a_kept_host_row_stays_listed_while_a_search_narrows_the_list() {
+    let catalog = three_faces();
+    let rows = [HostFontRow::face("", "— (Clear)", None).kept_while_searching(), HostFontRow::face("parent", "Parent's Font", None)];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        let groups = [HostFontGroup::new(None, &rows)];
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).host(&groups).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    assert!(fx.by_label("Parent's Font").is_some(), "both host rows show before a search");
+    fx.type_text("zzz_no_font");
+    fx.settle();
+    assert!(fx.by_label("— (Clear)").is_some(), "the kept row stays while searching");
+    assert!(fx.by_label("Parent's Font").is_none(), "an unmarked row that doesn't match goes");
+}
+
 /// With `chips_summary`, the `Chips` layout shows how many families a search leaves of all of them and announces the
 /// line when it changes; without it there is no such line.
 #[trial]

@@ -717,22 +717,32 @@ pub struct HostFontRow {
     pub name: Label,
     /// What the row is.
     pub kind: HostFontKind,
+    /// The row stays listed while a search narrows the list (a dialog's "clear" row). Off by default: a search lists
+    /// the rows whose names it matches.
+    pub kept_while_searching: bool,
 }
 
 impl HostFontRow {
     /// A face row; it shows its sample in `face` when given.
     pub fn face(key: impl Into<String>, name: impl Into<Label>, face: Option<FontRef>) -> Self {
-        HostFontRow { key: key.into(), name: name.into(), kind: HostFontKind::Face(face) }
+        HostFontRow { key: key.into(), name: name.into(), kind: HostFontKind::Face(face), kept_while_searching: false }
     }
 
     /// An action row; it runs and picks no family.
     pub fn action(key: impl Into<String>, name: impl Into<Label>) -> Self {
-        HostFontRow { key: key.into(), name: name.into(), kind: HostFontKind::Action }
+        HostFontRow { key: key.into(), name: name.into(), kind: HostFontKind::Action, kept_while_searching: false }
     }
 
     /// A notice row: disabled text.
     pub fn notice(name: impl Into<Label>) -> Self {
-        HostFontRow { key: String::new(), name: name.into(), kind: HostFontKind::Notice }
+        HostFontRow { key: String::new(), name: name.into(), kind: HostFontKind::Notice, kept_while_searching: false }
+    }
+
+    /// The same row, kept listed while a search narrows the list.
+    #[must_use]
+    pub fn kept_while_searching(mut self) -> Self {
+        self.kept_while_searching = true;
+        self
     }
 }
 
