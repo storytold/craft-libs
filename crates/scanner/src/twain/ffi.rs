@@ -724,18 +724,34 @@ impl Session {
         Ok(())
     }
 
-    /// Open the Source with this product name (state 4).
-    pub(super) fn open_source(&mut self, name: &str) -> Result<(), ScanError> {
-        let mut found = None;
+    /// Open the one Source with this product name (state 4), and say who makes it. The specification has the product
+    /// name identify a Source; where two installed Sources share one, neither is opened, as nothing says which of them
+    /// was chosen. `maker` is the manufacturer the Source named when it was chosen: one that names another now is a
+    /// different driver, and is not opened.
+    pub(super) fn open_source(&mut self, name: &str, maker: Option<&str>) -> Result<String, ScanError> {
+        let (mut found, mut several) = (None, false);
         self.each_source(|identity| {
-            let named = text(&identity.product_name) == name;
-            if named {
-                found = Some(*identity);
+            if text(&identity.product_name) == name {
+                several |= found.is_some();
+                found.get_or_insert(*identity);
             }
-            named
+            false
         })?;
         let mut identity =
             found.ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, format!("The TWAIN driver \"{name}\" is no longer installed.")))?;
+        if several {
+            return Err(ScanError::new(
+                ErrorKind::Unsupported,
+                format!("More than one installed TWAIN driver is named \"{name}\", so the one chosen cannot be told from the others."),
+            ));
+        }
+        let made_by = text(&identity.manufacturer);
+        if maker.is_some_and(|maker| maker != made_by) {
+            return Err(ScanError::new(
+                ErrorKind::NotInstalled,
+                format!("The TWAIN driver \"{name}\" that was chosen is no longer installed: another maker's driver has that name now."),
+            ));
+        }
         let rc = self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_OPENDS, (&raw mut identity).cast());
         if rc != TWRC_SUCCESS {
             let failure = self.failure(rc, false);
@@ -745,7 +761,7 @@ impl Session {
         // No callback is registered (DAT_CALLBACK2), which Windows leaves optional: the Source's notices then come
         // through the message loop (`wait`), on this thread, once the DSM has finished delivering them. A callback runs
         // on the Source's thread, and a transfer asked the moment it fires can reach the DSM while it is still in it.
-        Ok(())
+        Ok(made_by)
     }
 
     /// A capability's values (MSG_GET) or current value (`current`).
@@ -1348,7 +1364,10 @@ mod tests {
         match (dat, msg) {
             (DAT_IDENTITY, MSG_GETFIRST) if fake.listing[0] == TWRC_SUCCESS => {
                 // SAFETY: the session passes a TW_IDENTITY for this triplet.
-                unsafe { (*data.cast::<Identity>()).product_name = str32("fake") };
+                unsafe {
+                    (*data.cast::<Identity>()).product_name = str32("fake");
+                    (*data.cast::<Identity>()).manufacturer = str32("fake maker");
+                }
                 TWRC_SUCCESS
             }
             (DAT_IDENTITY, MSG_GETFIRST) => fake.listing[0],
@@ -1435,7 +1454,7 @@ mod tests {
         // A thread of its own, so its message queue holds only the fake Source's notice.
         std::thread::spawn(|| {
             let mut session = fake_session();
-            session.open_source("fake").expect("the Source opens");
+            session.open_source("fake", None).expect("the Source opens");
             assert_eq!(session.enable().ok(), Some(false));
             assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Ready);
             let page = session.transfer(1 << 20);
@@ -1450,7 +1469,7 @@ mod tests {
         let _fake = take_fake(Fake { delay_notice: true, ..Fake::PLAIN });
         let (notice, pending) = std::thread::spawn(|| {
             let mut session = fake_session();
-            session.open_source("fake").unwrap();
+            session.open_source("fake", None).unwrap();
             session.enable().unwrap();
             (session.wait(Instant::now() + Duration::from_millis(50), &|| false), session.pending)
         })
@@ -1465,7 +1484,7 @@ mod tests {
         let _fake = take_fake(Fake::PLAIN);
         let (notice, pending) = std::thread::spawn(|| {
             let mut session = fake_session();
-            session.open_source("fake").expect("the Source opens");
+            session.open_source("fake", None).expect("the Source opens");
             assert_eq!(session.enable().ok(), Some(false));
             // The ready notice waits in the queue; the time was up before the wait read it.
             let notice = session.wait(Instant::now(), &|| false);
@@ -1484,7 +1503,7 @@ mod tests {
         let _fake = take_fake(Fake { notice: MSG_CLOSEDSREQ, ..Fake::PLAIN });
         std::thread::spawn(|| {
             let mut session = fake_session();
-            session.open_source("fake").expect("the Source opens");
+            session.open_source("fake", None).expect("the Source opens");
             assert_eq!(session.enable().ok(), Some(false));
             assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Close);
             session.disable().expect("the Source is disabled");
@@ -1515,6 +1534,23 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_is_opened_only_when_its_name_and_maker_say_which_one_was_chosen() {
+        let open = |maker: Option<String>| {
+            std::thread::spawn(move || fake_session().open_source("fake", maker.as_deref()).map_err(|e| e.kind())).join().expect("the open thread")
+        };
+        let fake = take_fake(Fake::PLAIN);
+        let maker = open(None).expect("the only driver of that name opens");
+        assert_eq!(open(Some(maker.clone())), Ok(maker.clone()), "the driver that was chosen did not open again");
+        // The name now belongs to another maker's driver, which is not the one chosen.
+        assert_eq!(open(Some(format!("not {maker}"))), Err(ErrorKind::NotInstalled));
+        drop(fake);
+        // Two installed drivers share the name: nothing says which was chosen, so neither is opened.
+        let _fake = take_fake(Fake { listing: [TWRC_SUCCESS, TWRC_SUCCESS], ..Fake::PLAIN });
+        assert_eq!(open(None), Err(ErrorKind::Unsupported));
+        assert_eq!(open(Some(maker)), Err(ErrorKind::Unsupported));
+    }
+
+    #[test]
     fn a_manager_that_fails_partway_through_the_drivers_is_not_taken_to_have_listed_them_all() {
         // An empty list is still a list; a failure after the first driver, or before it, is the manager's failure.
         for (listing, whole) in [([TWRC_ENDOFLIST, TWRC_ENDOFLIST], true), ([TWRC_SUCCESS, TWRC_FAILURE], false), ([TWRC_FAILURE; 2], false)] {
@@ -1524,7 +1560,7 @@ mod tests {
             let listed = std::thread::spawn(move || super::super::listed(&marker, || Ok(fake_session()))).join().expect("the listing thread");
             let names = listed.as_ref().map(|sources| sources.len());
             assert_eq!(listed.is_ok(), whole, "{listing:?} gave {names:?}");
-            let opened = std::thread::spawn(|| fake_session().open_source("absent").map_err(|e| e.kind())).join().expect("the open thread");
+            let opened = std::thread::spawn(|| fake_session().open_source("absent", None).map_err(|e| e.kind())).join().expect("the open thread");
             assert_eq!(opened.err() == Some(ErrorKind::NotInstalled), whole, "{listing:?}: a failed listing said the driver is gone");
         }
     }
@@ -1537,7 +1573,7 @@ mod tests {
             let _fake = take_fake(Fake { answers_before: true, page_per_metre: per_metre, ..Fake::PLAIN });
             let dpi = std::thread::spawn(|| {
                 let mut session = fake_session();
-                session.open_source("fake").expect("the Source opens");
+                session.open_source("fake", None).expect("the Source opens");
                 assert_eq!(session.enable().ok(), Some(false));
                 assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Ready);
                 match session.transfer(1 << 20) {

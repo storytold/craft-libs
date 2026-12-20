@@ -196,7 +196,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   any page arrives. `WindowsJob::acquire` holds the reservation internally. Glass fallback runs only
   while it holds that reservation. If the feeder reports no paper and Windows does not confirm that
   the feeder job stopped, the glass scan does not start and the scan returns `Busy`. TWAIN turns to
-  the glass only after the driver disabled the feeder scan.
+  the glass only after the driver disabled the feeder scan, and not once a stop was asked: the empty feeder is
+  then the scan's error, with that attempt's stop outcome.
   A TWAIN glass scan is refused with `ErrorKind::Unsupported`, before the driver starts, while a feeder
   that can sense paper holds some: such a driver may scan the feeder's sheets for a glass scan.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
@@ -209,6 +210,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   queue. `report` and `cancelled` still run on the calling thread. Read `TwainScan::stop` for retained pages and
   `ScanError::stop_outcome` for a failed scan, as for Windows: `StopOutcome::Cancelled` means the driver disabled
   the scan after the stop, and `StopOutcome::Unconfirmed` that it did not, so the scanner may still be running.
+  The driver is asked to keep its progress window off as well as its settings window, since progress goes to
+  `report` and a stop comes from `cancelled`; a driver without that setting still scans, and may show its window.
 - A TWAIN driver runs inside the app, so a driver that crashes takes the open documents with it (RFC-0137).
   Nothing loads the TWAIN manager or a driver until called: call `twain::installed` only when the person opens
   TWAIN scanning or asks to list TWAIN scanners, never at startup or in background discovery, and
@@ -219,6 +222,14 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload` with the
   `LeftOver` they were shown. A marker that records another load by then, even a later load of the same driver, is
   not cleared, and returns `ConfirmReload` again.
+- `TwainScanner::open` takes a driver's product name, and opens the driver only when one installed driver has
+  that name: where two share it, neither is opened (`ErrorKind::Unsupported`), as nothing says which the person
+  picked. A scan opens the driver again by that name, and only while it still names the maker it named when it
+  was opened (`ErrorKind::NotInstalled` otherwise).
+- Reading what a driver offers sends it settings, so `TwainScanner::open` is refused while a job of that driver
+  runs (`Busy`) or waits for its check (`CheckRequired`) in this process. When the driver's physical device is
+  known, `TwainScanner::open_with_device_id` names it before the read, which is then refused beside another
+  route's job on that device as well; `with_device_id` names it only afterwards.
 
 Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
 stay in each app. Acquisition errors use `ScanError`. Its `message()` gives an English explanation and

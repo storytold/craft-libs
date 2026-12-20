@@ -94,11 +94,12 @@ pub enum Paper {
 
 /// Scan an automatic source ([`Source::Auto`], [`Source::AutoDuplex`]) from the feeder, one or both sides, then from
 /// the glass if the feeder proves empty before any page arrived. Any other source scans as asked, and any other
-/// failure, such as a jam, is the scan's error.
+/// failure, such as a jam, is the scan's error. So is an empty feeder whose attempt already records a stop: the stop
+/// was asked for, so no glass scan follows it, and the caller keeps that attempt's stop outcome.
 pub(crate) fn feeder_then_glass<T>(source: Source, mut scan: impl FnMut(Source) -> Result<T, ScanError>) -> Result<T, ScanError> {
     let Some(feeder) = source.feeder_part() else { return scan(source) };
     match scan(feeder) {
-        Err(error) if error.kind() == ErrorKind::FeederEmpty => scan(Source::Glass),
+        Err(error) if error.kind() == ErrorKind::FeederEmpty && error.stop_outcome().is_none() => scan(Source::Glass),
         other => other,
     }
 }

@@ -209,6 +209,23 @@ fn a_feeder_scan_turns_on_automatic_feeding_and_a_glass_scan_leaves_it() {
 }
 
 #[test]
+fn a_scan_turns_the_drivers_progress_window_off_and_runs_without_that_setting() {
+    let feeder = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter);
+    let mut driver = sheet_feeder();
+    configure(&mut driver, feeder).expect("a feeder scan");
+    assert_eq!(driver.values.get(&CAP_INDICATORS), Some(&Container::One(0)), "the driver's progress window was left on");
+    // A driver that has no such setting still scans.
+    let mut plain = sheet_feeder();
+    plain.accepts = |cap, value| match cap {
+        CAP_INDICATORS | CAP_DUPLEXENABLED => None,
+        CAP_FEEDERENABLED => Some(value == 1),
+        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+        _ => Some(true),
+    };
+    assert!(configure(&mut plain, feeder).is_ok(), "a driver without the setting was refused");
+}
+
+#[test]
 fn a_driver_that_keeps_straightening_on_after_being_asked_not_to_says_so() {
     let as_fed = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter).with_straightening(false);
     // The driver remembers deskew on from an earlier session and refuses to turn it off.
@@ -531,7 +548,7 @@ fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
 fn a_refusal_that_never_reaches_the_scanner_does_not_make_it_rest() {
     let capabilities = Capabilities { model: "feeder".into(), profiles: probe(&mut sheet_feeder()) };
     let (_dir, marker) = marker();
-    let scanner = TwainScanner { name: "feeder".into(), key: format!("twain-test-{}", line!()), capabilities, marker };
+    let scanner = TwainScanner { name: "feeder".into(), maker: String::new(), key: format!("twain-test-{}", line!()), capabilities, marker };
     let job = scanner.prepare(Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).expect("the driver offers it");
     // Another TWAIN scan in this process holds the manager.
     let other = SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -593,6 +610,29 @@ fn a_job_under_a_device_id_holds_the_drivers_own_lease_too() {
             }
         }
     }
+}
+
+#[test]
+fn reading_what_a_driver_offers_is_refused_beside_a_job_on_the_driver_or_its_device() {
+    let (name, device) = (format!("test-{}", line!()), format!("twain-test-{}", line!()));
+    let driver = format!("twain:{name}");
+    for taken in [&driver, &device] {
+        let job = guard::lease(taken).unwrap();
+        let refused = probe_hold(&name, Some(&device));
+        assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Busy), "the driver was read beside the job on {taken}");
+        job.finished(true);
+    }
+    // While it is read, neither key takes a job; once it has been, both do.
+    let held = probe_hold(&name, Some(&device)).expect("no job has the driver or its device");
+    for key in [&driver, &device] {
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy), "{key} took a job while the driver was read");
+    }
+    drop(held);
+    for key in [&driver, &device] {
+        guard::lease(key).expect("the read left the key taken").finished(true);
+    }
+    // A device ID that is the driver's own key is held once, not refused as a second hold of itself.
+    assert!(probe_hold(&name, Some(&driver)).is_ok());
 }
 
 /// A driver that plays a script and records the triplets it was sent.
@@ -879,6 +919,40 @@ fn an_empty_first_transfer_turns_an_automatic_scan_to_the_glass_only_once_the_so
     let error = scan_with(&mut stuck, auto, &|| false, &|_| {}).err().expect("no glass scan");
     assert_ne!(error.kind(), ErrorKind::FeederEmpty, "{error}");
     assert_eq!(stuck.script.log.iter().filter(|s| **s == "enable").count(), 1, "a glass scan ran on a Source still enabled");
+}
+
+#[test]
+fn a_stop_asked_as_the_feeder_proves_empty_keeps_its_outcome_and_configures_no_glass_scan() {
+    let empty = || Err(ScanError::new(ErrorKind::FeederEmpty, "There is no paper to scan."));
+    // The request stands only at the feeder attempt's last check, after its transfer found no paper.
+    let checks = RefCell::new(0);
+    let mut dry = Script { notices: [Notice::Ready].into(), transfers: [empty()].into(), ..Script::default() };
+    let _ = run(
+        &mut dry,
+        &|| {
+            *checks.borrow_mut() += 1;
+            false
+        },
+        &|_| {},
+    );
+    let last = *checks.borrow();
+    let mut caps = sheet_feeder();
+    // This scanner can turn its feeder off and scan the glass.
+    caps.accepts = |cap, value| match cap {
+        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+        _ => Some(true),
+    };
+    let script = Script { notices: [Notice::Ready, Notice::Ready].into(), transfers: [empty(), page()].into(), ..Script::default() };
+    let mut desk = Desk { caps, script };
+    let asked = RefCell::new(0);
+    let cancelled = || {
+        *asked.borrow_mut() += 1;
+        *asked.borrow() >= last
+    };
+    let error =
+        scan_with(&mut desk, Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter), &cancelled, &|_| {}).err().expect("no glass scan");
+    assert_eq!(error.stop_outcome(), Some((Source::Feeder, StopOutcome::Failed)), "the feeder attempt's stop outcome was lost: {error}");
+    assert_eq!(desk.caps.values.get(&CAP_FEEDERENABLED), Some(&Container::One(1)), "the glass was configured after the stop");
 }
 
 #[test]
@@ -1414,7 +1488,13 @@ fn a_left_over_marker_stops_listing_opening_and_scanning_before_the_manager_load
     assert!(listing.is_some_and(|e| e.message().contains("Office feeder")), "the person is not told which driver");
     assert_eq!(TwainScanner::open("Office feeder", &marker).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload));
     let capabilities = Capabilities { model: "feeder".into(), profiles: probe(&mut sheet_feeder()) };
-    let scanner = TwainScanner { name: "Office feeder".into(), key: format!("twain-test-{}", line!()), capabilities, marker: marker.clone() };
+    let scanner = TwainScanner {
+        name: "Office feeder".into(),
+        maker: String::new(),
+        key: format!("twain-test-{}", line!()),
+        capabilities,
+        marker: marker.clone(),
+    };
     let job = scanner.prepare(Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).expect("the driver offers it");
     assert_eq!(job.acquire(|| false, |_| {}).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload));
     assert_eq!(loads(), before, "a call loaded the TWAIN manager past a left-over marker");

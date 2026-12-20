@@ -39,6 +39,8 @@ const CAP_FEEDERLOADED: u16 = 0x1003;
 const CAP_PAPERDETECTABLE: u16 = 0x100d;
 /// Lets the Source feed the next sheet by itself once a page is transferred (TW_BOOL).
 const CAP_AUTOFEED: u16 = 0x1007;
+/// Whether the Source shows its progress window while it scans with its own window hidden.
+const CAP_INDICATORS: u16 = 0x100b;
 /// Tells the Source the application accepts an image width or length of -1 in TW_IMAGEINFO (TW_BOOL).
 const ICAP_UNDEFINEDIMAGESIZE: u16 = 0x112D;
 /// Turns automatic deskew correction on and off (TW_BOOL).
@@ -720,6 +722,9 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     };
     need(set_kept(d, ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE), "a native transfer")?;
     need(set_kept(d, ICAP_UNITS, TWTY_UINT16, TWUN_INCHES), "inches")?;
+    // The scan's progress goes to the caller (`ScanEvent`), who also stops it, so the driver's own progress window
+    // is turned off, as its settings window is (TWAIN 2.4, CAP_INDICATORS). A driver without the setting still scans.
+    let _ = d.set(CAP_INDICATORS, TWTY_BOOL, 0);
     let feeder = s.source != Source::Glass;
     if feeder {
         need(set_kept(d, CAP_FEEDERENABLED, TWTY_BOOL, 1), "the selected source")?;
@@ -1105,6 +1110,8 @@ fn deskew_result(asked: bool, on: bool) -> Deskew {
 #[derive(Clone, Debug)]
 pub struct TwainScanner {
     name: String,
+    /// The manufacturer the driver named when it was opened: a scan opens no driver that names another.
+    maker: String,
     key: String,
     capabilities: Capabilities,
     marker: DriverMarker,
@@ -1113,14 +1120,28 @@ pub struct TwainScanner {
 impl TwainScanner {
     /// Open the driver with this product name (a [`TwainSource`]'s `name`) and read what it offers. Call it only once
     /// the person picked this scanner; its scans keep `marker` too. It runs on the calling thread, as [`installed`]
-    /// does, with the same need for a thread outside the multithreaded COM apartment.
+    /// does, with the same need for a thread outside the multithreaded COM apartment. A product name two installed
+    /// drivers share opens neither: nothing says which of them the person picked. Reading what the driver offers
+    /// sends it settings, so this is refused while a job of this driver runs, or waits for its check, in this process.
     pub fn open(name: &str, marker: &DriverMarker) -> Result<(Self, Capabilities), ScanError> {
+        Self::open_under(name, marker, None)
+    }
+
+    /// [`TwainScanner::open`] for a driver whose physical device is already known, such as a
+    /// [`crate::discovery::Device`]'s `id`: it is also refused while another route's job has that device, or waits
+    /// for its check, in this process, and the scanner it returns is the one [`TwainScanner::with_device_id`] gives.
+    pub fn open_with_device_id(name: &str, marker: &DriverMarker, id: &str) -> Result<(Self, Capabilities), ScanError> {
+        Self::open_under(name, marker, Some(id))
+    }
+
+    fn open_under(name: &str, marker: &DriverMarker, device: Option<&str>) -> Result<(Self, Capabilities), ScanError> {
         marker.check()?;
         let _one = exclusive()?;
+        let _held = probe_hold(name, device)?;
         // The driver is closed before its capabilities are returned, as promised; one that does not close says so.
-        let profiles = guarded(marker, &DriverLoad::Driver(name.to_owned()), load_manager, |session| {
-            session.open_source(name)?;
-            Ok(probe(session))
+        let (maker, profiles) = guarded(marker, &DriverLoad::Driver(name.to_owned()), load_manager, |session| {
+            let maker = session.open_source(name, None)?;
+            Ok((maker, probe(session)))
         })?;
         if profiles.is_empty() {
             return Err(ScanError::new(
@@ -1129,7 +1150,8 @@ impl TwainScanner {
             ));
         }
         let capabilities = Capabilities { model: name.to_owned(), profiles };
-        let scanner = Self { name: name.to_owned(), key: format!("twain:{name}"), capabilities: capabilities.clone(), marker: marker.clone() };
+        let key = device.map_or_else(|| format!("twain:{name}"), str::to_owned);
+        let scanner = Self { name: name.to_owned(), maker, key, capabilities: capabilities.clone(), marker: marker.clone() };
         Ok((scanner, capabilities))
     }
 
@@ -1154,6 +1176,15 @@ impl TwainScanner {
         }
         Ok(TwainJob { scanner: self.clone(), settings })
     }
+}
+
+/// Hold the driver's own key and, when its physical device is named, that device's, while reading what the driver
+/// offers: the read sends the driver settings, so it runs beside no job on either key, and not while one that may
+/// still be running waits for its check. The driver's key first, as a job takes its leases.
+fn probe_hold(name: &str, device: Option<&str>) -> Result<(guard::Hold, Option<guard::Hold>), ScanError> {
+    let handle = format!("twain:{name}");
+    let held = guard::hold(&handle)?;
+    Ok((held, device.filter(|id| *id != handle).map(guard::hold).transpose()?))
 }
 
 /// Whether a scan ended cleanly, so the device needs no rest: every page arrived and the Source was disabled. A
@@ -1375,7 +1406,7 @@ impl TwainJob {
     }
 
     fn scan(&self, session: &mut Session, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
-        session.open_source(&self.scanner.name)?;
+        session.open_source(&self.scanner.name, Some(&self.scanner.maker))?;
         let mut scan = scan_with(session, self.settings, cancelled, report)?;
         scan.dpi = page_dpi(scan.dpi, scan.own_window, self.settings.dpi);
         for ((_, file), (dx, dy)) in scan.files.iter_mut().zip(&mut scan.page_dpi) {
