@@ -1,4 +1,8 @@
 //! Ask the OS which interface would carry a new connection. Do not send a probe to the scanner.
+//!
+//! A query names no interface: the addresses checked here are private or link-local IPv4 and unique-local IPv6, which
+//! need none. Link-local IPv6 needs a zone that a discovered address does not carry, so discovery offers no such
+//! address and none reaches a query.
 use std::net::SocketAddr;
 
 // Only expose browsing where both a route lookup and TCP interface binding are available.

@@ -512,8 +512,11 @@ impl SaneJob {
         let (success, empty) = match supervision {
             Ok(status) => {
                 // Status 7 means an empty feeder only when no page had begun; a page that began and then found no
-                // document is a feeder failure, so an automatic scan must not go on to the glass.
-                let empty = log.misfed.is_none() && (log.empty || status.code() == Some(7));
+                // document is a feeder failure, so an automatic scan must not go on to the glass. Nor after an exit
+                // that failed with another status than 7: that is the driver's own failure, whatever it said of the
+                // feeder before.
+                let failed = !status.success() && status.code() != Some(7);
+                let empty = log.misfed.is_none() && !failed && (log.empty || status.code() == Some(7));
                 if let Some(page) = log.misfed
                     && warning.is_none()
                 {
@@ -528,10 +531,8 @@ impl SaneJob {
                         status.code().and_then(stopped_by).or_else(|| (log.busy && !status.success()).then_some(ErrorKind::Busy))
                     };
                 }
-                // An exit that failed with another status than 7 is the driver's own failure, whatever it said of the
-                // feeder before: the scan says so, and the pages it kept do not make the job a clean one.
-                let failed = !status.success() && status.code() != Some(7);
-                if warning.is_none() && (!empty || failed) {
+                // The scan says how the driver failed, and the pages it kept do not make the job a clean one.
+                if warning.is_none() && !empty {
                     warning = log.diagnostic.or_else(|| (!status.success()).then(|| format!("The Linux scanner driver stopped ({status}).")));
                 }
                 (status.success(), empty)
@@ -1605,6 +1606,25 @@ mod tests {
         assert!(scan.warning.is_some(), "the driver's failure is not reported");
         let next = guard::lease(&device).err().map(|refused| refused.kind());
         assert_eq!(next, Some(ErrorKind::Resting), "a scan whose driver failed left the device free at once");
+    }
+
+    #[test]
+    fn a_driver_that_fails_with_no_page_after_saying_the_feeder_is_empty_is_not_an_empty_feeder() {
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "echo 'scanimage: sane_start: Document feeder out of documents' >&2; exit 1"]);
+        let failed = job.acquire_with(once(cmd), || false, |_| {}).err().expect("no page arrived");
+        // An automatic scan goes on to the glass only for an empty feeder, and this is the driver's failure.
+        assert_ne!(failed.kind(), ErrorKind::FeederEmpty, "{failed}");
     }
 
     #[test]
