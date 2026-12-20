@@ -48,14 +48,37 @@ pub struct Launch {
     pub passthrough_args: Vec<OsString>,
     /// Configured leading flags (for example `["--safe-gpu"]`) preserved before `--launch-profile`.
     pub leading_flags: Vec<OsString>,
+    /// Whether the explicit launcher `--` separator terminated the nightly protocol header.
+    has_launcher_separator: bool,
 }
 
 impl Launch {
     /// Returns `true` when the passthrough arguments are a `--version` or `-V` query
-    /// (both for plain invocations and after `--` in launcher invocations).
+    /// A launcher header followed directly by the flag is also a query; after the explicit
+    /// literal-file separator `--`, option-looking filenames remain files.
     pub fn is_version_query(&self) -> bool {
-        self.passthrough_args.len() == 1
+        !self.has_launcher_separator
+            && self.passthrough_args.len() == 1
             && self.passthrough_args.first().and_then(|arg| arg.to_str()).is_some_and(|arg| matches!(arg, "--version" | "-V"))
+    }
+
+    /// Returns `true` when an explicit `--` separator followed the nightly launch protocol header.
+    pub fn has_launcher_separator(&self) -> bool {
+        self.has_launcher_separator
+    }
+
+    /// Returns `passthrough_args`, prepending `"--"` when the launch arrived through the explicit
+    /// launcher `--` separator so downstream option parsers treat forwarded file arguments as
+    /// positional paths even if they begin with `-`.
+    pub fn passthrough_args_with_launcher_separator(&self) -> Vec<OsString> {
+        if self.has_launcher_separator {
+            let mut args = Vec::with_capacity(self.passthrough_args.len() + 1);
+            args.push(OsString::from("--"));
+            args.extend(self.passthrough_args.iter().cloned());
+            args
+        } else {
+            self.passthrough_args.clone()
+        }
     }
 }
 
@@ -165,17 +188,17 @@ fn parse_cli_nightly_launch(
         return Err(ProfileError::NightlyFlagsInStableBuild);
     }
 
-    let (profile_root, passthrough_args) = parse_nightly_flag_header(rest)?;
+    let (profile_root, passthrough_args, has_launcher_separator) = parse_nightly_flag_header(rest)?;
     if let Some(env_var) = spec.profile_root_env
         && env.var_os(env_var).is_some()
     {
         return Err(ProfileError::ConflictingProfileOverrides(env_var));
     }
 
-    Ok(Launch { profile: Profile::NightlyV1(profile_root), passthrough_args, leading_flags })
+    Ok(Launch { profile: Profile::NightlyV1(profile_root), passthrough_args, leading_flags, has_launcher_separator })
 }
 
-fn parse_nightly_flag_header(args: &[OsString]) -> Result<(PathBuf, Vec<OsString>), ProfileError> {
+fn parse_nightly_flag_header(args: &[OsString]) -> Result<(PathBuf, Vec<OsString>, bool), ProfileError> {
     let mut saw_contract = false;
     let mut profile_root: Option<PathBuf> = None;
     let mut idx = 0;
@@ -206,7 +229,7 @@ fn parse_nightly_flag_header(args: &[OsString]) -> Result<(PathBuf, Vec<OsString
     if !saw_separator && let Some(misplaced) = find_misplaced_nightly_flag(remaining) {
         return Err(ProfileError::MisplacedNightlyFlag(misplaced));
     }
-    Ok((root, remaining.to_vec()))
+    Ok((root, remaining.to_vec(), saw_separator))
 }
 
 fn try_consume_launch_profile(args: &[OsString], idx: usize, saw_contract: &mut bool) -> Result<Option<usize>, ProfileError> {
@@ -269,7 +292,7 @@ fn resolve_without_cli_flags(
             {
                 return Err(ProfileError::ProfileRootEnvInStableBuild(env_var));
             }
-            Ok(Launch { profile: Profile::Stable, passthrough_args, leading_flags })
+            Ok(Launch { profile: Profile::Stable, passthrough_args, leading_flags, has_launcher_separator: false })
         }
         BuildFlavor::NightlyV1 => {
             if let Some(env_var) = spec.profile_root_env
@@ -278,10 +301,15 @@ fn resolve_without_cli_flags(
                 if val.is_empty() {
                     return Err(ProfileError::EmptyProfileRoot);
                 }
-                return Ok(Launch { profile: Profile::NightlyV1(PathBuf::from(val)), passthrough_args, leading_flags });
+                return Ok(Launch {
+                    profile: Profile::NightlyV1(PathBuf::from(val)),
+                    passthrough_args,
+                    leading_flags,
+                    has_launcher_separator: false,
+                });
             }
             let root = canonical_profile_root_with_env(spec.app_id, env)?;
-            Ok(Launch { profile: Profile::NightlyV1(root), passthrough_args, leading_flags })
+            Ok(Launch { profile: Profile::NightlyV1(root), passthrough_args, leading_flags, has_launcher_separator: false })
         }
     }
 }
@@ -293,7 +321,7 @@ mod tests {
 
     use crate::env::TestEnv;
     use crate::error::ProfileError;
-    use crate::protocol::{canonical_profile_root_with_env, launch_arguments};
+    use crate::protocol::{canonical_profile_root_with_env, launch_arguments, version_query_arguments};
     use crate::startup::{BuildFlavor, Profile, StartupOptions, parse_startup_with_env};
     use crate::validate::AppProfileSpec;
 
@@ -463,11 +491,25 @@ mod tests {
         let short = parse_startup_with_env(BuildFlavor::Stable, &spec, [OsString::from("-V")], &StartupOptions::default(), &env).expect("plain -V");
         assert!(short.is_version_query());
 
-        let via_launcher_args = launch_arguments(Path::new("/tmp/ver-prof"), &[OsString::from("--version")]);
+        let via_launcher_args = version_query_arguments(Path::new("/tmp/ver-prof"));
         let via_launcher =
             parse_startup_with_env(BuildFlavor::NightlyV1, &spec, via_launcher_args, &StartupOptions::default(), &env).expect("launcher --version");
         assert!(via_launcher.is_version_query());
         assert_eq!(via_launcher.passthrough_args, vec![OsString::from("--version")]);
+
+        for name in ["--version", "-V"] {
+            let literal = parse_startup_with_env(
+                BuildFlavor::NightlyV1,
+                &spec,
+                launch_arguments(Path::new("/tmp/ver-prof"), &[OsString::from(name)]),
+                &StartupOptions::default(),
+                &env,
+            )
+            .expect("literal filename");
+            assert!(!literal.is_version_query());
+            assert_eq!(literal.passthrough_args, vec![OsString::from(name)]);
+            assert_eq!(literal.passthrough_args_with_launcher_separator(), vec![OsString::from("--"), OsString::from(name)]);
+        }
     }
 
     #[test]
@@ -511,5 +553,36 @@ mod tests {
         .expect("args after `--` should be preserved");
         assert_eq!(preserved.profile, Profile::NightlyV1(PathBuf::from("/nightly")));
         assert_eq!(preserved.passthrough_args, vec![OsString::from("file.pcraft"), OsString::from("--profile-root"), OsString::from("/other")]);
+        assert!(preserved.has_launcher_separator());
+        assert_eq!(
+            preserved.passthrough_args_with_launcher_separator(),
+            vec![OsString::from("--"), OsString::from("file.pcraft"), OsString::from("--profile-root"), OsString::from("/other")]
+        );
+    }
+
+    #[test]
+    fn launcher_separator_helper_preserves_boundary_for_launcher_and_omits_for_direct() {
+        let spec = sample_spec();
+        let env = base_env();
+
+        let launcher_args = launch_arguments(Path::new("/tmp/nightly"), &[OsString::from("--library"), OsString::from("--memory")]);
+        let via_launcher = parse_startup_with_env(BuildFlavor::NightlyV1, &spec, launcher_args, &StartupOptions::default(), &env)
+            .expect("launcher launch should succeed");
+        assert!(via_launcher.has_launcher_separator());
+        assert_eq!(
+            via_launcher.passthrough_args_with_launcher_separator(),
+            vec![OsString::from("--"), OsString::from("--library"), OsString::from("--memory")]
+        );
+
+        let direct = parse_startup_with_env(
+            BuildFlavor::NightlyV1,
+            &spec,
+            [OsString::from("--library"), OsString::from("/tmp/lib")],
+            &StartupOptions::default(),
+            &env,
+        )
+        .expect("direct nightly launch should succeed");
+        assert!(!direct.has_launcher_separator());
+        assert_eq!(direct.passthrough_args_with_launcher_separator(), vec![OsString::from("--library"), OsString::from("/tmp/lib")]);
     }
 }

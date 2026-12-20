@@ -1,0 +1,292 @@
+diff --git a/src/interchange/tagging/fmt.rs b/src/interchange/tagging/fmt.rs
+index 66c9bdb..472b5e2 100644
+--- a/src/interchange/tagging/fmt.rs
++++ b/src/interchange/tagging/fmt.rs
+@@ -158,6 +158,12 @@ impl Output for TagKind {
+             TagKind::Title(_) => write!(f, "Title"),
+             TagKind::Strong(_) => write!(f, "Strong"),
+             TagKind::Em(_) => write!(f, "Em"),
++            TagKind::Custom(tag) => {
++                let mut buf = [0; 6];
++                let role = tag.role().target_role().map(|role| role.to_name(&mut buf));
++                let role = role.map_or_else(String::new, |name| String::from_utf8_lossy(name.0).into_owned());
++                write!(f, "{} (as {role})", tag.name())
++            }
+         }?;
+         writeln!(f)?;
+ 
+diff --git a/src/interchange/tagging/generated.rs b/src/interchange/tagging/generated.rs
+index c4c2371..8af235d 100644
+--- a/src/interchange/tagging/generated.rs
++++ b/src/interchange/tagging/generated.rs
+@@ -132,6 +132,10 @@ pub enum TagKind {
+     Strong(Tag<kind::Strong>),
+     /// Encloses content that is emphasized, most commonly *italic* text.
+     Em(Tag<kind::Em>),
++    /// An application-defined structure type with its own name, written as a
++    /// role-mapped type that stands for a standard one. Build it with
++    /// [`TagKind::custom`].
++    Custom(CustomTag),
+ }
+ 
+ impl TagKind {
+@@ -177,6 +181,7 @@ impl TagKind {
+             Self::Title(tag) => tag.as_any(),
+             Self::Strong(tag) => tag.as_any(),
+             Self::Em(tag) => tag.as_any(),
++            Self::Custom(tag) => tag.as_any(),
+         }
+     }
+ 
+@@ -223,6 +228,7 @@ impl TagKind {
+             Self::Title(tag) => tag.as_any_mut(),
+             Self::Strong(tag) => tag.as_any_mut(),
+             Self::Em(tag) => tag.as_any_mut(),
++            Self::Custom(tag) => tag.as_any_mut(),
+         }
+     }
+ 
+diff --git a/src/interchange/tagging/mod.rs b/src/interchange/tagging/mod.rs
+index 6096228..d1b10c8 100644
+--- a/src/interchange/tagging/mod.rs
++++ b/src/interchange/tagging/mod.rs
+@@ -600,9 +600,52 @@ impl TagKind {
+                     struct_elem.kind_2(StructRole2::Em, sc.pdf2_ns.ssn_ref);
+                 }
+             }
++            Self::Custom(tag) => {
++                // The role was checked when the tag was created.
++                let Some(role) = tag.role().target_role() else {
++                    struct_elem.kind(StructRole::P);
++                    return;
++                };
++                sc.global_objects.custom_roles.entry(tag.name().to_string()).or_insert(role);
++                write_kind_custom(sc, struct_elem, Name(tag.name().as_bytes()));
++            }
+         };
+     }
+ 
++    /// The PDF 2.0 structure type this kind stands for when it is the role of a
++    /// custom type. `None` for kinds that have no such type.
++    pub(crate) fn target_role(&self) -> Option<StructRole2> {
++        Some(match self {
++            Self::Part(_) | Self::Terms(_) => StructRole2::Part,
++            Self::Section(_) => StructRole2::Sect,
++            Self::Div(_) => StructRole2::Div,
++            Self::Caption(_) => StructRole2::Caption,
++            Self::P(_) | Self::Title(_) => StructRole2::P,
++            Self::Hn(tag) => StructRole2::Heading(tag.level()),
++            Self::L(_) => StructRole2::L,
++            Self::LI(_) => StructRole2::LI,
++            Self::Lbl(_) => StructRole2::Lbl,
++            Self::LBody(_) => StructRole2::LBody,
++            Self::Table(_) => StructRole2::Table,
++            Self::TR(_) => StructRole2::TR,
++            Self::TH(_) => StructRole2::TH,
++            Self::TD(_) => StructRole2::TD,
++            Self::THead(_) => StructRole2::THead,
++            Self::TBody(_) => StructRole2::TBody,
++            Self::TFoot(_) => StructRole2::TFoot,
++            Self::Span(_) | Self::Datetime(_) => StructRole2::Span,
++            Self::Link(_) => StructRole2::Link,
++            Self::Annot(_) => StructRole2::Annot,
++            Self::Figure(_) => StructRole2::Figure,
++            Self::Formula(_) => StructRole2::Formula,
++            Self::Form(_) => StructRole2::Form,
++            Self::NonStruct(_) => StructRole2::NonStruct,
++            Self::Strong(_) => StructRole2::Strong,
++            Self::Em(_) => StructRole2::Em,
++            _ => return None,
++        })
++    }
++
+     pub(crate) fn minimum_version(&self) -> PdfVersion {
+         match self {
+             Self::Part(_) => PdfVersion::Pdf14,
+@@ -647,15 +690,22 @@ impl TagKind {
+             Self::Title(_) => PdfVersion::Pdf14,
+             Self::Strong(_) => PdfVersion::Pdf14,
+             Self::Em(_) => PdfVersion::Pdf14,
++            Self::Custom(tag) => tag.role().minimum_version(),
+         }
+     }
+ 
+     pub(crate) fn should_have_alt(&self) -> bool {
+-        matches!(self, TagKind::Figure(_) | TagKind::Formula(_))
++        match self {
++            Self::Custom(tag) => tag.role().should_have_alt(),
++            _ => matches!(self, TagKind::Figure(_) | TagKind::Formula(_)),
++        }
+     }
+ 
+     pub(crate) fn can_have_title(&self) -> bool {
+-        matches!(self, Self::Hn(_))
++        match self {
++            Self::Custom(tag) => tag.role().can_have_title(),
++            _ => matches!(self, Self::Hn(_)),
++        }
+     }
+ }
+ 
+diff --git a/src/interchange/tagging/tag.rs b/src/interchange/tagging/tag.rs
+index 7d03ed4..e0e0802 100644
+--- a/src/interchange/tagging/tag.rs
++++ b/src/interchange/tagging/tag.rs
+@@ -89,6 +89,107 @@ impl<T> Tag<T> {
+     }
+ }
+ 
++/// A structure type named by the application, such as `Story` or `Body`, that
++/// stands for a standard type (its role) in the PDF's role map. Readers that
++/// don't know the name treat the element as its role.
++///
++/// Created with [`TagKind::custom`]. It starts with the attributes of its role
++/// (such as a Figure's alt text or a heading's title), and the global
++/// attributes can be changed afterwards. Checks that apply to the role (alt
++/// text on a Figure or Formula, a title on a heading) apply to the custom type.
++#[derive(Clone, Debug, PartialEq)]
++pub struct CustomTag {
++    name: String,
++    role: Box<TagKind>,
++    inner: AnyTag,
++}
++
++/// Why a [`CustomTag`] could not be created.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub enum CustomTagError {
++    /// The name is empty or contains a NUL byte.
++    InvalidName,
++    /// The name is one the writer or PDF already uses for a standard or
++    /// built-in structure type, so mapping it would change that type.
++    ReservedName,
++    /// The role has no PDF 2.0 structure type to map to (for example
++    /// `Article` or `TOC`), or is itself a custom type.
++    UnsupportedRole,
++}
++
++impl std::fmt::Display for CustomTagError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(match self {
++            Self::InvalidName => "a custom structure type needs a non-empty name without NUL bytes",
++            Self::ReservedName => "the name is already a standard or built-in structure type",
++            Self::UnsupportedRole => "the role has no standard structure type to map to",
++        })
++    }
++}
++
++impl std::error::Error for CustomTagError {}
++
++impl CustomTag {
++    /// The structure type name written to the PDF.
++    pub fn name(&self) -> &str {
++        &self.name
++    }
++
++    /// The standard kind this type stands for.
++    pub fn role(&self) -> &TagKind {
++        &self.role
++    }
++
++    /// A raw tag, which allows reading all attributes.
++    pub fn as_any(&self) -> &AnyTag {
++        &self.inner
++    }
++
++    /// A raw tag, which allows reading all attributes and additionally writing
++    /// all global ones.
++    pub fn as_any_mut(&mut self) -> &mut AnyTag {
++        &mut self.inner
++    }
++}
++
++impl TagKind {
++    /// A structure type with its own `name` that stands for the standard kind
++    /// `role`. The PDF's role map (and, for PDF 2.0, the custom namespace's role
++    /// map) maps `name` to the role's standard type, so readers without the
++    /// name still understand the element. If two custom types share a name with
++    /// different roles, the role registered first is the one mapped.
++    pub fn custom(name: impl Into<String>, role: TagKind) -> Result<TagKind, CustomTagError> {
++        let name = name.into();
++        if name.is_empty() || name.contains('\0') {
++            return Err(CustomTagError::InvalidName);
++        }
++        if is_reserved_name(&name) {
++            return Err(CustomTagError::ReservedName);
++        }
++        if role.target_role().is_none() {
++            return Err(CustomTagError::UnsupportedRole);
++        }
++        let inner = role.as_any().clone();
++        Ok(TagKind::Custom(CustomTag { name, role: Box::new(role), inner }))
++    }
++}
++
++/// Names that already mean a standard (PDF 1.7 or 2.0) or krilla built-in
++/// structure type.
++fn is_reserved_name(name: &str) -> bool {
++    const RESERVED: &[&str] = &[
++        "Document", "DocumentFragment", "Part", "Art", "Sect", "Div", "Aside", "BlockQuote", "Caption", "TOC", "TOCI", "Index",
++        "NonStruct", "Private", "P", "H", "Title", "FENote", "Sub", "Lbl", "Span", "Em", "Strong", "Link", "Annot", "Form", "Ruby",
++        "RB", "RT", "RP", "Warichu", "WT", "WP", "L", "LI", "LBody", "Table", "TR", "TH", "TD", "THead", "TBody", "TFoot", "Figure",
++        "Formula", "Artifact", "Quote", "Note", "Reference", "BibEntry", "Code", "Datetime", "Terms",
++    ];
++    if RESERVED.contains(&name) {
++        return true;
++    }
++    // `H1`..`H6`, and `Hn` (n >= 1) which the writer maps in PDF 1.x.
++    name.strip_prefix('H').is_some_and(|n| !n.starts_with('0') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
++}
++
+ /// A raw tag, which allows reading all attributes and additionally writing all
+ /// global ones.
+ #[derive(Clone, Debug, PartialEq)]
+diff --git a/src/serialize.rs b/src/serialize.rs
+index fbd9578..e98ba26 100644
+--- a/src/serialize.rs
++++ b/src/serialize.rs
+@@ -6,7 +6,7 @@ use std::rc::Rc;
+ use std::sync::Arc;
+ 
+ use indexmap::IndexMap;
+-use pdf_writer::types::{OutputIntentSubtype, StructRole, StructRole2, TrappingStatus};
++use pdf_writer::types::{OutputIntentSubtype, RoleMapOpts, StructRole, StructRole2, TrappingStatus};
+ use pdf_writer::writers::{DocumentInfo, OutputIntent as OutputIntentWriter, StructTreeRoot};
+ use pdf_writer::{Chunk, Content, Finish, Limits, Name, Pdf, Ref, Settings, Str, TextStr};
+ use xmp_writer::{Namespace, XmpWriter};
+@@ -1075,6 +1075,10 @@ impl SerializeContext {
+                     let role2 = StructRole2::Heading(*level);
+                     role_map.insert(role2.to_name(&mut [0; 6]), StructRole::P);
+                 }
++                for (name, role) in self.global_objects.custom_roles.iter() {
++                    let role = role.compatibility_1_7(RoleMapOpts::default()).role();
++                    role_map.insert(Name(name.as_bytes()), role);
++                }
+             } else {
+                 let mut namespaces = tree.namespaces();
+ 
+@@ -1091,9 +1095,14 @@ impl SerializeContext {
+                 ns.ns(TextStr("https://github.com/LaurenzV/krilla"));
+ 
+                 // Custom structure elements.
+-                ns.role_map_ns()
++                let mut role_map = ns.role_map_ns();
++                role_map
+                     .to_pdf_2_0(Name(b"Datetime"), StructRole2::Span, self.pdf2_ns.ssn_ref)
+                     .to_pdf_2_0(Name(b"Terms"), StructRole2::Part, self.pdf2_ns.ssn_ref);
++                for (name, role) in self.global_objects.custom_roles.iter() {
++                    role_map.to_pdf_2_0(Name(name.as_bytes()), *role, self.pdf2_ns.ssn_ref);
++                }
++                role_map.finish();
+ 
+                 ns.finish();
+                 sub_chunks.push(ns_chunk);
+@@ -1302,6 +1311,9 @@ pub(crate) struct GlobalObjects {
+     pub(crate) embedded_files: MaybeTaken<BTreeMap<String, Ref>>,
+     /// A list of custom headings numbers used in the document.
+     pub(crate) custom_heading_roles: BTreeSet<NonZeroU16>,
++    /// The application-defined structure types used in the document, with the
++    /// standard type each one stands for.
++    pub(crate) custom_roles: BTreeMap<String, StructRole2>,
+     /// The context tracking all of the pdfs and their pages that have been inserted.
+     #[cfg(feature = "pdf")]
+     pub(crate) pdf_ctx: MaybeTaken<PdfSerializerContext>,

@@ -71,6 +71,43 @@ fn a_number_field_with_no_number_has_no_numeric_value() {
     }
 }
 
+/// Display clamping bounds finite values without turning a blank non-finite value into a range endpoint.
+#[trial]
+fn display_clamping_keeps_nonfinite_values_blank_and_bounds_finite_values() {
+    use craft_ui::text::NumberField;
+
+    for value in [12.0, 1000.0, -1000.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut unclamped_text = None;
+        for clamp in [false, true] {
+            let field = Rc::new(Cell::new(egui::Id::NULL));
+            let seen = field.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut shown = Some(value);
+                seen.set(
+                    NumberField::new("Bounded", Bind::bound(&mut shown))
+                        .id_salt("bounded")
+                        .range(1.0..=500.0)
+                        .clamp_display(clamp)
+                        .show(ui)
+                        .response
+                        .id,
+                );
+            });
+            fixture.settle();
+            let tree = fixture.tree();
+            let numeric = tree.numeric(field.get()).expect("the field's node is numeric");
+            let expected = value.is_finite().then(|| if clamp { value.clamp(1.0, 500.0) } else { value });
+            assert_eq!(numeric.value, expected, "value {value}, display clamp {clamp}");
+            let text = tree.value(field.get()).map(str::to_owned);
+            if !clamp {
+                unclamped_text = Some(text);
+            } else if !value.is_finite() {
+                assert_eq!(Some(text), unclamped_text, "non-finite values keep the unclamped blank display");
+            }
+        }
+    }
+}
+
 /// A number field's value reads its number, then the unit it draws after it ("160 pt"), as the field shows them; a
 /// value that is not a number shows the dash alone, draws no unit and reads its text alone. Guards against the text
 /// part's value, which is the editable text, leaving out the unit.

@@ -48,8 +48,20 @@ pub trait DisplayOrder<K> {
         false
     }
 
+    /// Whether a pointer drop in the middle of entry `at` may land inside it.
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.has_children(at)
+    }
+
     /// Whether the children of entry `at` show.
     fn open(&self, _at: usize) -> bool {
+        false
+    }
+
+    /// Whether entry `at` is a part of the row above it that holds it (a layer's effects), not one of its children.
+    /// Over the lower edge of an open row whose next entry is a part, a tree drop is marked on the whole row instead of
+    /// as a line between the row and its parts. Refusing a drop among the parts is left to the host.
+    fn is_part(&self, _at: usize) -> bool {
         false
     }
 
@@ -103,6 +115,13 @@ pub trait ItemSource<K>: DisplayOrder<K> {
     /// The size entry `at` wants.
     fn size_hint(&self, _at: usize) -> SizeHint {
         SizeHint::Auto
+    }
+
+    /// Every row is auto-height, every key is unique, and `index_of` looks up a key without
+    /// scanning the source. A span layout can restore measurements by their known keys when
+    /// the source also reports its display order's `revision`.
+    fn indexed_auto_rows(&self) -> bool {
+        false
     }
 
     /// Whether the cell of entry `at` in the toggle column `column` is on.
@@ -167,8 +186,16 @@ impl<K> NavOutline for Outline<'_, K> {
         self.order.has_children(at)
     }
 
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.order.allows_center_drop(at)
+    }
+
     fn open(&self, at: usize) -> bool {
         self.order.open(at)
+    }
+
+    fn is_part(&self, at: usize) -> bool {
+        self.order.is_part(at)
     }
 
     fn is_section(&self, at: usize) -> bool {

@@ -137,9 +137,9 @@ impl Component for ConstraintLines<'_> {
         let tokens = cx.tokens;
         ConstraintLinesStyle {
             metrics: Metrics::new(),
-            free: cx.color(tokens.color.accent.solid),
-            horizontal: cx.color(tokens.color.status.warn.fg),
-            vertical: cx.color(tokens.color.status.bad.fg),
+            free: cx.color(tokens.color.overlay.line),
+            horizontal: cx.color(tokens.color.status.warn.text),
+            vertical: cx.color(tokens.color.status.bad.text),
             drawing: cx.color(tokens.color.accent.soft),
             halo: cx.color(tokens.color.surface.panel),
             end: tokens.size.handle.sm,
@@ -158,7 +158,8 @@ impl Component for ConstraintLines<'_> {
             let points = self.screen(&space.view, self.curve(constraint.a, constraint.b));
             cx.part(CONSTRAINT.at(index as u64), HitShape::polyline(points, false))
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
-                .focusable();
+                .focusable()
+                .deletes();
         }
         if !self.session.constraints.is_empty() {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));

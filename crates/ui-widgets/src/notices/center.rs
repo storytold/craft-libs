@@ -3,11 +3,12 @@
 
 use crate::contract::{NoValue, Outcome, Politeness};
 use crate::runtime::env::{Label, WindowKey, WordSet};
-use crate::runtime::memory::{unique, with_session};
-use crate::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
+use crate::runtime::memory::{SaveKey, saved_value, set_saved_value, unique, with_session};
+use crate::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId, ToastKind};
 use crate::runtime::words::CommonWords;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
+use std::sync::{Arc, Mutex};
 
 /// The id of the "Don't Show Again" word, which the toast card resolves in the viewport's language.
 const DONT_SHOW_AGAIN: &str = "common.dontShowAgain";
@@ -28,12 +29,16 @@ pub struct PostedNotice {
     /// The tone the notice reads in; a failure is announced at once.
     #[prop]
     tone: Tone,
-    /// A preference key. A notice whose key the app has stored in `silenced` is not posted.
+    /// A preference key. A notice whose key the user has silenced is not posted.
     #[prop(into)]
     dismiss_key: Option<String>,
     /// Stays until dismissed, whatever the center's timeout (an error the user must read).
     #[prop(flag)]
     sticky: bool,
+    /// Hides the notice after `seconds` in place of the center's timeout, as a plain notice and an error last
+    /// differently long; `None` takes the center's. A sticky notice stays whatever this says.
+    #[prop(must_use, optional, quantity = "seconds")]
+    timeout: Option<f32>,
     /// How far the job has got, between 0 and 1: the card shows a progress bar and the percentage.
     #[prop(quantity = "fraction done")]
     progress: Option<f32>,
@@ -43,6 +48,15 @@ pub struct PostedNotice {
     /// The message under the title: a title and a message on one card.
     #[prop(into)]
     message: Option<String>,
+    /// The script name of the toast card; its action and close are parts of it.
+    #[prop(into)]
+    automation_key: Option<std::sync::Arc<str>>,
+    /// The part name of the notice's own action under the card's key.
+    #[prop]
+    action_key: &'static str,
+    /// What the notice is for: a passing message, or a decision drawn as a card with button actions and a Close.
+    #[prop]
+    kind: ToastKind,
 }
 
 impl PostedNotice {
@@ -54,10 +68,22 @@ impl PostedNotice {
             tone: Tone::Neutral,
             dismiss_key: None,
             sticky: false,
+            timeout: None,
             progress: None,
             action: None,
             message: None,
+            automation_key: None,
+            action_key: "action",
+            kind: ToastKind::Passing,
         }
+    }
+
+    /// The notice asks the user to decide (a fallback mode with a way back): it shows as a floating card with its
+    /// action and a Close as buttons, not as a passing toast.
+    #[must_use]
+    pub fn card(mut self) -> Self {
+        self.kind = ToastKind::Decision;
+        self
     }
 }
 
@@ -73,7 +99,7 @@ pub enum NoticeEnd {
     Dropped(ToastId),
     /// The notice's own action ([`PostedNotice::action`]) was activated.
     Action(ToastId),
-    /// "Don't Show Again": the app stores `key` as silenced.
+    /// "Don't Show Again": the center saves `key` as silenced and reports it to the app.
     #[non_exhaustive]
     Silenced {
         /// The notice.
@@ -83,6 +109,10 @@ pub enum NoticeEnd {
     },
 }
 
+/// The id `NoticeCenter::enqueue` gives a queued notice; `NoticeCenterOutput::delivered` names it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NoticeId(u64);
+
 /// What `NoticeCenter::show` reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -91,6 +121,9 @@ pub struct NoticeCenterOutput {
     pub response: Response,
     /// The notices that ended since the last pass.
     pub ends: Vec<NoticeEnd>,
+    /// The queued notices that produced a toast this pass, each with its toast id; a notice silenced by its dismiss
+    /// key is not listed.
+    pub delivered: Vec<(NoticeId, ToastId)>,
 }
 
 impl Outcome for NoticeCenterOutput {
@@ -134,8 +167,28 @@ fn posted_slot() -> egui::Id {
     unique("craft_ui.notice_center")
 }
 
-/// The app's way to post notices to a window. It holds only the window and its timeout: the queue, the timers, the
-/// hover pause and the announcement are the toast service's. So is the cap of `toast::MAX_CARDS` cards: a new notice
+#[derive(Debug, Default)]
+struct Delivery {
+    /// The queued notices in posting order, each under the id `enqueue` returned for it.
+    notices: Vec<(NoticeId, PostedNotice)>,
+    /// The id the next queued notice gets; shared by every sender clone, so ids stay unique across threads.
+    next_id: u64,
+    wake: Option<craft_host::Wake>,
+}
+
+/// Sender clones share ownership so background jobs deliver to the center the window shows.
+#[derive(Clone, Debug, Default)]
+struct Pending(Arc<Mutex<Delivery>>);
+
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The app's way to post notices to a window. Context-free posts wait in its shared sender until `show` can read
+/// the user's silenced keys. The delivered cards, timers, hover pause and announcements belong to the toast service.
+/// So does the cap of `toast::MAX_CARDS` cards: a new notice
 /// always shows, and makes room by dropping the oldest earlier card that would leave by itself (no action, a timeout),
 /// else the oldest without progress; a progress notice is never dropped. `show` reports a dropped notice as
 /// `NoticeEnd::Dropped`. A body posts to its shell's window (`BodyCx::shell`). A notice's own action comes first on its
@@ -148,6 +201,7 @@ pub struct NoticeCenter {
     /// Seconds before a notice hides, from the app's notification duration.
     #[prop(quantity = "seconds")]
     timeout: Option<f32>,
+    pending: Pending,
 }
 
 impl Default for NoticeCenter {
@@ -157,15 +211,46 @@ impl Default for NoticeCenter {
 }
 
 impl NoticeCenter {
+    /// Saved dismiss keys shared by notice centers in the installed host's preferences.
+    pub const SILENCED: SaveKey = SaveKey::new("craft_ui.notices.silenced");
+
     /// A center for the app's first window whose notices hide after the toast service's default time.
     pub fn new() -> Self {
-        NoticeCenter { window: WindowKey::main(), timeout: Some(toast::TIMEOUT) }
+        NoticeCenter { window: WindowKey::main(), timeout: Some(toast::TIMEOUT), pending: Pending::default() }
     }
 
-    /// Posts `notice` to the center's window in the running viewport; `None` when its dismiss key is in `silenced`, and
-    /// in a measuring run, which posts nothing and tracks nothing (the real run posts it). A notice with progress has no
-    /// timer.
+    /// Wakes the event loop after a context-free post; sender clones share the callback.
+    pub fn wake(self, wake: craft_host::Wake) -> Self {
+        self.pending.0.lock().unwrap_or_else(|error| error.into_inner()).wake = Some(wake);
+        self
+    }
+
+    /// Queues a notice from any thread for delivery at `show`, using the silenced keys current at delivery, and
+    /// returns the id under which `show` reports its toast.
+    pub fn enqueue(&self, notice: PostedNotice) -> NoticeId {
+        let (id, wake) = {
+            let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
+            let id = NoticeId(pending.next_id);
+            pending.next_id = pending.next_id.wrapping_add(1);
+            pending.notices.push((id, notice));
+            (id, pending.wake.clone())
+        };
+        if let Some(wake) = wake {
+            wake.wake();
+        }
+        id
+    }
+
+    /// Posts `notice` to the center's window in the running viewport; `None` when its dismiss key is saved as
+    /// silenced or is in the additional `silenced` keys, and in a measuring run, which posts and tracks nothing.
+    /// A notice with progress has no timer.
     pub fn post(&self, ctx: &Context, notice: &PostedNotice, silenced: &[String]) -> Option<ToastId> {
+        let mut keys = saved_value::<Vec<String>>(ctx, &Self::SILENCED);
+        keys.extend_from_slice(silenced);
+        self.deliver(ctx, notice, &keys)
+    }
+
+    fn deliver(&self, ctx: &Context, notice: &PostedNotice, silenced: &[String]) -> Option<ToastId> {
         if notice.dismiss_key.as_ref().is_some_and(|key| silenced.contains(key)) {
             return None;
         }
@@ -173,15 +258,18 @@ impl NoticeCenter {
             return None;
         }
         let politeness = if notice.tone == Tone::Bad { Politeness::Assertive } else { Politeness::Polite };
-        let timeout = if notice.sticky { None } else { self.timeout };
+        let timeout = if notice.sticky { None } else { notice.timeout.or(self.timeout) };
         let message = notice.message.clone().map_or(Label::Empty, Label::from);
         let mut card = Toast::new(message).title(notice.title.clone()).lines(notice.lines.clone());
-        card = card.tone(notice.tone).timeout(timeout).politeness(politeness);
+        card = card.tone(notice.tone).timeout(timeout).politeness(politeness).kind(notice.kind);
         if let Some(fraction) = notice.progress {
             card = card.progress(fraction);
         }
+        if let Some(key) = &notice.automation_key {
+            card = card.automation_key(key.clone());
+        }
         if let Some(action) = &notice.action {
-            card = card.action(ToastAction::new(action.clone()));
+            card = card.action(ToastAction::new(action.clone()).part(notice.action_key));
         }
         if notice.dismiss_key.is_some() {
             card = card.action(ToastAction::new(dont_show_again()));
@@ -212,10 +300,15 @@ impl NoticeCenter {
         toast::dismiss(ctx, id);
     }
 
-    /// Collects how the notices posted through any center ended since the last pass.
+    /// Collects ended notices, saves silenced keys and delivers queued posts under the current policy.
+    /// Measuring runs leave the queue intact. A second layout pass takes only posts queued since the first pass;
+    /// it neither replays delivered posts nor repeats the first pass's toast actions.
     pub fn show(self, ui: &mut Ui) -> NoticeCenterOutput {
         let ctx = ui.ctx().clone();
         let mut ends = Vec::new();
+        if !crate::runtime::measure::effect(&ctx, "notices::show") {
+            return NoticeCenterOutput { response: ui.response(), ends, delivered: Vec::new() };
+        }
         with_session(&ctx, posted_slot(), |posted: &mut Posted| {
             posted.0.retain(|tracked| {
                 let Some(end) = toast::end(&ctx, tracked.id) else { return true };
@@ -223,7 +316,26 @@ impl NoticeCenter {
                 false
             });
         });
-        NoticeCenterOutput { response: ui.response(), ends }
+        let mut silenced = saved_value::<Vec<String>>(&ctx, &Self::SILENCED);
+        let mut edited = false;
+        for end in &ends {
+            if let NoticeEnd::Silenced { key, .. } = end
+                && !silenced.contains(key)
+            {
+                silenced.push(key.clone());
+                edited = true;
+            }
+        }
+        if edited {
+            set_saved_value(&ctx, &Self::SILENCED, silenced.clone());
+        }
+        let notices = {
+            let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
+            std::mem::take(&mut pending.notices)
+        };
+        // The queue is taken in this pass, so a second pass of the frame lists only notices queued since.
+        let delivered = notices.into_iter().filter_map(|(id, notice)| self.deliver(&ctx, &notice, &silenced).map(|toast| (id, toast))).collect();
+        NoticeCenterOutput { response: ui.response(), ends, delivered }
     }
 }
 

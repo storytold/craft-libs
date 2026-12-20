@@ -9,6 +9,10 @@ pub enum ProfileError {
     InvalidAppId(String),
     /// Could not determine the user's home or local application data directory.
     MissingHomeDirectory,
+    /// A required OS directory was unavailable when establishing stable storage boundaries.
+    MissingStableBoundary(&'static str),
+    /// A configured OS directory was not absolute or contained parent traversal.
+    InvalidStableBoundary(&'static str),
     /// Nightly launch flags (`--launch-profile` or `--profile-root`) were passed to a stable build.
     NightlyFlagsInStableBuild,
     /// The app's profile-root override environment variable was set in a stable build.
@@ -37,13 +41,16 @@ pub enum ProfileError {
     ForbiddenEnvVar(&'static str),
     /// `FLATPAK_ID` is set to a value that does not match the app's nightly Flatpak ID.
     MismatchedFlatpakId { actual: String, expected: String },
-    /// A portable-mode marker was found next to the executable.
+    /// A portable-mode marker was found beside an application executable or bundle, or where a
+    /// `PortableLayoutPolicy` treats a marker as sufficient (in the profile root, an ancestor, or
+    /// the parent of a named portable-data directory) without an executable beside it.
     PortableModeUnsupported { marker: &'static str, path: PathBuf },
     /// A path component of the profile root is a symlink.
     SymlinkInProfilePath(PathBuf),
     /// A path component of the profile root exists and is not a directory.
     NotADirectory(PathBuf),
-    /// The profile root overlaps a forbidden directory (stable data, install dir, or extra root).
+    /// The profile root overlaps a forbidden directory (stable data, install dir, extra root, or a
+    /// portable-data directory reserved by a `PortableLayoutPolicy`).
     ForbiddenRootOverlap { profile_root: PathBuf, forbidden_root: PathBuf },
     /// A symlink was found inside the profile root.
     SymlinkEntry(PathBuf),
@@ -70,6 +77,8 @@ impl fmt::Display for ProfileError {
         match self {
             Self::InvalidAppId(id) => write!(f, "invalid Craft app id for nightly profile: {id:?}"),
             Self::MissingHomeDirectory => write!(f, "unable to resolve user home or local data directory for nightly profile"),
+            Self::MissingStableBoundary(var) => write!(f, "unable to establish the stable `{var}` directory boundary"),
+            Self::InvalidStableBoundary(var) => write!(f, "stable `{var}` must be an absolute path with no parent traversal"),
             Self::NightlyFlagsInStableBuild => write!(f, "nightly launch flags are not permitted in a stable build"),
             Self::ProfileRootEnvInStableBuild(var) => write!(f, "profile root environment variable `{var}` is not permitted in a stable build"),
             Self::ConflictingProfileOverrides(var) => {
