@@ -804,6 +804,49 @@ mod tests {
         assert!(outline_max_deviation(&arc_compact, &arc_raw) <= 1e-3, "curved spine compaction must not refit the stroke outline");
     }
 
+    /// Horizontal closed bars cross vertical open lines only after their two offsets are united.
+    fn crossing_offset_bars(count: u32) -> (PathData, PathData) {
+        let span = f64::from(count) * 10.0 + 20.0;
+        let mut closed = BezPath::new();
+        let mut open = BezPath::new();
+        for i in 0..count {
+            let at = f64::from(i) * 10.0 + 10.0;
+            closed.extend(kurbo::Rect::new(0.0, at, span, at + 6.0).to_path(0.1).iter());
+            open.move_to((at, 0.0));
+            open.line_to((at, span));
+        }
+        (PathData::from_bezpath(&closed), PathData::from_bezpath(&open))
+    }
+
+    #[test]
+    fn mixed_negative_offset_bounds_its_final_union() {
+        let (closed, open) = crossing_offset_bars(365);
+        let inset = try_offset_path(&closed, -1.0, Join::Miter, 4.0).unwrap();
+        let outline = try_offset_path(&open, 1.0, Join::Miter, 4.0).unwrap();
+        assert!(!inset.is_empty() && !outline.is_empty());
+        let (inset_bez, outline_bez) = (inset.to_bezpath(), outline.to_bezpath());
+        // The pair limit is crossed only when the two otherwise valid results are united.
+        assert!(crate::budget::sweep_fits_within([&inset_bez], MAX_OFFSET_SEGMENT_PAIRS));
+        assert!(crate::budget::sweep_fits_within([&outline_bez], MAX_OFFSET_SEGMENT_PAIRS));
+        assert!(!crate::budget::sweep_fits_within([&inset_bez, &outline_bez], MAX_OFFSET_SEGMENT_PAIRS));
+        assert!(crate::budget::sweep_fits([&inset_bez, &outline_bez]));
+
+        let mixed = PathData::new(closed.subpaths.into_iter().chain(open.subpaths).collect());
+        assert_eq!(try_offset_path(&mixed, -1.0, Join::Miter, 4.0), Err(PathOpsError::TooComplex));
+        assert_eq!(offset_path(&mixed, -1.0, Join::Miter, 4.0), mixed);
+    }
+
+    #[test]
+    fn mixed_negative_offset_within_budget_still_unites_the_two_regions() {
+        let (closed, open) = crossing_offset_bars(3);
+        let inset = try_offset_path(&closed, -1.0, Join::Miter, 4.0).unwrap();
+        let outline = try_offset_path(&open, 1.0, Join::Miter, 4.0).unwrap();
+        let expected = crate::boolean::try_unite_all(&[(&inset, FillRule::NonZero), (&outline, FillRule::NonZero)]).unwrap();
+        assert!(!expected.is_empty());
+        let mixed = PathData::new(closed.subpaths.into_iter().chain(open.subpaths).collect());
+        assert_eq!(try_offset_path(&mixed, -1.0, Join::Miter, 4.0).unwrap(), expected);
+    }
+
     #[test]
     fn offset_path_recovers_gracefully_when_complexity_exceeds_budget() {
         // Issue #4145: dense overlapping geometry must not hang or panic; if complexity passes
