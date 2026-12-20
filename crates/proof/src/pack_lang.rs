@@ -265,10 +265,19 @@ fn get_with_scripts(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, Arc
         }
         c.reloads
     };
-    let (dict, file, bytes) = load(locale);
+    let (dict, file, bytes, chosen_failure) = load(locale);
     let scripts = scripts(&dict);
     let mut c = CACHE.write().unwrap_or_else(PoisonError::into_inner);
-    if c.reloads != reloads || c.loaded.iter().any(|l| l.locale == locale) || c.missing.contains(&locale) {
+    if c.reloads != reloads {
+        return (dict, file, scripts);
+    }
+    if let Some((dic, e)) = chosen_failure {
+        // Noted under the same reload check as the cache, so it can't replace the outcome of a
+        // newer load. The fallback's load cleared the error: keep why the chosen file failed, so
+        // callers can explain it until a later load succeeds.
+        let _ = crate::hunspell::note_load::<()>(names(locale).first().map_or("", String::as_str), &dic, Err(e));
+    }
+    if c.loaded.iter().any(|l| l.locale == locale) || c.missing.contains(&locale) {
         return (dict, file, scripts);
     }
     if dict.is_empty() {
@@ -292,8 +301,11 @@ fn get_with_scripts(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, Arc
     (dict, file, scripts)
 }
 
-/// Load `locale`'s dictionary, with its estimated memory.
-fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
+/// The chosen `.dic` file and why it failed to load, when a load fell back to the automatic choice.
+type ChosenFailure = Option<(PathBuf, String)>;
+
+/// Load `locale`'s dictionary, with its estimated memory and the chosen file's failure.
+fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64, ChosenFailure) {
     let names = names(locale);
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let key = names.first().map_or("", String::as_str);
@@ -303,19 +315,17 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
         match crate::hunspell::load(&aff, &dic).and_then(|d| if d.is_empty() { Err("dictionary contains no words".into()) } else { Ok(d) }) {
             Ok(d) => {
                 let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
-                return (Arc::new(crate::hunspell::note_load(key, &dic, Ok(d)).unwrap_or_default()), Some(dic), bytes);
+                return (Arc::new(crate::hunspell::note_load(key, &dic, Ok(d)).unwrap_or_default()), Some(dic), bytes, None);
             }
             Err(e) => {
                 log::warn!("{locale} spelling: the chosen dictionary: {e}");
-                let loaded = load_automatic(locale, &names);
-                // The fallback's load cleared the error: keep why the chosen file failed, so
-                // callers can explain it until a later load succeeds.
-                let _ = crate::hunspell::note_load::<()>(key, &dic, Err(e));
-                return loaded;
+                let (d, file, bytes) = load_automatic(locale, &names);
+                return (d, file, bytes, Some((dic, e)));
             }
         }
     }
-    load_automatic(locale, &names)
+    let (d, file, bytes) = load_automatic(locale, &names);
+    (d, file, bytes, None)
 }
 
 /// Load `locale`'s dictionary as if none were chosen: the first installed one ([`crate::hunspell::find`]),

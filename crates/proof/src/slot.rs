@@ -119,36 +119,42 @@ impl<D: Dictionary> DictSlot<D> {
             }
             s.reloads
         };
-        self.keep(reloads, Arc::new(self.load_installed()))
+        let (loaded, chosen_failure) = self.load_installed();
+        self.keep(reloads, Arc::new(loaded), chosen_failure)
     }
 
     /// Keep a dictionary loaded after `reloads` reloads. If the folder was reloaded since, the
     /// load may have read the old folder: it serves this one check and the next one loads again.
-    fn keep(&self, reloads: u64, loaded: Arc<D>) -> Arc<D> {
+    /// `chosen_failure` (the chosen file and why it failed, when the load fell back) is noted only
+    /// then too, so it can't replace the outcome of a newer load.
+    fn keep(&self, reloads: u64, loaded: Arc<D>, chosen_failure: Option<(PathBuf, String)>) -> Arc<D> {
         let mut s = self.write();
         if s.reloads != reloads {
             return s.dict.clone().unwrap_or(loaded);
+        }
+        if let Some((dic, error)) = chosen_failure {
+            // `installed_dictionaries` still names the chosen file, and the fallback's load
+            // cleared its error: keep why it failed until a later load succeeds.
+            let _ = crate::hunspell::note_load::<()>(self.name(), &dic, Err(error));
         }
         // Another thread (or an install) may have filled it meanwhile: that one wins.
         s.dict.get_or_insert(loaded).clone()
     }
 
-    fn load_installed(&self) -> D {
+    /// The installed dictionary, with the chosen file and why it failed when the load fell back
+    /// to the automatic choice.
+    fn load_installed(&self) -> (D, Option<(PathBuf, String)>) {
         // A chosen dictionary that can't be read leaves the automatic choice to load.
         if let Some((aff, dic)) = crate::hunspell::preferred(self.names) {
             match D::load(&aff, &dic).and_then(|d| if d.is_empty() { Err("dictionary contains no words".into()) } else { Ok(d) }) {
-                Ok(dictionary) => return crate::hunspell::note_load(self.name(), &dic, Ok(dictionary)).unwrap_or_default(),
+                Ok(dictionary) => return (crate::hunspell::note_load(self.name(), &dic, Ok(dictionary)).unwrap_or_default(), None),
                 Err(error) => {
                     log::warn!("{} spelling: the chosen dictionary: {error}", self.english);
-                    let loaded = self.load_from(crate::hunspell::find(self.names), crate::data::PACKS);
-                    // `installed_dictionaries` still names the chosen file, and the fallback's
-                    // load cleared its error: keep why it failed until a later load succeeds.
-                    let _ = crate::hunspell::note_load::<()>(self.name(), &dic, Err(error));
-                    return loaded;
+                    return (self.load_from(crate::hunspell::find(self.names), crate::data::PACKS), Some((dic, error)));
                 }
             }
         }
-        self.load_from(crate::hunspell::find(self.names), crate::data::PACKS)
+        (self.load_from(crate::hunspell::find(self.names), crate::data::PACKS), None)
     }
 
     /// Prefer the installed dictionary, then embedded data if the installed pair is absent or unreadable.
@@ -245,7 +251,7 @@ mod tests {
             let dictionary = slot.load_embedded(&packs).unwrap();
             assert!(dictionary.check("word") && !dictionary.check("wrong"));
             assert!(crate::hunspell::load_error(slot.name()).is_none(), "successful fallback clears the failed regional diagnostic");
-            let _ = slot.keep(0, Arc::new(dictionary));
+            let _ = slot.keep(0, Arc::new(dictionary), None);
             assert!(slot.has_dictionary(), "the loaded slot must not report a missing dictionary");
             assert!(slot.load_embedded(&[]).is_none());
         }
@@ -269,7 +275,7 @@ mod tests {
             assert!(slot.load_embedded(&packs[..2]).is_none(), "unrelated language/script is not a fallback");
             let dictionary = slot.load_embedded(&packs).unwrap();
             assert!(dictionary.check("regionalword") && !dictionary.check("wrongscript") && !dictionary.check("unrelated"));
-            let _ = slot.keep(0, Arc::new(dictionary));
+            let _ = slot.keep(0, Arc::new(dictionary), None);
             assert!(slot.has_dictionary());
         }
     }
@@ -286,7 +292,7 @@ mod tests {
         assert!(slot.load_embedded(&packs[..1]).is_none());
         let dictionary = slot.load_embedded(&packs).unwrap();
         assert!(dictionary.check("plainword") && !dictionary.check("plainwrong"));
-        let _ = slot.keep(0, Arc::new(dictionary));
+        let _ = slot.keep(0, Arc::new(dictionary), None);
         assert!(slot.has_dictionary());
         assert!(crate::hunspell::load_error(slot.name()).is_none());
     }
@@ -305,7 +311,7 @@ mod tests {
         let dictionary = slot.load_embedded(&packs).unwrap();
         assert!(dictionary.check("fallbackword") && !dictionary.check("wrongword"));
         assert!(crate::hunspell::load_error(slot.name()).is_none());
-        let _ = slot.keep(0, Arc::new(dictionary));
+        let _ = slot.keep(0, Arc::new(dictionary), None);
         assert!(slot.has_dictionary());
     }
 
@@ -355,7 +361,7 @@ mod tests {
         assert_eq!(file, dic);
         assert!(reason.contains("no words"));
         assert_eq!(crate::dictionary_load_error(crate::ProofLang::Pl), Some(reason));
-        let _ = slot.keep(0, Arc::new(dictionary));
+        let _ = slot.keep(0, Arc::new(dictionary), None);
         assert!(slot.has_dictionary());
         crate::hunspell::clear_load_error(slot.name());
     }

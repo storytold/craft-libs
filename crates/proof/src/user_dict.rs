@@ -15,7 +15,7 @@ use super::{DICTIONARY_GENERATION, ProofLang, composed};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// The language key of the lists that apply to every language.
@@ -64,9 +64,23 @@ struct Words {
     added: BTreeMap<String, String>,
     removed: BTreeMap<String, String>,
     /// Keys taken out of each list since its file was last read or saved, so a merge with the
-    /// file doesn't bring them back.
-    dropped_added: HashSet<String>,
-    dropped_removed: HashSet<String>,
+    /// file doesn't bring them back, each with the [`TOMBSTONES`] value of when it was taken out.
+    dropped_added: HashMap<String, u64>,
+    dropped_removed: HashMap<String, u64>,
+}
+
+/// Counts keys taken out of a list, so a save forgets only the ones it wrote: a key taken out
+/// again while the files were being written stays out.
+static TOMBSTONES: AtomicU64 = AtomicU64::new(0);
+
+/// Mark `key` as taken out of a list ([`Words::dropped_added`]).
+fn drop_key(dropped: &mut HashMap<String, u64>, key: String) {
+    dropped.insert(key, TOMBSTONES.fetch_add(1, Ordering::Relaxed));
+}
+
+/// Forget the keys of `saved` (a copy taken before a save) that weren't taken out again since.
+fn forget_saved(dropped: &mut HashMap<String, u64>, saved: &HashMap<String, u64>) {
+    dropped.retain(|k, n| saved.get(k) != Some(n));
 }
 
 impl Words {
@@ -88,7 +102,7 @@ impl Words {
         }
         let moved = from.remove(&key).is_some();
         if moved {
-            from_dropped.insert(key.clone());
+            drop_key(from_dropped, key.clone());
         }
         to_dropped.remove(&key);
         if to.get(&key) == Some(&entry) {
@@ -103,7 +117,7 @@ impl Words {
         let (list, dropped) = if removed { (&mut self.removed, &mut self.dropped_removed) } else { (&mut self.added, &mut self.dropped_added) };
         let taken = list.remove(key).is_some();
         if taken {
-            dropped.insert(key.to_string());
+            drop_key(dropped, key.to_string());
         }
         taken
     }
@@ -530,7 +544,7 @@ fn save_user_dictionary_bounded(path: &Path, removed: &[String], max_bytes: u64)
             break;
         }
         // A word this process took off or removed stays off, as in [`save_user_list`].
-        if !removed.contains(&key) && !set.added.contains_key(&key) && !set.removed.contains_key(&key) && !set.dropped_added.contains(&key) {
+        if !removed.contains(&key) && !set.added.contains_key(&key) && !set.removed.contains_key(&key) && !set.dropped_added.contains_key(&key) {
             set.added.insert(key, w);
             merged = true;
         }
@@ -547,7 +561,7 @@ fn save_user_dictionary_bounded(path: &Path, removed: &[String], max_bytes: u64)
     write_words(path, &words, max_bytes)?;
     // The file written is the baseline: a word taken off and saved that another process adds
     // back is merged in by the next save, as in [`save_user_list`].
-    write().all_languages_mut().dropped_added.retain(|k| !dropped.contains(k));
+    forget_saved(&mut write().all_languages_mut().dropped_added, &dropped);
     Ok(())
 }
 
@@ -567,7 +581,9 @@ fn write_words(path: &Path, words: &[String], max_bytes: u64) -> std::io::Result
         std::fs::create_dir_all(dir)?;
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "custom-dictionary.txt".into());
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    // Unique per write: two saves of one file in this process (two threads) never share it.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -633,11 +649,11 @@ pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
     let mut s = write();
     let words = s.words_mut(list);
     // The words another process saved that this one hasn't seen or taken off, per list.
-    let unseen = |on_disk: Vec<String>, dropped: &HashSet<String>| -> BTreeMap<String, String> {
+    let unseen = |on_disk: Vec<String>, dropped: &HashMap<String, u64>| -> BTreeMap<String, String> {
         on_disk
             .into_iter()
             .map(|w| (lookup_key(&w), w))
-            .filter(|(key, _)| !dropped.contains(key) && !words.added.contains_key(key) && !words.removed.contains_key(key))
+            .filter(|(key, _)| !dropped.contains_key(key) && !words.added.contains_key(key) && !words.removed.contains_key(key))
             .collect()
     };
     let new_added = unseen(on_disk_added, &words.dropped_added);
@@ -665,8 +681,8 @@ pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
     }
     let mut s = write();
     let words = s.words_mut(list);
-    words.dropped_added.retain(|k| !dropped_added.contains(k));
-    words.dropped_removed.retain(|k| !dropped_removed.contains(k));
+    forget_saved(&mut words.dropped_added, &dropped_added);
+    forget_saved(&mut words.dropped_removed, &dropped_removed);
     Ok(())
 }
 
