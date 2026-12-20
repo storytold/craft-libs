@@ -657,10 +657,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// The shown panel a titled header's close button closes, at the header's end edge past the band and the
     /// panel menu button, when it shows one.
     fn titled_close(&self) -> Option<&PanelTitle> {
-        let panels = self.panels.as_slice();
-        panels.iter().find(|panel| panel.key == self.active && panel.closable).filter(|panel| {
-            self.titled && self.closable && panel.documents.iter().find(|document| document.shown).is_none_or(|document| document.closable)
-        })
+        self.panels.as_slice().iter().find(|panel| self.titled && self.closable && panel.key == self.active && panel.closable)
     }
 
     fn close_face(panel: &PanelTitle, words: &DockWords) -> IconButton<'static> {
@@ -802,6 +799,22 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let float_room = self.float_room(cx);
         let width = (slot.width() - menu_room - float_room).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
+        // Ordinary titles used to register Close inline before the grip. Centered titles put it last.
+        let close = |cx: &mut PartsCx<'_, Self>| {
+            if let Some(panel) = self.titled_close() {
+                let width = (close_room - gap).max(0.0);
+                let end = craft_behavior::Flow::new(close_slot, cx.flow.is_rtl()).take_end(width).0;
+                let button = Rect::from_center_size(end.center(), Vec2::new(end.width(), width.min(end.height())));
+                let _ = cx
+                    .header_part(HeaderEdge::End, CLOSE, button)
+                    .sense(Sense::CLICK | Sense::FOCUS)
+                    .focusable()
+                    .tooltip(Label::from(words.close_panel.fill(&[("name", panel.title.as_str())])));
+            }
+        };
+        if !self.centered_title {
+            close(cx);
+        }
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
         // An icon button is square: its side is its room past the gap before it, at most the slot's height.
@@ -838,15 +851,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 .focusable()
                 .tooltip(words.float_panel.clone());
         }
-        if let Some(panel) = self.titled_close() {
-            let width = (close_room - gap).max(0.0);
-            let end = craft_behavior::Flow::new(close_slot, cx.flow.is_rtl()).take_end(width).0;
-            let button = Rect::from_center_size(end.center(), Vec2::new(end.width(), width.min(end.height())));
-            let _ = cx
-                .header_part(HeaderEdge::End, CLOSE, button)
-                .sense(Sense::CLICK | Sense::FOCUS)
-                .focusable()
-                .tooltip(Label::from(words.close_panel.fill(&[("name", panel.title.as_str())])));
+        if self.centered_title {
+            close(cx);
         }
     }
 
@@ -967,12 +973,11 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.size = cx.rect.size();
         self.rect = cx.rect;
         self.id = cx.core.id;
-        // A document's title closes the document, as its tab's close does
-        if self.titled_close().is_some() && cx.part_activated(CLOSE).is_some() {
-            let key = shown_tab(self.panels.as_slice(), self.active);
-            match self.panels.document_of(key) {
-                Some(document) => self.reported.closed_documents.push(document),
-                None => self.reported.closed.push(key),
+        if let Some(panel) = self.titled_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
+            if let Some(document) = panel.documents.iter().find(|document| document.shown && document.closable) {
+                self.reported.closed_documents.push((panel.key, document.id));
+            } else {
+                self.reported.closed.push(panel.key);
             }
         }
         // A context request on a tab in the last pass, or a host's request, opens the group or tab menu at its point.
