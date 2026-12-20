@@ -16,11 +16,15 @@ const JOB_BYTES: u64 = 512 * 1024 * 1024;
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// What a job's driver sets itself rather than through this crate's settings, so it may change between preparing the
-/// job and scanning: the resolution options it keeps (`dpi`), and its straightening switch (`deskew`), when present.
+/// job and scanning: the resolution options it keeps (`dpi`), its straightening switch (`deskew`), and whether it sets
+/// the source, the colour or a scan size itself.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Hardware {
     pub(super) dpi: Vec<&'static str>,
     pub(super) deskew: Option<String>,
+    pub(super) source: bool,
+    pub(super) colour: bool,
+    pub(super) size: bool,
 }
 
 pub struct SaneJob {
@@ -705,6 +709,17 @@ fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: boo
         scan.deskew = Deskew::Unconfirmed;
         scan.warn("The Linux scanner driver could not confirm whether it straightened the pages.".into());
     }
+    // The device may have changed these since the job was prepared, and they are not read back from the pages.
+    if hardware.source {
+        scan.source = Source::DeviceDefault;
+        scan.warn("The scanner sets its own source, so which source the pages came from is not confirmed.".into());
+    }
+    if hardware.colour {
+        scan.warn("The scanner sets its own colour mode, so the pages' colour is not confirmed.".into());
+    }
+    if hardware.size {
+        scan.warn("The scanner sets its own scan size, so it is not confirmed that the pages cover the selected paper.".into());
+    }
     scan
 }
 
@@ -887,7 +902,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::NotAsked,
             dpi: 300,
-            hardware: Hardware { dpi: vec!["--resolution"], deskew: Some("--swdeskew".into()) },
+            hardware: Hardware { dpi: vec!["--resolution"], deskew: Some("--swdeskew".into()), ..Hardware::default() },
             device: format!("cancel-hardware-{}", line!()),
         };
         let mut cmd = std::process::Command::new("/bin/sh");
@@ -1320,6 +1335,20 @@ mod tests {
             assert_eq!(actual.deskew, Deskew::Unconfirmed);
             assert!(actual.warning.is_some());
         }
+    }
+
+    #[test]
+    fn a_source_colour_or_size_the_device_sets_itself_is_reported_unconfirmed() {
+        for hardware in [
+            Hardware { source: true, ..Hardware::default() },
+            Hardware { colour: true, ..Hardware::default() },
+            Hardware { size: true, ..Hardware::default() },
+        ] {
+            let actual = confirmed(scanned(None), &hardware, 300, false);
+            assert!(actual.warning.is_some(), "{hardware:?}");
+            assert_eq!(actual.source == Source::DeviceDefault, hardware.source, "{hardware:?}");
+        }
+        assert!(confirmed(scanned(None), &Hardware::default(), 300, false).warning.is_none());
     }
 
     #[test]
