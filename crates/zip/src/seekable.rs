@@ -41,11 +41,13 @@ pub fn inspect_seekable<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, max_en
 /// An entry's name and the entry as stored: [`SeekableArchive::raw_entry`].
 pub(crate) type RawEntry<'a, R> = (String, zip::read::ZipFile<'a, MetadataReader<R>>);
 
-/// Where an entry stored as it is lies in its archive: [`SeekableArchive::stored_range`].
+/// Where an entry stored as it is lies in the file holding its archive:
+/// [`SeekableArchive::stored_range`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct StoredRange {
-    /// Offset of the entry's first byte from the start of the archive.
+    /// Offset of the entry's first byte from the start of the file holding the archive, which
+    /// is the archive's own start unless data comes before it (a self-extractor's stub).
     pub start: u64,
     /// The entry's length in bytes.
     pub len: u64,
