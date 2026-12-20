@@ -177,6 +177,8 @@ struct Index {
     by_family: HashMap<String, Vec<usize>>,
     aliases: HashMap<String, Vec<Alias>>,
     postscript: HashMap<String, usize>,
+    /// The faces of each WWS family by its normalized name, in face order, each with its normalized WWS style.
+    wws: HashMap<String, Vec<(usize, String)>>,
     /// The faces left out of `faces` for having a listed face's family, style, PostScript name
     /// and variations (another file's version of it), by the listed face.
     versions: HashMap<usize, Vec<FaceInfo>>,
@@ -229,6 +231,7 @@ impl Index {
         let mut by_family: HashMap<String, Vec<usize>> = HashMap::new();
         let mut aliases: HashMap<String, Vec<Alias>> = HashMap::new();
         let mut postscript: HashMap<String, usize> = HashMap::new();
+        let mut wws: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         let mut families: Vec<String> = Vec::new();
         for (i, f) in faces.iter().enumerate() {
             let entry = by_family.entry(f.info.family.to_ascii_lowercase()).or_default();
@@ -254,6 +257,9 @@ impl Index {
             for k in &f.keys.postscript {
                 postscript.entry(k.clone()).or_insert(i);
             }
+            if let Some((family, style)) = &f.keys.wws {
+                wws.entry(family.clone()).or_default().push((i, style.clone()));
+            }
         }
         // Narrow to wide, light to heavy, upright first. The sort is stable, so of two faces alike
         // the added one stays first and wins a tie in `pick_style`.
@@ -269,7 +275,7 @@ impl Index {
         let listed: Arc<[String]> = families.iter().filter(|f| !is_private_family(f) && shown.contains(&f.to_ascii_lowercase())).cloned().collect();
         let infos: Arc<[FaceInfo]> = faces.iter().map(|f| f.info.clone()).collect();
         let mut index =
-            Self { faces, infos, families: families.into(), listed, by_family, aliases, postscript, versions, signatures: HashMap::new() };
+            Self { faces, infos, families: families.into(), listed, by_family, aliases, postscript, wws, versions, signatures: HashMap::new() };
         index.signatures = index.family_signatures();
         index
     }
@@ -389,7 +395,7 @@ impl Index {
     /// A WWS family (name ID 21) with its WWS style: the face of that WWS style, else the nearest of the WWS family's
     /// faces.
     fn resolve_wws(&self, name: &str, style: &str) -> Option<(usize, Match)> {
-        let faces = wws_faces(self.faces.iter().enumerate(), name);
+        let faces = self.wws.get(&norm(name))?;
         let ns = style_key(style);
         if let Some((i, _)) = faces.iter().find(|(_, s)| *s == ns) {
             return Some((*i, Match::Exact));
@@ -399,12 +405,16 @@ impl Index {
     }
 
     /// A name with a format suffix (`F (OTF)`): a family's faces of that technology, else the whole family; a name of
-    /// some other kind, resolved without the suffix, then its family's face of that technology in its style.
+    /// some other kind, resolved without the suffix, then its family's face of that technology in its style. A face of
+    /// another technology is never [`Match::Exact`].
     fn resolve_suffixed(&self, name: &str, style: &str) -> Option<(usize, Match)> {
         let (base, suffix) = scan::split_format_suffix(name)?;
         if let Some(faces) = self.family_of(base) {
             let same = of_technology(faces.iter().filter_map(|i| Some((*i, &self.face(*i)?.info))), suffix);
-            return self.pick_style(if same.is_empty() { faces } else { same.as_slice() }, style);
+            if same.is_empty() {
+                return self.pick_style(faces, style).map(|(i, _)| (i, Match::NearestStyle));
+            }
+            return self.pick_style(&same, style);
         }
         let (i, matched) = self.resolve_by_name(base, style).or_else(|| self.resolve_wws(base, style))?;
         let (j, picked) = self.with_technology(i, suffix);
@@ -412,15 +422,15 @@ impl Index {
     }
 
     /// Face `i`, or when it isn't of the technology `suffix` names, its family's face of that technology in its style
-    /// (else the nearest), and how that matched; face `i` when the family has none.
+    /// (else the nearest), and how that matched; face `i` as [`Match::NearestStyle`] when the family has none.
     fn with_technology(&self, i: usize, suffix: &str) -> (usize, Match) {
-        let Some(face) = self.face(i) else { return (i, Match::Exact) };
+        let Some(face) = self.face(i) else { return (i, Match::NearestStyle) };
         if scan::has_technology(&face.info, suffix) {
             return (i, Match::Exact);
         }
         let family = self.by_family.get(&face.info.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
         let same = of_technology(family.iter().filter_map(|j| Some((*j, &self.face(*j)?.info))), suffix);
-        self.pick_style(&same, &face.info.style).unwrap_or((i, Match::Exact))
+        self.pick_style(&same, &face.info.style).unwrap_or((i, Match::NearestStyle))
     }
 
     /// The face a PostScript name with a format suffix names: the face of the name without it, or its family's face
@@ -491,15 +501,6 @@ fn indexed_stamp<'a>(infos: impl IntoIterator<Item = &'a FaceInfo>, face: &FaceI
 /// The faces of `cands` of the technology a format suffix names ([`scan::has_technology`]).
 fn of_technology<'a>(cands: impl IntoIterator<Item = (usize, &'a FaceInfo)>, suffix: &str) -> Vec<usize> {
     cands.into_iter().filter(|(_, f)| scan::has_technology(f, suffix)).map(|(i, _)| i).collect()
-}
-
-/// The faces of `cands` whose WWS family is `name`, each with its normalized WWS style.
-fn wws_faces<'a>(cands: impl IntoIterator<Item = (usize, &'a Face)>, name: &str) -> Vec<(usize, &'a str)> {
-    let key = norm(name);
-    if key.is_empty() {
-        return Vec::new();
-    }
-    cands.into_iter().filter_map(|(i, f)| f.keys.wws.as_ref().filter(|(family, _)| *family == key).map(|(_, style)| (i, style.as_str()))).collect()
 }
 
 /// How many changes of the family set the history keeps ([`Catalog::changes_since`]).
@@ -1512,7 +1513,8 @@ impl Catalog {
     /// italic differing counting as 1000, then the nearest width. An empty style is `Regular`.
     /// A name none of these find is tried as a WWS family with its WWS style (name IDs 21 and 22),
     /// then as a name with a format suffix (`Minion Pro (OTF)`, [`crate::split_format_suffix`]):
-    /// the family's faces of that technology, else the whole family.
+    /// the family's faces of that technology, else the whole family, whose face of another
+    /// technology only stands in for the font ([`Match::NearestStyle`]).
     /// `None` when nothing has that name.
     pub fn resolve(&self, name: &str, style: &str) -> Option<(FaceInfo, Match)> {
         self.snapshot().resolve_face(name, style)
@@ -1802,18 +1804,29 @@ impl Catalog {
     fn scoped_index(&self, scope: ScopeId) -> Arc<Index> {
         // Scans first, and reads the pending static fonts, which need `added` unlocked.
         drop(self.snapshot());
+        // The faces the index is built from, copied with `added` locked: every publish and every store of the scanned
+        // faces happens with it locked, so they match the global index read here.
+        let (base, stamp, own, faces, scanned) = {
+            let added = lock(&self.added);
+            let base = Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner));
+            let Some(scoped) = added.scopes.get(&scope).filter(|s| !s.faces.is_empty()) else { return base };
+            if let Some((built_on, index)) = &scoped.view
+                && Arc::ptr_eq(built_on, &base)
+            {
+                return Arc::clone(index);
+            }
+            (base, scoped.stamp, scoped.faces.clone(), added.faces.clone(), self.scanned())
+        };
+        // Built with `added` unlocked, so loads and fonts added meanwhile don't wait for it.
+        let index = Arc::new(Index::build_scoped(&own, &faces, &scanned));
         let mut added = lock(&self.added);
-        // Every publish happens with `added` locked, so this index matches the added faces read below.
-        let base = Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner));
-        let Added { faces, scopes, .. } = &mut *added;
-        let Some(scoped) = scopes.get_mut(&scope).filter(|s| !s.faces.is_empty()) else { return base };
-        if let Some((built_on, index)) = &scoped.view
-            && Arc::ptr_eq(built_on, &base)
+        let current = Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner));
+        // Kept only while neither the scope nor the catalog has changed since the copy.
+        if Arc::ptr_eq(&current, &base)
+            && let Some(scoped) = added.scopes.get_mut(&scope).filter(|s| s.stamp == stamp)
         {
-            return Arc::clone(index);
+            scoped.view = Some((base, Arc::clone(&index)));
         }
-        let index = Arc::new(Index::build_scoped(&scoped.faces, faces.as_slice(), &self.scanned()));
-        scoped.view = Some((base, Arc::clone(&index)));
         index
     }
 
@@ -1986,6 +1999,16 @@ impl CatalogView {
         self.scope
     }
 
+    /// The [`Catalog::id`] of the catalog it shows.
+    pub fn catalog_id(&self) -> u64 {
+        self.catalog.id()
+    }
+
+    /// [`Catalog::is_ready`].
+    pub fn is_ready(&self) -> bool {
+        self.catalog.is_ready()
+    }
+
     /// [`Catalog::families`] with the scope's families.
     pub fn families(&self) -> Arc<[String]> {
         Arc::clone(&self.index().families)
@@ -2031,9 +2054,31 @@ impl CatalogView {
         self.catalog.load(face)
     }
 
+    /// [`Catalog::load_within`].
+    pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
+        self.catalog.load_within(face, max)
+    }
+
+    /// [`Catalog::load_single`].
+    pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        self.catalog.load_single(face)
+    }
+
     /// [`Catalog::face_data`].
     pub fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
         self.catalog.face_data(face)
+    }
+
+    /// [`Catalog::load_family`] in the scope: the faces [`CatalogView::styles`] gives, loaded. A family the scope
+    /// changes nothing of shares the catalog's load; one with faces of the scope, or with faces of the catalog a scoped
+    /// face supersedes, is read on each call.
+    pub fn load_family(&self, family: &str) -> Arc<[LoadedFace]> {
+        let Some(name) = self.family(family) else { return Arc::from([]) };
+        let styles = self.styles(&name);
+        if styles == self.catalog.styles(&name) {
+            return self.catalog.load_family(&name);
+        }
+        styles.into_iter().filter_map(|info| Some(LoadedFace { data: self.load(&info).ok()?, info })).collect()
     }
 
     /// Counts the changes lookups in the scope see: [`Catalog::generation`] plus a stamp of the scope's last change.
