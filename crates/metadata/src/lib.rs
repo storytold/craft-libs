@@ -155,6 +155,8 @@ pub struct Metadata {
     pub city: Option<String>,
     pub state: Option<String>,
     pub country: Option<String>,
+    /// ISO 3166-1 alpha-2 country code (`Iptc4xmpCore:CountryCode`), upper case; any other value reads as `None`.
+    pub country_code: Option<String>,
     pub keywords: Vec<String>,
     /// Hierarchical keywords, `|`-separated paths (`lr:hierarchicalSubject` convention).
     pub hierarchical_keywords: Vec<String>,
@@ -254,6 +256,7 @@ impl Metadata {
             city,
             state,
             country,
+            country_code,
             rating,
             label
         );
