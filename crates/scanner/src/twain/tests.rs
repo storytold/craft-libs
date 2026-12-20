@@ -505,6 +505,32 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
 }
 
 #[test]
+fn a_scan_that_unwinds_with_a_source_that_does_not_close_keeps_the_marker_and_asks_for_a_check() {
+    /// Stands for a session whose Source or manager refuses to close.
+    struct Stuck;
+    impl Close for Stuck {
+        fn close(&mut self) -> Result<(), ScanError> {
+            Err("TWRC_FAILURE".into())
+        }
+        fn asked_to_enable(&self) -> bool {
+            true
+        }
+    }
+    let key = format!("twain-test-{}", line!());
+    let (_dir, marker) = marker();
+    let held = Held { session: Stuck, marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap(), handle: None };
+    // The scan's thread unwinds while it holds the session, so `finish` never runs.
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _held = held;
+        std::panic::resume_unwind(Box::new("the scan unwinds"));
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(marker.begin(&DriverLoad::Listing).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload), "the next load does not ask first");
+    let refused = guard::lease(&key).err().expect("the device takes no job yet");
+    assert!(refused.check_before_retry().is_some(), "the refusal names no check that the scanner is idle: {refused}");
+}
+
+#[test]
 fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
     /// Stands for a session that closes as asked, with the Source asked to enable or not, or failing to close.
     struct Closes {
@@ -952,6 +978,47 @@ fn a_stop_asked_as_the_feeder_proves_empty_keeps_its_outcome_and_configures_no_g
     let error =
         scan_with(&mut desk, Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter), &cancelled, &|_| {}).err().expect("no glass scan");
     assert_eq!(error.stop_outcome(), Some((Source::Feeder, StopOutcome::Failed)), "the feeder attempt's stop outcome was lost: {error}");
+    assert_eq!(desk.caps.values.get(&CAP_FEEDERENABLED), Some(&Container::One(1)), "the glass was configured after the stop");
+}
+
+#[test]
+fn a_stop_asked_while_the_drivers_settings_say_the_feeder_is_empty_configures_no_glass_scan() {
+    let mut caps = sheet_feeder();
+    // This scanner can turn its feeder off and scan the glass, and its feeder says it holds no paper: the feeder
+    // attempt ends at the driver's settings, before any transfer could check for a stop.
+    caps.accepts = |cap, value| match cap {
+        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+        _ => Some(true),
+    };
+    caps.values.extend([(CAP_PAPERDETECTABLE, Container::One(1)), (CAP_FEEDERLOADED, Container::One(0))]);
+    let script = Script { notices: [Notice::Ready].into(), transfers: [page()].into(), ..Script::default() };
+    let mut desk = Desk { caps, script };
+    let error = scan_with(&mut desk, Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter), &|| true, &|_| {}).err().expect("no glass scan");
+    assert_eq!(error.stop_outcome(), Some((Source::Feeder, StopOutcome::Failed)), "the stop is not with the feeder attempt's error: {error}");
+    assert_eq!(desk.caps.values.get(&CAP_FEEDERENABLED), Some(&Container::One(1)), "the glass was configured after the stop");
+}
+
+#[test]
+fn a_stop_asked_while_an_empty_feeder_refuses_to_start_configures_no_glass_scan() {
+    let mut caps = sheet_feeder();
+    // This scanner can turn its feeder off and scan the glass, and its feeder cannot say whether it holds paper: only
+    // enabling the Source finds it empty.
+    caps.accepts = |cap, value| match cap {
+        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+        _ => Some(true),
+    };
+    let script = Script { notices: [Notice::Ready].into(), transfers: [page()].into(), empty_on_enable: true, ..Script::default() };
+    let mut desk = Desk { caps, script };
+    // The stop is asked after the check that comes before the Source is enabled.
+    let asked = RefCell::new(0);
+    let cancelled = || {
+        *asked.borrow_mut() += 1;
+        *asked.borrow() > 1
+    };
+    let error =
+        scan_with(&mut desk, Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter), &cancelled, &|_| {}).err().expect("no glass scan");
+    assert_eq!(error.stop_outcome(), Some((Source::Feeder, StopOutcome::Failed)), "the stop is not with the feeder attempt's error: {error}");
+    assert_eq!(desk.script.log.iter().filter(|s| **s == "enable").count(), 1, "the glass scan was started after the stop");
     assert_eq!(desk.caps.values.get(&CAP_FEEDERENABLED), Some(&Container::One(1)), "the glass was configured after the stop");
 }
 

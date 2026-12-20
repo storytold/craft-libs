@@ -196,8 +196,9 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   any page arrives. `WindowsJob::acquire` holds the reservation internally. Glass fallback runs only
   while it holds that reservation. If the feeder reports no paper and Windows does not confirm that
   the feeder job stopped, the glass scan does not start and the scan returns `Busy`. TWAIN turns to
-  the glass only after the driver disabled the feeder scan, and not once a stop was asked: the empty feeder is
-  then the scan's error, with that attempt's stop outcome.
+  the glass only after the driver disabled the feeder scan, and not once a stop was asked, whether the driver's
+  settings, its start or its first transfer found the feeder empty: the empty feeder is then the scan's error,
+  with that attempt's stop outcome.
   A TWAIN glass scan is refused with `ErrorKind::Unsupported`, before the driver starts, while a feeder
   that can sense paper holds some: such a driver may scan the feeder's sheets for a glass scan.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
@@ -221,11 +222,14 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   `ErrorKind::ConfirmReload` without loading anything until the app
   shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload` with the
   `LeftOver` they were shown. A marker that records another load by then, even a later load of the same driver, is
-  not cleared, and returns `ConfirmReload` again.
+  not cleared, and returns `ConfirmReload` again. A driver that does not close keeps the marker as well, also when
+  the scan ended by a panic; the device then takes no job until the app has checked that it is idle, and the
+  refusal of its next job names that check (`ScanError::check_before_retry`).
 - `TwainScanner::open` takes a driver's product name, and opens the driver only when one installed driver has
   that name: where two share it, neither is opened (`ErrorKind::Unsupported`), as nothing says which the person
   picked. A scan opens the driver again by that name, and only while it still names the maker it named when it
-  was opened (`ErrorKind::NotInstalled` otherwise).
+  was opened (`ErrorKind::NotInstalled` otherwise). A manager that lists more than 256 drivers is an error, in
+  `twain::installed` too: its list was not read to the end.
 - Reading what a driver offers sends it settings, so `TwainScanner::open` is refused while a job of that driver
   runs (`Busy`) or waits for its check (`CheckRequired`) in this process. When the driver's physical device is
   known, `TwainScanner::open_with_device_id` names it before the read, which is then refused beside another

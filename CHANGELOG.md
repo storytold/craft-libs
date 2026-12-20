@@ -1323,15 +1323,19 @@ Breaking (migrate as shown):
   load, not a later load of the same driver. A TWAIN stop the driver did not confirm, or a driver that did not
   close, keeps the device from other jobs until the app checks it (`TwainScan::check_before_retry`,
   `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
-  the same `with_device_id`. A manager that did not close stays loaded. A stop asked for after the last page reports
+  the same `with_device_id`. A manager that did not close stays loaded. A driver that did not close when a scan
+  ended by a panic is treated the same: the marker stays for the next load to ask about, and the device waits for
+  its check, which the refusal of its next job names. A stop asked for after the last page reports
   `Completed` only when the scan succeeded.
 - A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
   still names the maker it named when it was opened: two drivers sharing a name are refused
-  (`ErrorKind::Unsupported`), not guessed between. `TwainScanner::open` reads what the driver offers, which sends
+  (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as
+  its list was not read to the end. `TwainScanner::open` reads what the driver offers, which sends
   it settings, so it is refused while a job of that driver runs or waits for its check in this process;
   `TwainScanner::open_with_device_id` names the physical device first, so the read is refused beside another
-  route's job on it too. An automatic scan whose feeder proves empty as a stop is asked keeps that attempt's stop
-  outcome, and no glass scan is configured after the stop. A scan asks the driver to keep its progress window off,
+  route's job on it too. An automatic scan whose feeder proves empty as a stop is asked, in the driver's settings,
+  as it is enabled or in its first transfer, keeps that attempt's stop outcome, and no glass scan is configured
+  after the stop. A scan asks the driver to keep its progress window off,
   as its settings window; a driver without that setting still scans.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.

@@ -95,7 +95,8 @@ pub struct TwainSource {
 
 /// The installed TWAIN drivers. Runs a TWAIN session on the calling thread, which loads each driver briefly: call it
 /// only when the person asks to see TWAIN scanners. The session enters a single-threaded COM apartment, which some
-/// drivers need, and cannot on a thread already in the multithreaded one: call it from a thread that is not.
+/// drivers need, and cannot on a thread already in the multithreaded one: call it from a thread that is not. A manager
+/// that lists more than 256 drivers is an error, not a shorter list.
 pub fn installed(marker: &DriverMarker) -> Result<Vec<TwainSource>, ScanError> {
     marker.check()?;
     let _one = exclusive()?;
@@ -962,7 +963,10 @@ fn run<D: Driver>(
     if cancelled() {
         return Err(ScanError::cancelled());
     }
-    let shown = d.enable()?;
+    // A stop asked while the Source was being enabled stays with this attempt's error, as one asked while it was set
+    // up does (`scan_with`): the Source did not start, so an empty feeder it reports then sends no automatic scan on
+    // to the glass.
+    let shown = d.enable().map_err(|error| if cancelled() { error.with_stop(source, Some(StopOutcome::Failed)) } else { error })?;
     let mut scan = TwainScan {
         files: Vec::new(),
         warning: None,
@@ -1044,7 +1048,10 @@ fn scan_with(
 ) -> Result<TwainScan, ScanError> {
     crate::capabilities::feeder_then_glass(settings.source, |source| {
         let asked = settings.with_source(source);
-        let deskew = configure(d, asked)?;
+        // A stop asked while the Source was being set up stays with that attempt's error, as one asked during its
+        // transfer does (`run`): the Source was never enabled, so the request found a scan that failed. An empty
+        // feeder then sends no automatic scan on to the glass, whose settings would be written for nothing.
+        let deskew = configure(d, asked).map_err(|error| if cancelled() { error.with_stop(source, Some(StopOutcome::Failed)) } else { error })?;
         report(ScanEvent::Scanning);
         // The person may change the source or straightening in the driver's own window: then what the driver reports
         // once a page is ready names the pages, not what was asked.
@@ -1272,10 +1279,18 @@ impl<S: Close> Held<S> {
 }
 
 impl<S: Close> Drop for Held<S> {
-    /// On unwind too, a session whose Source was asked to enable ends its lease as a job.
+    /// On unwind too, a session whose Source was asked to enable ends its lease as a job. `finish` did not run then,
+    /// so the session is closed here, where the marker and the leases still hear how that went: one that does not
+    /// close keeps the marker for the next run to ask about, and the device takes no job until the app has checked
+    /// that it is idle, as after `finish`. The refusal of the next job names that check.
     fn drop(&mut self) {
         if self.session.asked_to_enable() {
             self.leases().for_each(guard::Lease::sent);
+        }
+        if std::thread::panicking() && self.session.close().is_err() {
+            self.marker.keep();
+            let check = crate::DeviceCheck::pending();
+            self.leases().for_each(|lease| lease.submitting(&check));
         }
     }
 }

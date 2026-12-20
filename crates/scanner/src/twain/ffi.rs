@@ -704,24 +704,27 @@ impl Session {
     }
 
     /// Hand the installed Sources' identities to `stop`, at most 256, until it returns true or the list ends. A call
-    /// that fails before the end of the list is the manager's failure, not its end.
+    /// that fails before the end of the list is the manager's failure, not its end; and a list that goes on past 256
+    /// was not read to its end, which is an error too: what was read cannot say that a name is installed only once.
     fn each_source(&mut self, mut stop: impl FnMut(&Identity) -> bool) -> Result<(), ScanError> {
         let mut msg = MSG_GETFIRST;
         // Start from a zeroed TW_IDENTITY so no app identity fields leak into MSG_GETFIRST, and keep the
         // manager's previous identity across MSG_GETNEXT calls in case a DSM inspects Id to advance.
         let mut identity = Identity::zeroed();
-        for _ in 0..256 {
+        // One call more than the Sources read, to hear the list end after the last of them.
+        for read in 0..=256 {
             match self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast()) {
-                TWRC_SUCCESS if stop(&identity) => break,
+                TWRC_ENDOFLIST => return Ok(()),
+                TWRC_SUCCESS if read == 256 => break,
+                TWRC_SUCCESS if stop(&identity) => return Ok(()),
                 TWRC_SUCCESS => msg = MSG_GETNEXT,
-                TWRC_ENDOFLIST => break,
                 rc => {
                     let failure = self.failure(rc, false);
                     return Err(ScanError::new(failure.kind(), format!("The TWAIN manager could not list the installed drivers: {failure}")));
                 }
             }
         }
-        Ok(())
+        Err(ScanError::new(ErrorKind::Other, "The TWAIN manager lists more than 256 installed drivers, so they could not all be read."))
     }
 
     /// Open the one Source with this product name (state 4), and say who makes it. The specification has the product
@@ -1295,6 +1298,10 @@ mod tests {
         delay_notice: bool,
         /// What the DSM answers when asked for its first Source, and for each one after it.
         listing: [u16; 2],
+        /// How many more Sources of the same name the DSM lists after the first, before `listing` answers for the
+        /// next; and how many of them the listing in progress has still to give.
+        more: usize,
+        more_left: usize,
         /// The DAT_PENDINGXFERS and MSG_DISABLEDS messages the application sent, in order.
         sent: Vec<u16>,
     }
@@ -1311,6 +1318,8 @@ mod tests {
             notice: MSG_XFERREADY,
             delay_notice: false,
             listing: [TWRC_SUCCESS, TWRC_ENDOFLIST],
+            more: 0,
+            more_left: 0,
             sent: Vec::new(),
         };
     }
@@ -1368,9 +1377,15 @@ mod tests {
                     (*data.cast::<Identity>()).product_name = str32("fake");
                     (*data.cast::<Identity>()).manufacturer = str32("fake maker");
                 }
+                fake.more_left = fake.more;
                 TWRC_SUCCESS
             }
             (DAT_IDENTITY, MSG_GETFIRST) => fake.listing[0],
+            // The identity is left as it was: another Source of the same name.
+            (DAT_IDENTITY, MSG_GETNEXT) if fake.more_left > 0 => {
+                fake.more_left -= 1;
+                TWRC_SUCCESS
+            }
             (DAT_IDENTITY, MSG_GETNEXT) => fake.listing[1],
             (DAT_PARENT, MSG_CLOSEDSM) if fake.refuses_close => TWRC_FAILURE,
             // DAT_CALLBACK2, MSG_REGISTER_CALLBACK.
@@ -1545,9 +1560,19 @@ mod tests {
         assert_eq!(open(Some(format!("not {maker}"))), Err(ErrorKind::NotInstalled));
         drop(fake);
         // Two installed drivers share the name: nothing says which was chosen, so neither is opened.
-        let _fake = take_fake(Fake { listing: [TWRC_SUCCESS, TWRC_SUCCESS], ..Fake::PLAIN });
+        let _fake = take_fake(Fake { more: 1, ..Fake::PLAIN });
         assert_eq!(open(None), Err(ErrorKind::Unsupported));
         assert_eq!(open(Some(maker)), Err(ErrorKind::Unsupported));
+    }
+
+    #[test]
+    fn a_list_of_drivers_that_does_not_end_is_an_error_not_the_drivers_read_so_far() {
+        // The manager has another Source to give, however many were read.
+        let _fake = take_fake(Fake { listing: [TWRC_SUCCESS, TWRC_SUCCESS], ..Fake::PLAIN });
+        let listed = std::thread::spawn(|| fake_session().sources().map(|sources| sources.len())).join().expect("the listing thread");
+        assert!(listed.is_err(), "a list cut short was returned as the installed drivers: {listed:?}");
+        let opened = std::thread::spawn(|| fake_session().open_source("absent", None).map_err(|e| e.kind())).join().expect("the open thread");
+        assert!(opened.is_err_and(|kind| kind != ErrorKind::NotInstalled), "a list cut short said the driver is not installed");
     }
 
     #[test]
