@@ -19,7 +19,11 @@ pub(crate) mod hand_pan_limit;
 
 pub(crate) mod list_reveal;
 
+pub(crate) mod memo_reads;
+
 pub(crate) mod modal_wheel;
+
+pub(crate) mod momentary_modifiers;
 
 pub(crate) mod navigate;
 

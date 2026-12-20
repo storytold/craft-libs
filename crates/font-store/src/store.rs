@@ -6,7 +6,9 @@
 //! settings.json        the consent setting, the sources the user added and the other settings
 //! manifest.json        what is installed
 //! os-fonts.json        the ledger of copies in the OS user font folder
-//! indexes/             the last indexes fetched: sources.json, one file per source
+//! indexes/             the last indexes fetched: sources.json, one file per source; the accepted
+//!                      signed record and key list, each with its signature (index-pin.json.saved,
+//!                      index-keys.json.saved)
 //! previews/            preview subsets from the preview service (WOFF2), a cache of at most 50 MB
 //! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
@@ -27,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::http::{Cancel, Client, FetchError};
 use crate::index::{
-    Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, SourceProblem, Unavailable,
+    Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, SourceProblem, Unavailable,
 };
 use crate::pin::IndexPin;
 use crate::service::{LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource};
@@ -38,10 +40,13 @@ use crate::{Conflict, UserSource};
 
 pub(crate) mod archive;
 use archive::{Archives, Wanted};
+mod follow;
 mod os_fonts;
+mod signed;
 mod sources;
 mod transaction;
 
+pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub(crate) use transaction::Stage;
 use transaction::{Commit, merge_entry};
@@ -142,6 +147,9 @@ pub enum Error {
     /// change it runs.
     #[error("the record of fonts copied into your fonts folder (os-fonts.json in the font store) can't be used: {0}")]
     Ledger(String),
+    /// A signed index record or key list was refused.
+    #[error(transparent)]
+    Signed(#[from] crate::signed::SignedError),
     /// Reading or writing the store failed.
     #[error("{what}: {source}")]
     Io {

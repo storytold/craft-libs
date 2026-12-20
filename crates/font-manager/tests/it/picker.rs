@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::{GESTURE_GAP, PartKey, Preview};
+use craft_behavior::{GESTURE_GAP, MotionMode, PartKey, Preview};
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::missing::MissingFontsWords;
 use craft_font_manager::picker::{
@@ -17,7 +17,8 @@ use craft_theme::{Contrast, Mode, Variant};
 use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::fonts::FontRef;
+use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
@@ -1283,6 +1284,47 @@ fn samples_on_white_paint_dark_ink_on_a_lighter_paper_in_a_dark_theme() {
     };
     assert!(white_papers(true) >= 3, "each family's sample sits on a white paper, in a dark theme");
     assert_eq!(white_papers(false), 0, "without the setting no sample paper is white");
+}
+
+#[trial]
+fn samples_on_white_also_put_a_host_rows_sample_on_a_white_paper() {
+    let white_papers = |on_white: bool, host: Vec<Vec<HostFontRow>>| {
+        let mut settings = FontPickerSettings::default();
+        settings.samples_on_white = on_white;
+        let (mut fx, _) = rig_full(three_faces(), vec![], settings, None, host, None);
+        fx.theme(Mode::Dark, Contrast::Standard);
+        fx.settle();
+        open(&mut fx);
+        fx.frame_shapes().into_iter().filter(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::WHITE)).count()
+    };
+    let host = || vec![vec![HostFontRow::face("document", "Document Sans", Some(FontRef::proportional()))]];
+    assert_eq!(white_papers(true, host()), white_papers(true, Vec::new()) + 1, "the host face row's sample sits on a white paper too");
+    assert_eq!(white_papers(false, host()), 0, "without the setting no sample paper is white");
+}
+
+/// A Small preview row is at least the caption line high, so the band where a sample shows its "Unavailable" note lies
+/// whole inside the row in sizes whose caption line is taller than the row. Where the caption line fits, the row keeps
+/// its height.
+#[trial]
+fn a_small_preview_row_holds_a_caption_line_taller_than_the_row() {
+    let shown = |sizes: &[u8]| {
+        let mut settings = FontPickerSettings::default();
+        settings.preview = FontPreviewSize::Small;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec![], settings, None);
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        fx.root(root).settle();
+        open(&mut fx);
+        let row = fx.by_label("Inter").expect("the Inter row").rect;
+        let sample = fx.by_label("Inter: Sample").expect("the row's sample").rect;
+        (row, sample)
+    };
+    let (row, sample) = shown(br#"{"all":{"typography.caption.line_height":48}}"#);
+    assert!(sample.height() >= 47.5, "the sample's band holds the 48-point caption line: {sample:?} in {row:?}");
+    assert!(row.expand(0.5).contains_rect(sample), "the band lies whole inside its row: {sample:?} in {row:?}");
+    let (plain, _) = shown(br#"{"all":{}}"#);
+    let (short, _) = shown(br#"{"all":{"typography.caption.size":8,"typography.caption.line_height":8}}"#);
+    assert_eq!(plain.height(), short.height(), "a caption line the row already holds leaves the row's height alone");
 }
 
 /// A picker as the character controls host it: a given value, the filters (so the class column shows beside the
@@ -3088,4 +3130,81 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
     fx.settle();
     assert!(!present(&fx, &loading), "memoized picker leaves Loading once catalog scan finishes");
     assert!(present(&fx, "Inter"), "memoized picker shows the family name once ready");
+}
+
+/// The open list announces a preview that can't be drawn once, also when a `MemoView` around the picker replays it and
+/// then runs it again for the pointer, and once more when the list closes and opens, however soon.
+#[trial]
+fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
+    use craft_ui::contract::{MemoProps, MemoView, Tracked};
+    use craft_ui::testing::pointer::gone;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+
+    #[derive(MemoProps)]
+    struct MemoPicker<'a> {
+        family: &'a Tracked<String>,
+        #[memo_props(covered_by = "catalog_id", reason = "test keeps one catalog")]
+        catalog: &'a Arc<Catalog>,
+        catalog_id: u64,
+    }
+
+    fn show_picker(props: &mut MemoPicker<'_>, ui: &mut egui::Ui) {
+        let mut family = props.family.as_str().to_owned();
+        let _ = FontPicker::new("Font family", Bind::bound(&mut family), props.catalog).show(ui);
+    }
+
+    fn announced(fx: &Fixture) -> usize {
+        let said = take_output(fx.ctx()).announcements;
+        said.iter().filter(|said| said.trim_end_matches('\u{200b}') == "Preview of Inter unavailable").count()
+    }
+
+    fn replayed(fx: &Fixture) -> bool {
+        let runs = last_frame_memo_runs(fx.ctx());
+        !runs.is_empty() && runs.iter().all(|(_, _, run)| matches!(run, MemoRun::Replayed))
+    }
+
+    // The catalog reads the face's file, which is gone when the preview loads it.
+    let root = std::env::temp_dir().join(format!("craft-font-manager-unavailable-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("a temporary font folder");
+    let file = root.join("Inter-Regular.ttf");
+    std::fs::write(&file, INTER_REGULAR).expect("a font file");
+    let catalog = catalog_of(&[]);
+    let added = catalog.add_file(&file, Source::Bundled, &Limits::default());
+    std::fs::remove_dir_all(&root).expect("the font folder goes");
+    assert_eq!(added.expect("a font file").len(), 1, "the catalog holds the face");
+
+    let catalog_id = catalog.id();
+    let family = Tracked::new(String::from("Inter"));
+    let mut fx = Fixture::new(move |ui| {
+        let props = MemoPicker { family: &family, catalog: &catalog, catalog_id };
+        let _ = MemoView::new("memo_picker", props, show_picker).show(ui);
+    });
+    let app = craft_host::AppInfo { id: "fonts-picker-test", name: "Fonts picker test", version: "1.0" };
+    fx.host(Arc::new(craft_host::Host::builder(app).jobs(Arc::new(craft_host::InlineJobs)).build()));
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    fx.idle(3);
+    assert!(present(&fx, "Unavailable"), "the preview can't be drawn");
+    assert_eq!(announced(&fx), 1, "the opened list announces it once");
+
+    assert!(replayed(&fx), "the settled view replays");
+    let banner = fx.by_label("Font preview: Inter").expect("the preview banner");
+    fx.frame(vec![moved(banner.rect.center())]);
+    assert!(!replayed(&fx), "the pointer over the list runs the view");
+    fx.frame(vec![gone()]);
+    fx.settle();
+    assert_eq!(announced(&fx), 0, "a run after replays announces nothing while the list stays open");
+
+    // Closed with a fade, which shows the banner over the closed list, and at once, which does not.
+    for motion in [MotionMode::Full, MotionMode::Off] {
+        // The new motion mode measures the list again, which shows the banner without painting it.
+        fx.motion(motion).settle();
+        assert_eq!(announced(&fx), 0, "the open list announces nothing more as its motion becomes {motion:?}");
+        fx.key(Key::Escape, Modifiers::NONE);
+        fx.key(Key::ArrowDown, Modifiers::ALT);
+        fx.settle();
+        assert!(present(&fx, "Unavailable"), "the list shows again under {motion:?}");
+        assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
+    }
 }

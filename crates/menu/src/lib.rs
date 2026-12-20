@@ -60,7 +60,7 @@
 //! **Customization.** [`Customization`] drops the rows the user hid and tints the ones they
 //! coloured, before [`from_items`].
 //!
-//! **Appearance.** [`ThemeMenu`] builds the Appearance submenu and the quick favourites rows, as
+//! **Appearance.** [`ThemeMenu`] builds the Appearance submenu, favourites included, as
 //! [`LanguageMenu`] does for languages.
 //!
 //! The labels the layout writes itself are English unless the app passes its translations in

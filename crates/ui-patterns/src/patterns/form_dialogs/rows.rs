@@ -1195,6 +1195,10 @@ impl<'p> Pass<'p> {
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
+            // `typed_range` leaves the field's default step to the track, where `SliderField::numeric_range` widens it too.
+            if let Some(bounds) = &option.numeric_range {
+                slider = slider.typed_range(bounds.clone());
+            }
             if let Some(places) = option.truncated_range_display {
                 slider = slider.truncate_display(places);
             } else if let Some(places) = row_places(ui, places, line.param.unit, step).filter(|_| option.length().is_none()) {
@@ -1203,7 +1207,9 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
-            if let Some(revision) = history_target(ui) {
+            if let Some(target) = option.range_edit_target() {
+                slider = slider.edit_target(target.with(history_target(ui).unwrap_or_default()));
+            } else if let Some(revision) = history_target(ui) {
                 slider = slider.edit_target(revision);
             }
             if short {
@@ -1269,7 +1275,7 @@ impl<'p> Pass<'p> {
         let option = line.param.option();
         // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
         let whole = option.whole_only();
-        let default_step = if range.end() - range.start() <= 10.0 && !whole { 0.01 } else { 1.0 };
+        let default_step = if (range.end() - range.start()).abs() <= 10.0 && !whole { 0.01 } else { 1.0 };
         let lengths = option.length();
         let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
         // A converted whole shown unit may need more decimals in storage (one point is 1/72 inch).
@@ -1311,7 +1317,7 @@ impl<'p> Pass<'p> {
                     }
                     None => NumberField::new(line.name.clone(), bind).commit_decimals(typed.unwrap_or_else(|| decimals_for_step(step))),
                 }
-                .range(range.clone())
+                .range(option.numeric_range.clone().unwrap_or_else(|| range.clone()))
                 .popup_slider(range.clone())
                 .popup_slider_place(if option.popup_slider_under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned })
                 .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
@@ -1364,7 +1370,11 @@ impl<'p> Pass<'p> {
                 if let Some(tip) = line.param.tooltip_text() {
                     field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
                 }
-                let shown = number_after_undo(ui, field).show(ui);
+                let field = match option.range_edit_target() {
+                    Some(target) => field.edit_target(target.with(history_target(ui).unwrap_or_default())),
+                    None => number_after_undo(ui, field),
+                };
+                let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }

@@ -149,8 +149,18 @@ impl Format {
     /// `ratio` as a percentage with `decimals` digits after the decimal separator: `0.5` is
     /// `50%`, `50 %` (French, German), `%50` (Turkish), `٥٠٪؜` (Egyptian Arabic).
     pub fn percent(&self, ratio: f64, decimals: usize) -> String {
-        let Some(d) = to_decimal(ratio * 100.0, decimals) else {
-            return format!("{}{}{}", self.percent.0, non_finite(ratio), self.percent.1);
+        self.format_percent(to_decimal(ratio * 100.0, decimals), ratio)
+    }
+
+    /// A value already expressed as a percentage, with locale-specific digits and percent affixes.
+    /// For example, `50.0` gives `50%` at zero decimal places.
+    pub fn percent_value(&self, value: f64, decimals: usize) -> String {
+        self.format_percent(to_decimal(value, decimals), value)
+    }
+
+    fn format_percent(&self, decimal: Option<Decimal>, original: f64) -> String {
+        let Some(d) = decimal else {
+            return format!("{}{}{}", self.percent.0, non_finite(original), self.percent.1);
         };
         let p = self.parts(&d);
         format!("{}{}{}{}", p.sign, self.percent.0, p.text, self.percent.1)
@@ -305,6 +315,19 @@ fn percent_affixes(tag: &str, latin: bool) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_values_use_the_exact_input_and_existing_localized_affixes() {
+        let english = Format::from_tag("en-US");
+        assert_eq!(english.percent_value(0.00095, 4), "0.0009%");
+        assert_eq!(english.percent_value(-0.00095, 4), "-0.0009%");
+        for tag in ["en-US", "de", "tr", "ar-EG"] {
+            let format = Format::from_tag(tag);
+            for value in [50.0, -50.0, f64::INFINITY, f64::NAN] {
+                assert_eq!(format.percent_value(value, 2), format.percent(value / 100.0, 2), "{tag}");
+            }
+        }
+    }
 
     /// Windows always sets `sThousand`, so a decimal comma the user picks arrives beside a grouping
     /// comma: the numbers drop grouping rather than read `1,234,5`.
