@@ -30,6 +30,8 @@ pub struct PaintRecord {
     /// Where a faded component's veil sits in its layer's paint list, so a later paint range of the component moves
     /// it to that range's end and one veil covers all the component paints.
     pub(crate) veil: Option<egui::layers::ShapeIdx>,
+    /// The row group the component's children join (`Cx::host_row_children`).
+    pub(crate) row_group: Option<Id>,
     /// The primary clicks reported by selection parts in this pass.
     pub(crate) selection_clicks: Vec<(PartRef, crate::runtime::pointer::SelectionClick)>,
 }

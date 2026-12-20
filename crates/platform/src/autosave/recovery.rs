@@ -184,12 +184,13 @@ impl RecoveryStore {
             .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
     }
 
-    /// Removes document `id`'s copy (saved or closed).
+    /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
+    /// another call removes it.
     // pc: crates/format/src/autosave.rs:411 discard
     pub fn discard(&self, id: u64) -> std::io::Result<()> {
-        let adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
-        let key = adopted.unwrap_or_else(|| format!("doc-{}-{id}", self.session));
-        remove_key(&self.dir, &key)
+        remove_key(&self.dir, &self.key(id))?;
+        self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+        Ok(())
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed

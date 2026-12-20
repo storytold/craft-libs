@@ -106,7 +106,18 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
         // A cancel step 4 raised over a document that moved is reported, not applied: the app's value stays. One that
         // carries the value the gesture began with restores it at step 11.
         let applied = if events.iter().any(|event| matches!(event, EditEvent::Cancel { before: Some(_), .. })) { 0 } else { events.len() };
-        Cx { core, style, shown: self.shown.take(), mixed: self.mixed, events, applied, validity: Validity::Ok }
+        Cx {
+            core,
+            style,
+            shown: self.shown.take(),
+            mixed: self.mixed,
+            events,
+            applied,
+            validity: Validity::Ok,
+            refused_set: None,
+            settled: None,
+            shown_before_edits: None,
+        }
     }
 
     /// Step 17's `finish`: the component leaves `Typed` only now, after its children ran.
@@ -373,7 +384,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline), self.comp.scrub());
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
@@ -592,6 +603,14 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
     typed.output()
 }
 
+/// The slot of a container's show, on the heap: the container's body shows its children while the slot holds it, so a
+/// slot in the show's frame would sit on the stack once per nesting level.
+// Kept out of the recursive frame: the container moves through this function's frame, not the show's.
+#[inline(never)]
+pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
+    Box::new(Some(comp))
+}
+
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
 /// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
 /// unless it is the collection item its scope shows.
@@ -726,13 +745,15 @@ pub(crate) fn measure_container<C: Container, R>(
     ui: &Ui,
     proposal: Proposal,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    id: Option<Id>,
+    under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
     comp.adapt(&crate::runtime::env::Env::of(ui));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, None, proposal, None, &mut *hooks, super::MeasureFor::Component)
+    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the
@@ -745,9 +766,19 @@ pub(crate) fn measured_extent<C: Component>(
     style: &C::Style,
     shown: Option<Arc<ValueOf<C>>>,
 ) -> (Vec2, Option<Arc<ValueOf<C>>>) {
-    let response = steps::inert_response(at.ui, at.resolved.id);
-    let mut core = blank_core(at.env.view(), at.resolved, stage, at.ui.ctx().clone(), at.env.ink, response, at.command.clone());
-    let mut cx = Cx::<C> { core: &mut core, style, shown, mixed: at.mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
+    let mut core = super::measuring_core(at, stage);
+    let mut cx = Cx::<C> {
+        core: &mut core,
+        style,
+        shown,
+        mixed: at.mixed,
+        events: Vec::new(),
+        applied: 0,
+        validity: Validity::Ok,
+        refused_set: None,
+        settled: None,
+        shown_before_edits: None,
+    };
     let ctx = at.ui.ctx();
     let extent = reads::measuring(ctx, at.resolved.id, || steps::measuring(ctx, || hooks.measured_extent(comp, at, &mut cx)));
     (extent, cx.shown.take())
@@ -755,9 +786,9 @@ pub(crate) fn measured_extent<C: Component>(
 
 /// A face run is steps 1, 2, 4 (read only), 12 and 13 of the face component, inside the composite's step 13, under
 /// the composite's `env` at the composite's resolved size (`PaintUi::face_with`). It registers no id, senses nothing, opens no memory stage and fires nothing. Returns the
-/// face's first text baseline, the full text of its first run the paint cut, and, for a reported face
-/// (`FaceSource::reported`), the record step 16 fills the part's sub-node from, with the facts the face's `access`
-/// declared.
+/// face's first text baseline, the full text of its first run the paint cut (a face with no node to read it leaves it to
+/// the host's node: `PaintUi::face_with`), and, for a reported face (`FaceSource::reported`), the record step 16 fills
+/// the part's sub-node from, with the facts the face's `access` declared.
 pub(crate) fn paint_face<C: Show>(
     ui: &mut Ui,
     env: &Env,
@@ -795,11 +826,22 @@ pub(crate) fn paint_face<C: Show>(
     core.content_rect = flow.inset(face.padding(rect, &style));
     core.flow = flow;
     core.visible = rect;
-    let cx = Cx::<C> { core: &mut core, style: &style, shown, mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
+    let cx = Cx::<C> {
+        core: &mut core,
+        style: &style,
+        shown,
+        mixed,
+        events: Vec::new(),
+        applied: 0,
+        validity: Validity::Ok,
+        refused_set: None,
+        settled: None,
+        shown_before_edits: None,
+    };
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
-    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON)));
+    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON) || source.on_look));
     let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
     cx.core.state = state;
     cx.core.stated = true;
@@ -822,6 +864,7 @@ pub(crate) fn paint_face<C: Show>(
             text: None,
             muted: None,
             flags: crate::style::Flags::empty(),
+            on_look: false,
             enabled: step1.enabled && source.enabled,
             read_only: resolved.read_only,
             size: step1.size,
@@ -829,6 +872,7 @@ pub(crate) fn paint_face<C: Show>(
             fade: None,
             node: false,
             kids: None,
+            shown: None,
         };
         face.paint(&mut pui, &cx);
     }
@@ -996,7 +1040,18 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
-    let mut cx = Cx::<C> { core: &mut core, style: &style, shown, mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
+    let mut cx = Cx::<C> {
+        core: &mut core,
+        style: &style,
+        shown,
+        mixed,
+        events: Vec::new(),
+        applied: 0,
+        validity: Validity::Ok,
+        refused_set: None,
+        settled: None,
+        shown_before_edits: None,
+    };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
     let on = f32::from(u8::from(flags.intersects(Flags::ON)));
     let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
@@ -1038,7 +1093,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     };
     let mut sub = SubNode::new(node.part, access.role.unwrap_or(role));
     sub.name = name;
-    sub.description = access.description.clone();
+    sub.description = access.description.clone().or_else(|| core.resolved.description.map(str::to_owned));
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
