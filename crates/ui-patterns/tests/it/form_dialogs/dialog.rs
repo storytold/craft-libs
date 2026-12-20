@@ -3215,8 +3215,7 @@ fn range_typed_precision_does_not_add_pointer_track_stops() {
         let mut fixture = independent_precision_row(fields.clone(), typed, false, 100.0);
         let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the ordinary range slider");
         fixture.click_at(egui::pos2(slider.rect.left() + slider.rect.width() * 0.373, slider.center().y)).settle();
-        let value = fields.borrow().number("amount").expect("the clicked value");
-        value
+        fields.borrow().number("amount").expect("the clicked value")
     };
     let ordinary = pick(false);
     assert!(ordinary.fract().abs() > 1e-6, "positive control: the native track has no whole-number grid: {ordinary}");
