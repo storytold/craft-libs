@@ -13,6 +13,7 @@ use crate::model::{ValueKey, ValueLineInfo};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
+use crate::ui::view::stories::curve_row;
 use crate::ui::{Overlay, TimelineView};
 use craft_keymap::Mods;
 use craft_ui::runtime::env::Label;
@@ -131,20 +132,22 @@ fn clip_lane_level_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         [(0.0, "-inf dB".into()), (0.25, "-18 dB".into()), (0.5, "-6 dB".into()), (0.75, "0 dB".into()), (1.0, "+6 dB".into())];
     let view = data.value("view", TimeView::new(Tick::ZERO, 40.0));
     let overlay = Overlay::default();
-    TimelineView::new("Automation", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
-        .plain()
-        .level_scale(&levels)
-        .follow(FollowMode::None, false, seconds(3.0))
-        .overlay(&overlay)
-        .show(ui, |ui, _| {
-            let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
-            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
-            overlay.panes(out.time_area, out.time_area.left());
-            out
-        })
-        .inner
-        .map(StoryOutput::from)
-        .unwrap_or_default()
+    curve_row(ui, |ui| {
+        TimelineView::new("Automation", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .plain()
+            .level_scale(&levels)
+            .follow(FollowMode::None, false, seconds(3.0))
+            .overlay(&overlay)
+            .show(ui, |ui, _| {
+                let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
+                let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
+                overlay.panes(out.time_area, out.time_area.left());
+                out
+            })
+            .inner
+            .map(StoryOutput::from)
+            .unwrap_or_default()
+    })
 }
 
 /// A music editor's tempo lane: a lane with no clips whose track line, the tempo, is drawn in the accent

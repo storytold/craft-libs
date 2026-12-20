@@ -175,28 +175,40 @@ fn strip_row_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A lone desk strip gets the same vertical room as the strips in a bank.
+fn single_desk_strip(ui: &mut Ui, mut strip: impl FnMut(&mut Ui) -> egui::Response) -> StoryOutput {
+    let mut shown = StoryOutput::default();
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        StripRow::new("Mixer").show(ui, &[1], |ui, _| {
+            shown = strip(ui).into();
+        });
+    });
+    shown
+}
+
 #[story(ChannelStrip<'static>, covers = [], drive = Drive::Never)]
 fn channel_strip_desk_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    desk_strip(ui, "1", "Drums", StripWidth::Narrow, true).into()
+    single_desk_strip(ui, |ui| desk_strip(ui, "1", "Drums", StripWidth::Narrow, true))
 }
 
 /// A desk strip whose head carries the host's words in place of the default "Click to select ..." (L-196).
 #[story(ChannelStrip<'static>, covers = [], drive = Drive::Never)]
 fn channel_strip_desk_head_hint(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    ChannelStrip::new("2", "Bass")
-        .layout(StripLayout::Desk)
-        .head_hint("Click to select Bass; double-click to rename it")
-        .fader_meter(fader_meter(
-            |ui| {
-                Fader::new("Volume", Bind::given(0.0), -96.0..=12.0).show(ui);
-            },
-            |ui| {
-                MeterBridge::new("Meters", &STEREO).show(ui);
-            },
-        ))
-        .show(ui)
-        .response
-        .into()
+    single_desk_strip(ui, |ui| {
+        ChannelStrip::new("2", "Bass")
+            .layout(StripLayout::Desk)
+            .head_hint("Click to select Bass; double-click to rename it")
+            .fader_meter(fader_meter(
+                |ui| {
+                    Fader::new("Volume", Bind::given(0.0), -96.0..=12.0).show(ui);
+                },
+                |ui| {
+                    MeterBridge::new("Meters", &STEREO).show(ui);
+                },
+            ))
+            .show(ui)
+            .response
+    })
 }
 
 /// The desk row stands in a body that scrolls only along y: the row scrolls its own strips after the fixed master.

@@ -248,7 +248,12 @@ fn toggle_cell_lamp(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         let tall = measure_item(ui, &mut row, position, Proposal::Width(width)).y;
         let top = ui.cursor().min.y;
         let rect = Rect::from_x_y_ranges(left..=left + width, top..=top + tall);
-        shown = show_item(ui, rect, row, position).into();
+        // Lamp faces and their hit areas use each cell's full screen rectangle.
+        for (_, cell) in &mut cells {
+            cell.min.y = rect.top();
+            cell.max.y = rect.bottom();
+        }
+        shown = show_item(ui, rect, row.cells(&cells), position).into();
         ui.advance_cursor_after_rect(rect);
     }
     shown

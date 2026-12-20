@@ -15,10 +15,11 @@ use crate::ui::drops::{DropBand, DropHover, DropPreview, TimelineDropLayer};
 use crate::ui::panel::TimelineRow;
 use crate::ui::ruler::{RulerLook, TimelineRuler};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity, clicked};
+use craft_ui::contract::{Bind, LeastHeight, Show as _, ShowContainer as _, Validity, clicked};
 use craft_ui::contract::{Props as _, Sizing};
-use craft_ui::runtime::env::Label;
+use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::Message;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, Vec2};
 use std::sync::Arc;
@@ -136,6 +137,12 @@ fn strip_held_at_the_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.output.into()
 }
 
+/// Give both automation stories room for their level names when a gallery card sizes to its content.
+pub(crate) fn curve_row(ui: &mut Ui, mut show: impl FnMut(&mut Ui) -> StoryOutput) -> StoryOutput {
+    let height = Env::of(ui).tokens.size.plot.height;
+    Row::new().fill_width().least_height(LeastHeight::Points(height)).show(ui, |ui, _| show(ui)).inner.unwrap_or_default()
+}
+
 /// An automation editor's curve in a plain view with a level scale: the target's level names stand in a gutter at the
 /// start edge, the ruler over the curve starts its time after the same gutter, and the view's playhead runs down both.
 #[story(TimelineView<'static>, covers = [], title = "Level scale under a ruler")]
@@ -149,21 +156,23 @@ fn level_scale_under_a_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = *playhead;
     let overlay = Overlay::default();
     // The curve's key and line events are the lane's, so the story reports the lane's output.
-    TimelineView::new("Automation", Bind::given(TimeView::new(Tick::ZERO, 40.0)), format(), seconds(10.0))
-        .plain()
-        .level_scale(&levels)
-        .follow(FollowMode::None, false, shown)
-        .overlay(&overlay)
-        .show(ui, |ui, _| {
-            TimelineRuler::new("Time ruler", playhead_at.bind(playhead)).show(ui);
-            let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
-            let lane = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
-            overlay.panes(lane.time_area, lane.time_area.left());
-            lane
-        })
-        .inner
-        .map(StoryOutput::from)
-        .unwrap_or_default()
+    curve_row(ui, |ui| {
+        TimelineView::new("Automation", Bind::given(TimeView::new(Tick::ZERO, 40.0)), format(), seconds(10.0))
+            .plain()
+            .level_scale(&levels)
+            .follow(FollowMode::None, false, shown)
+            .overlay(&overlay)
+            .show(ui, |ui, _| {
+                TimelineRuler::new("Time ruler", playhead_at.bind(playhead)).show(ui);
+                let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
+                let lane = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
+                overlay.panes(lane.time_area, lane.time_area.left());
+                lane
+            })
+            .inner
+            .map(StoryOutput::from)
+            .unwrap_or_default()
+    })
 }
 
 /// A ruler in the time area shows the times the wheel scrolled to.

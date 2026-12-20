@@ -67,6 +67,7 @@ pub enum ScreenCheck {
     /// No newer release.
     Current,
     /// A new release and the installability the check worker would report.
+    #[non_exhaustive]
     Available {
         /// The release to show.
         release: Release,
@@ -75,6 +76,15 @@ pub enum ScreenCheck {
     },
     /// A check that could not finish.
     Failed(CheckError),
+}
+
+#[cfg(any(test, feature = "screen-testing"))]
+impl ScreenCheck {
+    /// Offer a release and specify whether this copy can install it.
+    #[must_use]
+    pub fn available(release: Release, installs_itself: bool) -> Self {
+        Self::Available { release, installs_itself }
+    }
 }
 
 /// Keep the senders for unfinished work alive until the test drops its updater.
