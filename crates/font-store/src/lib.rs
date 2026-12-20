@@ -25,6 +25,7 @@
 //! second item kind, `language-pack`: see [`FontStore::install_language_pack`]) are native only.
 
 mod collection;
+mod coverage;
 mod index;
 mod pin;
 mod preflight;
@@ -45,6 +46,7 @@ pub mod preview;
 mod store;
 
 pub use collection::{FontCollectionError, FontCollectionFace, FontCollectionReadError, encode_font_collection, list_collection_faces};
+pub use coverage::{FontCharacterCoverage, FontCoverageError, font_character_coverage};
 pub use index::{
     ArchiveMember, Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile,
     MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, Sample, Script, SourceProblem, Unavailable,
