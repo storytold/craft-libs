@@ -24,6 +24,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod glyphs;
+
+pub use glyphs::{GlyphNames, glyph_cid, glyph_cids, glyph_name, glyph_names, is_cid_keyed};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
