@@ -268,6 +268,7 @@ craft-objects = { workspace = true, optional = true }
 craft-font-info = { workspace = true, optional = true }
 craft-publish = { workspace = true, optional = true }
 craft-machine = { workspace = true, optional = true }
+craft-agent = { workspace = true, optional = true }
 craft-font-cff2 = { workspace = true, optional = true }
 craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
@@ -276,6 +277,7 @@ craft-font-color = { workspace = true, optional = true }
 ui = [
     "dep:craft-ui",
     "dep:egui",
+    "craft-agent?/ui",
     "craft-audio?/ui",
     "craft-automation?/ui",
     "craft-browse?/ui",
@@ -344,6 +346,8 @@ aep = ["dep:craft-aep"]
 
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
+
+agent = ["dep:craft-agent"]
 
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
