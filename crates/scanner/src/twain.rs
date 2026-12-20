@@ -771,8 +771,17 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     // A feeder that cannot detect paper may report none loaded (CAP_PAPERDETECTABLE, TWAIN 2.4 chapter 10): only one
     // that can is taken at its word. Otherwise the scan starts, and the driver's own no-paper error is what counts.
     let detects = d.get(CAP_PAPERDETECTABLE, true).ok().and_then(|c| c.current()).is_some_and(|can| can != 0);
-    if feeder && detects && d.get(CAP_FEEDERLOADED, true).ok().and_then(|c| c.current()) == Some(0) {
+    let loaded = d.get(CAP_FEEDERLOADED, true).ok().and_then(|c| c.current());
+    if feeder && detects && loaded == Some(0) {
         return Err(ScanError::new(ErrorKind::FeederEmpty, "The feeder is empty. Load the pages and scan again."));
+    }
+    // A driver may scan the pages in the feeder for a glass scan while it holds paper, though it reads the feeder back
+    // as off, and report them as the glass's: a glass scan waits until the feeder is empty.
+    if !feeder && detects && loaded.is_some_and(|sheets| sheets != 0) {
+        return Err(ScanError::new(
+            ErrorKind::Unsupported,
+            "Remove the pages from the document feeder to scan from the glass: this TWAIN driver may scan the feeder instead.",
+        ));
     }
     Ok(deskew)
 }

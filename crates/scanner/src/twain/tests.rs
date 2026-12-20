@@ -142,6 +142,26 @@ fn a_feeder_scan_asks_the_driver_to_straighten_its_pages_and_says_whether_it_agr
 }
 
 #[test]
+fn a_glass_scan_waits_while_a_feeder_that_detects_paper_holds_some() {
+    let glass = Settings::new(Source::Glass, 200, Colour::Gray, Paper::Letter);
+    // Only a feeder that can detect paper and reports some keeps the glass from scanning.
+    for (detectable, loaded, refused) in [(Some(1), 1, true), (Some(1), 0, false), (Some(0), 1, false), (None, 1, false)] {
+        let mut desk = sheet_feeder();
+        desk.accepts = |cap, value| match cap {
+            CAP_DUPLEXENABLED => None,
+            ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+            _ => Some(true),
+        };
+        desk.values.insert(CAP_FEEDERLOADED, Container::One(loaded));
+        if let Some(detectable) = detectable {
+            desk.values.insert(CAP_PAPERDETECTABLE, Container::One(detectable));
+        }
+        let result = configure(&mut desk, glass);
+        assert_eq!(result.is_err_and(|e| e.kind() == ErrorKind::Unsupported), refused, "detectable {detectable:?}, loaded {loaded}");
+    }
+}
+
+#[test]
 fn a_feeder_scan_turns_on_automatic_feeding_and_a_glass_scan_leaves_it() {
     let mut feeder = sheet_feeder();
     feeder.values.insert(CAP_AUTOFEED, Container::One(0));

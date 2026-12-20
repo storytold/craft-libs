@@ -2,7 +2,9 @@
 //! manager and the named driver and scans: `--features twain-hardware-tests`, with
 //!
 //! - `CRAFT_TWAIN_DEVICE`: part of the driver's product name, matching exactly one installed driver;
-//! - at least two sheets in the feeder, for the cancelled feeder scan.
+//! - a page on the glass, and at least two sheets in the feeder, for the cancelled feeder scan. The recovery glass
+//!   scan needs the feeder empty after the cancel, as a driver that feeds out the rest of the sheets on a cancel
+//!   leaves it.
 //!
 //! Build for the driver's width: a 32-bit driver needs `--target i686-pc-windows-msvc`. Run with `--nocapture` to see
 //! each step. The steps share one process and one marker, so they are one test.
@@ -82,13 +84,15 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     assert_eq!(marker.left_over().unwrap(), None, "opening left the marker");
     println!("2. confirmed; listed {} drivers, opened {:?}, sources {:?}", drivers.len(), driver.name, capabilities.sources());
 
-    // 3. A glass scan returns a readable page and clears the marker.
+    // 3. While the feeder holds paper, a glass scan is refused before the driver starts, as such a driver may scan the
+    // feeder instead, and the marker clears.
     let glass = settings_for(&capabilities, Source::Glass);
-    let scan = scanner.prepare(glass).unwrap().acquire(|| false, |_| {}).expect("the glass scans");
-    assert!(!scan.files.is_empty() && scan.files.iter().all(|(_, f)| readable(f)), "unreadable glass page");
-    assert_eq!(scan.stop, None);
-    assert_eq!(marker.left_over().unwrap(), None, "a clean scan left the marker");
-    println!("3. glass {glass:?}: {} page(s), {} dpi, warning {:?}", scan.files.len(), scan.dpi, scan.warning);
+    let Err(refused) = scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) else {
+        panic!("a glass scan with paper in the feeder ran");
+    };
+    assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    assert_eq!(marker.left_over().unwrap(), None, "a refused scan left the marker");
+    println!("3. glass {glass:?} with paper in the feeder refused: {refused}");
 
     // 4. A feeder scan cancelled after its first page keeps that page, the driver confirms the stop, and the marker clears.
     let feeder = settings_for(&capabilities, Source::Feeder);
@@ -112,11 +116,12 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     assert_eq!(marker.left_over().unwrap(), None, "a clean cancel left the marker");
     println!("4. feeder {feeder:?} cancelled: kept {} page(s), stop {:?}, warning {:?}", cancelled.files.len(), cancelled.stop, cancelled.warning);
 
-    // 5. After the device's rest, the next scan starts normally.
+    // 5. After the device's rest, the next scan starts normally: a glass scan, now the feeder is empty, returns the
+    // glass's one page.
     rested(&scanner.key);
-    let again = scanner.prepare(glass).unwrap().acquire(|| false, |_| {}).expect("the recovery scan runs");
-    assert!(!again.files.is_empty() && again.files.iter().all(|(_, f)| readable(f)), "unreadable recovery page");
+    let again = scanner.prepare(glass).unwrap().acquire(|| false, |_| {}).expect("the recovery scan runs: empty the feeder");
+    assert!(again.files.len() == 1 && readable(&again.files[0].1), "{} recovery glass pages", again.files.len());
     assert_eq!(again.stop, None);
     assert_eq!(marker.left_over().unwrap(), None, "the recovery scan left the marker");
-    println!("5. recovery glass scan: {} page(s), warning {:?}", again.files.len(), again.warning);
+    println!("5. recovery glass {glass:?}: {} page(s), {} dpi, warning {:?}", again.files.len(), again.dpi, again.warning);
 }
