@@ -2822,7 +2822,9 @@ impl BodyHooks<'_> {
     /// reserves its width before the body is measured again.
     fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
-        let reserve = self.squeezed && footer_in_end(&self.props);
+        // Side actions must be known before retaining the body's width-dependent measurement. Keep the
+        // existing bounded two-run strategy: adaptive footer content cannot create an unbounded retry loop.
+        let reserve = footer_in_end(&self.props);
         let (took, kept) =
             crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y <= fits && !reserve);
         if kept {
