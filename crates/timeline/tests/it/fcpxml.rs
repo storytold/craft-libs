@@ -572,6 +572,76 @@ fn secondary_transitions_cannot_use_a_generator_replaced_by_a_gap() {
 }
 
 #[trial]
+fn primary_placeholders_drop_only_transitions_that_need_them() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Primary placeholders");
+    let m = media(&mut p, "one.mov", true, false, r);
+    let g = generator(&mut p, "Black", Generator::BlackVideo);
+    let s = sequence(&mut p, "Cut", r, true);
+    let video = TrackKind::Video;
+    let v1 = (video, 0);
+    let a = clip(&mut p, s, video, 0, m, 60..120, 40);
+    let b = clip(&mut p, s, video, 0, m, 120..180, 90);
+    transition(&mut p, s, v1, "cross_dissolve", (Some(a), Some(b)), 110..130, TransitionAlign::CenterAtCut);
+    // A connected clip still needs the first placeholder as its anchor.
+    clip(&mut p, s, video, 1, m, 10..40, 0);
+    let expected = structure(&p, s, video);
+    let left = clip(&mut p, s, video, 0, g, 0..60, 0);
+    let right = clip(&mut p, s, video, 0, g, 180..240, 0);
+    transition(&mut p, s, v1, "dip_to_black", (None, Some(left)), 0..10, TransitionAlign::StartAtCut);
+    transition(&mut p, s, v1, "cross_dissolve", (Some(left), Some(a)), 50..70, TransitionAlign::CenterAtCut);
+    transition(&mut p, s, v1, "cross_dissolve", (Some(b), Some(right)), 170..190, TransitionAlign::CenterAtCut);
+    transition(&mut p, s, v1, "dip_to_black", (Some(right), None), 230..240, TransitionAlign::EndAtCut);
+
+    let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
+    let doc = craft_xml::parse(&bytes).unwrap();
+    assert_eq!(doc.find_all("gap").count(), 2);
+    assert_eq!(doc.find_all("transition").count(), 1);
+    let dropped: u32 = report.warnings().filter(|w| w.message.contains("V1 transition")).map(|w| w.count).sum();
+    assert_eq!(dropped, 4, "{report}");
+    let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert_eq!(structure(&imp.project, only_seq(&imp), video), expected);
+}
+
+#[trial]
+fn secondary_compounds_keep_the_leaf_and_fades_at_the_layout_depth_limit() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Nested secondary storylines");
+    let leaf = media(&mut p, "leaf.mov", true, false, r);
+    let anchor = media(&mut p, "anchor.mov", true, false, r);
+    let mut s = sequence(&mut p, "Leaf", r, true);
+    let video = TrackKind::Video;
+    clip(&mut p, s, video, 0, leaf, 0..60, 0);
+    // 42 connected compound hops plus the leaf's spine and clip fit in 128 layout levels.
+    // One more hop still has to trigger the guard.
+    let mut chain = vec![s];
+    for i in 0..43 {
+        let parent = sequence(&mut p, &format!("Parent {i}"), r, true);
+        clip(&mut p, parent, video, 0, anchor, 0..60, 0);
+        let id = clip(&mut p, parent, video, 1, s, 0..60, 0);
+        transition(&mut p, parent, (video, 1), "dip_to_black", (None, Some(id)), 0..10, TransitionAlign::StartAtCut);
+        s = parent;
+        chain.push(s);
+    }
+    let too_deep = chain.pop().unwrap();
+    let (bytes, report) = export(&p, *chain.last().unwrap(), Format::Fcpxml, &xopts()).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let (imp, report) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let mut imported = only_seq(&imp);
+    for &s in chain.iter().rev() {
+        assert_eq!(structure(&imp.project, imported, video), structure(&p, s, video));
+        if let Some(track) = imp.project.sequence(imported).unwrap().video_tracks.get(1) {
+            imported = track.items[0].item;
+        }
+    }
+
+    let (bytes, _) = export(&p, too_deep, Format::Fcpxml, &xopts()).unwrap();
+    let (_, report) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("nested too deeply"), "{report}");
+}
+
+#[trial]
 fn secondary_clips_after_an_unattachable_prefix_keep_their_timing_and_fade() {
     let r = FrameRate::FPS_29_97;
     let mut p = Project::new("Leading clips");

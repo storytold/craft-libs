@@ -887,12 +887,33 @@ impl<'a> Imp<'a, '_, '_> {
             return (t0, None);
         }
         self.depth += 1;
-        let out = self.element_inner(seq, ctx, el, t0, lane, primary);
+        let (end, clip, local_start) = self.element_inner(seq, ctx, el, t0, lane, primary);
+        // Connected clips and secondary storylines.
+        for c in elements(el) {
+            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else { continue };
+            let off = attr_time(c, "offset").unwrap_or(Tick::ZERO);
+            let ct0 = t0 + (off - local_start);
+            let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
+            if c.has_tag_name("spine") {
+                // Secondary storyline: children offsets are in the storyline's local time.
+                let first = elements(c).filter(|x| !x.has_tag_name("transition")).find_map(|x| attr_time(x, "offset")).unwrap_or(Tick::ZERO);
+                // A direct secondary spine takes over its primary anchor's layout level.
+                // The anchor has returned, so a wrapped compound costs the same as a connected
+                // ref-clip. Further nested spines and every child element still pay for depth.
+                if primary {
+                    self.storyline_inner(seq, ctx, c, ct0 - first, clane, false);
+                } else {
+                    self.storyline(seq, ctx, c, ct0 - first, clane, false);
+                }
+            } else {
+                self.element(seq, ctx, c, ct0, clane, false);
+            }
+        }
         self.depth -= 1;
-        out
+        (end, clip)
     }
 
-    fn element_inner(&mut self, seq: &mut Sequence, ctx: &Ctx, el: Node<'a>, t0: Tick, lane: i32, primary: bool) -> (Tick, Option<ClipId>) {
+    fn element_inner(&mut self, seq: &mut Sequence, ctx: &Ctx, el: Node<'a>, t0: Tick, lane: i32, primary: bool) -> (Tick, Option<ClipId>, Tick) {
         let tag = el.name();
         let dur = attr_time(el, "duration").unwrap_or(Tick::ZERO);
         let local_start = attr_time(el, "start").unwrap_or(Tick::ZERO);
@@ -1036,22 +1057,8 @@ impl<'a> Imp<'a, '_, '_> {
                 seq.markers.push(Marker { start: t0 + m.start, ..m });
             }
         }
-        // Connected clips and secondary storylines.
-        for c in elements(el) {
-            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else { continue };
-            let off = attr_time(c, "offset").unwrap_or(Tick::ZERO);
-            let ct0 = t0 + (off - local_start);
-            let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
-            if c.has_tag_name("spine") {
-                // Secondary storyline: children offsets are in the storyline's local time.
-                let first = elements(c).filter(|x| !x.has_tag_name("transition")).find_map(|x| attr_time(x, "offset")).unwrap_or(Tick::ZERO);
-                self.storyline(seq, ctx, c, ct0 - first, clane, false);
-            } else {
-                self.element(seq, ctx, c, ct0, clane, false);
-            }
-        }
         let _ = placed;
-        (t0 + dur, vclip)
+        (t0 + dur, vclip, local_start)
     }
 
     fn markers(&mut self, el: Node, local_start: Tick, src_in: Tick, speed: f64, rate: FrameRate) -> Vec<Marker> {
@@ -1299,6 +1306,8 @@ pub fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: &mut Re
 
 /// One storyline element being written.
 struct El {
+    // Only emitted clips can be transition endpoints. Both kinds of gap have no clip ID.
+    clip: Option<ClipId>,
     start: Tick,
     end: Tick,
     /// Local time of the element at its start.
@@ -1441,10 +1450,10 @@ impl Exp<'_, '_> {
         // Primary storyline from V1 (gaps fill holes, plus a trailing gap covering connected clips).
         let v1 = seq.video_tracks.first();
         let mut els: Vec<El> = Vec::new();
-        let mut trans_after: Vec<(usize, String)> = Vec::new();
         let mut t = Tick::ZERO;
         let push_gap = |els: &mut Vec<El>, a: Tick, b: Tick| {
             els.push(El {
+                clip: None,
                 start: a,
                 end: b,
                 local: tc0 + a,
@@ -1463,18 +1472,14 @@ impl Exp<'_, '_> {
                 if it.start > t {
                     push_gap(&mut els, t, it.start);
                 }
-                for tr in v1.transitions.iter().filter(|tr| tr.to == Some(it.id)) {
-                    trans_after.push((els.len(), self.transition_xml(tr, tc0, rate)));
-                }
                 let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks[0].item(*a));
                 let el = self.clip_el(it, audio, TrackKind::Video, ClipPlacement { offset: tc0 + it.start, lane: None, primary: true }, seq);
                 els.push(el);
-                for tr in v1.transitions.iter().filter(|tr| tr.from == Some(it.id) && tr.to.is_none()) {
-                    trans_after.push((els.len(), self.transition_xml(tr, tc0, rate)));
-                }
                 t = it.end();
             }
         }
+        let trans_after =
+            v1.filter(|track| !track.transitions.is_empty()).map(|track| self.primary_transitions(track, &els, tc0, rate)).unwrap_or_default();
         let last_start = seq.all_tracks().skip(1).flat_map(|tr| tr.items.iter().map(|i| i.start)).chain(seq.markers.iter().map(|m| m.start)).max();
         if let Some(ls) = last_start
             && ls >= t
@@ -1545,6 +1550,25 @@ impl Exp<'_, '_> {
         o
     }
 
+    /// Index transitions by the number of preceding elements, including gaps.
+    fn primary_transitions(&mut self, track: &crate::interchange::Track, els: &[El], tc0: Tick, rate: FrameRate) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        for (i, el) in els.iter().enumerate() {
+            let Some(id) = el.clip else { continue };
+            let adjacent = els[..i].last().filter(|prev| prev.end == el.start).and_then(|prev| prev.clip);
+            for tr in track.transitions.iter().filter(|tr| tr.to == Some(id) && (tr.from.is_none() || tr.from == adjacent)) {
+                out.push((i, self.transition_xml(tr, tc0, rate)));
+            }
+            for tr in track.transitions.iter().filter(|tr| tr.from == Some(id) && tr.to.is_none()) {
+                out.push((i + 1, self.transition_xml(tr, tc0, rate)));
+            }
+        }
+        for _ in out.len()..track.transitions.len() {
+            self.report.warn_limited(self.report_limit, "a V1 transition with a missing or non-adjacent clip was dropped");
+        }
+        out
+    }
+
     /// A video track above V1 that has transitions, written as connected secondary storylines (`spine`
     /// with a lane), so its transitions survive (storytold/filmcraft#5315).
     fn secondary_storylines(
@@ -1592,7 +1616,7 @@ impl Exp<'_, '_> {
                 // Import infers endpoints from the emitted neighbours, including placeholder gaps.
                 let adjacent = previous.filter(|_| cursor == it.start);
                 cursor = it.end();
-                if el.close == "gap" {
+                if el.clip.is_none() {
                     story.push_str(&self.render_el(&el, 0));
                     previous = None;
                     continue;
@@ -1775,6 +1799,7 @@ impl Exp<'_, '_> {
             }
         }
         El {
+            clip: Some(it.id),
             start: it.start,
             end: it.end(),
             local,
@@ -1854,6 +1879,7 @@ impl Exp<'_, '_> {
 /// A storyline `<gap>` standing in for a clip FCPXML cannot carry; it keeps the clip's place and length.
 fn gap_el(it: &TrackItem, name: &str, offset: Tick, rate: FrameRate) -> El {
     El {
+        clip: None,
         start: it.start,
         end: it.end(),
         local: offset,
