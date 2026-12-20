@@ -35,7 +35,7 @@ Three readers, because the apps read in three ways:
 | Inflates | every part, in `open` | a part when `read` asks for it | a part when `read` asks for it |
 | Reads from | the file's bytes | the file's bytes, borrowed | the file itself (`Read + Seek`): only the index and the parts asked for |
 | A part over a limit | refuses the package, or is left out (`Limits::oversized`) | is that read's error | as `LazyPackage` |
-| A damaged entry | left out with a logged warning | is that read's error, and ends the budget (`read_optional_limited`: costs only its own allowance) | as `LazyPackage` |
+| A damaged entry | left out with a logged warning | is that read's error, and ends the budget (`read_optional_limited`: costs only its own allowance) | as `LazyPackage`; an entry shorter than it declares is damaged too, where `LazyPackage` returns its bytes |
 | Came from | WordCraft (refuse), DeckCraft (leave out) | GridCraft | DeckCraft (packages larger than memory, storytold/deckcraft#2369) |
 
 `SeekablePackage::stored_range(part)` gives a part stored without compression (pictures, audio,
