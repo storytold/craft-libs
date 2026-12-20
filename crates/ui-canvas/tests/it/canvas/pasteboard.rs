@@ -99,7 +99,7 @@ fn pasteboard_complement_preserves_order_for_many_distinct_page_edges() {
     let uncovered = [Rect::new(300.0, 20.0, 400.0, 70.0), Rect::new(1100.0, 70.0, 1000.0, -20.0), Rect::new(-500.0, 20.0, -300.0, 50.0)];
     for rotation in [0.0, 30.0, -45.0] {
         let view = CanvasView::new(screen, Point::new(1000.0, 80.0), 1.0).rotation(rotation);
-        for boards in [&pages[..0], &pages[..1], &pages[..20], &pages[..32], &pages[..33], &pages[..]] {
+        for boards in [&pages[..0], &pages[..1], &pages[..20], &pages[..62], &pages[..63], &pages[..64], &pages[..65], &pages[..]] {
             assert_eq!(Pasteboard::quads(&view, boards, &uncovered), reference_quads(&view, boards, &uncovered));
         }
     }

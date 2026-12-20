@@ -296,8 +296,8 @@ impl<'a> Pasteboard<'a> {
         // without visiting the boards to its left or right.
         boards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
         let mut out = Vec::new();
-        // A direct scan of a short, already sorted list costs less than preparing a sweep.
-        if boards.len() <= 32 {
+        // A direct scan of a short, already sorted list or a small number of strips costs less than preparing a sweep.
+        if boards.len() <= 64 || xs.len() <= 32 {
             for pair in xs.windows(2) {
                 let (x0, x1) = (pair[0], pair[1]);
                 let spans = boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1);
