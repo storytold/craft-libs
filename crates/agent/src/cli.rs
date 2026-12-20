@@ -1395,6 +1395,7 @@ $w = [N.W]::GetConsoleWindow()
             later.store(true, Ordering::Relaxed);
         });
         assert!(run(&turn, &mut |_| {}, &cancel).stopped);
+        // test/sleep: allow(a program that outlived Stop leaves its mark only after this time)
         std::thread::sleep(Duration::from_secs(4));
         assert!(!dir.join("late.txt").exists(), "the program the launcher started kept running");
         let _ = std::fs::remove_dir_all(&dir);
