@@ -260,15 +260,19 @@ impl Component for PagePictures<'_> {
 /// the renderer's rounding.
 const ASPECT_TOLERANCE: f32 = 0.01;
 
-/// `rect` grown out to whole device pixels: the smallest pixel-aligned rect containing it. A
-/// rect with no area stays as it is.
+/// `rect` grown out to whole device pixels, plus one pixel a side: the smallest pixel-aligned
+/// rect containing it and the fractional paper edge around it. The placed rect's corner is
+/// snapped to the nearest pixel while the page frame behind the picture stays fractional, so
+/// the frame can extend up to half a pixel beyond the placed rect on the near edges (and the
+/// far edges by rounding); the extra pixel puts the picture over the frame's antialiased edge
+/// everywhere. A rect with no area stays as it is.
 fn pixel_bounds(rect: Rect, ppp: f32) -> Rect {
     if !(ppp.is_finite() && ppp > 0.0) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return rect;
     }
     Rect::from_min_max(
-        pos2((rect.min.x * ppp).floor() / ppp, (rect.min.y * ppp).floor() / ppp),
-        pos2((rect.max.x * ppp).ceil() / ppp, (rect.max.y * ppp).ceil() / ppp),
+        pos2(((rect.min.x * ppp).floor() - 1.0) / ppp, ((rect.min.y * ppp).floor() - 1.0) / ppp),
+        pos2(((rect.max.x * ppp).ceil() + 1.0) / ppp, ((rect.max.y * ppp).ceil() + 1.0) / ppp),
     )
 }
 
