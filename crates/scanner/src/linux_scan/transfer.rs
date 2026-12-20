@@ -375,6 +375,9 @@ impl SaneJob {
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
         )?;
+        // The folder names its driver's group, so an app that restarts can tell whether any of it still runs
+        // (`scan_folder_in_use`). One that could not be named counts as in use.
+        let _ = fs::write(spool.join(GROUP_FILE), driver.group().as_raw_nonzero().get().to_string());
         // The driver keeps its folder, so a driver still stopping when the attempt ends keeps it too.
         driver.hold_folder(folder);
         if let Some(active) = lease.as_mut() {
@@ -561,6 +564,18 @@ fn with_notes(result: Result<SaneScan, ScanError>, notes: Vec<String>) -> Result
             Err(error)
         }
     })
+}
+
+/// The file in a scan folder that names the process group of the driver writing into it.
+const GROUP_FILE: &str = ".craft-scan-group";
+
+/// Whether a `craft-scan-` folder, such as one an earlier run of the app left, may still be written to: a process of
+/// the driver group that wrote into it still runs, or the folder does not say which group that was, or the system
+/// does not show its processes. Delete a left folder only once this says no; one in use is left in place.
+pub fn scan_folder_in_use(folder: &Path) -> bool {
+    let group =
+        fs::read_to_string(folder.join(GROUP_FILE)).ok().and_then(|text| text.trim().parse::<i32>().ok()).and_then(rustix::process::Pid::from_raw);
+    group.is_none_or(|group| super::process::group_lives(group, true))
 }
 
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
@@ -1123,6 +1138,21 @@ mod tests {
         assert!(absolute_config_dirs(std::ffi::OsStr::new("/etc/sane.d:"), Some(base)).unwrap().is_none());
         // A working directory that cannot be written into the list refuses the scan rather than leave the entry relative.
         assert!(absolute_config_dirs(std::ffi::OsStr::new("./sane"), Some(Path::new("/srv/a:b"))).is_err());
+    }
+
+    #[test]
+    fn a_left_folder_is_in_use_while_its_driver_group_runs_or_cannot_be_told() {
+        use std::os::unix::process::CommandExt;
+        let folder = tempfile::tempdir().unwrap();
+        assert!(scan_folder_in_use(folder.path()), "a folder that names no group counted as free");
+        // A stand-in for an earlier run's driver group, its own leader, which ends when the test closes its input.
+        let mut group = std::process::Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
+        fs::write(folder.path().join(GROUP_FILE), group.id().to_string()).unwrap();
+        let running = scan_folder_in_use(folder.path());
+        drop(group.stdin.take());
+        let _ = group.wait();
+        assert!(running, "the folder counted as free while its driver group ran");
+        assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its driver group ended");
     }
 
     #[test]

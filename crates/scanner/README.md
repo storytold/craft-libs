@@ -13,10 +13,13 @@ independently enforced storage quota. The crate's limits apply to returned data:
 write past them between checks. The crate removes the folder when the scan ends, and the warning or
 error names it if that fails. A driver still stopping then keeps its folder until no process of its
 group is left; the warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
-first, remains under the chosen directory and may contain document files: the app deletes it once
-no driver it started still runs. The driver runs in its own process group and does not end with the
-app, so a restarted app first checks that no `scanimage` from its earlier run remains, and never
-deletes a folder another running instance of the app is using.
+first, remains under the chosen directory and may contain document files. The driver runs in its own
+process group, which can include helpers that outlive `scanimage`, and does not end with the app. So
+the app, a restarted one included, deletes such a folder only once `linux_scan::scan_folder_in_use`
+says no: the folder names its driver's group, and the function answers yes while any process of that
+group runs, the leader of another instance's active scan included, or when it cannot tell. If the system
+does not show its processes in `/proc`, a stopped scan's folder and device reservation are kept for the
+life of the process.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the

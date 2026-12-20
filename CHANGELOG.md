@@ -839,8 +839,10 @@ Breaking (migrate as shown):
 - Add `SaneJob::acquire_in`, so an app chooses where `scanimage` writes its pages, as `WindowsJob::acquire_in`
   does on Windows.
 - On Linux, name a scan folder the crate could not remove in the scan's warning or error, also when an automatic
-  scan goes on to the glass. A driver still stopping keeps its folder, and its lease, until no process of its group is
-  left, and the warning says so; the folder stays until the scan has collected its pages.
+  scan goes on to the glass. A driver still stopping, or a group member that outlives a kill, keeps the folder and the
+  lease until no process of the group is left, and the warning says so; the folder stays until the scan has collected
+  its pages. Add `linux_scan::scan_folder_in_use`, so an app, also after a restart, deletes a left folder only once no
+  process of the driver group that wrote it runs.
 - On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
   resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, and one
