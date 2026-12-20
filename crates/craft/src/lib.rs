@@ -149,6 +149,8 @@ pub use craft_flags as flags;
 pub use craft_flow as flow;
 #[cfg(feature = "font-catalog")]
 pub use craft_font_catalog as font_catalog;
+#[cfg(feature = "font-color")]
+pub use craft_font_color as font_color;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
 #[cfg(feature = "font-info")]
