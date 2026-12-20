@@ -434,8 +434,8 @@ fn parameter_jobs(
             let received = Instant::now();
             timing.record_control(sent_bytes, received_bytes);
             // The matching reply was consumed. The pipe remains synchronized
-            // and the retired lane needs no GPU submission.
-            if job.cancelled.load(Ordering::Acquire) {
+            // and a retired or superseded preview needs no GPU submission.
+            if job.cancelled.load(Ordering::Acquire) || job.discard.0.load(Ordering::Acquire) {
                 return Ok((received, received, Transfers::default()));
             }
             if effects.is_none() {
@@ -474,7 +474,9 @@ impl Job {
             && reply.send(result).is_ok()
             && let Some(wake) = &self.wake
         {
-            wake();
+            // A monitor can disappear between delivery and notification.
+            // Its callback must not take the other lane down with it.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wake()));
         }
     }
 }
@@ -484,11 +486,7 @@ impl Drop for Job {
         // Closing the receiver also retires work admitted concurrently with
         // worker failure. A try_recv drain alone would race the last enqueue.
         if self.complete.is_some() && !self.cancelled.load(Ordering::Acquire) {
-            // The worker may already be unwinding. A panic in a third-party
-            // wake callback must not cause a second panic from this destructor.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.publish(Err("linked composition worker stopped before completion".into()));
-            }));
+            self.publish(Err("linked composition worker stopped before completion".into()));
         }
     }
 }
@@ -595,6 +593,8 @@ impl Client {
     /// Open an independent resident renderer per admitted export lane.
     /// Use only for sources that can render any tick independently on the
     /// same queue. Admission must cover the second scene and its caches.
+    /// Use [`Source::Snapshot`] for mutable project files. Both opens of a
+    /// [`Source::Resident`] must refer to the same immutable revision.
     /// Verify the source snapshot after setup, before publishing any job.
     pub fn connect_parallel_foreground_export_cancellable(
         mut host: Host,
@@ -704,7 +704,9 @@ impl Client {
     fn record(&mut self, key: (i64, u64), transfers: Transfers) {
         self.last = transfers;
         self.transfers.add(transfers);
-        if self.receives_frames() {
+        // Only a private foreground survives arbitrary host writes to the
+        // output buffer. Direct exports expose the renderer's own allocation.
+        if self.images.buffers.picture.is_some() {
             self.cached = Some(key);
         }
     }
@@ -815,10 +817,22 @@ impl Client {
     /// in queue order. Times measure evaluation and CPU submission only.
     pub fn poll_timed(&mut self, read: impl FnOnce(&wgpu::Buffer), ready: impl FnOnce(Times)) -> Result<bool> {
         let p = self.pending.as_ref().ok_or("no pending frame")?;
-        let Some(reply) = wait::poll(&p.reply, p.start.elapsed(), self.budget)? else {
-            return Ok(false);
+        let result = match wait::poll(&p.reply, p.start.elapsed(), self.budget) {
+            Ok(Some(reply)) => reply.map_err(Into::into),
+            Ok(None) => return Ok(false),
+            Err(error) if error.is::<mpsc::TryRecvError>() => Err(error),
+            // A watchdog expiry may still be followed by a late reply.
+            // Keep the lane busy until it arrives or the worker disconnects.
+            Err(timeout) => return Err(timeout),
         };
-        let (received, submitted, transfers) = reply?;
+        let (received, submitted, transfers) = match result {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.cancelled.store(true, Ordering::Release);
+                self.pending = None;
+                return Err(error);
+            }
+        };
         let presented = self.discard.consume(|| {
             ready((p.start, received, submitted));
             read(&self.images.buffers.output);
@@ -903,6 +917,69 @@ mod tests {
         }
     }
 
+    fn resident(adapter: wgpu::Adapter) -> Source {
+        Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let frame: FrameSource = ([8, 8], Box::new(|_, _, _| Ok(0)));
+                Ok(Box::new(frame))
+            },
+        }
+    }
+
+    #[test]
+    fn only_a_private_foreground_can_be_reused_after_exposing_the_output() {
+        let (adapter, device, queue) = noop();
+        let host = Host::new(device, queue);
+        let mut direct =
+            Client::connect_foreground_export_cancellable(host.clone(), resident(adapter.clone()), false, || false, |_, _| Ok((1, Arc::new(()))))
+                .unwrap()
+                .pop()
+                .unwrap();
+        let mut composite = Client::connect(host, resident(adapter), |_, _, _| Ok((1, Arc::new(())))).unwrap();
+        for _ in 0..2 {
+            direct.begin_foreground_export(1, 0, (8, 8)).unwrap();
+            direct.finish_cancellable(|| false, |_| {}).unwrap();
+            composite.begin(1, 0, |_| Some((8, 8))).unwrap();
+            composite.finish_cancellable(|| false, |_| {}).unwrap();
+        }
+        assert!(direct.last_transfers().renderer_gpu_frames > 0);
+        assert!(composite.last_transfers().frame_cache_hits > 0);
+    }
+
+    #[test]
+    fn a_disconnected_reply_retires_the_preview_before_another_write() {
+        let (adapter, device, queue) = noop();
+        let mut lane = Client::connect(Host::new(device, queue), resident(adapter), |_, _, _| Ok((1, Arc::new(())))).unwrap();
+        let (tx, reply) = mpsc::channel();
+        lane.pending = Some(Pending { start: Instant::now(), key: (1, 0), reply });
+        drop(tx);
+        assert!(lane.poll_timed(|_| panic!("missing frame presented"), |_| {}).is_err());
+        assert!(lane.pending.is_none());
+        assert!(lane.begin(2, 0, |_| panic!("disconnected lane reused")).is_err());
+    }
+
+    #[test]
+    fn a_panicking_monitor_does_not_stop_the_next_lane() {
+        let (adapter, device, queue) = noop();
+        let [mut a, mut b]: [Client; 2] =
+            Client::connect_preview_cancellable(Host::new(device, queue), resident(adapter), || false, |_, _, _| Ok((2, Arc::new(()))))
+                .unwrap()
+                .try_into()
+                .ok()
+                .unwrap();
+        let (wake, ready) = mpsc::channel();
+        a.on_preview_ready(|| panic!("monitor closed"));
+        b.on_preview_ready(move || wake.send(()).unwrap());
+        a.begin(1, 0, |_| Some((8, 8))).unwrap();
+        b.begin(2, 0, |_| Some((8, 8))).unwrap();
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        for lane in [&mut a, &mut b] {
+            assert!(lane.poll_timed(|_| {}, |_| {}).unwrap());
+        }
+    }
+
     #[test]
     fn dropping_a_rendering_lane_does_not_disconnect_a_queued_foreground() {
         let (adapter, device, queue) = noop();
@@ -948,11 +1025,15 @@ mod tests {
     fn cancelling_during_evaluation_preserves_the_next_lane_unless_the_reply_is_invalid() {
         let (_, device, queue) = noop();
         let host = Host::new(device, queue);
-        for invalid_reply in [false, true] {
+        for (invalid_reply, discard_preview) in [(false, false), (true, false), (false, true), (true, true)] {
             let (jobs, rx) = mpsc::sync_channel(2);
             let enqueue = |jobs: &mpsc::SyncSender<Job>, tick| {
                 let (complete, reply) = mpsc::sync_channel(1);
                 let cancelled = Arc::new(AtomicBool::new(false));
+                let discard = Arc::new(PreviewDiscard::default());
+                // Leave the discarded preview without an input buffer. Any
+                // attempt to run its GPU pass will fail the shared worker.
+                let layout = if discard_preview && tick == 1 { Layout::Foreground } else { Layout::Parameters };
                 jobs.try_send(Job {
                     enqueued: Instant::now(),
                     preview: None,
@@ -960,16 +1041,16 @@ mod tests {
                     revision: 0,
                     size: (8, 8),
                     reuse: false,
-                    images: host.allocate(8 * 8 * 16, Arc::new(()), Layout::Parameters).unwrap(),
+                    images: host.allocate(8 * 8 * 16, Arc::new(()), layout).unwrap(),
                     cancelled: cancelled.clone(),
-                    discard: Arc::default(),
+                    discard: discard.clone(),
                     wake: None,
                     complete: Some(complete),
                 })
                 .unwrap();
-                (cancelled, reply)
+                (cancelled, reply, discard)
             };
-            let (cancel, first) = enqueue(&jobs, 1);
+            let (cancel, first, discard) = enqueue(&jobs, 1);
             let mut jobs = Some(jobs);
             let mut reply = None;
             let lease: Lease = Arc::new(());
@@ -978,7 +1059,11 @@ mod tests {
                 assert!(charge.upgrade().is_some());
                 if key.tick == 1 {
                     reply = Some(enqueue(&jobs.take().unwrap(), 2).1);
-                    cancel.store(true, Ordering::Release);
+                    if discard_preview {
+                        discard.0.store(true, Ordering::Release);
+                    } else {
+                        cancel.store(true, Ordering::Release);
+                    }
                 }
                 let mut echoed = key;
                 if invalid_reply && key.tick == 1 {
@@ -989,7 +1074,11 @@ mod tests {
             });
             assert!(charge.upgrade().is_none());
             assert_eq!(reply.unwrap().try_recv().unwrap().is_err(), invalid_reply);
-            assert!(first.try_recv().is_err());
+            if discard_preview {
+                assert_eq!(first.try_recv().unwrap().is_err(), invalid_reply);
+            } else {
+                assert!(first.try_recv().is_err());
+            }
         }
     }
 
@@ -1032,6 +1121,9 @@ mod tests {
         let timeout = Duration::from_secs(10);
         a.begin_preview_on_worker(1, 0, (8, 8), |_| true, |_| panic!("cancelled display submitted")).unwrap();
         started.recv_timeout(timeout).unwrap();
+        a.budget = Duration::ZERO;
+        assert!(a.poll_timed(|_| panic!("unfinished frame presented"), |_| {}).is_err());
+        assert!(a.begin(2, 0, |_| panic!("worker still owns the frame")).is_err());
         b.begin(2, 0, |_| Some((8, 8))).unwrap();
         a.cancel_preview();
         resume.send(()).unwrap();
@@ -1091,11 +1183,15 @@ mod tests {
         started.recv_timeout(Duration::from_secs(10)).unwrap();
         b.begin_preview_on_worker(2, 0, (8, 8), |_| panic!("input after failure"), |_| panic!("display after failure")).unwrap();
         resume.send(()).unwrap();
-        let error = |lane: &Client, wake: mpsc::Receiver<()>| {
+        let error = |lane: &mut Client, wake: mpsc::Receiver<()>| {
             wake.recv_timeout(Duration::from_secs(10)).unwrap();
-            lane.pending.as_ref().unwrap().reply.try_recv().unwrap().unwrap_err()
+            let poll = |lane: &mut Client| lane.poll_timed(|_| panic!("failed frame presented"), |_| {}).unwrap_err().to_string();
+            let failure = poll(lane);
+            assert_eq!(poll(lane), "no pending frame");
+            assert!(lane.begin(3, 0, |_| panic!("retired lane reused")).is_err());
+            failure
         };
-        assert_eq!(error(&a, ready_a), error(&b, ready_b));
+        assert_eq!(error(&mut a, ready_a), error(&mut b, ready_b));
     }
 
     #[test]
