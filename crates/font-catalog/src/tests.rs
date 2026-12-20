@@ -1881,3 +1881,48 @@ fn a_damaged_collection_gives_a_whole_face_or_an_error() {
     let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
     assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
 }
+
+#[test]
+fn a_scoped_face_is_seen_only_through_its_own_view() {
+    let cat = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let limits = Limits::default();
+    cat.add_bytes(font(&spec("Test Sans", "Regular", 400)), Source::User, &limits).unwrap();
+    let (one, two) = (cat.new_scope(), cat.new_scope());
+    // The global face's family, style and PostScript name, told apart by its scope.
+    let scoped = cat.add_scoped_bytes(one, font(&spec("Test Sans", "Regular", 500)), Source::Document, &limits).unwrap();
+    cat.add_scoped_bytes(two, font(&spec("Doc Serif", "Regular", 400)), Source::Document, &limits).unwrap();
+    let (view_one, view_two) = (cat.view(one), cat.view(two));
+    let scope_of = |face: Option<FaceInfo>| face.map(|f| f.scope());
+
+    assert_eq!(view_one.by_postscript_name("TestSans-Regular"), scoped.first().cloned());
+    assert_eq!(scope_of(view_one.resolve("Test Sans", "Regular").map(|(f, _)| f)), Some(Some(one)));
+    assert_eq!(view_one.styles("Test Sans").len(), 1, "the scoped face supersedes the global one");
+    assert_eq!(view_one.faces().first().and_then(FaceInfo::scope), Some(one), "the scope's faces come first");
+    // The catalog and another scope's view find the global face.
+    assert_eq!(scope_of(cat.by_postscript_name("TestSans-Regular")), Some(None));
+    assert_eq!(scope_of(view_two.by_postscript_name("TestSans-Regular")), Some(None));
+    assert!(cat.faces().iter().all(|f| f.scope().is_none()));
+    assert_eq!(cat.family("Doc Serif"), None);
+    assert_eq!(view_one.family("Doc Serif"), None);
+    assert!(view_two.families().iter().any(|f| f == "Doc Serif"));
+
+    assert_eq!(cat.remove_scope(one), scoped.len());
+    assert_eq!(scope_of(view_one.by_postscript_name("TestSans-Regular")), Some(None), "the global face is back");
+    assert!(view_two.family("Doc Serif").is_some(), "the other scope keeps its faces");
+}
+
+#[test]
+fn scoped_changes_move_the_views_generation_and_not_the_catalogs() {
+    let cat = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    cat.rescan();
+    let scope = cat.new_scope();
+    let view = cat.view(scope);
+    let (global, empty) = (cat.generation(), view.generation());
+    cat.add_scoped_bytes(scope, font(&spec("Doc Serif", "Regular", 400)), Source::Document, &Limits::default()).unwrap();
+    let added = view.generation();
+    assert_ne!(added, empty);
+    cat.remove_scope(scope);
+    assert_ne!(view.generation(), added);
+    assert_ne!(view.generation(), empty, "a removed scope's generation doesn't go back");
+    assert_eq!(cat.generation(), global);
+}
