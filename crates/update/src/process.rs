@@ -15,6 +15,11 @@ static CHILD_ENV: OnceLock<fn(&mut Command)> = OnceLock::new();
 /// An app calls this once at startup to strip its own one-run environment variables (just as this
 /// crate strips the pretend-version variable) so they are not inherited by helpers or the
 /// relaunched app. Only the first call takes effect; any later call is ignored.
+///
+/// The Windows update helper is a separate process: it applies the filter when it starts the
+/// updated app only if the app registers it there too, before calling `self_update::finish`.
+/// Variables the filter removed when the helper was started are already absent from its
+/// environment, so the updated app does not inherit them either way.
 pub fn set_child_env(filter: fn(&mut Command)) {
     let _ = CHILD_ENV.set(filter);
 }

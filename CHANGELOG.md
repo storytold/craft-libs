@@ -423,7 +423,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `process::command` (including the Windows update helper, the Unix and Flatpak restart helpers, and the file manager)
   and when the Windows update helper starts the updated app, so an app can strip its own one-run environment variables
   (storytold/craft-libs#9100). An app sets it once at startup; later calls are ignored, and apps that never call it see
-  no change.
+  no change. The Windows update helper is a separate process: it applies the filter to the updated app only when the
+  app also registers it there before calling `self_update::finish`; variables removed when the helper started stay absent
+  through inheritance.
   On Flatpak the filter applies to the `flatpak-spawn` restart helper only: the relaunched app gets its environment
   from `flatpak run`, so a variable set by a persistent Flatpak override still reaches it.
 
