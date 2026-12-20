@@ -1882,6 +1882,7 @@ dependencies = [
  "craft-flow",
  "craft-font-catalog",
  "craft-font-cff2",
+ "craft-font-color",
  "craft-font-features",
  "craft-font-info",
  "craft-font-manager",
@@ -2957,6 +2958,14 @@ name = "craft-font-cff2"
 version = "0.1.0"
 dependencies = [
  "rustybuzz",
+ "ttf-parser",
+ "write-fonts 0.55.0",
+]
+
+[[package]]
+name = "craft-font-color"
+version = "0.1.0"
+dependencies = [
  "ttf-parser",
  "write-fonts 0.55.0",
 ]
