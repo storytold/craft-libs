@@ -317,6 +317,8 @@ impl Tail {
             Leaf::Comment | Leaf::Fence(..) => return self.leaf,
             Leaf::Table if text.contains('|') && !interrupts(text) => return Leaf::Table,
             Leaf::Paragraph if table_starts(&self.head, text) => return Leaf::Table,
+            // The underline that makes the paragraph a heading.
+            Leaf::Paragraph if indent(text) < 4 && ['=', '-'].iter().any(|&c| t.trim_end().chars().all(|x| x == c)) => return Leaf::None,
             _ => {}
         }
         let mut paragraph = self.leaf == Leaf::Paragraph;

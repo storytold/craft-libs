@@ -1057,6 +1057,11 @@ fn footnote_syntax_that_makes_no_note_stays_text() {
     keeps("a[^n]\n\n[^n]: > text\n    > 2. # H\nAfter\n", &["a"], &["text 2. # H After"]);
     keeps("a[^n]\n\n[^n]: text\n    1. # H\nAfter\n", &["a", "After"], &["text|H"]);
     keeps("a[^n]\n\n[^n]: 1. text\n    2. # H\nAfter\n", &["a", "After"], &["text|H"]);
+    // An underline makes the paragraph a heading, which takes no further line.
+    for underline in ["===", "=", "---", "-"] {
+        keeps(&format!("a[^n]\n\n[^n]: Title\n    {underline}\nAfter\n"), &["a", "After"], &["Title"]);
+    }
+    keeps("a[^n]\n\n[^n]: - Title\n      --\nAfter\n", &["a", "After"], &["Title"]);
     // Code in a quote or a list item ends there, and a line that looks like its end elsewhere is code.
     keeps("a[^n]\n\n[^n]: > ```\n    > code\n    > ```\n    > text\nafter\n", &["a"], &["code|text after"]);
     keeps("a[^n]\n\n[^n]: > ```\n    > - ```\n    > code\nafter\n", &["a", "after"], &["- ```|code"]);
