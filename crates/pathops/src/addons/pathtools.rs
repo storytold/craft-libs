@@ -32,7 +32,9 @@ use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point, Ve
 pub use bridge::{
     ArcRadius, BridgeError, Bridged, Joined, MAX_BRIDGED_CIRCLES, MAX_BRIDGES, ManyError, bridge_many, bridges_any, circle_of, smooth_bridge,
 };
-pub use crossings::{MAX_CROSSED_BY_SEGMENTS, MAX_CROSSING_SEGMENTS, Place, Work, crossings, crossings_on, crossings_on_within, insert_at};
+pub use crossings::{
+    MAX_CROSSED_BY_SEGMENTS, MAX_CROSSING_SEGMENTS, Place, Work, crossings, crossings_on, crossings_on_within, insert_at, insert_at_mapped,
+};
 pub use dashes::{DashSpec, Piece, divide_dashes};
 pub use extend::{ExtendMode, extend_length_to, extend_open};
 pub use inscribed::{
@@ -40,7 +42,7 @@ pub use inscribed::{
     inscribed_circle_within,
 };
 pub use shared_edge::{
-    COINCIDENCE, EndSide, Follow, MAX_COINCIDENCE, MergePlan, MergePreview, Stretch, apply_merge, ends_at, merge_preview, stretches_at,
+    COINCIDENCE, EndSide, Follow, MAX_COINCIDENCE, MergePlan, MergePreview, Stretch, apply_merge, ends_at, merge_preview, merged_anchor, stretches_at,
 };
 pub use slide::{MAX_SLIDE, slide_anchor, slide_stops, slide_t_at};
 pub use tangent_circle::{Circle, MAX_TANGENT_CIRCLE_SEGMENTS, MAX_TANGENT_CIRCLES, TangentCircleError, tangent_circle_segments, tangent_circles};
@@ -199,7 +201,7 @@ pub enum SegmentKind {
 /// How [`add_anchors`] spaces its anchors along a segment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AnchorSpacing {
-    /// This many, evenly spaced by length.
+    /// Up to this many, evenly spaced by length across the segment.
     Count(usize),
     /// One every this many points from the segment's start, none on its end.
     Distance(f64),
@@ -221,11 +223,13 @@ pub fn add_anchors(sp: &SubPath, which: SegmentKind, spacing: AnchorSpacing, cap
             continue;
         }
         let (count, step) = match spacing {
-            AnchorSpacing::Count(n) => (n, len / (n as f64 + 1.0)),
-            AnchorSpacing::Distance(d) if d > 0.0 => (((len / d).ceil() as usize).saturating_sub(1), d),
+            AnchorSpacing::Count(n) => {
+                let count = n.min(cap);
+                (count, len / (count as f64 + 1.0))
+            }
+            AnchorSpacing::Distance(d) if d > 0.0 => (((len / d).ceil() as usize).saturating_sub(1).min(cap), d),
             AnchorSpacing::Distance(_) => (0, 0.0),
         };
-        let count = count.min(cap);
         room = room.checked_sub(count)?;
         hits.extend((1..=count).map(|k| (seg, inv_arclen(&c, step * k as f64, len))));
     }
@@ -311,7 +315,8 @@ pub fn handle_polar(p: Point, h: Point) -> Option<(f64, f64)> {
 
 /// Direction of `v` in degrees counter-clockwise on the page (y points down), in (-180, 180].
 pub fn angle_of(v: Vec2) -> f64 {
-    (-v.y).atan2(v.x).to_degrees() + 0.0
+    let angle = (-v.y).atan2(v.x).to_degrees() + 0.0;
+    if angle == -180.0 { 180.0 } else { angle }
 }
 
 /// Where a handle `len` long at `deg` degrees (counter-clockwise on the page) from `p` ends.

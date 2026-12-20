@@ -34,6 +34,8 @@ pub(super) struct Session {
     pub seen: Option<(usize, u64)>,
     /// The selection the last pass left, to tell the app's own selection changes.
     pub last_selection: Option<TextSelection>,
+    /// Whether the editor held the focus at the last pass, to tell a pass that gains it.
+    pub focused: bool,
 }
 
 /// What a pass of inputs did.
@@ -411,7 +413,7 @@ impl Edits<'_> {
                 let by_paragraph = mods.lead && mods.by == Granularity::Unit;
                 if matches!(mods.by, Granularity::Paragraph | Granularity::Document) {
                     if up { 0 } else { chars }
-                } else if let Some(offset) = by_paragraph.then(|| self.host.caret_stop(caret, CaretStop::Paragraph, !up)).flatten() {
+                } else if let Some(offset) = by_paragraph.then(|| self.host.paragraph_caret_stop(caret, !up, mods.extend)).flatten() {
                     offset
                 } else {
                     let (offset, side) = self.host.line_step(caret, self.selection.affinity, if up { -1 } else { 1 });

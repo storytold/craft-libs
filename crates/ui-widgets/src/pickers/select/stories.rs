@@ -2,7 +2,7 @@
 
 use super::{Select, SelectLook};
 use crate::contract::LabelScheme;
-use crate::contract::{Bind, Entry, Props, Role, Show as _, ShowContainer as _, Sizing, Validity};
+use crate::contract::{Bind, Entry, Live, Props, Role, Show as _, ShowContainer as _, Sizing, Validity};
 use crate::form::{Field, FieldGroup};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Message;
@@ -88,11 +88,29 @@ fn select_first(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Select::new("Blend mode", data.bind("first", 0u8), &entries).show(ui).into()
 }
 
+/// A list of standard values shown whole (`lists_every_option`, FilmCraft's frame rates): open, it runs past the
+/// dropdown's share of the window down to the screen's edge.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never, title = "Every option listed")]
+fn select_lists_every_option(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+    Select::new("Frame rate", data.bind("rate", 6u8), &entries).lists_every_option().show(ui).into()
+}
+
+const RATES: [&str; 13] = ["10", "12", "12.5", "15", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"];
+
 /// A filled select (`SelectLook::Filled`, VectorCraft's status bar): `surface.control` with no edge until it has focus.
 #[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
 fn select_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let entries = modes();
     Select::new("Blend mode", data.bind("filled", 0u8), &entries).look(SelectLook::Filled).show(ui).into()
+}
+
+/// A fitted select (`SelectLook::Fitted`, an effect property's blend mode): the field's box, as wide as the entry it
+/// shows; the drive picks a longer entry, so the box widens with it.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Pick { row: 1 })]
+fn select_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    Select::new("Blend mode", data.bind("fitted", 0u8), &entries).look(SelectLook::Fitted).sizing(Sizing::Content).show(ui).into()
 }
 
 #[story(Select<'static, u8>, covers = [Mixed], drive = Drive::Never)]
@@ -110,10 +128,67 @@ fn select_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Select::new("Blend mode", bind, &entries).show(ui).into()
 }
 
+/// A select whose value is written live (`Live::Recording`, a mixer's automation mode while its lane records): the
+/// failure-colour edge, and its node's state says "Recording".
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never, group = "Looks", title = "Recording")]
+fn select_recording(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = [Entry::new(0u8, "Read"), Entry::new(1, "Latch"), Entry::new(2, "Touch"), Entry::new(3, "Write")];
+    let live = if *data.value("recording", true) { Live::Recording } else { Live::Idle };
+    Select::new("Automation mode", data.bind("recording mode", 2u8), &entries).live(live).show(ui).into()
+}
+
+/// The select of an app that sets `ChosenOption::Accent` at its root: its open list marks the chosen entry with the
+/// accent fill, apart from a list's selected rows.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Custom(open_listbox), group = "Looks", title = "Accent chosen option")]
+fn select_chosen_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    let mut output = StoryOutput::default();
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::list::ChosenOption::Accent);
+        },
+        |ui| {
+            output = Select::new("Blend mode", data.bind("chosen", 1u8), &entries).show(ui).into();
+        },
+    );
+    output
+}
+
 fn open_listbox(fixture: &mut Fixture) {
     if let Some(field) = fixture.by_role(Role::COMBO_BOX).first().copied() {
         fixture.click(&field);
     }
+}
+
+fn workspaces() -> [Entry<u8>; 3] {
+    [Entry::new(0, "Essentials"), Entry::new(1, "Painting"), Entry::new(2, "Print production")]
+}
+
+/// The quiet look: the panel surface with no edge until it has focus, as wide as the entry it shows.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
+fn select_quiet(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = workspaces();
+    Select::new("Workspace", data.bind("quiet", 0u8), &entries).size(ControlSize::Sm).look(SelectLook::Quiet).show(ui).into()
+}
+
+/// The caption look: the quiet box and width, with the face's text in the caption type role.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
+fn select_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = workspaces();
+    Select::new("Workspace", data.bind("caption", 0u8), &entries).size(ControlSize::Sm).look(SelectLook::Caption).show(ui).into()
+}
+
+/// The mark look: the caption text with a workspaces glyph after it in place of the chevron, on no box.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
+fn select_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = workspaces();
+    Select::new("Workspace", data.bind("mark", 0u8), &entries)
+        .size(ControlSize::Sm)
+        .look(SelectLook::Mark)
+        .mark(IconSpec::svg(IconId::new("workspaces")))
+        .show(ui)
+        .into()
 }
 
 #[story(Select<'static, u8>, covers = [Open], drive = Drive::Custom(open_listbox))]

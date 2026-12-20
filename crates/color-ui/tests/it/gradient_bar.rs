@@ -156,6 +156,46 @@ fn rig_below(start: GradientStops, rules: StopRules, fields: bool, above: f32) -
     Rig { fixture, stops, seen }
 }
 
+#[trial]
+fn a_held_payload_that_stops_matching_loses_the_gradient_drop_mark() {
+    use std::cell::Cell;
+
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::{DragPreview, DropMark, Props as _, Show as _};
+    use craft_ui::runtime::drag;
+    use craft_ui::testing::pointer;
+
+    let generation = Rc::new(Cell::new(1_u32));
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    let (active, reported) = (generation.clone(), dropped.clone());
+    let mut stops = red_to_blue();
+    let mut fixture = Fixture::new(move |ui| {
+        IconButton::new(IconId::new("copy")).label("Source").drag_source(active.get(), DragPreview::None).show(ui);
+        let out = GradientEditor::new("Gradient", Bind::bound(&mut stops))
+            .fields(false)
+            .drop_target_where(|payload: &u32| *payload == active.get())
+            .show(ui);
+        reported.borrow_mut().extend(out.dropped);
+    });
+    fixture.settle();
+    let from = fixture.by_label("Source").expect("the drag source").center();
+    let first = fixture.by_label("Color stop 1 of 2").expect("the first stop").center();
+    let last = fixture.by_label("Color stop 2 of 2").expect("the last stop").center();
+    let over = first.lerp(last, 0.5);
+    fixture.drag_hold_at(from, over - from).settle();
+    assert!(matches!(drag::mark(fixture.ctx()), Some(DropMark::Line { .. })), "a matching payload shows the drop line");
+
+    generation.set(2);
+    fixture.frame(vec![]).settle();
+    assert!(drag::mark(fixture.ctx()).is_none(), "a now-stale payload has no drop line");
+    fixture.frame(vec![pointer::release(over)]).settle();
+    assert!(dropped.borrow().is_empty(), "a stale release is refused");
+
+    fixture.drag_at(from, over - from).settle();
+    assert_eq!(dropped.borrow().as_slice().iter().map(|(_, payload)| *payload).collect::<Vec<_>>(), [2], "the fresh payload still lands");
+}
+
 fn three() -> GradientStops {
     GradientStops::new(vec![
         ColorStop::new(0.0, RED).with_tag(1),
@@ -205,6 +245,28 @@ fn a_double_click_on_a_colour_stop_requests_its_colour() {
     assert_eq!(rig.stops.borrow().color[*index].tag, tag, "the requested stop is the one under the pointer");
     assert!(rect.x_range().contains(marker.center().x), "the picker is anchored under the marker");
     assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
+}
+
+/// Without the fields, a double click on a color stop opens the editor's own popover only with `color_popover`;
+/// without it the request goes to the host alone.
+#[trial]
+fn a_double_click_without_fields_opens_the_popover_only_with_color_popover() {
+    for popover in [false, true] {
+        let stops = Rc::new(RefCell::new(three()));
+        let requested = Rc::new(RefCell::new(0));
+        let (shared, count) = (stops.clone(), requested.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = shared.borrow_mut();
+            let out = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).color_popover(popover).show(ui);
+            *count.borrow_mut() += usize::from(out.color_requested.is_some());
+        });
+        fixture.settle();
+        let marker = fixture.by_label("Color stop 2 of 3").expect("the marker is in the tree");
+        fixture.click(&marker).click(&marker).settle();
+        let shown = fixture.by_label("Stop color").is_some();
+        assert_eq!(shown, popover, "the editor's popover shows only with color_popover (color_popover {popover})");
+        assert_eq!(*requested.borrow(), usize::from(!popover), "the host is asked only without color_popover (color_popover {popover})");
+    }
 }
 
 /// The pointer drifting while the second press of a double click is held asks for the stop's color and leaves the

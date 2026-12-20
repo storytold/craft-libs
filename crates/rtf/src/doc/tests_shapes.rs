@@ -62,6 +62,26 @@ fn a_text_box_is_read_with_its_text_fill_and_wrapping() {
 }
 
 #[test]
+fn text_box_column_controls_do_not_change_the_body_section() {
+    let rtf = TEXT_BOX
+        .replace(r"\rtf1\ansi Before", r"\rtf1\ansi\sectd\cols2\colsx720\colno1\colw3000\colsr720\colno2\colw5640 Before")
+        .replace(r"\shptxt \pard\plain Boxed note", r"\shptxt \pard\plain\colno1\colw9000\colsr50 Boxed note");
+    let body_update = rtf.replace(r"After\par", r"\colw5680 After\par");
+    for (input, second_width) in [(&rtf, 282.0), (&body_update, 284.0)] {
+        let doc = import(input.as_bytes()).unwrap();
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 1);
+        let columns = &sections[0].1.columns;
+        assert_eq!((columns.count, columns.space), (2, 36.0));
+        assert_eq!(columns.widths, [(150.0, 36.0), (second_width, 0.0)]);
+        let imported = shapes(&doc);
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].0, ShapeKind::TextBox);
+        assert_eq!(imported[0].6, "Boxed note");
+    }
+}
+
+#[test]
 fn an_arrow_in_a_shape_field_is_read_in_line() {
     // Word writes a shape in line with text as a SHAPE field whose result is the shape, then a
     // picture of it for readers without shapes.

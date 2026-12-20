@@ -6,7 +6,7 @@
 use super::{ColorFamily, ColorTags, FieldOrder, FrameError, Plane, Samples, Subsampling, VideoFrame};
 
 /// A bit depth a decoder reports as `u32`.
-#[cfg(any(feature = "hevc-decode", feature = "vp9-decode"))]
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode", feature = "vp9-decode"))]
 fn depth(bits: u32) -> Result<u8, FrameError> {
     u8::try_from(bits).map_err(|_| FrameError::Plane("bit depth does not fit the sample storage"))
 }
@@ -50,6 +50,57 @@ fn h273(code: u8) -> u8 {
     if code == 0 { 2 } else { code }
 }
 
+#[cfg(feature = "cinepak-decode")]
+impl TryFrom<crate::cinepak::Frame> for VideoFrame {
+    type Error = FrameError;
+
+    /// Pure 12-bit Cinepak stays in its native 4:2:0 YUV planes. Indexed pictures with a palette
+    /// and mixed-strip pictures become RGB; an indexed picture without a palette is gray.
+    fn try_from(p: crate::cinepak::Frame) -> Result<Self, FrameError> {
+        let (w, h) = (p.width, p.height);
+        let pixels = usize::try_from(w)
+            .ok()
+            .zip(usize::try_from(h).ok())
+            .and_then(|(w, h)| w.checked_mul(h))
+            .ok_or(FrameError::Plane("plane size overflows"))?;
+        if pixels != p.y.len() && p.rgb.is_none() {
+            return Err(FrameError::Shape("sample count does not fit the frame"));
+        }
+        let (family, sub, planes) = if let Some(rgb) = p.rgb {
+            if pixels.checked_mul(3) != Some(rgb.len()) {
+                return Err(FrameError::Shape("sample count does not fit the frame"));
+            }
+            let plane = |c: usize| Plane::packed(w, h, 8, Samples::U8(rgb.iter().skip(c).step_by(3).copied().collect()));
+            (ColorFamily::Rgb, Subsampling::S444, vec![plane(0)?, plane(1)?, plane(2)?])
+        } else if p.is_color {
+            let (cw, ch) = Subsampling::S420.chroma_size(w, h);
+            let u = p.u.ok_or(FrameError::Shape("Cinepak color frame has no U plane"))?;
+            let v = p.v.ok_or(FrameError::Shape("Cinepak color frame has no V plane"))?;
+            (
+                ColorFamily::YCbCr,
+                Subsampling::S420,
+                vec![Plane::packed(w, h, 8, Samples::U8(p.y))?, Plane::packed(cw, ch, 8, Samples::U8(u))?, Plane::packed(cw, ch, 8, Samples::U8(v))?],
+            )
+        } else if let Some(palette) = p.palette {
+            let mut channels = [Vec::with_capacity(pixels), Vec::with_capacity(pixels), Vec::with_capacity(pixels)];
+            for index in p.y {
+                let i = usize::from(index) * 3;
+                channels[0].push(palette[i]);
+                channels[1].push(palette[i + 1]);
+                channels[2].push(palette[i + 2]);
+            }
+            let planes = channels.into_iter().map(|samples| Plane::packed(w, h, 8, Samples::U8(samples))).collect::<Result<Vec<_>, _>>()?;
+            (ColorFamily::Rgb, Subsampling::S444, planes)
+        } else {
+            (ColorFamily::Gray, Subsampling::S444, vec![Plane::packed(w, h, 8, Samples::U8(p.y))?])
+        };
+        let mut f = VideoFrame::new(w, h, family, sub, planes, None)?;
+        f.color =
+            if family == ColorFamily::Rgb { ColorTags { matrix: 0, full_range: true, ..ColorTags::UNSPECIFIED } } else { ColorTags::UNSPECIFIED };
+        Ok(f)
+    }
+}
+
 #[cfg(feature = "h264-decode")]
 impl TryFrom<crate::h264::decode::Picture> for VideoFrame {
     type Error = FrameError;
@@ -62,6 +113,40 @@ impl TryFrom<crate::h264::decode::Picture> for VideoFrame {
             Plane::new(p.chroma_width, p.chroma_height, p.uv_stride, 8, Samples::U8(p.v))?,
         ];
         let mut f = VideoFrame::new(p.width, p.height, ColorFamily::YCbCr, Subsampling::S420, planes, None)?;
+        f.color = ColorTags { primaries: p.color.primaries, transfer: p.color.transfer, matrix: p.color.matrix, full_range: p.color.full_range };
+        f.pts = Some(p.pts);
+        f.sar = sar(p.sar.0.into(), p.sar.1.into());
+        f.draft = p.draft;
+        Ok(f)
+    }
+}
+
+#[cfg(feature = "h264-decode")]
+impl TryFrom<crate::h264::decode::DecodedPicture> for VideoFrame {
+    type Error = FrameError;
+
+    /// A 4:2:0 or 4:2:2 frame. The storage follows the planes of the picture: 8-bit when both
+    /// luma and chroma are 8-bit, 16-bit for all planes when either depth is above 8 (so luma of
+    /// bit depth 8 can have 16-bit storage next to deeper chroma). The chroma planes carry the
+    /// stream's chroma bit depth, which may differ from the luma depth.
+    fn try_from(p: crate::h264::decode::DecodedPicture) -> Result<Self, FrameError> {
+        use crate::h264::decode::{ChromaFormat, Plane as P};
+        let bits = depth(p.bit_depth)?;
+        let chroma_bits = depth(p.bit_depth_chroma)?;
+        let samples = |pl: P| match pl {
+            P::U8(v) => Samples::U8(v),
+            P::U16(v) => Samples::U16(v),
+        };
+        let planes = vec![
+            Plane::new(p.width, p.height, p.y_stride, bits, samples(p.y))?,
+            Plane::new(p.chroma_width, p.chroma_height, p.uv_stride, chroma_bits, samples(p.u))?,
+            Plane::new(p.chroma_width, p.chroma_height, p.uv_stride, chroma_bits, samples(p.v))?,
+        ];
+        let sub = match p.chroma {
+            ChromaFormat::C420 => Subsampling::S420,
+            ChromaFormat::C422 => Subsampling::S422,
+        };
+        let mut f = VideoFrame::new(p.width, p.height, ColorFamily::YCbCr, sub, planes, None)?;
         f.color = ColorTags { primaries: p.color.primaries, transfer: p.color.transfer, matrix: p.color.matrix, full_range: p.color.full_range };
         f.pts = Some(p.pts);
         f.sar = sar(p.sar.0.into(), p.sar.1.into());
@@ -626,6 +711,39 @@ impl TryFrom<crate::theora::Picture> for VideoFrame {
             _ => {}
         }
         f.pts = p.pts;
+        Ok(f)
+    }
+}
+
+#[cfg(feature = "dv-decode")]
+impl TryFrom<crate::dv::Picture> for VideoFrame {
+    type Error = FrameError;
+
+    /// An 8-bit frame with the field order the frame signals (IEC 61834-2, SMPTE ST 314: interlaced, bottom field
+    /// first unless it says otherwise, or progressive), in its own sampling (4:1:1, 4:2:0 or 4:2:2) and ITU-R BT.601
+    /// colours: the SMPTE 170M primaries and matrix for 525/60, BT.470 BG for 625/50, in the limited range.
+    fn try_from(p: crate::dv::Picture) -> Result<Self, FrameError> {
+        use crate::dv::Layout;
+        let sub = match p.layout {
+            Layout::Yuv411 => Subsampling { x: 2, y: 0 },
+            Layout::Yuv420 => Subsampling::S420,
+            Layout::Yuv422 => Subsampling::S422,
+        };
+        let (cw, ch) = p.chroma_size();
+        let size = |n: usize| u32::try_from(n).map_err(|_| FrameError::Shape("DV picture size does not fit u32"));
+        let (width, height) = (size(p.width)?, size(p.height)?);
+        let (cw, ch) = (size(cw)?, size(ch)?);
+        let planes = vec![
+            Plane::packed(width, height, 8, Samples::U8(p.y))?,
+            Plane::packed(cw, ch, 8, Samples::U8(p.cb))?,
+            Plane::packed(cw, ch, 8, Samples::U8(p.cr))?,
+        ];
+        let mut f = VideoFrame::new(width, height, ColorFamily::YCbCr, sub, planes, None)?;
+        // H.273: 6 = SMPTE 170M (525/60), 5 = BT.470 BG (625/50); transfer 6 = BT.601.
+        let code = if height == 480 { 6 } else { 5 };
+        f.color = ColorTags { primaries: code, transfer: 6, matrix: code, full_range: false };
+        f.sar = Some(p.sample_aspect);
+        f.field_order = p.field_order;
         Ok(f)
     }
 }

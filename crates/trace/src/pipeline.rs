@@ -316,8 +316,20 @@ impl Prepared<'_> {
         self.params.method == Method::Overlapping && self.params.fills && !self.params.strokes
     }
 
-    /// The pixel count of the largest layer's box (at least 1).
+    /// The largest mask allocation in pixels (at least 1).
     fn largest(&self) -> usize {
+        // An overlapping layer's mask spans its own pixels and those of every
+        // retained layer above it. The bottom layer's extent bounds all the
+        // others, including the masks restricted to an area in a stacked trace.
+        if self.params.method == Method::Overlapping {
+            let mut extent: Option<PixelBox> = None;
+            for (&b, &excluded) in self.boxes.iter().zip(&self.left_out) {
+                if !excluded && let Some(b) = b {
+                    extent = Some(extent.map_or(b, |e| (e.0.min(b.0), e.1.min(b.1), e.2.max(b.2), e.3.max(b.3))));
+                }
+            }
+            return extent.map_or(1, |b| (b.2 - b.0) * (b.3 - b.1)).max(1);
+        }
         self.boxes.iter().flatten().map(|b| (b.2 - b.0) * (b.3 - b.1)).max().unwrap_or(1).max(1)
     }
 
@@ -618,4 +630,55 @@ pub(crate) fn bw_tones(img: &Raster, q: &Quantized) -> [f64; 2] {
         none
     };
     [percentile(&hist[0], 0.98, 255.0), percentile(&hist[1], 0.02, 0.0)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_mask_budget_spans_separated_colors() {
+        let label = |x, y| {
+            if (4..8).contains(&x) && (4..8).contains(&y) {
+                0
+            } else if (60..64).contains(&x) && (40..44).contains(&y) {
+                1
+            } else if (90..94).contains(&x) && (70..74).contains(&y) {
+                2
+            } else {
+                TRANSPARENT
+            }
+        };
+        let palette = vec![[0, 0, 0], [120, 120, 120], [255, 255, 255]];
+        let img = Raster::from_fn(100, 80, |x, y| palette.get(label(x, y) as usize).map_or([0; 4], |&[r, g, b]| [r, g, b, 255]));
+        let labels = (0..80).flat_map(|y| (0..100).map(move |x| label(x, y))).collect::<Vec<_>>();
+        let (_, boxes) = label_extents(&labels, &labels, 100, palette.len());
+        let mut prepared = Prepared {
+            src: Source::Borrowed(&img),
+            smoothed: None,
+            params: TraceParams { method: Method::Overlapping, ..TraceParams::default() },
+            q: Quantized { palette, labels },
+            cleared: None,
+            rank: vec![0, 1, 2],
+            left_out: vec![false, false, true],
+            boxes,
+            gradients: vec![None; 3],
+            bw_tones: [255.0, 0.0],
+            layers: vec![(0, 0), (1, 1)],
+            keep_unmatched: vec![],
+            keep_ignored: false,
+            max_anchors: usize::MAX,
+        };
+
+        // The lower layer's mask spans both retained colors. The excluded white
+        // region does not contribute to its allocation.
+        assert_eq!(prepared.largest(), (64 - 4) * (44 - 4));
+        prepared.params.method = Method::Abutting;
+        assert_eq!(prepared.largest(), 4 * 4);
+
+        prepared.params.method = Method::Overlapping;
+        prepared.left_out[1] = true;
+        prepared.layers.pop();
+        assert_eq!(prepared.largest(), 4 * 4);
+    }
 }

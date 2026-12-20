@@ -36,6 +36,8 @@ pub enum CardState {
     Failed(Kind, String, bool),
     /// The family is installed and can't be removed here.
     Installed,
+    /// Fonts outside the font store have the family's name: it counts as installed, and can't be installed here.
+    SameName,
     /// The family is in the font store.
     Removable,
     /// A system family.
@@ -47,6 +49,8 @@ pub enum CardState {
         preview: bool,
         /// Whether Install's menu offers installing for all apps or for Craft apps only.
         destinations: bool,
+        /// The source a family of the same name is installed from, which Install offers to replace.
+        installed_from: Option<String>,
     },
 }
 
@@ -77,6 +81,8 @@ enum End {
     Failed,
     Retry,
     Installed,
+    SameName,
+    InstalledFrom,
     Preview,
     Install,
     InstallMenu,
@@ -136,6 +142,22 @@ macro_rules! with_end {
             }
             End::Installed => {
                 let $c = Badge::new($words.installed.clone()).variant(Variant::look(Emphasis::Soft, Tone::Good));
+                $body
+            }
+            End::SameName => {
+                let $c = Badge::new($words.same_name_installed.clone())
+                    .variant(Variant::look(Emphasis::Soft, Tone::Neutral))
+                    .tooltip($words.same_name_tip.as_str().to_owned());
+                $body
+            }
+            End::InstalledFrom => {
+                let source = match &$card.data.state {
+                    CardState::Offer { installed_from: Some(source), .. } => source.as_str(),
+                    _ => "",
+                };
+                let $c = Badge::new(Label::from($words.installed_from.fill(&[("source", source)])))
+                    .variant(Variant::look(Emphasis::Soft, Tone::Neutral))
+                    .tooltip($words.installed_from_tip.fill(&[("source", source)]));
                 $body
             }
             End::Preview => {
@@ -306,9 +328,13 @@ impl FamilyCard {
                 }
             }
             CardState::Installed => ends.push(End::Installed),
+            CardState::SameName => ends.push(End::SameName),
             CardState::Removable => ends.push(End::Remove),
             CardState::System => {}
-            CardState::Offer { preview, destinations } => {
+            CardState::Offer { preview, destinations, installed_from } => {
+                if installed_from.is_some() {
+                    ends.push(End::InstalledFrom);
+                }
                 if *preview {
                     ends.push(End::Preview);
                 }

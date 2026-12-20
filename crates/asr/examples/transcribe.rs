@@ -5,7 +5,7 @@
 //! cargo run --release -p craft-asr --features candle --example transcribe -- <model dir> [--words] [--diarize] speech.f32…
 //! ```
 
-use craft_asr::transcribe::{Options, Transcriber, word_error_rate};
+use craft_asr::transcribe::{Options, Transcriber, WordErrorCounts, word_error_counts};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -17,7 +17,8 @@ fn main() {
     let mut show_words = false;
     let mut diarize = false;
     let mut language = None;
-    let (mut errs, mut words, mut audio_s, mut cpu_s) = (0.0, 0usize, 0.0, 0.0);
+    let mut total = WordErrorCounts::default();
+    let (mut audio_s, mut cpu_s) = (0.0, 0.0);
     for a in args {
         match a.as_str() {
             "--words" => show_words = true,
@@ -34,11 +35,10 @@ fn main() {
                 let hyp = t.text();
                 print!("{p} [{} {:.1}s]: {hyp}", t.language, secs);
                 if let Ok(r) = std::fs::read_to_string(std::path::Path::new(p).with_extension("txt")) {
-                    let n = r.split_whitespace().count();
-                    let e = word_error_rate(&r, &hyp);
-                    errs += e * n as f64;
-                    words += n;
-                    print!("  (WER {:.1}%)", e * 100.0);
+                    let counts = word_error_counts(&r, &hyp);
+                    total.edits += counts.edits;
+                    total.reference_words += counts.reference_words;
+                    print!("  (WER {:.1}%)", counts.rate() * 100.0);
                 }
                 println!();
                 if show_words {
@@ -55,10 +55,11 @@ fn main() {
             }
         }
     }
+    let words = total.reference_words;
     if words > 0 {
         println!(
             "total WER {:.2}% over {words} words; {audio_s:.1}s of audio in {cpu_s:.1}s ({:.1}× realtime)",
-            errs / words as f64 * 100.0,
+            total.rate() * 100.0,
             audio_s / cpu_s.max(1e-9)
         );
     }
