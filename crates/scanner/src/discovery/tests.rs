@@ -496,6 +496,51 @@ fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
 }
 
 #[test]
+fn a_route_change_is_published_before_an_exchange_that_sent_nothing_is_retried() {
+    let ty = SERVICES[0];
+    let found = |name: &str, host: &str| {
+        let full = format!("{name}.{ty}");
+        let mut srv = vec![0, 0, 0, 0, 0, 80];
+        srv.extend(wire_name(host));
+        [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv)]
+    };
+    let wifi = Subnet { link: 1, address: Ipv4Addr::new(192, 168, 1, 5), prefix: 24 };
+    // A second link on the same subnet: an address heard on the first is then no longer that link's alone.
+    let ethernet = Subnet { link: 2, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
+    let offered = std::cell::Cell::new(false);
+    let mut round = 0;
+    let mut offered_at_retry = None;
+    // The outcome of the browse is not what is checked here.
+    let _ = browse_with(
+        vec![wifi],
+        &|| false,
+        |rows| offered.set(rows.iter().any(|d| d.addresses.iter().any(|a| a.contains("192.168.1.3")))),
+        |questions, _, routes, receive| {
+            round += 1;
+            if round == 1 {
+                // Office is found whole; Den's address is still to come, so another exchange follows.
+                routes(vec![wifi], BTreeSet::from([1]));
+                for message in found("Office", "office.local").iter().chain(&found("Den", "den.local")) {
+                    receive(1, message);
+                }
+                receive(1, &answer("office.local", A, &[192, 168, 1, 3]));
+                assert!(offered.get(), "the address was not offered on its one link");
+                return Ok(sent_on(1, questions));
+            }
+            if round == 2 {
+                // The overlapping link is up by now, no reply arrives, and nothing could be sent.
+                routes(vec![wifi, ethernet], BTreeSet::from([1, 2]));
+                return Ok(transport::Sent::new());
+            }
+            offered_at_retry.get_or_insert(offered.get());
+            routes(vec![wifi, ethernet], BTreeSet::from([1, 2]));
+            Ok(sent_on(1, questions))
+        },
+    );
+    assert_eq!(offered_at_retry, Some(false), "the address two links now share was still offered when the exchange was retried");
+}
+
+#[test]
 fn a_link_that_joins_after_the_first_exchange_is_asked_for_its_services() {
     let ty = SERVICES[0];
     let wifi = Subnet { link: 1, address: Ipv4Addr::new(10, 0, 0, 5), prefix: 24 };
@@ -1371,6 +1416,14 @@ fn utf8_target_keeps_its_numeric_route_without_rewriting_the_hostname() {
 }
 
 #[test]
+fn a_target_dns_allows_and_a_url_host_does_not_keeps_its_numeric_route() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "scan_room.local", 80, &[]);
+    feed(&mut c, answer("scan_room.local", A, &[192, 168, 1, 8]));
+    assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL#mdns-link=1"]);
+}
+
+#[test]
 fn departed_links_cannot_displace_a_live_followup() {
     let gone = ("a.local".to_owned(), A);
     let shared = ("b.local".to_owned(), A);
@@ -1385,11 +1438,14 @@ fn departed_links_cannot_displace_a_live_followup() {
 #[test]
 fn srv_target_cannot_change_the_service_authority() {
     // Empty labels cannot be encoded by the DNS fixture. Exercise this form at validation.
-    assert!(!local_target("a..local"));
+    assert!(!dns_target("a..local"));
     for host in ["other.local/path.local", "other.local#part.local", "user@desk.local", "desk.local:90.local", "a%2eb.local"] {
         let mut c = Catalog::default();
         add_service(&mut c, SERVICES[0], "Desk", host, 8443, &[]);
         assert!(c.devices().iter().all(|device| !device.can_scan()), "{host}");
+        // Its address is a route to it all the same, with none of the name's text in the URL.
+        feed(&mut c, answer(host, A, &[192, 168, 1, 8]));
+        assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8:8443/eSCL#mdns-link=1"], "{host}");
     }
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[1], "Desk", "desk-1.local", 8443, &[]);

@@ -74,12 +74,18 @@ process. A folder left to be removed once its driver stops, which then cannot be
   that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
   the selected directory. It may contain document files. A stop keeps the completed pages through
-  hard links in a sibling folder named after it (`<folder>-held-…`); delete that one with it. The
-  scanning process holds each of its folders open so that no other process can delete it, and Windows
-  closes that handle when the process ends, however it ends; the scanner service writes only into
-  streams that process supplies. So an app, a restarted one included, deletes a left `craft-scan-`
-  folder only once `windows_scan::scan_folder_in_use` says no. A scan whose folder cannot be held does
-  not start. A later scan retries failed deletions in the same process.
+  hard links in a folder of their own inside the scan folder, so it is removed, or left and named,
+  with that folder. The scanning process holds each of its folders open so that no other process can
+  delete it, and Windows closes that handle when the process ends, however it ends. So an app, a
+  restarted one included, deletes a left `craft-scan-` folder only once
+  `windows_scan::scan_folder_in_use` says no. That answer says no process holds the folder now, not
+  that Windows will write nothing more into it: Microsoft documents no such guarantee for
+  `ScanFilesToFolderAsync`, so a folder deleted then can appear again, and is deleted the same way.
+  A scan whose folder cannot be held does not start. A later scan retries failed deletions in the
+  same process.
+  After a failure of its own, such as a jam, Windows may delete the files it had completed before it
+  reports the error: Microsoft documents that `ScanFilesToFolderAsync` deletes its transfer files upon
+  failure and that the document is scanned again. Such a scan can return its error with no page.
   Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
@@ -113,8 +119,9 @@ milestone and admission exception await maintainer confirmation. No exception to
 
 - Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
   process. Other processes, including another instance of the same app, can still submit a scan.
-- Inspect `check_before_retry()` on both `Acquisition` and `ScanError`. A returned `DeviceCheck`
-  means the previous submission or release is unconfirmed. Keep the documents that arrived.
+- Inspect `check_before_retry()` on `Acquisition`, `SaneScan` and `ScanError`. A returned `DeviceCheck`
+  means the previous submission or release is unconfirmed; on Linux, that the driver had to be killed
+  while it still ran, which can leave its job open on the scanner. Keep the documents that arrived.
   The same device key remains blocked after cooldown (`ErrorKind::CheckRequired`). Only after
   independently verifying that the scanner is idle, call `DeviceCheck::confirm_idle()`. This
   acknowledges that job only. It sends no request and does not shorten the cooldown. The check
@@ -127,8 +134,9 @@ milestone and admission exception await maintainer confirmation. No exception to
   macOS uses the system `/sbin/route` utility. A rejected route leaves other eligible addresses
   available within the original deadline. The TCP socket is bound to the checked interface before
   connecting. No discovered connection can proceed without that binding.
-- A non-ASCII mDNS target can supply screened numeric routes. Discovery omits its hostname URL
-  because URL normalization can change the name. HTTPS then requires a certificate for the address.
+- An mDNS target whose name is not plain ASCII letters, digits and inner hyphens, such as a non-ASCII
+  name or one with an underscore, can supply screened numeric routes. Discovery omits its hostname URL
+  because a URL parser can change the name. HTTPS then requires a certificate for the address.
 - For HTTPS, each screened address normally has a route using the certificate hostname. If the host
   advertises both a loopback address and a private address, discovery withholds the hostname and
   offers the private address only as a numeric route. The certificate must then cover that address.

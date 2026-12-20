@@ -15,6 +15,20 @@ const JOB_BYTES: u64 = 512 * 1024 * 1024;
 /// feeder before it is killed. A killed scanimage can leave the scanner's job open, so this is generous.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+thread_local! {
+    /// The grace period on a test's own thread, so a test of the kill does not wait out the real one.
+    static TEST_STOP_GRACE: std::cell::Cell<Duration> = const { std::cell::Cell::new(STOP_GRACE) };
+}
+
+/// [`STOP_GRACE`], or the one a test set for its thread.
+fn stop_grace() -> Duration {
+    #[cfg(test)]
+    return TEST_STOP_GRACE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    STOP_GRACE
+}
+
 /// What a job's driver sets itself rather than through this crate's settings, so it may change between preparing the
 /// job and scanning: the resolution options it keeps (`dpi`), its straightening switch (`deskew`), and whether it sets
 /// the source, the colour or a scan size itself.
@@ -53,9 +67,18 @@ pub struct SaneScan {
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
     /// turned to.
     pub source: Source,
+    /// Set when the driver was killed while it may still have held the scanner's job.
+    check: Option<crate::DeviceCheck>,
 }
 
 impl SaneScan {
+    /// The pages are usable, but the driver had to be killed before it ended the scanner's job itself, so the scanner
+    /// may still hold that job. When this returns `Some`, check independently that the scanner is idle and confirm
+    /// it before another scan: until then the device takes no job in this process.
+    pub fn check_before_retry(&self) -> Option<&crate::DeviceCheck> {
+        self.check.as_ref().filter(|check| check.required())
+    }
+
     fn warn(&mut self, message: String) {
         self.warning = Some(match self.warning.take() {
             Some(reason) => crate::error::joined(&reason, &message),
@@ -324,8 +347,10 @@ impl SaneJob {
             }
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
             let scan = attempt.run_started(spool_root, command(), &cancelled, &report, &mut lease, &mut notes)?;
-            clean = scan.warning.is_none() && !cancelled();
-            Ok(confirmed(scan, &hardware, dpi, cancelled()))
+            // One answer decides both, so a scan that is told it was cancelled never ends as a clean job.
+            let stopped = cancelled();
+            clean = scan.warning.is_none() && !stopped;
+            Ok(confirmed(scan, &hardware, dpi, stopped))
         });
         // A feeder attempt's folder note stays when the glass scan follows it, and keeps the job from ending cleanly.
         clean &= notes.is_empty();
@@ -363,16 +388,16 @@ impl SaneJob {
         let spool = folder.path().to_path_buf();
         let name = spool.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
-        // The driver runs in the scan folder, where a relative SANE configuration directory that inspection and
-        // preparation found would not be found: it is given to this driver alone against the app's own directory.
+        // The driver runs in the scan folder, where the configuration that inspection and preparation read from the
+        // app's own directory would not be found: a relative SANE configuration directory, or the current directory
+        // that SANE searches by default. Those are given to this driver alone by their full paths.
         let configured = match cmd.get_envs().find(|(key, _)| *key == "SANE_CONFIG_DIR") {
             Some((_, value)) => value.map(std::ffi::OsStr::to_os_string),
             None => std::env::var_os("SANE_CONFIG_DIR"),
         };
-        // One that cannot be given that way is refused here, before the scan starts under another configuration.
-        if let Some(value) = configured
-            && let Some(dirs) = absolute_config_dirs(&value, std::env::current_dir().ok().as_deref())?
-        {
+        // A relative one that cannot be given that way is refused here, before the scan starts under another
+        // configuration.
+        if let Some(dirs) = absolute_config_dirs(configured.as_deref(), std::env::current_dir().ok().as_deref())? {
             cmd.env("SANE_CONFIG_DIR", dirs);
         }
         // Before the driver starts, the folder names the group it will run in, and this process with its start time and
@@ -401,6 +426,9 @@ impl SaneJob {
             active.sent();
         }
         driver.lease = Some(lease);
+        // This driver sends the scanner a job: killed while it still runs, on any way out of here, a callback's panic
+        // included, it leaves a check that the scanner is idle with the device (`Driver::unconfirmed`).
+        driver.scanning = true;
         report(ScanEvent::Scanning);
         let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
         let mut warning = None;
@@ -439,7 +467,7 @@ impl SaneJob {
                         return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "The scanner progress pipe did not finish."));
                     }
                 } else if let Some(sent) = stopping {
-                    if now.duration_since(sent) >= STOP_GRACE {
+                    if now.duration_since(sent) >= stop_grace() {
                         driver.signal(Signal::KILL)?;
                     }
                 } else {
@@ -485,7 +513,10 @@ impl SaneJob {
                         status.code().and_then(stopped_by).or_else(|| (log.busy && !status.success()).then_some(ErrorKind::Busy))
                     };
                 }
-                if warning.is_none() && !empty {
+                // An exit that failed with another status than 7 is the driver's own failure, whatever it said of the
+                // feeder before: the scan says so, and the pages it kept do not make the job a clean one.
+                let failed = !status.success() && status.code() != Some(7);
+                if warning.is_none() && (!empty || failed) {
                     warning = log.diagnostic.or_else(|| (!status.success()).then(|| format!("The Linux scanner driver stopped ({status}).")));
                 }
                 (status.success(), empty)
@@ -511,7 +542,7 @@ impl SaneJob {
                 (false, false)
             }
         };
-        let mut result = SaneScan { files: Vec::new(), dpi: f64::from(self.dpi), warning, deskew: self.deskew, source: self.source };
+        let mut result = SaneScan { files: Vec::new(), dpi: f64::from(self.dpi), warning, deskew: self.deskew, source: self.source, check: None };
         // A page whose file is in place is complete, whether or not its completion line was read before a cancel.
         let secured = log.completed.max(counted);
         let last = if !recover_spool && (result.warning.is_some() || !success) { secured.min(limit) } else { limit };
@@ -526,6 +557,10 @@ impl SaneJob {
         if success && kind.is_none() && result.warning.is_none() && !result.files.is_empty() {
             driver.drained();
         }
+        // A driver killed while it ran, by the stop it did not obey or by the cleanup above, may have left the scanner's
+        // job open, and its group's end does not show that the job ended: the device takes no job until the app has
+        // checked that it is idle. The scan, or its error, names that check, and so does the refusal of the next job.
+        let unconfirmed = driver.unconfirmed();
         // The driver's group is stopped and reaped before its folder is removed. A group still stopping went to the
         // cleanup worker with a share of its folder; the pages were collected from this attempt's own share, and the
         // worker removes the folder once the group has ended.
@@ -540,32 +575,54 @@ impl SaneJob {
             let message = result
                 .warning
                 .unwrap_or_else(|| if empty { "The document feeder is empty.".into() } else { "The Linux scanner driver returned no pages.".into() });
-            return Err(ScanError::new(kind.unwrap_or(if empty { ErrorKind::FeederEmpty } else { ErrorKind::Other }), message));
+            let error = ScanError::new(kind.unwrap_or(if empty { ErrorKind::FeederEmpty } else { ErrorKind::Other }), message);
+            return Err(match &unconfirmed {
+                Some(check) => error.with_check(check),
+                None => error,
+            });
         }
+        result.check = unconfirmed;
         Ok(result)
     }
 }
 
-/// A `SANE_CONFIG_DIR` value (directories separated by `:`; an empty entry stands for SANE's own) with each relative
-/// directory made absolute against `base`, the app's working directory; `None` when none is relative. A relative one
-/// is an error when `base` is unknown or holds a `:`, which cannot be written into the list.
-fn absolute_config_dirs(value: &std::ffi::OsStr, base: Option<&Path>) -> Result<Option<std::ffi::OsString>, ScanError> {
+/// The `SANE_CONFIG_DIR` to give a driver that runs in another directory than `base`, the app's working directory, so
+/// that it reads the configuration SANE reads there; `None` when the value can stay as it is. `value` is the variable
+/// as set, directories separated by `:`. SANE searches them, and then its default directories, the current one first,
+/// when the variable is unset or its value ends with a separator (the SANE backends' manual pages, under
+/// ENVIRONMENT). So each relative directory is made absolute against `base`, and where the defaults are searched,
+/// `base` goes in before them. A relative one is an error when `base` is unknown or holds a `:`, which cannot be
+/// written into the list; the default search alone is then left as it is.
+fn absolute_config_dirs(value: Option<&std::ffi::OsStr>, base: Option<&Path>) -> Result<Option<std::ffi::OsString>, ScanError> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let relative = |entry: &[u8]| !entry.is_empty() && !entry.starts_with(b"/");
-    let entries: Vec<&[u8]> = value.as_bytes().split(|&b| b == b':').collect();
-    if !entries.iter().any(|entry| relative(entry)) {
+    // SANE's manual pages have it search its defaults when the variable is not set or its value ends with a separator.
+    // They say no such thing of a value set to nothing, which is left as it is.
+    let defaults = value.is_none_or(|value| value.as_bytes().ends_with(b":"));
+    let value = value.map_or(&[][..], OsStrExt::as_bytes);
+    let listed = value.strip_suffix(b":").unwrap_or(value);
+    let entries: Vec<&[u8]> = if listed.is_empty() { Vec::new() } else { listed.split(|&b| b == b':').collect() };
+    let any_relative = entries.iter().any(|entry| relative(entry));
+    let Some(base) = base.filter(|base| !base.as_os_str().as_bytes().contains(&b':')) else {
+        if any_relative {
+            return Err(ScanError::new(
+                ErrorKind::Unsupported,
+                "SANE_CONFIG_DIR names a relative directory, and the app's working directory cannot be given to the Linux scanner driver with it. Use an absolute directory.",
+            ));
+        }
+        return Ok(None);
+    };
+    if !any_relative && !defaults {
         return Ok(None);
     }
-    let Some(base) = base.filter(|base| !base.as_os_str().as_bytes().contains(&b':')) else {
-        return Err(ScanError::new(
-            ErrorKind::Unsupported,
-            "SANE_CONFIG_DIR names a relative directory, and the app's working directory cannot be given to the Linux scanner driver with it. Use an absolute directory.",
-        ));
-    };
-    let resolved: Vec<Vec<u8>> = entries
+    let mut resolved: Vec<Vec<u8>> = entries
         .into_iter()
         .map(|entry| if relative(entry) { base.join(std::ffi::OsStr::from_bytes(entry)).into_os_string().into_vec() } else { entry.to_vec() })
         .collect();
+    if defaults {
+        // The app's directory, then the separator that keeps SANE's defaults after it.
+        resolved.extend([base.as_os_str().as_bytes().to_vec(), Vec::new()]);
+    }
     Ok(Some(std::ffi::OsString::from_vec(resolved.join(&b':'))))
 }
 
@@ -1204,20 +1261,60 @@ mod tests {
         }
         png.extend(0u32.to_be_bytes());
         png.extend(b"IEND\xaeB\x60\x82");
-        SaneScan { files: vec![("page-000001.png".into(), png)], dpi: 300.0, warning: None, deskew: Deskew::NotAsked, source: Source::Glass }
+        SaneScan {
+            files: vec![("page-000001.png".into(), png)],
+            dpi: 300.0,
+            warning: None,
+            deskew: Deskew::NotAsked,
+            source: Source::Glass,
+            check: None,
+        }
     }
 
     #[test]
     fn a_relative_sane_configuration_directory_still_names_the_apps_directory_from_the_scan_folder() {
         let base = Path::new("/srv/app");
-        let dirs = absolute_config_dirs(std::ffi::OsStr::new("./sane:/etc/sane.d:"), Some(base)).unwrap().expect("a relative entry is resolved");
+        let given = |value: &str, base: &Path| absolute_config_dirs(Some(std::ffi::OsStr::new(value)), Some(base));
+        let dirs = given("./sane:/etc/sane.d:", base).unwrap().expect("a relative entry is resolved");
         let entries: Vec<_> = dirs.to_str().unwrap().split(':').collect();
         assert!(Path::new(entries[0]).starts_with(base), "the relative directory was left relative: {dirs:?}");
-        // Absolute entries and the empty one that stands for SANE's own directories are kept as they are.
-        assert_eq!(entries[1..], ["/etc/sane.d", ""]);
-        assert!(absolute_config_dirs(std::ffi::OsStr::new("/etc/sane.d:"), Some(base)).unwrap().is_none());
+        // Absolute entries are kept as they are. The closing separator has SANE search its defaults, the current
+        // directory first: the app's own goes in before them.
+        assert_eq!(entries[1..], ["/etc/sane.d", "/srv/app", ""]);
+        assert!(given("/etc/sane.d", base).unwrap().is_none(), "a list of absolute directories alone was changed");
+        // A value set to nothing is not one SANE's manual pages give the default directories to.
+        assert!(given("", base).unwrap().is_none(), "a value set to nothing was given directories");
         // A working directory that cannot be written into the list refuses the scan rather than leave the entry relative.
-        assert!(absolute_config_dirs(std::ffi::OsStr::new("./sane"), Some(Path::new("/srv/a:b"))).is_err());
+        assert!(given("./sane", Path::new("/srv/a:b")).is_err());
+        assert!(given("/etc/sane.d:", Path::new("/srv/a:b")).unwrap().is_none(), "the default search alone refused the scan");
+    }
+
+    #[test]
+    fn a_driver_in_the_scan_folder_reads_the_apps_directory_first_when_no_configuration_directory_is_set() {
+        let out = tempfile::tempdir().unwrap();
+        let seen = out.path().join("dirs");
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver records the directories it was given, then delivers its page.
+        cmd.env_remove("SANE_CONFIG_DIR").env("SEEN", &seen).args([
+            "-c",
+            r#"printf '%s' "$SANE_CONFIG_DIR" > "$SEEN"; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#,
+        ]);
+        job.acquire_with(once(cmd), || false, |_| {}).expect("the scan");
+        let dirs = fs::read_to_string(&seen).unwrap();
+        let (first, rest) = dirs.split_once(':').unwrap_or((&dirs, "none"));
+        // SANE's default search starts in the current directory, which for inspection and preparation was this one.
+        assert_eq!(Path::new(first), std::env::current_dir().unwrap(), "the driver was given {dirs:?}");
+        assert_eq!(rest, "", "SANE's own directories no longer follow: {dirs:?}");
     }
 
     #[test]
@@ -1389,6 +1486,111 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_killed_by_a_panic_in_the_apps_callback_leaves_a_check_with_the_device() {
+        let device = format!("sane-test-{}", line!());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver runs on until it is stopped.
+        cmd.args(["-c", "exec sleep 30"]);
+        // The app's callback panics once the driver has started, and the unwind kills the driver while it runs.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.acquire_with(once(cmd), || false, |_| panic!("the app's callback failed")).map(|scan| scan.files.len())
+        }));
+        assert!(unwound.is_err(), "the callback's panic did not reach the caller");
+        let refused = guard::lease(&device).err().expect("the device rests after the scan that unwound");
+        assert!(refused.check_before_retry().is_some(), "a driver killed by an unwind while it ran left no check that the scanner is idle");
+    }
+
+    #[test]
+    fn a_driver_killed_while_it_still_ran_leaves_a_check_that_the_scanner_is_idle() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Whether the driver ignores the request to stop, so that only the kill after the grace period ends it.
+        let stopped = |ignores: bool| {
+            TEST_STOP_GRACE.with(|grace| grace.set(if ignores { Duration::from_millis(50) } else { STOP_GRACE }));
+            let device = format!("sane-test-{}-{ignores}", line!());
+            let job = SaneJob {
+                args: vec![],
+                glass: None,
+                feeder: true,
+                source: Source::Feeder,
+                deskew: Deskew::Unavailable,
+                dpi: 300,
+                hardware: Hardware::default(),
+                device: device.clone(),
+            };
+            let mut cmd = std::process::Command::new("/bin/sh");
+            // One page arrives and the next begins; the driver then runs on until it is stopped.
+            cmd.env("IGNORES", if ignores { "1" } else { "" }).args([
+                "-c",
+                r#"[ -z "$IGNORES" ] || trap '' INT
+                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+                echo 'Scanned page 1. (scanner status = 0)' >&2
+                echo 'Scanning page 2' >&2
+                exec sleep 30"#,
+            ]);
+            let stop = AtomicBool::new(false);
+            let scan = job
+                .acquire_with(
+                    once(cmd),
+                    || stop.load(Ordering::Acquire),
+                    |event| {
+                        if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                            stop.store(true, Ordering::Release);
+                        }
+                    },
+                )
+                .expect("the completed page is kept");
+            TEST_STOP_GRACE.with(|grace| grace.set(STOP_GRACE));
+            assert_eq!(scan.files.len(), 1);
+            let refused = guard::lease(&device).err().expect("the device rests after a stopped scan");
+            (scan.check_before_retry().cloned(), refused.check_before_retry().cloned())
+        };
+        let (with_scan, with_refusal) = stopped(true);
+        assert!(with_scan.is_some(), "the scan names no check though its driver was killed while it ran");
+        assert_eq!(with_refusal, with_scan, "the device's next job is not held for that check");
+        // A driver that stops when asked ended the scanner's job itself: the rest alone follows.
+        assert_eq!(stopped(false), (None, None), "a driver that stopped when asked left a check");
+    }
+
+    #[test]
+    fn a_driver_that_fails_after_saying_the_feeder_is_empty_still_warns_and_the_device_rests() {
+        let device = format!("sane-test-{}", line!());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The feeder's one page arrives, the driver says the feeder is out of documents, and then it fails.
+        cmd.args([
+            "-c",
+            r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            echo 'Scanned page 1. (scanner status = 0)' >&2
+            echo 'scanimage: sane_start: Document feeder out of documents' >&2
+            exit 1",
+        ]);
+        let scan = job.acquire_with(once(cmd), || false, |_| {}).expect("the page is kept");
+        assert_eq!(scan.files.len(), 1);
+        assert!(scan.warning.is_some(), "the driver's failure is not reported");
+        let next = guard::lease(&device).err().map(|refused| refused.kind());
+        assert_eq!(next, Some(ErrorKind::Resting), "a scan whose driver failed left the device free at once");
+    }
+
+    #[test]
     fn a_scan_that_reaches_the_page_limit_stops_a_helper_that_closed_its_pipes() {
         let marks = tempfile::tempdir().unwrap();
         let helper_pid = marks.path().join("helper.pid");
@@ -1497,8 +1699,14 @@ mod tests {
     #[test]
     fn a_second_warning_follows_the_first_as_its_own_sentence() {
         for first in ["Scan cancelled.", "Scan cancelled"] {
-            let mut scan =
-                SaneScan { files: Vec::new(), dpi: 300.0, warning: Some(first.into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut scan = SaneScan {
+                files: Vec::new(),
+                dpi: 300.0,
+                warning: Some(first.into()),
+                deskew: Deskew::Unavailable,
+                source: Source::Feeder,
+                check: None,
+            };
             scan.warn("The driver kept straightening on.".into());
             let warning = scan.warning.unwrap_or_default();
             assert!(warning.contains("cancelled. The driver"), "the two warnings are not joined by one period: {warning}");
@@ -1511,7 +1719,7 @@ mod tests {
         for page in 1..=3 {
             fs::write(spool.path().join(page_name(page)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap();
         }
-        let scan = || SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+        let scan = || SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder, check: None };
         // The driver finished cleanly with two pages counted, and supervision saw no cancel; the caller cancels
         // after that, as the pages are collected.
         let (mut result, mut kind) = (scan(), None);
@@ -1546,8 +1754,14 @@ mod tests {
             PAGE_LIMIT,
             &|_| {},
         );
-        let mut scan =
-            SaneScan { files: vec![], dpi: 300., warning: Some("Scan cancelled.".into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+        let mut scan = SaneScan {
+            files: vec![],
+            dpi: 300.,
+            warning: Some("Scan cancelled.".into()),
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            check: None,
+        };
         let mut kind = Some(ErrorKind::Cancelled);
         collect(spool.path(), PAGE_LIMIT, count, &|| true, &mut scan, &mut kind);
         assert_eq!(scan.files.len(), 1);
@@ -1562,8 +1776,14 @@ mod tests {
         for page in 1..=2 {
             fs::write(spool.path().join(page_name(page)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap();
         }
-        let mut result =
-            SaneScan { files: Vec::new(), dpi: 300.0, warning: Some("Scan cancelled.".into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+        let mut result = SaneScan {
+            files: Vec::new(),
+            dpi: 300.0,
+            warning: Some("Scan cancelled.".into()),
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            check: None,
+        };
         let mut kind = Some(ErrorKind::Cancelled);
         collect(spool.path(), PAGE_LIMIT, 1, &|| false, &mut result, &mut kind);
         assert_eq!(result.files.len(), 1, "a page past the driver's count was read after the cancel");
@@ -1574,7 +1794,8 @@ mod tests {
     fn missing_completed_page_prevents_glass_fallback() {
         let spool = tempfile::tempdir().unwrap();
         for (completed, expected) in [(0, ErrorKind::FeederEmpty), (1, ErrorKind::Other)] {
-            let mut result = SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut result =
+                SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder, check: None };
             let mut kind = Some(ErrorKind::FeederEmpty);
             collect(spool.path(), 1, completed, &|| false, &mut result, &mut kind);
             assert_eq!(kind, Some(expected));
@@ -1588,7 +1809,8 @@ mod tests {
         // pages are collected. The scan is cancelled, so no glass scan follows; a jam stays the reason.
         let spool = tempfile::tempdir().unwrap();
         for (before, after) in [(ErrorKind::FeederEmpty, ErrorKind::Cancelled), (ErrorKind::PaperJam, ErrorKind::PaperJam)] {
-            let mut result = SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut result =
+                SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder, check: None };
             let mut kind = Some(before);
             collect(spool.path(), 1, 0, &|| true, &mut result, &mut kind);
             assert_eq!(kind, Some(after), "{before:?}");

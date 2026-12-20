@@ -1367,24 +1367,33 @@ Breaking (migrate as shown):
   process, so an app also leaves alone the folders its own scans are still using.
 - On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
-  resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, and one
-  that cannot be resolved there is refused before the scan starts; a size
+  resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, as does
+  a configuration in the app's working directory, which SANE searches by default, and a relative one that cannot be
+  resolved there is refused before the scan starts; a size
   the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
   itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
   is refused when the job is prepared; the scan then reports them as unconfirmed, with its source as the device's
   default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
-  device on its own; and a scan folder path past the system limit is refused before the driver starts.
+  device on its own; a driver that fails after saying the feeder is out of documents still reports that failure with
+  the pages it kept; a driver that had to be killed while it still ran, a scan ended by a panic included, leaves a
+  check that the scanner is idle with the scan or its error (`SaneScan::check_before_retry`) and with the refusal of
+  the device's next job, as its job on the scanner may still be open; and a scan folder path past the system limit
+  is refused before the driver starts.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
-  scanner's settings or probing its resolutions, such as the device being busy, is reported instead of
+  scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
   "unsupported" when no setting survives; a page size and orientation
   are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
-  error's reason and code; the folder of pages a stop keeps is named after the scan folder and removed as it is; and
-  a settings change is refused with `CheckRequired` while a job that may still be running waits for its check.
+  error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
+  with it; a file the final list cannot name is read from the scan folder, and the list's failure keeps Windows'
+  code; and a settings change is refused with `CheckRequired` while a job that may still be running waits for its
+  check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
-  the route check, and checking an alternative leaves a verified address at least half of it; discovery keeps its HTTPS hostname routes when a host also has a link-local address, publishes
-  route changes that arrive without a reply, and reports `Unsupported` where the system cannot bind a socket to an
-  interface.
+  the route check, and checking an alternative leaves a verified address at least half of it; a cancel the scanner
+  reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
+  has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
+  nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
+  routes, and reports `Unsupported` where the system cannot bind a socket to an interface.
 
 ## v0.1.0 — 2026-10-12
 
