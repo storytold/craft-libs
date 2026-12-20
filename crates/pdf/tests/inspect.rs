@@ -639,9 +639,10 @@ fn named_destinations_keep_their_pdf_object_kind_and_bytes() {
 
 #[test]
 fn form_local_paint_retains_the_stream_that_defines_its_mcid() {
-    // Original fixture: both forms use MCID 0. The second form also contains untagged paint
-    // inside a marked page draw, which keeps the page's MCID rather than the form's identity.
-    let page_content = "/One Do /P << /MCID 1 >> BDC /Two Do EMC";
+    // The page and both forms use MCID 0, so only the stream tells their paint apart. The second
+    // form also contains untagged paint inside a marked page draw, which keeps the page's MCID
+    // rather than the form's identity.
+    let page_content = "/One Do /P << /MCID 0 >> BDC /Two Do EMC";
     let one = "/Span << /MCID 0 >> BDC 0 0 10 10 re f EMC";
     let two = "/Span << /MCID 0 >> BDC 0 0 10 10 re f EMC 10 10 5 5 re f";
     let form = |content: &str| {
@@ -655,7 +656,7 @@ fn form_local_paint_retains_the_stream_that_defines_its_mcid() {
         form(one),
         form(two),
         "<< /Type /StructTreeRoot /K 8 0 R >>".into(),
-        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [<< /Type /MCR /Stm 5 0 R /MCID 0 >> << /Type /MCR /Stm 6 0 R /MCID 0 >> 1] >>".into(),
+        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [<< /Type /MCR /Stm 5 0 R /MCID 0 >> << /Type /MCR /Stm 6 0 R /MCID 0 >> 0] >>".into(),
     ]);
     let page = inspect_one(&pdf);
     let doc = document(&pdf);
@@ -853,4 +854,176 @@ fn a_named_destination_falls_back_to_the_other_kind_with_the_same_bytes() {
     let doc = document(&pdf);
     let both: Vec<_> = doc.destinations.iter().filter(|d| d.name == "Both").map(|d| (d.kind, d.dest.page)).collect();
     assert_eq!(both, [(DestinationNameKind::Name, Some(1)), (DestinationNameKind::String, Some(3))], "{doc:?}");
+}
+
+/// A one-page PDF: the catalog adds `catalog`, the page's annotations are objects 4 on, and the
+/// `extra` objects follow them.
+fn annotated(catalog: &str, annots: &[String], extra: &[String]) -> Vec<u8> {
+    let list: Vec<String> = (0..annots.len()).map(|i| format!("{} 0 R", 4 + i)).collect();
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [{}] >>", list.join(" ")),
+    ];
+    objects.extend_from_slice(annots);
+    objects.extend_from_slice(extra);
+    pdf_of(&objects)
+}
+
+fn page_with(pdf: &[u8], limits: Limits) -> PageContent {
+    inspect_with(pdf, Some(0), limits).unwrap_or_else(|e| panic!("{e}")).remove(0)
+}
+
+/// Each bound the reader keeps marks what it cuts as truncated and holds exactly at its limit,
+/// a group or target it can't use leaves the rest listed, and names keep their bytes.
+#[test]
+fn bounds_mark_their_cut_and_names_keep_their_identity() {
+    let mut failures = Vec::new();
+    let mut check = |case: &str, ok: bool, detail: String| {
+        if !ok {
+            failures.push(format!("{case}: {detail:.300}"));
+        }
+    };
+    let link = |entry: &str| format!("<< /Subtype /Link /Rect [0 0 10 10] {entry} >>");
+    let group = |name: &str| format!("<< /Type /OCG /Name ({name}) >>");
+
+    // A field hierarchy of 32 levels gives a name; one of 33 is cut and gives none.
+    let field = |levels: usize| {
+        let parents = (1..levels).fold(String::new(), |inner, _| format!("/Parent << /T (p) {inner} >>"));
+        let page = page_with(&annotated("", &[format!("<< /Subtype /Widget /T (w) /Rect [0 0 10 10] {parents} >>")], &[]), Limits::default());
+        (page.annotations.first().and_then(|a| a.field.clone()), page.truncated)
+    };
+    let (name, cut) = field(32);
+    check("32 field levels", name.as_deref().is_some_and(|n| n.ends_with("p.w")) && !cut, format!("{name:?} {cut}"));
+    let (name, cut) = field(33);
+    check("33 field levels", name.is_none() && cut, format!("{name:?} {cut}"));
+
+    // `/D /ON` and `/D /OFF` lists of 10,000 groups are read whole; one more is cut.
+    for key in ["ON", "OFF"] {
+        for (count, cut) in [(10_000, false), (10_001, true)] {
+            let refs: String = (0..count).map(|i| format!("{} 0 R ", 100 + i)).collect();
+            let doc = document(&annotated(&format!("/OCProperties << /OCGs [4 0 R] /D << /{key} [{refs}] >> >>"), &[], &[group("A")]));
+            check(&format!("{count} groups in /{key}"), doc.truncated == cut && doc.layers.len() == 1, format!("{doc:?}"));
+        }
+    }
+
+    // A membership dictionary's group that is no group leaves the groups after it listed.
+    let page =
+        page_with(&annotated("", &[link("/OC << /Type /OCMD /OCGs [5 0 R 42 99 0 R 6 0 R] >>")], &[group("A"), group("B")]), Limits::default());
+    let layers = page.annotations.first().map(|a| a.layers.clone()).unwrap_or_default();
+    check("membership groups", layers == ["A", "B"], format!("{layers:?}"));
+
+    // A RoleMap chain of 32 steps reaches its standard type; one of 33 does not.
+    let standard = |steps: usize| {
+        let map: String = (0..steps).map(|i| if i + 1 == steps { format!("/R{i} /P ") } else { format!("/R{i} /R{} ", i + 1) }).collect();
+        let doc = document(&annotated(&format!("/StructTreeRoot << /RoleMap << {map} >> /K << /S /R0 >> >>"), &[], &[]));
+        doc.structure.and_then(|s| s.first().and_then(|e| e.standard.clone()))
+    };
+    let (reached, beyond) = (standard(32), standard(33));
+    check("RoleMap steps", reached.as_deref() == Some("P") && beyond.is_none(), format!("32: {reached:?}, 33: {beyond:?}"));
+
+    // A markup annotation's `/T` is its author: as a Hide target it gives no field name.
+    let page = page_with(
+        &annotated("", &[link("/A << /S /Hide /T 5 0 R >>")], &["<< /Subtype /Text /T (Author) /Rect [0 20 10 30] >>".into()]),
+        Limits::default(),
+    );
+    let targets = page.annotations.first().and_then(|a| a.action.as_ref()).map(|x| x.targets.clone()).unwrap_or_default();
+    check("markup Hide target", matches!(targets.as_slice(), [t] if t.object == Some(5) && t.field.is_none()), format!("{targets:?}"));
+
+    // A page reads at most 10,000 actions: a `/Next` list as long is cut.
+    let refs = "5 0 R ".repeat(10_000);
+    let page = page_with(
+        &annotated("", &[link(&format!("/A << /S /Named /N /NextPage /Next [{refs}] >>"))], &["<< /S /Named /N /NextPage >>".into()]),
+        Limits::default(),
+    );
+    let next = page.annotations.first().and_then(|a| a.action.as_ref()).map_or(0, |x| x.next.len());
+    check("action budget", page.truncated && next < 10_000, format!("{next} chained, truncated {}", page.truncated));
+
+    // A string past the text budget is left out and cuts the page.
+    let page =
+        page_with(&annotated("", &[link(&format!("/Contents ({})", "x".repeat(100)))], &[]), Limits { max_text_bytes: 50, ..Limits::default() });
+    let contents = page.annotations.first().map(|a| a.contents.clone());
+    check("text budget", page.truncated && contents == Some(None), format!("{contents:?} truncated {}", page.truncated));
+
+    // A name tree deeper than the reader follows cuts the named destinations, and every page.
+    let tree = |levels: usize| {
+        let nodes: Vec<String> = (0..levels)
+            .map(|i| if i + 1 == levels { "<< /Names [(Deep) [3 0 R /Fit]] >>".to_string() } else { format!("<< /Kids [{} 0 R] >>", 6 + i) })
+            .collect();
+        annotated("/Names << /Dests 5 0 R >>", &[link("/Dest (Deep)")], &nodes)
+    };
+    for (levels, cut) in [(32, false), (33, true)] {
+        let pdf = tree(levels);
+        let (page, doc) = (page_with(&pdf, Limits::default()), document(&pdf));
+        let resolved = page.annotations.first().and_then(|a| a.dest.as_ref()).is_some_and(|d| d.page == Some(0));
+        check(&format!("{levels}-level name tree"), page.truncated == cut && doc.truncated == cut && resolved != cut, format!("{page:?}"));
+    }
+
+    // Two names that are not UTF-8 keep their own bytes, and so their own labels.
+    let doc = document(&annotated("/Dests << /#E9 [3 0 R /Fit] /#E8 [3 0 R /Fit] >>", &[], &[]));
+    let names: Vec<_> = doc.destinations.iter().map(|d| d.name.as_str()).collect();
+    check("non-UTF-8 names", names.len() == 2 && names.first() != names.last(), format!("{names:?}"));
+
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A string the text budget rejects drops what depends on it: a state command that does not
+/// decode takes none of the groups after it, and a field name with a rejected part is none, for
+/// a widget and for a Hide target.
+#[test]
+fn a_string_the_text_budget_rejects_drops_what_depends_on_it() {
+    let mut failures = Vec::new();
+    let mut check = |case: &str, ok: bool, detail: String| {
+        if !ok {
+            failures.push(format!("{case}: {detail:.300}"));
+        }
+    };
+    let parent = "<< /T (Parent) >>";
+
+    // "Link", "SetOCGState", "ON" and "A" fit; "OFF" does not, though "B" would.
+    let pdf = annotated(
+        "",
+        &["<< /Subtype /Link /Rect [0 0 10 10] /A << /S /SetOCGState /State [/ON 5 0 R /OFF 6 0 R] >> >>".into()],
+        &["<< /Type /OCG /Name (A) >>".into(), "<< /Type /OCG /Name (B) >>".into()],
+    );
+    let states = |page: &PageContent| -> Vec<(String, Vec<String>)> {
+        let action = page.annotations.first().and_then(|a| a.action.as_ref());
+        action.map(|x| x.layer_states.iter().map(|s| (s.state.clone(), s.layers.clone())).collect()).unwrap_or_default()
+    };
+    let whole = states(&inspect_one(&pdf));
+    check("whole states", whole.len() == 2 && whole.iter().any(|(s, l)| s == "OFF" && l == &["B"]), format!("{whole:?}"));
+    let page = page_with(&pdf, Limits { max_text_bytes: 20, ..Limits::default() });
+    let cut = states(&page);
+    let on_a = cut.iter().any(|(s, l)| s == "ON" && l == &["A"]);
+    let b_elsewhere = cut.iter().any(|(s, l)| s != "OFF" && l.iter().any(|g| g == "B"));
+    check("undecoded state", page.truncated && on_a && !b_elsewhere, format!("{cut:?} truncated {}", page.truncated));
+
+    // "Widget" and "B" fit; "Parent" does not.
+    let pdf = annotated("", &["<< /Subtype /Widget /T (B) /Parent 5 0 R /Rect [0 0 10 10] >>".into()], &[parent.into()]);
+    let field = |page: &PageContent| page.annotations.first().and_then(|a| a.field.clone());
+    let whole = field(&inspect_one(&pdf));
+    let page = page_with(&pdf, Limits { max_text_bytes: 10, ..Limits::default() });
+    let cut = field(&page);
+    check("widget field", whole.as_deref() == Some("Parent.B") && cut.is_none() && page.truncated, format!("{whole:?} then {cut:?}"));
+
+    // "Link", "Hide" and "B" fit; "Parent" does not.
+    let pdf = annotated(
+        "",
+        &["<< /Subtype /Link /Rect [0 0 10 10] /A << /S /Hide /T 5 0 R >> >>".into()],
+        &["<< /Subtype /Widget /T (B) /Parent 6 0 R /Rect [0 20 10 30] >>".into(), parent.into()],
+    );
+    let target = |page: &PageContent| {
+        let action = page.annotations.first().and_then(|a| a.action.as_ref());
+        action.and_then(|x| x.targets.first()).map(|t| (t.object, t.field.clone()))
+    };
+    let whole = target(&inspect_one(&pdf));
+    let page = page_with(&pdf, Limits { max_text_bytes: 12, ..Limits::default() });
+    let cut = target(&page);
+    check(
+        "Hide target field",
+        whole == Some((Some(5), Some("Parent.B".into()))) && cut == Some((Some(5), None)) && page.truncated,
+        format!("{whole:?} then {cut:?}"),
+    );
+
+    assert!(failures.is_empty(), "{failures:#?}");
 }
