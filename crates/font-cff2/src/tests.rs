@@ -172,3 +172,26 @@ fn multiple_region_operands_interpolate_together() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn metric_word_counts_cannot_set_the_long_word_flag() {
+    let axis = |peak| AxisRegion { start: 0, peak, end: 16384 };
+    let regions: Vec<_> = (0..32769).map(|index| vec![axis((index / 16384 + 1) as i16), axis((index % 16384 + 1) as i16)]).collect();
+    for metric in 0..3 {
+        let glyph = |count, delta| Glyph {
+            outline: Vec::new(),
+            variations: (0..count)
+                .map(|index| GlyphVariation {
+                    region: index as u16,
+                    outline_deltas: Vec::new(),
+                    advance_delta: if metric == 0 { delta } else { 0 },
+                    left_bearing_delta: if metric == 1 { delta } else { 0 },
+                    right_bearing_delta: if metric == 2 { delta } else { 0 },
+                })
+                .collect(),
+        };
+        assert!(encode(2, &regions, &[Glyph::default(), glyph(32767, 128)], 2_000_000).is_ok());
+        assert!(encode(2, &regions, &[Glyph::default(), glyph(32769, 1)], 2_000_000).is_ok());
+        assert!(encode(2, &regions, &[Glyph::default(), glyph(32769, 128)], 2_000_000).is_err(), "metric {metric}");
+    }
+}
