@@ -90,6 +90,12 @@ process. A folder left to be removed once its driver stops, which then cannot be
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   A page saved before a stop stays in the scan when Windows' final list of files leaves it out, in
   its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
+  A final list that names no file, though Windows counted completed ones, does not cost those still
+  in the scan folder: they are read before the folder is removed, and `warning` says so.
+  Pages kept after a stop, a lost job or such a list are the files Windows counted as completed,
+  taken in the order they were created. Microsoft does not document that files complete in that
+  order: a driver that finished a later file first could leave an unfinished page among those kept,
+  so look at the pages of a scan that returns with a warning.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
   the paper has stopped moving. Check the actual source before giving device guidance.
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
@@ -163,12 +169,18 @@ milestone and admission exception await maintainer confirmation. No exception to
 - Linux hardware-controlled settings are checked against the acquired pages. Missing or
   inconsistent density gives an unknown resolution (zero) and a warning. A hardware-controlled
   deskew switch without acquisition evidence yields `Deskew::Unconfirmed`. No second driver
-  session is opened to infer what happened during a scan.
+  session is opened to infer what happened during a scan. A feeder's own duplex switch is read
+  again when the job is prepared: the job is refused if it changed since the scanner was opened,
+  and the scan reports its source as unconfirmed, as the switch can change again before the scan.
+- A completed SANE page that is missing or cannot be read is the scan's failure, said once in
+  `warning`. The pages the driver completed after it are still returned, and their names show the gap.
 - Two discovered routes with different links or different pinned IPs have separate endpoint
   reservations. A link-only route overlaps every pin on that link. A manual address without a
   restriction overlaps every route with the same normalized service URL. Conflicting routes block
   a retry without handing out another route's idle-check token. An explicit physical device ID
-  still excludes other jobs for that device across routes.
+  still excludes other jobs for that device across routes. A SANE job holds its driver's own
+  device name as well as such an ID, so jobs prepared before and after
+  `SaneScanner::with_device_id` exclude one another.
 - A configured device ID and its eSCL endpoint share the job reservation, idle check and
   cooldown. A connection refusal before submission leaves both free.
 - A feeder can pull sheets slightly crooked. A SANE feeder scan

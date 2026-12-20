@@ -218,9 +218,17 @@ fn page_failure(stopped: Option<ErrorKind>, page: ErrorKind) -> ErrorKind {
     }
 }
 
+/// The reservation every job of one SANE device shares, whatever device ID its scanner was given: `sane:` and the
+/// device name the job passes to the driver.
+fn endpoint_key(args: &[String]) -> Option<String> {
+    args.iter().find_map(|arg| arg.strip_prefix("--device-name=")).map(|id| format!("sane:{id}"))
+}
+
 /// Read pages `1..=last` from the spool into `result`, at most the job's byte limit in all; a page past `completed`
-/// that is not there ends the scan. A cancel between pages, or once they are read, still keeps the pages the driver
-/// completed, reads none past them, and makes the scan a cancelled one rather than a clean one.
+/// that is not there ends the scan. A completed page that is missing or cannot be read is the scan's failure, said
+/// once, and the pages the driver completed after it are still read; past them, a page that cannot be read ends the
+/// scan. A cancel between pages, or once they are read, still keeps the pages the driver completed, reads none past
+/// them, and makes the scan a cancelled one rather than a clean one.
 fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() -> bool, result: &mut SaneScan, kind: &mut Option<ErrorKind>) {
     let mut remaining = JOB_BYTES;
     // A cancel seen here is kept: the caller's check may answer yes only once. For the same reason, a cancel the
@@ -233,22 +241,22 @@ fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() ->
             break;
         }
         let name = page_name(page);
-        match read_page(&folder.join(&name), remaining.min(PAGE_BYTES)) {
+        let failure = match read_page(&folder.join(&name), remaining.min(PAGE_BYTES)) {
             Ok(Some(data)) => {
                 remaining -= data.len() as u64;
                 result.files.push((name, data));
+                continue;
             }
             Ok(None) if page > completed => break,
-            Err(e) => {
-                *kind = Some(page_failure(*kind, e.kind()));
-                result.warn(e.to_string());
-                break;
-            }
-            Ok(None) => {
-                *kind = Some(page_failure(*kind, ErrorKind::Other));
-                result.warn("A completed scan page was missing.".into());
-                break;
-            }
+            Err(e) => e,
+            Ok(None) => "A completed scan page was missing.".into(),
+        };
+        *kind = Some(page_failure(*kind, failure.kind()));
+        if !result.warning.as_deref().is_some_and(|said| said.contains(failure.message())) {
+            result.warn(failure.message().to_owned());
+        }
+        if page > completed {
+            break;
         }
     }
     if (stopped || cancelled()) && *kind != Some(ErrorKind::Cancelled) {
@@ -327,7 +335,14 @@ impl SaneJob {
         }
         // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
         // starts no rest. Once one starts, the feeder's included, it ends as a job does.
-        let mut lease = Some(guard::lease(&self.device)?.before_sending());
+        // The driver's own name is reserved as well as a device ID given in its place, so jobs prepared before and
+        // after `SaneScanner::with_device_id` still exclude one another; the driver's first, as the other routes do.
+        let endpoint = endpoint_key(&self.args);
+        let (first, also) = match &endpoint {
+            Some(endpoint) => (endpoint.as_str(), Some(self.device.as_str())),
+            None => (self.device.as_str(), None),
+        };
+        let mut lease = Some(guard::lease_with(first, also)?.before_sending());
         let mut notes = Vec::new();
         // Whether the job itself ended cleanly: every page arrived and no stop was asked. What the scan then says of
         // settings it could not confirm is advice about the pages, and starts no rest.
@@ -720,7 +735,9 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
     while rest.len() >= 12 {
         let length = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
         let kind = &rest[4..8];
-        let data = rest.get(8..8 + length)?;
+        // Checked: where an address has 32 bits, a length near its limit would overflow these sums.
+        let end = length.checked_add(8)?;
+        let data = rest.get(8..end)?;
         match kind {
             b"pHYs" if data.len() == 9 && data[8] == 1 => {
                 let axis = |at: usize| {
@@ -734,7 +751,7 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
             }
             // The density comes before the image data, if at all.
             b"pHYs" | b"IDAT" | b"IEND" => return None,
-            _ => rest = rest.get(8 + length + 4..)?,
+            _ => rest = rest.get(end.checked_add(4)?..)?,
         }
     }
     None
@@ -1788,6 +1805,73 @@ mod tests {
         collect(spool.path(), PAGE_LIMIT, 1, &|| false, &mut result, &mut kind);
         assert_eq!(result.files.len(), 1, "a page past the driver's count was read after the cancel");
         assert_eq!(kind, Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
+    fn a_completed_page_that_cannot_be_read_does_not_cost_the_pages_completed_after_it() {
+        const PAGE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82";
+        let scan = || SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder, check: None };
+        let names = |result: &SaneScan| result.files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        // Five pages completed: the second was cut short and the fourth is gone.
+        let spool = tempfile::tempdir().unwrap();
+        for page in [1, 3, 5] {
+            fs::write(spool.path().join(page_name(page)), PAGE).unwrap();
+        }
+        let cut = spool.path().join(page_name(2));
+        fs::write(&cut, &PAGE[..10]).unwrap();
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), 5, 5, &|| false, &mut result, &mut kind);
+        assert_eq!(names(&result), [page_name(1), page_name(3), page_name(5)], "{:?}", result.warning);
+        assert!(kind.is_some() && result.warning.is_some(), "pages were lost from a scan returned as clean");
+        // Two pages that fail the same way are said once.
+        fs::write(spool.path().join(page_name(4)), &PAGE[..10]).unwrap();
+        let said = read_page(&cut, PAGE_BYTES).expect_err("the page is cut short").message().to_owned();
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), 5, 5, &|| false, &mut result, &mut kind);
+        assert_eq!(names(&result), [page_name(1), page_name(3), page_name(5)]);
+        assert_eq!(result.warning.unwrap_or_default().matches(&said).count(), 1);
+        // Past the pages the driver completed, a page that cannot be read still ends the scan.
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), PAGE_LIMIT, 1, &|| false, &mut result, &mut kind);
+        assert_eq!(names(&result), [page_name(1)]);
+    }
+
+    #[test]
+    fn a_job_under_a_device_id_still_holds_its_drivers_own_name() {
+        let (name, device) = (format!("test-{}", line!()), format!("physical-{}", line!()));
+        let own = format!("sane:{name}");
+        let job = |device: &str| SaneJob {
+            args: vec![format!("--device-name={name}")],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.to_owned(),
+        };
+        let never = || -> std::process::Command { panic!("a driver started beside another job of its device") };
+        // A job prepared before the scanner was given a device ID holds the driver's own name, and one prepared after
+        // holds the device's: the named job is refused beside either.
+        for taken in [&own, &device] {
+            let other = guard::lease(taken).unwrap();
+            let refused = job(&device).acquire_with(never, || false, |_| {});
+            assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Busy), "the named job ran while {taken} was taken");
+            other.unused();
+        }
+        // And a job without the ID is refused beside the named one, which holds the driver's own name too.
+        let named = guard::lease_with(&own, Some(&device)).unwrap();
+        let refused = job(&own).acquire_with(never, || false, |_| {});
+        assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Busy), "a job without the device ID ran beside the named one");
+        named.unused();
+    }
+
+    #[test]
+    fn a_png_chunk_that_claims_more_than_its_file_gives_no_resolution() {
+        // A chunk of four gigabytes, whose end does not fit an address of 32 bits.
+        let mut png = b"\x89PNG\r\n\x1a\n\xff\xff\xff\xfftEXt".to_vec();
+        png.extend([0; 16]);
+        assert_eq!(png_dpi(&png), None);
     }
 
     #[test]
