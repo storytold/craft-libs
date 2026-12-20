@@ -2009,8 +2009,11 @@ fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
 
 /// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
 /// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
-/// Under [`TimelineLook::Video`], the room between the video and the audio pane reads as a `data.pane_gap` bar (black
-/// unless the theme pins it) with a divider rule along its foot, as a video editor parts its panes; other looks leave the split's own divider.
+/// Under [`TimelineLook::Video`], the room between the video and the audio pane reads as a black bar with a divider rule
+/// along its foot, as a video editor parts its panes; other looks leave the split's own divider.
+/// The bar parting a video editor's panes: black in every theme, as the picture's own bars are.
+const PANE_GAP: craft_theme::Rgba = craft_theme::Rgba::rgb(0, 0, 0);
+
 fn paint_pane_divider(ui: &Ui, frames: &[(Side, egui::Rect)]) {
     let env = Env::of(ui);
     if env.get::<TimelineLook>() != TimelineLook::Video {
@@ -2025,7 +2028,7 @@ fn paint_pane_divider(ui: &Ui, frames: &[(Side, egui::Rect)]) {
     }
     let colors = &env.tokens.color;
     let painter = ui.painter();
-    painter.rect_filled(gap, 0.0, craft_ui::style::rgba_color(colors.data.pane_gap));
+    painter.rect_filled(gap, 0.0, craft_ui::style::rgba_color(PANE_GAP));
     let edge = env.tokens.stroke.thin;
     painter.hline(gap.x_range(), gap.bottom() - edge / 2.0, egui::Stroke::new(edge, craft_ui::style::rgba_color(colors.line.divider)));
 }

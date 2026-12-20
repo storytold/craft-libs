@@ -265,6 +265,26 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     }
 }
 
+/// Guards the announced state of a stack thumbnail (`LayerInfo::stack_thumbs`): its button reads out whether the host
+/// has its group open (`LayerTree::sub_rows_open`), and follows when the host closes it.
+#[trial]
+fn a_stack_thumbnail_reads_out_whether_its_group_is_open() {
+    let (mut fixture, app) = rig(FakeLayers::stacks());
+    let expanded = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let button = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Select the layer content (Rust")));
+        let button = button.unwrap_or_else(|| {
+            let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
+            panic!("no content thumbnail button for Rust; the tree has {names:?}")
+        });
+        tree.expanded_of(button)
+    };
+    assert_eq!(expanded(&fixture), Some(true), "the open stack reads as expanded");
+    app.borrow_mut().tree.layer_mut(1).effects_open = false;
+    fixture.settle();
+    assert_eq!(expanded(&fixture), Some(false), "the host's close reads as collapsed");
+}
+
 /// A group made just now holds nothing, and the middle of its row still takes a dropped layer; the edges and a layer that is not a
 /// group keep their sibling slots. (storytold/photocraft#21728)
 #[trial]
@@ -592,6 +612,21 @@ fn a_drop_on_a_closed_group_with_effects_lands_first_inside_it() {
     }
 }
 
+/// The lower edge of an open group whose effects show under its row marks the group row, not a line between the group
+/// and its effects, and the release lands first inside the group. (storytold/photocraft#21376)
+#[trial]
+fn the_lower_edge_of_an_open_group_with_effects_marks_the_group() {
+    let (tree, group, source) = styled_group(true);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    let group_row = row(&fixture, "Group");
+    let to = at(&group_row, 0.9);
+    let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+    let Some(DropMark::Into(marked)) = mark else { panic!("the group row is marked as the target: {mark:?}") };
+    assert_eq!(marked, group_row.rect, "the mark is on the group row");
+    assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "the drop lands first inside the group");
+}
+
 /// A sublayer with no children takes a drop into itself, also over its lower edge when its effects show under its row:
 /// the mark is on the row, not a line above the effects, and the release lands inside it.
 /// (storytold/photocraft#21376)
@@ -838,8 +873,8 @@ impl LayerTree for RefusesGroup {
         self.tree.is_open(id)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
-        self.tree.effects_open(id)
+    fn sub_rows_open(&self, id: &u32, group: SubRowGroup) -> bool {
+        self.tree.sub_rows_open(id, group)
     }
 
     fn info(&self, id: &u32) -> LayerInfo {

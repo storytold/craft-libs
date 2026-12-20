@@ -1,14 +1,17 @@
-//! `EventLog`, the warnings and errors of commands and background work as an item source, and `EventList`, in one of
-//! two layouts: the log's rows, newest first, each a `ListRow` with a level icon, the message and its age; or the
-//! console's lines, oldest first, each the message in the mono role and the level's tone, following the newest line.
+//! `EventLog`, the messages, successes, warnings and errors of commands and background work as an item source, and
+//! `EventList`, in one of two layouts: the log's rows, newest first, each a `ListRow` with a level icon, the message
+//! and its age; or the console's lines, oldest first, each the message on one unwrapped line in the mono role and the
+//! level's ink with an optional strong run, selectable and copyable, announced as they arrive and following the newest
+//! line.
 
 use super::view_words::EventWords;
-use super::{ListRow, RowEvent};
+use super::{ListRow, RowEvent, RowInk};
 use crate::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, RowState, ScrollAnchor,
-    SelectMode, Sizing,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Politeness, Props as _, Role, RowState,
+    ScrollAnchor, SelectMode, Sizing,
 };
-use crate::primitives::IconSpec;
+use crate::notices::tone_icon;
+use crate::primitives::{IconSpec, Span};
 use crate::runtime::env::{Label, WordSet as _};
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Metrics, Selection, SpanLayout};
@@ -17,6 +20,7 @@ use craft_theme::TypeRole;
 use craft_theme::variant::Tone;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// How bad an event is; ordered, so a filter keeps the levels at or above its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,6 +29,8 @@ pub enum EventLevel {
     /// For information.
     #[default]
     Info,
+    /// A step that finished well.
+    Success,
     /// Worth a look.
     Warning,
     /// Something failed.
@@ -32,19 +38,17 @@ pub enum EventLevel {
 }
 
 impl EventLevel {
-    /// The icon of the level: the one level-to-icon mapping.
+    /// The icon of the level: the mark of its tone, the one tone-to-icon mapping.
     pub fn icon(self) -> IconId {
-        match self {
-            EventLevel::Info => IconId::new("info"),
-            EventLevel::Warning => IconId::new("warning"),
-            EventLevel::Error => IconId::new("error"),
-        }
+        // Every level's tone has a mark; the fallback only satisfies the neutral tones, which no level has.
+        IconId::new(tone_icon(self.tone()).unwrap_or("info"))
     }
 
     /// The semantic tone of the level.
     pub fn tone(self) -> Tone {
         match self {
             EventLevel::Info => Tone::Info,
+            EventLevel::Success => Tone::Good,
             EventLevel::Warning => Tone::Warn,
             EventLevel::Error => Tone::Bad,
         }
@@ -54,6 +58,7 @@ impl EventLevel {
     pub fn word(self, words: &EventWords) -> &str {
         match self {
             EventLevel::Info => words.info.as_str(),
+            EventLevel::Success => words.success.as_str(),
             EventLevel::Warning => words.warning.as_str(),
             EventLevel::Error => words.error.as_str(),
         }
@@ -76,12 +81,24 @@ pub struct LogEvent {
     pub count: u32,
     /// When, in milliseconds since the Unix epoch, from the app's clock.
     pub time_ms: u64,
+    /// A byte range of `message` shown in the strong weight.
+    pub strong: Option<Range<usize>>,
 }
 
 impl LogEvent {
     /// An event `id` of `level` from `source` that says `message`, once, at `time_ms`.
     pub fn new(id: u64, level: EventLevel, source: impl Into<String>, message: impl Into<String>, time_ms: u64) -> Self {
-        LogEvent { id, level, source: source.into(), message: message.into(), count: 1, time_ms }
+        LogEvent { id, level, source: source.into(), message: message.into(), count: 1, time_ms, strong: None }
+    }
+
+    /// A byte range of `message` in the strong weight; an invalid range is ignored.
+    #[must_use]
+    pub fn strong(mut self, run: Range<usize>) -> Self {
+        // `get` is `None` for a range out of bounds, reversed or off a char boundary.
+        if self.message.get(run.clone()).is_some_and(|text| !text.is_empty()) {
+            self.strong = Some(run);
+        }
+        self
     }
 
     /// The event happened `count` times in a row.
@@ -104,12 +121,36 @@ impl LogEvent {
         now_ms.saturating_sub(self.time_ms) / 1000
     }
 
-    /// The event as one console line: its message with the repeat count in the level's tone and the mono role, with no
-    /// icon and no age.
+    /// The event as one console line: its message with the repeat count in the level's ink and the mono role, its
+    /// `strong` run in the strong weight, with no icon and no age. The line shows a carriage return or line feed as a
+    /// space so the event stays one line; the accessible name keeps the message as it is.
     pub fn console_row(&self, words: &EventWords, format: &Format) -> ListRow<'static> {
-        let message = self.message_with_count(words, format);
-        let name = words.console_row_name.fill(&[("level", self.level.word(words)), ("message", message.as_str())]);
-        ListRow::new(message).accessible_name(name).role(TypeRole::Mono).tone(self.level.tone())
+        let counted = self.message_with_count(words, format);
+        let name = words.console_row_name.fill(&[("level", self.level.word(words)), ("message", counted.as_str())]);
+        // Each break is one byte replaced by one byte, so `strong`, a byte range of the message, stays valid.
+        let one_line = |text: &str| text.replace(['\r', '\n'], " ");
+        let message = one_line(&self.message);
+        let (shown, spans) = match &self.strong {
+            Some(run) if message.get(run.clone()).is_some_and(|text| !text.is_empty()) => {
+                let (before, after) = match self.count {
+                    0 | 1 => (String::new(), String::new()),
+                    n => words.repeated_around(format.integer(n).as_str()),
+                };
+                let spans: Vec<Span<'static>> = [
+                    Span::new(before),
+                    Span::new(message[..run.start].to_owned()),
+                    Span::new(message[run.clone()].to_owned()).strong(),
+                    Span::new(message[run.end..].to_owned()),
+                    Span::new(after),
+                ]
+                .into_iter()
+                .filter(|span| !span.text.is_empty())
+                .collect();
+                (spans.iter().map(|span| &*span.text).collect::<String>(), spans)
+            }
+            _ => (one_line(&counted), Vec::new()),
+        };
+        ListRow::new(shown).label_spans(spans).accessible_name(name).role(TypeRole::Mono).tone(self.level.tone()).ink(RowInk::Tone)
     }
 
     /// The event as a list row: its level icon, its message with the repeat count and, at the end, `age` in the
@@ -136,6 +177,8 @@ pub struct EventLogState {
 pub struct LevelCounts {
     /// Events of `Info`.
     pub info: usize,
+    /// Events of `Success`.
+    pub success: usize,
     /// Events of `Warning`.
     pub warning: usize,
     /// Events of `Error`.
@@ -174,6 +217,7 @@ impl<'a> EventLog<'a> {
         self.events.iter().fold(LevelCounts::default(), |mut counts, event| {
             match event.level {
                 EventLevel::Info => counts.info += 1,
+                EventLevel::Success => counts.success += 1,
                 EventLevel::Warning => counts.warning += 1,
                 EventLevel::Error => counts.error += 1,
             }
@@ -233,7 +277,7 @@ pub struct EventListStyle {
     focus: Option<FocusLook>,
 }
 
-/// The list of events: one selected event; an empty log says so.
+/// The list of events: one selected event in the log layout, several in the console; an empty log says so.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection)]
 pub struct EventList<'a> {
@@ -263,15 +307,22 @@ impl<'a> EventList<'a> {
         .label(label)
     }
 
-    /// How the events are laid out ([`EventListLayout::Log`] by default). The console selects nothing, has no
-    /// stripes and follows the newest line while the user left the scroll at the end; the caller gives it
-    /// [`EventLog::oldest_first`] and [`LogEvent::console_row`] rows.
+    /// How the events are laid out ([`EventListLayout::Log`] by default). The console selects several lines, copies
+    /// the selected lines in display order, lays each line out unwrapped with sideways scroll for a long one, has no
+    /// stripes, is a polite live region so a screen reader reads new lines, and follows the newest line while the user
+    /// left the scroll at the end; the caller gives it [`EventLog::oldest_first`] and [`LogEvent::console_row`] rows.
     // The collection step reads `CollectionProps` before `finish`, so the layout writes them here.
     #[must_use]
     pub fn layout(mut self, layout: EventListLayout) -> Self {
         let console = layout == EventListLayout::Console;
-        self.items = self.items.select(if console { SelectMode::None } else { SelectMode::Single }).striped(!console);
+        self.items = self
+            .items
+            .select(if console { SelectMode::Multi } else { SelectMode::Single })
+            .striped(!console)
+            .copy_rows(console)
+            .unwrapped_rows(console);
         self.items.scroll_anchor = if console { ScrollAnchor::End } else { ScrollAnchor::default() };
+        self.props.live = console.then_some(Politeness::Polite);
         self
     }
 }
@@ -322,7 +373,8 @@ pub enum EventListLayout {
     /// The log: newest first, a level icon, the message and the age, one event selected.
     #[default]
     Log,
-    /// The console: one line per event, oldest first, in the level's tone and the mono role, following the newest line.
+    /// The console: one unwrapped line per event, oldest first, in the level's ink and the mono role, several lines
+    /// selected and copied, announced as they arrive, following the newest line.
     Console,
 }
 

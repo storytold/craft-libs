@@ -5,6 +5,14 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+UFO filename comparison
+
+`craft-font-source` uses unmodified `caseless` 0.2.2 (Copyright (c) 2017 Simon Sapin,
+MIT License, https://github.com/unicode-rs/rust-caseless/blob/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea/LICENSE).
+Its Unicode 16.0 case-folding data is Copyright (c) 2024 Unicode, Inc., licensed
+under Unicode-3.0 (https://www.unicode.org/license.txt). Applications distributing
+this crate retain both copyright and permission notices.
+
 Windows oracle process cleanup
 
 `craft-testkit` uses the unmodified `process-wrap` 11.0.0 dependency by Félix Saparelli

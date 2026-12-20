@@ -315,6 +315,17 @@ impl LinkedSize {
         }
     }
 
+    /// Turns Resample on or off as Image Size's checkbox does: as [`resampling`](Self::resampling), and on the way off
+    /// sides shown in pixels or percent switch to `physical`, so they still take a print size. Back on, the unit
+    /// stays. A width in Columns leaves the shared unit as it is, and so does a `physical` that is not a physical
+    /// length.
+    pub fn check_resampling(&mut self, on: bool, physical: UnitKind) {
+        self.resampling(on);
+        if !on && !self.width_in_columns && is_pixel_unit(self.unit) && !is_pixel_unit(physical) {
+            self.set_unit(physical);
+        }
+    }
+
     /// Whether the pixel count may change.
     pub fn is_resampling(&self) -> bool {
         self.resampling
@@ -565,8 +576,9 @@ impl LinkedSize {
             }
             return;
         }
+        let percent = (self.side_unit(side) == UnitKind::Percent && !self.relative).then_some(value);
         let pixels = if self.relative { original + pixels } else { pixels };
-        if self.scale(side, pixels) {
+        if self.scale(side, pixels, percent) {
             self.remember(side, value);
         }
     }
@@ -583,13 +595,19 @@ impl LinkedSize {
 
     /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side
     /// came out as scaled: `false` when it was clamped to the limits, so the typed side no longer describes the size.
-    fn scale(&mut self, side: Side, pixels: f64) -> bool {
+    ///
+    /// A side typed as a `percent` makes the other that percentage of its opening size too, computed as a recorded
+    /// percentage replays (opening size x percent / 100), not from the typed side's rounded pixels (PhotoCraft
+    /// #24996). A pixel or length side scales the other from its whole pixels, as a recorded side does.
+    fn scale(&mut self, side: Side, pixels: f64, percent: Option<f64>) -> bool {
         let (original_width, original_height) = (f64::from(self.original.width.max(1)), f64::from(self.original.height.max(1)));
         let together = self.sides_scale_together();
+        let percent = percent.filter(|_| (1.0..=MAX_DOCUMENT_SIDE).contains(&pixels.round()));
+        let other = |rounded: u32, from: f64, to: f64| percent.map_or(f64::from(rounded) * to / from, |percent| to * percent / 100.0);
         let scaled = match side {
             Side::Width => {
                 self.current.width = clamp_pixels(pixels, self.current.width);
-                let scaled = f64::from(self.current.width) * original_height / original_width;
+                let scaled = other(self.current.width, original_width, original_height);
                 if together {
                     self.current.height = clamp_pixels(scaled, self.current.height);
                 }
@@ -597,7 +615,7 @@ impl LinkedSize {
             }
             Side::Height => {
                 self.current.height = clamp_pixels(pixels, self.current.height);
-                let scaled = f64::from(self.current.height) * original_width / original_height;
+                let scaled = other(self.current.height, original_height, original_width);
                 if together {
                     self.current.width = clamp_pixels(scaled, self.current.width);
                 }

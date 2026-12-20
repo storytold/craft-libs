@@ -146,6 +146,12 @@ impl WheelNavigation {
     /// The most ladder steps one pass takes.
     const MOST_STEPS: f32 = 10.0;
 
+    /// Whether the running wheel gesture, as [`note_pass`](Self::note_pass) has read it so far, had motion finer than
+    /// a whole line: lines that are not whole, a raw event finer than a line, or fingers.
+    pub(crate) fn fine_gesture(&self) -> bool {
+        self.fine_page_wheel
+    }
+
     /// Notes that `wheel` came at `now`, in seconds: zoom-modifier wheel motion more than [`GESTURE_GAP`] after the
     /// last such motion starts a new gesture, which forgets whether the previous one had motion finer than a notch.
     /// Fine events in this pass count before their lines were summed (`Wheel::zoom_fine`).

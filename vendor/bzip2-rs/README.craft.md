@@ -16,6 +16,7 @@ an already-borrowed input slice. It drives the existing block parser directly, a
 fit their nominal uncompressed size. It does not add a guessed expansion allowance.
 `decoder/mod.rs` reports EOF as soon as it consumes the stream footer and discards
 compressed bytes after each completed data block.
+`bitreader.rs` uses `u64::MAX` in place of the deprecated `u64::max_value()`.
 
 The adapter preserves the first-stream boundary and existing per-block CRC checks.
 Upstream's stream-footer combined CRC is read but not checked (`block/mod.rs`); this

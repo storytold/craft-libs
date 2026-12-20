@@ -21,6 +21,8 @@ pub(crate) mod ribbon;
 pub(crate) mod ribbon_gallery;
 mod sample;
 pub(crate) mod shortcuts;
+mod show_all;
+pub(crate) mod theme;
 pub(crate) mod title_bar;
 
 craft_ui::registry!();

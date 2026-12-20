@@ -43,6 +43,10 @@ pub struct FrameInput {
     pub external_modal: bool,
     /// Whether the window system's input reaches the OS windows the runtime hosts.
     pub window_input: WindowInput,
+    /// The file extensions (lower case, without the dot) whose OS drops the host takes itself, before any component:
+    /// a dropped file with one of them goes to [`FrameOutput::claimed_files`] instead of the drop targets, and while
+    /// it hovers no target sees it. A file whose name the OS doesn't tell while it hovers still hovers the targets.
+    pub claimed_extensions: Vec<&'static str>,
 }
 
 /// Whether the window system's input reaches the OS windows the runtime hosts beside the root (a panel floated into
@@ -71,6 +75,16 @@ impl FrameInput {
             app_modal: None,
             external_modal: false,
             window_input: WindowInput::Live,
+            claimed_extensions: Vec::new(),
+        }
+    }
+
+    /// Adds `extensions` to the file drops the host takes itself ([`FrameInput::claimed_extensions`]).
+    pub fn claim_files(&mut self, extensions: &[&'static str]) {
+        for extension in extensions {
+            if !self.claimed_extensions.contains(extension) {
+                self.claimed_extensions.push(extension);
+            }
         }
     }
 
@@ -193,6 +207,9 @@ pub struct FrameOutput {
     /// The open failures since the last call, each with its request and the error: a `Reveal` worker's late ones,
     /// then, through `embed::before_input`, the requests `open::run` refused or could not start.
     pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)>,
+    /// The files dropped since the last call whose extension the host claimed ([`FrameInput::claimed_extensions`]),
+    /// each with the window it was dropped on, in drop order. No drop target saw them.
+    pub claimed_files: Vec<(ViewportId, crate::runtime::drag::OsFile)>,
 }
 
 /// The per-frame and per-context state of the frame loop.
@@ -604,6 +621,16 @@ pub fn refuse(ctx: &Context) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.refused = true);
 }
 
+/// The extensions whose drops the host claimed for this frame ([`FrameInput::claimed_extensions`]).
+pub(crate) fn claimed_extensions(ctx: &Context) -> Vec<&'static str> {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.claimed_extensions.clone())).unwrap_or_default()
+}
+
+/// Adds files dropped on `viewport` that the host claimed to the next `FrameOutput`.
+pub(crate) fn push_claimed(ctx: &Context, viewport: ViewportId, files: Vec<crate::runtime::drag::OsFile>) {
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.claimed_files.extend(files.into_iter().map(|file| (viewport, file))));
+}
+
 pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.opened.push(request));
 }
@@ -808,6 +835,12 @@ pub fn running(ctx: &Context) -> Option<PassFacts> {
     pass_state::running(ctx)
 }
 
+/// Seconds since this viewport's previous pass ([`PassFacts::elapsed`]): 0 in a frame's later passes, in a viewport's
+/// first pass and outside every pass. For an app that steps its own animation by the pass clock.
+pub fn pass_elapsed(ctx: &Context) -> f64 {
+    facts(ctx).elapsed
+}
+
 /// The facts of the innermost running pass of `ctx`, or outside every pass of it, what the context says of its
 /// current viewport.
 pub(crate) fn facts(ctx: &Context) -> PassFacts {
@@ -876,6 +909,15 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
+/// Whether tagged pointer records still own a flight, including on discard reruns and at pass end.
+pub(crate) fn held_injected_pointer(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.has_injected_pointer())
+}
+
+pub(crate) fn discard_held_injected_step(ctx: &Context, viewport: ViewportId, step: crate::runtime::egui::injected::StepId) {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_injected_step(step));
+}
+
 /// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
 /// `owner` or one of its text runs.
 pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
@@ -913,6 +955,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
+    // H0e: while a press holds the pointer, the system pointer's moves become the endless pointer's, before any stage
+    // reads a position; once per frame, as a later pass carries no input.
+    crate::runtime::pointer_hold::rewrite(ctx, viewport, &mut input.events);
+    let physical_pointers = crate::runtime::egui::injected::physical_pointer_events(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.
     raw_input::prepare(ctx, input);
@@ -926,7 +972,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     style::set_text_color_transfer(ctx, mode);
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
-    let mut events = Arrived::take(ctx, input);
+    let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
     let external_modal = external_modal_open(ctx);
     if external_modal {
         pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
@@ -937,13 +983,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+    let (held_back, restarted, carried_zooms) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         if external_modal {
             record.held.keep_under_external_modal();
         }
+        let carried_zooms = record.held.zooms();
         let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
-        (held_back, record.began.is_some_and(|began| pass_nr <= began))
+        (held_back, record.began.is_some_and(|began| pass_nr <= began), carried_zooms)
     });
+    raw_input::note_carried_zooms(ctx, viewport, carried_zooms);
     // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
     if restarted {
         pointer::clear_text_presses(ctx, viewport);
@@ -970,12 +1018,16 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
-    Arrived::into_input(events, input);
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
-    let absorbed = overlay::absorb_presses(ctx, input);
+    // Keep provenance on the remaining events until egui receives them.
+    let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
+    Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let released = windows::input_hook(ctx, input);
-    if injected || held_back || stripped || let_go || absorbed || released {
+    let (released, caption_pointed) = windows::input_hook(ctx, input);
+    if caption_pointed {
+        crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
+    }
+    if injected.follow || held_back || stripped || let_go || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
 }
@@ -1038,6 +1090,9 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), fills);
     }
     Env::set_root(&ctx, viewport, env.clone());
+    if viewport == ViewportId::ROOT {
+        windows::follow_app_icon(&ctx, env.view().app_icon());
+    }
     drop(Env::install_for(ui, env));
     // H7: focus moves and the press classification, then the pass's intents, then the wheel split.
     focus::begin(&ctx, input.root.tab_all_controls || windows::os_of(&ctx) != Os::Mac, input.root.dialog_tab, input.root.dialog_focus);
@@ -1082,6 +1137,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     windows::keep_lifted_ghost(&ctx);
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
+    crate::runtime::sampler::end_pass(&ctx);
     focus::end(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
