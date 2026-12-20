@@ -114,10 +114,10 @@ and its scanner, put a page on the glass and two or more sheets in the feeder an
 `cargo test -p craft-scanner --features twain-hardware-tests a_real_twain_driver -- --ignored --nocapture`
 with `CRAFT_TWAIN_DEVICE` set to part of the driver's product name. Build for the driver's width;
 a 32-bit driver needs `--target i686-pc-windows-msvc`. The test plants a crash marker and checks
-that nothing loads, then lists and opens, checks that a glass scan is refused while the feeder holds
-paper (the driver must sense paper in its feeder), cancels a feeder scan after its first page and,
-once the device has rested, scans again: the glass, for one page, when the cancel left the feeder
-empty, else the sheets left in it.
+that nothing loads, then lists and opens, and asks for a glass scan while the feeder holds paper: a
+driver that senses paper in its feeder refuses it, and one that does not scans the glass's one page.
+It then cancels a feeder scan after its first page and, once the device has rested, scans again: the
+glass, for one page, when the cancel left the feeder empty, else the sheets left in it.
 
 ## Shared contract and maintenance
 
@@ -219,6 +219,9 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   queue. `report` and `cancelled` still run on the calling thread. Read `TwainScan::stop` for retained pages and
   `ScanError::stop_outcome` for a failed scan, as for Windows: `StopOutcome::Cancelled` means the driver disabled
   the scan after the stop, and `StopOutcome::Unconfirmed` that it did not, so the scanner may still be running.
+  Both name the source the driver reported once a page was ready, when the person changed it in the driver's own
+  window, also for a scan stopped before its first page. `TwainScan::dpi` is the first page's resolution, 0 when the
+  driver gave that page none, whatever later pages report (`TwainScan::page_dpi`).
   The driver is asked to keep its progress window off as well as its settings window, since progress goes to
   `report` and a stop comes from `cancelled`; a driver without that setting still scans, and may show its window.
 - A TWAIN driver runs inside the app, so a driver that crashes takes the open documents with it (RFC-0137).
@@ -232,7 +235,11 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   `LeftOver` they were shown. A marker that records another load by then, even a later load of the same driver, is
   not cleared, and returns `ConfirmReload` again. A driver that does not close keeps the marker as well, also when
   the scan ended by a panic; the device then takes no job until the app has checked that it is idle, and the
-  refusal of its next job names that check (`ScanError::check_before_retry`).
+  refusal of its next job names that check (`ScanError::check_before_retry`). A driver that does not close after
+  `TwainScanner::open` read what it offers leaves the same check, which the open's error names, on the driver and
+  on the device it was opened under; no job was sent, so neither rests. A manager or driver left open stays loaded
+  in the app, so listing, opening and acquiring then return `Busy` until the app is restarted: agreeing to reload
+  answers the marker for the next run and does not let this one call the driver again.
 - `TwainScanner::open` takes a driver's product name, and opens the driver only when one installed driver has
   that name: where two share it, neither is opened (`ErrorKind::Unsupported`), as nothing says which the person
   picked. A scan opens the driver again by that name, and only while it still names the maker it named when it

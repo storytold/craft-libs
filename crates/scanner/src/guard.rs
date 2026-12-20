@@ -77,11 +77,12 @@ impl Devices {
     }
 
     /// Give back a slot taken by `hold`, or by a lease that sent no job, leaving the device's record of failed jobs as
-    /// it was.
+    /// it was. A check the holder left (`Hold::unconfirmed`) stays with the device until the app has made it.
     fn release(&mut self, key: &str) {
         let Some(device) = self.0.get_mut(key) else { return };
         device.busy = false;
-        if device.failures == 0 && device.until.is_none() {
+        let checking = device.check.as_ref().is_some_and(crate::DeviceCheck::required);
+        if device.failures == 0 && device.until.is_none() && !checking {
             self.0.remove(key);
         }
     }
@@ -173,6 +174,18 @@ pub(crate) fn hold(key: &str) -> Result<Hold, ScanError> {
     crate::windows_scan::look_in_on_unwatched(key);
     devices().hold(key)?;
     Ok(Hold { key: key.to_owned() })
+}
+
+#[cfg(windows)]
+impl Hold {
+    /// The change may have left the device working, as a driver that did not close after its settings were read: the
+    /// device takes no job and no other change, by any route, until the app has checked that it is idle. No job was
+    /// sent, so no rest starts.
+    pub(crate) fn unconfirmed(&self, check: &crate::DeviceCheck) {
+        if let Some(device) = devices().0.get_mut(&self.key) {
+            device.check = Some(check.clone());
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -381,6 +394,24 @@ mod tests {
         assert_eq!(refused.check_before_retry(), Some(&check));
         check.confirm_idle();
         devices.hold("a").expect("a confirmed check frees the device for settings");
+    }
+
+    #[test]
+    fn a_settings_change_that_leaves_a_check_keeps_the_device_from_jobs_and_starts_no_rest() {
+        let mut devices = Devices::default();
+        let now = Instant::now();
+        devices.hold("a").unwrap();
+        let check = crate::DeviceCheck::pending();
+        devices.0.get_mut("a").unwrap().check = Some(check.clone());
+        devices.release("a");
+        // Neither a job nor another change, and each refusal names the check.
+        assert_eq!(devices.begin("a", now).unwrap_err().check_before_retry(), Some(&check));
+        assert_eq!(devices.hold("a").unwrap_err().check_before_retry(), Some(&check));
+        // Once the app has checked, a job starts at once: the change sent none, so the device does not rest.
+        check.confirm_idle();
+        devices.begin("a", now).expect("a confirmed check frees the device");
+        devices.end("a", true, now);
+        assert!(devices.0.is_empty());
     }
 
     #[test]

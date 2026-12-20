@@ -1116,6 +1116,46 @@ fn a_driver_window_that_changes_the_source_names_the_pages_by_what_the_driver_us
 }
 
 #[test]
+fn a_stop_before_the_first_page_names_the_source_the_drivers_window_chose() {
+    // A feeder job the person turned to the glass in the driver's own window.
+    let mut caps = sheet_feeder();
+    caps.accepts = |cap, value| match cap {
+        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+        _ => Some(true),
+    };
+    let window = vec![(CAP_FEEDERENABLED, 0), (ICAP_AUTOMATICDESKEW, 0)];
+    let script = Script { notices: [Notice::Ready].into(), transfers: [page()].into(), shows_window: true, window, ..Script::default() };
+    let mut turned = Desk { caps, script };
+    let asked = RefCell::new(0);
+    let cancelled = || {
+        *asked.borrow_mut() += 1;
+        // The checks before enabling and before waiting say no; the next, before the first transfer, says yes.
+        *asked.borrow() > 2
+    };
+    let feeder = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter);
+    let stopped = scan_with(&mut turned, feeder, &cancelled, &|_| {}).err().expect("no page was taken");
+    assert!(!turned.script.log.contains(&"transfer"), "{:?}", turned.script.log);
+    assert_eq!(stopped.stop_outcome(), Some((Source::Glass, StopOutcome::Cancelled)), "the stop is named by the source asked for");
+}
+
+#[test]
+fn a_first_page_of_unknown_resolution_is_not_given_a_later_pages() {
+    // The driver showed its own window and gave no resolution for its first page, then one for its second.
+    let unknown = Ok(Transfer::Page { dib: dib(4, 2, 24), dpi_x: 0.0, dpi_y: 0.0 });
+    let mut script = Script {
+        notices: [Notice::Ready].into(),
+        transfers: [unknown, page()].into(),
+        pending: [1, 0].into(),
+        shows_window: true,
+        ..Script::default()
+    };
+    let scan = run(&mut script, &|| false, &|_| {}).expect("both pages are kept");
+    assert_eq!(scan.files.len(), 2);
+    assert!(scan.page_dpi[1].0 > scan.page_dpi[0].0, "{:?}", scan.page_dpi);
+    assert_eq!(scan.dpi, scan.page_dpi[0].0, "the scan's resolution is its first page's, unknown here");
+}
+
+#[test]
 fn an_automatic_scan_takes_the_feeder_when_it_holds_paper_and_the_glass_when_it_is_empty() {
     for source in [Source::Auto, Source::AutoDuplex] {
         for (loaded, enabled) in [(1, 1), (0, 0)] {

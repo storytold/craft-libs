@@ -1323,10 +1323,13 @@ Breaking (migrate as shown):
   load, not a later load of the same driver. A TWAIN stop the driver did not confirm, or a driver that did not
   close, keeps the device from other jobs until the app checks it (`TwainScan::check_before_retry`,
   `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
-  the same `with_device_id`. A manager that did not close stays loaded. A driver that did not close when a scan
-  ended by a panic is treated the same: the marker stays for the next load to ask about, and the device waits for
-  its check, which the refusal of its next job names. A stop asked for after the last page reports
-  `Completed` only when the scan succeeded.
+  the same `with_device_id`. A manager that did not close stays loaded, and `installed`, `TwainScanner::open` and
+  `TwainJob::acquire` then return `Busy` until the app is restarted, whether or not the person agreed to reload. A
+  driver that did not close when a scan ended by a panic, or after `TwainScanner::open` read what it offers, is
+  treated the same: the marker stays for the next load to ask about, and the device waits for its check, which the
+  open's error and the refusal of its next job name. A stop asked for after the last page reports `Completed` only
+  when the scan succeeded; one before the first page names the source the driver's own window chose; and
+  `TwainScan::dpi` stays the first page's when the driver gave that page no resolution.
 - A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
   still names the maker it named when it was opened: two drivers sharing a name are refused
   (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as

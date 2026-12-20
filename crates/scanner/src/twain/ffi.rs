@@ -11,6 +11,7 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::size_of;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND};
@@ -993,6 +994,31 @@ impl Session {
     }
 }
 
+/// Set when a session ended with its manager or a Source still open. The library then stays loaded and the Source's
+/// code may still run, so no later session of this process calls into it (`super::exclusive`), and only a new process
+/// clears it. Tests keep it per thread, so one test's stand-in manager does not close TWAIN to the others.
+#[cfg(not(test))]
+static LEFT_OPEN: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static LEFT_OPEN: AtomicBool = const { AtomicBool::new(false) };
+}
+
+#[cfg(not(test))]
+fn left_open_flag<T>(read: impl FnOnce(&AtomicBool) -> T) -> T {
+    read(&LEFT_OPEN)
+}
+
+#[cfg(test)]
+fn left_open_flag<T>(read: impl FnOnce(&AtomicBool) -> T) -> T {
+    LEFT_OPEN.with(read)
+}
+
+/// Whether a session of this process ended without closing.
+pub(super) fn left_open() -> bool {
+    left_open_flag(|flag| flag.load(Ordering::Acquire))
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         // What `close` did not finish (or an unwind skipped) gets one more try: a Source that refused to disable
@@ -1008,8 +1034,9 @@ impl Drop for Session {
         }
         if failed {
             // The manager did not confirm that every Source stopped, so their code may still run: the library stays
-            // loaded for the rest of the process rather than be unloaded under it.
+            // loaded for the rest of the process rather than be unloaded under it, and nothing loads it again here.
             std::mem::forget(self._library.take());
+            left_open_flag(|flag| flag.store(true, Ordering::Release));
         }
         // `window`, `_library`, and `_com` drop after this, in declaration order.
     }
@@ -1546,6 +1573,59 @@ mod tests {
             // A manager left open keeps the crash marker for the next run to ask about; one that closed clears it.
             assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
         }
+    }
+
+    #[test]
+    fn a_driver_that_does_not_close_after_it_was_read_leaves_a_check_on_the_driver_and_its_device() {
+        for refuses_close in [false, true] {
+            let _fake = take_fake(Fake { refuses_close, ..Fake::PLAIN });
+            let dir = tempfile::tempdir().unwrap();
+            let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+            let device = format!("twain-test-{}-{refuses_close}", line!());
+            let (id, kept) = (device.clone(), marker.clone());
+            let open = move || super::super::TwainScanner::open_from("fake", &kept, Some(&id), || Ok(fake_session())).map(|_| ());
+            let opened = std::thread::spawn(open).join().expect("the opening thread");
+            let keys = ["twain:fake", device.as_str()];
+            let check = opened.err().and_then(|error| error.check_before_retry().cloned());
+            assert_eq!(check.is_some(), refuses_close, "only a driver left open asks for a check");
+            if let Some(check) = check {
+                for key in keys {
+                    // Neither a job nor another read, by any route, until the app has checked that the scanner is idle.
+                    assert_eq!(crate::guard::lease(key).err().as_ref().and_then(ScanError::check_before_retry), Some(&check), "{key}");
+                    assert_eq!(crate::guard::hold(key).err().as_ref().and_then(ScanError::check_before_retry), Some(&check), "{key}");
+                }
+                check.confirm_idle();
+            }
+            // A driver that closed, and one whose check the app has made, leave both keys free at once: reading what a
+            // driver offers sends no job, so neither key rests.
+            for key in keys {
+                crate::guard::lease(key).unwrap_or_else(|e| panic!("{key} takes no job: {e}")).finished(true);
+            }
+            assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
+        }
+    }
+
+    #[test]
+    fn a_session_that_did_not_close_keeps_twain_out_of_the_process_whatever_the_marker_says() {
+        let _fake = take_fake(Fake { refuses_close: true, ..Fake::PLAIN });
+        let dir = tempfile::tempdir().unwrap();
+        let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+        // One thread throughout: tests keep the record of a session left open per thread.
+        let run = move || {
+            assert!(super::super::listed(&marker, || Ok(fake_session())).is_err(), "a manager left open was reported as closed");
+            let loads = || super::super::tests::MANAGER_LOADS.with(std::cell::Cell::get);
+            let before = loads();
+            // Refused before the marker is read: a restart is needed, not the person's agreement.
+            assert_eq!(super::super::installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            // The person agrees to reload, which answers the marker for the next run and not the session still open.
+            let shown = marker.left_over().unwrap().expect("the marker is kept");
+            marker.confirm_reload(&shown).unwrap();
+            assert_eq!(marker.left_over().unwrap(), None);
+            assert_eq!(super::super::installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            assert_eq!(super::super::TwainScanner::open("fake", &marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            assert_eq!(loads(), before, "the manager was loaded with a session still open");
+        };
+        std::thread::spawn(run).join().expect("the thread");
     }
 
     #[test]
