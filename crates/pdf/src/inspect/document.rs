@@ -123,7 +123,19 @@ pub struct Layer {
 #[non_exhaustive]
 pub struct NamedDestination {
     pub name: String,
+    /// Whether the file names it with a name object (`/Dests`) or a string (the `/Names /Dests`
+    /// tree).
+    pub kind: DestinationNameKind,
     pub dest: Destination,
+}
+
+/// The kind of object that names a destination (ISO 32000-1:2008 §12.3.2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum DestinationNameKind {
+    Name,
+    String,
 }
 
 /// Where a link or action goes.
@@ -135,7 +147,8 @@ pub struct Destination {
     /// it gives.
     pub page: Option<usize>,
     /// The name of a destination given by name. In this file, `page`, `fit` and `params` are the
-    /// named destination's when it exists.
+    /// named destination's when it exists: the one of the same kind (name or string) and bytes,
+    /// else the one of the other kind with the same bytes.
     pub name: Option<String>,
     /// `XYZ`, `Fit`, `FitH`, `FitV`, `FitR`, `FitB`, `FitBH` or `FitBV`.
     pub fit: Option<String>,
@@ -338,11 +351,7 @@ fn is_standard(role: &str) -> bool {
 
 /// ISO 32000-1:2008 §12.3.2.3: a name object looks in `/Dests`; a byte string looks in the
 /// `/Names /Dests` tree. Their bytes are identifiers, not decoded display labels.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum DestinationKey {
-    Name(Vec<u8>),
-    String(Vec<u8>),
-}
+type DestinationKey = (DestinationNameKind, Vec<u8>);
 
 /// What resolving destinations and layers needs: the pages by object, and the named
 /// destinations.
@@ -503,16 +512,16 @@ impl<'p> Links<'p> {
                 }
                 steps -= 1;
                 if let Some(value) = resolve(self.pdf, value).1 {
-                    found.extend(self.name(&key).map(|name| (DestinationKey::Name(key.as_ref().to_vec()), name, value)));
+                    found.extend(self.name(&key).map(|name| ((DestinationNameKind::Name, key.as_ref().to_vec()), name, value)));
                 }
             }
         }
         if let Some(tree) = catalog.get::<Dict<'p>>(NAMES).and_then(|n| n.get_raw::<Object<'p>>(DESTS)) {
             self.name_tree(tree, 0, &mut HashSet::new(), &mut found, &mut steps);
         }
-        for (key, name, value) in found {
+        for ((kind, bytes), name, value) in found {
             if let Some(dest) = self.destination(&value, true) {
-                self.names.entry(key).or_insert(NamedDestination { name, dest });
+                self.names.entry((kind, bytes)).or_insert(NamedDestination { name, kind, dest });
             }
         }
     }
@@ -548,7 +557,7 @@ impl<'p> Links<'p> {
                 }
                 *steps -= 1;
                 if let (Some(Object::String(key)), Some(value)) = (resolve(self.pdf, key).1, resolve(self.pdf, value).1) {
-                    found.extend(self.text(&key).map(|name| (DestinationKey::String(key.as_bytes().to_vec()), name, value)));
+                    found.extend(self.text(&key).map(|name| ((DestinationNameKind::String, key.as_bytes().to_vec()), name, value)));
                 }
             }
         }
@@ -572,15 +581,18 @@ impl<'p> Links<'p> {
     /// `local`: it is in this file, so its page is a page of this file and a name resolves through
     /// this file's named destinations.
     fn destination(&self, obj: &Object<'p>, local: bool) -> Option<Destination> {
-        let named = |key: DestinationKey, name: String| {
-            let mut dest = if local { self.names.get(&key).map(|n| n.dest.clone()).unwrap_or_default() } else { Destination::default() };
+        // A file may name a destination with the other kind of object than the one that defines
+        // it; the exact kind wins when both exist.
+        let named = |bytes: &[u8], name: String, kind: DestinationNameKind, other: DestinationNameKind| {
+            let found = || self.names.get(&(kind, bytes.to_vec())).or_else(|| self.names.get(&(other, bytes.to_vec())));
+            let mut dest = if local { found().map(|n| n.dest.clone()).unwrap_or_default() } else { Destination::default() };
             dest.name = Some(name);
             dest
         };
         match obj {
             Object::Array(a) => Some(self.explicit(a, local)),
-            Object::Name(n) => self.name(n).map(|name| named(DestinationKey::Name(n.as_ref().to_vec()), name)),
-            Object::String(s) => self.text(s).map(|name| named(DestinationKey::String(s.as_bytes().to_vec()), name)),
+            Object::Name(n) => self.name(n).map(|name| named(n.as_ref(), name, DestinationNameKind::Name, DestinationNameKind::String)),
+            Object::String(s) => self.text(s).map(|name| named(s.as_bytes(), name, DestinationNameKind::String, DestinationNameKind::Name)),
             Object::Dict(d) => d.get::<Array<'p>>(D).map(|a| self.explicit(&a, local)),
             _ => None,
         }

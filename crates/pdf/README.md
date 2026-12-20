@@ -88,6 +88,9 @@ returned entries, operators, decoded and walked content bytes, examined objects 
 default 1,000,000: structure entries, name tree nodes and entries, annotations, actions, action
 targets and layers, a shared object each time it is reached) and decoded text bytes
 (`max_text_bytes`, default 64 MiB). A spent budget marks the page or document `truncated`.
+Each named destination says whether a name object or a string names it (`kind`). A destination
+given by name resolves through the named destination of the same kind and bytes, else through the
+one of the other kind with the same bytes.
 
 ## Backend provenance and consumer pins
 

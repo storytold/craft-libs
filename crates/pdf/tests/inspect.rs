@@ -1,6 +1,6 @@
 //! `inspect`: what a page paints, read back from hand-written content streams.
 #![cfg(feature = "read")]
-use craft_pdf::inspect::{Document, Error, Limits, PageContent, PageRect, StructKid};
+use craft_pdf::inspect::{DestinationNameKind, Document, Error, Limits, PageContent, PageRect, StructKid};
 
 /// `inspect` with the default limits, on bytes.
 fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, Error> {
@@ -827,4 +827,30 @@ fn a_destination_fit_outside_the_standard_names_is_none() {
     let page = inspect_one(&pdf);
     let fits: Vec<_> = page.annotations.iter().map(|a| a.dest.as_ref().map(|d| d.fit.clone())).collect();
     assert_eq!(fits, [Some(Some("FitBH".to_string())), Some(None)], "{page:?}");
+}
+
+/// A destination named with a name object resolves through a string of the same bytes when only
+/// the name tree defines it, and the reverse; when both kinds define it, the exact kind wins.
+#[test]
+fn a_named_destination_falls_back_to_the_other_kind_with_the_same_bytes() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /Both [4 0 R /Fit] /OnlyName [5 0 R /Fit] >> \
+         /Names << /Dests << /Names [(Both) [6 0 R /Fit] (OnlyString) [6 0 R /Fit]] >> >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        "<< /Subtype /Link /Rect [0 0 10 10] /Dest (OnlyName) >>".into(),
+        "<< /Subtype /Link /Rect [0 10 10 20] /Dest /OnlyString >>".into(),
+        "<< /Subtype /Link /Rect [0 20 10 30] /Dest /Both >>".into(),
+        "<< /Subtype /Link /Rect [0 30 10 40] /Dest (Both) >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let pages: Vec<_> = page.annotations.iter().map(|a| a.dest.as_ref().and_then(|d| d.page)).collect();
+    assert_eq!(pages, [Some(2), Some(3), Some(1), Some(3)], "{page:?}");
+    let doc = document(&pdf);
+    let both: Vec<_> = doc.destinations.iter().filter(|d| d.name == "Both").map(|d| (d.kind, d.dest.page)).collect();
+    assert_eq!(both, [(DestinationNameKind::Name, Some(1)), (DestinationNameKind::String, Some(3))], "{doc:?}");
 }

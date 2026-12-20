@@ -28,7 +28,8 @@ use std::rc::Rc;
 
 mod document;
 pub use document::{
-    Action, Annotation, Destination, Document, Event, Layer, LayerState, NamedDestination, StructElement, StructKid, Target, document,
+    Action, Annotation, Destination, DestinationNameKind, Document, Event, Layer, LayerState, NamedDestination, StructElement, StructKid, Target,
+    document,
 };
 
 /// Deepest nesting of Form XObjects read.
