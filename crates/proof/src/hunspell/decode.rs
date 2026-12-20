@@ -73,10 +73,10 @@ pub(super) fn decode_high(bytes: &[u8], high: &str) -> String {
 /// its number (the Turkish dictionary's `FLAG num`).
 pub fn decode(aff: &[u8], dic: &[u8]) -> Result<(String, String), String> {
     let (set, flag) = directives(aff);
-    let set = set.unwrap_or_else(|| "UTF-8".into());
+    let set = set.map_or_else(|| Ok("UTF-8".into()), charset_name)?;
     match set.as_str() {
         "UTF-8" | "UTF8" => {
-            if flag.as_deref().is_some_and(|f| f != "DEFAULT") {
+            if flag.is_some_and(|f| !f.eq_ignore_ascii_case(b"DEFAULT")) {
                 let text = |b: &[u8], what: &str| String::from_utf8(b.to_vec()).map_err(|e| format!("{what}: not UTF-8: {e}"));
                 return Ok((text(aff, ".aff")?, text(dic, ".dic")?));
             }
@@ -84,7 +84,7 @@ pub fn decode(aff: &[u8], dic: &[u8]) -> Result<(String, String), String> {
         }
         other => match single_byte(other) {
             Some(decode) => Ok((decode(aff), decode(dic))),
-            None => Err(format!("unsupported encoding {other}")),
+            None => Err(format!("unsupported encoding {}", shown_name(other))),
         },
     }
 }
@@ -103,21 +103,42 @@ fn single_byte(set: &str) -> Option<fn(&[u8]) -> String> {
     })
 }
 
+/// Longest character set name read, in bytes, from a `SET` line or the first line of a
+/// hyphenation dictionary. Real names are a dozen bytes; a longer one is a corrupt file, refused
+/// before it is converted, upper-cased or copied into an error.
+const MAX_CHARSET_NAME: usize = 64;
+
+/// The character set name in `raw`, trimmed and in capitals; one longer than
+/// [`MAX_CHARSET_NAME`] bytes is refused.
+fn charset_name(raw: &[u8]) -> Result<String, String> {
+    if raw.len() > MAX_CHARSET_NAME {
+        return Err(format!("character set name longer than {MAX_CHARSET_NAME} bytes"));
+    }
+    Ok(String::from_utf8_lossy(raw).trim().to_ascii_uppercase())
+}
+
+/// A character set name as shown in an error: at most 32 characters.
+fn shown_name(name: &str) -> String {
+    let mut chars = name.chars();
+    let shown: String = chars.by_ref().take(32).collect();
+    if chars.next().is_some() { shown + "…" } else { shown }
+}
+
 /// Decode `bytes` from the character set `charset` names (any case): UTF-8 or one of the
-/// single-byte sets [`decode`] reads. Another set, or bytes that aren't UTF-8 under UTF-8, is an
-/// error naming it.
-pub(crate) fn decode_text(charset: &str, bytes: &[u8]) -> Result<String, String> {
-    let set = charset.trim().to_ascii_uppercase();
+/// single-byte sets [`decode`] reads. A name over [`MAX_CHARSET_NAME`] bytes, another set, or bytes
+/// that aren't UTF-8 under UTF-8, is an error.
+pub(crate) fn decode_text(charset: &[u8], bytes: &[u8]) -> Result<String, String> {
+    let set = charset_name(charset)?;
     match set.as_str() {
         "UTF-8" | "UTF8" => String::from_utf8(bytes.to_vec()).map_err(|e| format!("not UTF-8: {e}")),
-        other => single_byte(other).map(|decode| decode(bytes)).ok_or_else(|| format!("unsupported character set {}", charset.trim())),
+        other => single_byte(other).map(|decode| decode(bytes)).ok_or_else(|| format!("unsupported character set {}", shown_name(other))),
     }
 }
 
-/// The first arguments of the `.aff`'s first `SET` and `FLAG` lines, in capitals, found in one pass
+/// The first arguments of the `.aff`'s first `SET` and `FLAG` lines, as bytes, found in one pass
 /// over the whole file: a `FLAG UTF-8` after the rules still decides how the `.dic` flags are read,
 /// as in Hunspell. Only the first argument counts: `FLAG UTF-8 # Unicode flags` is UTF-8.
-fn directives(aff: &[u8]) -> (Option<String>, Option<String>) {
+fn directives(aff: &[u8]) -> (Option<&[u8]>, Option<&[u8]>) {
     let (mut set, mut flag) = (None, None);
     for l in aff.split(|&b| b == b'\n') {
         if set.is_some() && flag.is_some() {
@@ -134,7 +155,7 @@ fn directives(aff: &[u8]) -> (Option<String>, Option<String>) {
             .filter(|rest| rest.first().is_some_and(|b| matches!(b, b' ' | b'\t')))
             .and_then(|rest| rest.split(|b| matches!(b, b' ' | b'\t' | b'\r')).find(|f| !f.is_empty()));
         if let Some(a) = arg {
-            *slot.0 = Some(String::from_utf8_lossy(a).to_ascii_uppercase());
+            *slot.0 = Some(a);
         }
     }
     (set, flag)

@@ -47,12 +47,17 @@ impl Patterns {
     /// suites (`hyph_de_CH.dic`). Its first line names the character set: UTF-8 and the
     /// single-byte sets Hunspell dictionaries use (ISO 8859-1, -2, -7, -9 and -15, KOI8-R,
     /// Windows-1251) are read; another is refused, naming it. Keyword lines (`LEFTHYPHENMIN 2`,
-    /// `NOHYPHEN`…) are skipped, only the first level of a two-level file (`NEXTLEVEL`) is read,
-    /// and nonstandard patterns (`ss1/=s,1,2`) are left out: the patterns give plain break points.
+    /// `NOHYPHEN`…) are skipped, and nonstandard patterns (`ss1/=s,1,2`) are left out: the
+    /// patterns give plain break points.
+    ///
+    /// A two-level file (LibreOffice's German ones) puts compound-boundary patterns before
+    /// `NEXTLEVEL` and the word patterns after it; only the word patterns are read, so a
+    /// compound breaks where its syllables do and the compound level adds no break points.
     ///
     /// # Errors
-    /// A file over 64 MiB, the unsupported character set, bytes that aren't text in it, a
-    /// pattern this reader can't hold, or a file without patterns.
+    /// A file over 64 MiB, a first line too long to name a character set, the unsupported
+    /// character set, bytes that aren't text in it, a pattern this reader can't hold, or a
+    /// file without patterns.
     pub fn from_libhyphen(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() as u64 > crate::hunspell::MAX_FILE {
             return Err(format!("larger than {} bytes", crate::hunspell::MAX_FILE));
@@ -62,11 +67,18 @@ impl Patterns {
             Some(i) => (bytes.get(..i).unwrap_or_default(), bytes.get(i + 1..).unwrap_or_default()),
             None => (bytes, &[][..]),
         };
-        let text = crate::hunspell::decode_text(&String::from_utf8_lossy(first), rest)?;
+        let text = crate::hunspell::decode_text(first, rest)?;
+        // Libhyphen reads two levels at most: the word level is the second when there is one.
+        let word_level = usize::from(text.lines().any(|l| l.trim() == "NEXTLEVEL"));
+        let mut level = 0;
         let mut kept = String::with_capacity(text.len());
         for line in text.lines().map(str::trim) {
             if line == "NEXTLEVEL" {
-                break;
+                level += 1;
+                continue;
+            }
+            if level != word_level {
+                continue;
             }
             let keyword = line.split_whitespace().next().is_some_and(|w| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_uppercase()));
             if keyword || line.contains('/') {

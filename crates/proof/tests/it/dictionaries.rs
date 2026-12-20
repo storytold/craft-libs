@@ -192,18 +192,73 @@ fn chrono_now() -> i64 {
 }
 
 #[test]
-fn libhyphen_files_read_their_charset_first_level_and_skip_keywords() {
+fn libhyphen_files_read_their_charset_word_level_and_skip_keywords() {
     let breaks = |p: &Patterns, w: &str| p.points(&w.chars().collect::<Vec<_>>());
-    let file = b"ISO8859-1\nLEFTHYPHENMIN 2\nNOHYPHEN -,'\n% a comment\n\xe41b\nss1/=s,1,2\nNEXTLEVEL\nz1z\n";
+    let file = b"ISO8859-1\nLEFTHYPHENMIN 2\nz1z\nNEXTLEVEL\nNOHYPHEN -,'\n% a comment\n\xe41b\nss1/=s,1,2\n";
     let p = Patterns::from_libhyphen(file).unwrap();
-    assert!(breaks(&p, "\u{e4}b\u{e4}b\u{e4}b").is_some_and(|b| b.contains(&3)), "the Latin-1 pattern breaks after ä");
-    assert!(!breaks(&p, "zzzz").is_some_and(|b| !b.is_empty()), "second-level patterns are not read");
+    assert!(breaks(&p, "\u{e4}b\u{e4}b\u{e4}b").is_some_and(|b| b.contains(&3)), "the Latin-1 pattern after NEXTLEVEL breaks after \u{e4}");
+    assert!(!breaks(&p, "zzzz").is_some_and(|b| !b.is_empty()), "compound-level patterns give no ordinary breaks");
 
     let refused = Patterns::from_libhyphen(b"EBCDIC-US\na1b\n").unwrap_err();
     assert!(refused.contains("EBCDIC-US"), "{refused}");
     for hostile in [&b""[..], b"UTF-8\n", b"UTF-8\nLEFTHYPHENMIN 2\nNEXTLEVEL\n", b"UTF-8\n\xff\xfe\n", &[b'a'; 4096][..]] {
         assert!(Patterns::from_libhyphen(hostile).is_err());
     }
+
+    // A corrupt first line is refused without being copied whole into the error.
+    let junk_line = [&[b'~'; 1000][..], b"\na1b\n"].concat();
+    for hostile in [&[b'a'; 4096][..], &junk_line[..]] {
+        let error = Patterns::from_libhyphen(hostile).unwrap_err();
+        assert!(error.len() * 10 < hostile.len(), "{error}");
+    }
+    let name = "X-UNKNOWN-CHARACTER-SET-WITH-A-LONG-NAME-0123456789";
+    let error = Patterns::from_libhyphen(format!("{name}\na1b\n").as_bytes()).unwrap_err();
+    assert!(error.contains("X-UNKNOWN") && !error.contains(name), "{error}");
+    let aff = [&b"SET "[..], &[b'Q'; 4096][..], &b"\n"[..]].concat();
+    let error = craft_proof::hunspell::decode(&aff, b"1\nword\n").unwrap_err();
+    assert!(error.len() * 10 < aff.len(), "{error}");
+    let error = craft_proof::hunspell::decode(format!("SET {name}\n").as_bytes(), b"1\nword\n").unwrap_err();
+    assert!(error.contains("X-UNKNOWN") && !error.contains(name), "{error}");
+}
+
+/// Shaped like LibreOffice's German `hyph_de_*.dic`: keyword lines, the compound level (word parts
+/// with their boundaries, some nonstandard entries), `NEXTLEVEL`, then ordinary syllable patterns.
+const GERMAN_SHAPED: &str = "UTF-8
+LEFTHYPHENMIN 2
+RIGHTHYPHENMIN 2
+COMPOUNDLEFTHYPHENMIN 2
+COMPOUNDRIGHTHYPHENMIN 2
+.haus1t\u{fc}r
+haus1
+1t\u{fc}r.
+.sonnen1schirm
+sonnen1
+1schirm
+.garten1zaun
+1zaun.
+.schif1fahrt/ff=f,5,1
+.bet1tuch/tt=t,4,1
+NEXTLEVEL
+LEFTHYPHENMIN 2
+RIGHTHYPHENMIN 2
+1ba
+1ma
+1na
+1te
+1to
+m1m
+n1n
+1sch
+";
+
+#[test]
+fn libhyphen_two_level_files_break_ordinary_words_with_the_word_level() {
+    let p = Patterns::from_libhyphen(GERMAN_SHAPED.as_bytes()).unwrap();
+    let breaks = |w: &str| p.points(&w.chars().collect::<Vec<_>>()).unwrap_or_default();
+    let tomate = breaks("tomate");
+    assert!(tomate.contains(&2) && tomate.contains(&4), "a word in no compound gets its syllable breaks: {tomate:?}");
+    assert!(breaks("banane").contains(&2), "the word level after NEXTLEVEL is read");
+    assert!(!breaks("haust\u{fc}r").contains(&4), "a compound-level boundary alone gives no ordinary break");
 }
 
 #[test]
