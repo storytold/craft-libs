@@ -469,8 +469,10 @@ impl<'a> PageResolver<'a> {
             return None;
         }
         let (sep, fold) = (self.sep?, self.rules.ignore_case);
-        // Only the separators where the name and number both fit the longest ones are searched, so
-        // a part full of separators, or each prefix of a dash-heavy part, costs a few lookups.
+        // Only the separators where the name and number both fit the longest ones are searched: at
+        // most one per byte of the longest group number, each folding a name no longer than the
+        // longest group name. The cost per reference depends on the document's names, not on the
+        // length of the range.
         let mut from = t.len().saturating_sub(sep.len_utf8().saturating_add(self.number_limit));
         let mut to = t.len().min(self.group_names.limit.saturating_add(sep.len_utf8()));
         while !t.is_char_boundary(from) {
