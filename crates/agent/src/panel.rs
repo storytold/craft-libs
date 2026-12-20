@@ -172,6 +172,9 @@ pub struct AgentPanelState {
     say: Vec<(String, Politeness)>,
     /// The agent thread ended on its own (a panic): said once.
     thread_ended: bool,
+    /// Why the last New chat could not clear the saved chat: shown under the conversation until
+    /// the next request or chat, without the Try again of a failed request.
+    clear_failed: Option<String>,
 }
 
 impl AgentPanelState {
@@ -201,6 +204,7 @@ impl AgentPanelState {
             cards: Vec::new(),
             say: Vec::new(),
             thread_ended: false,
+            clear_failed: None,
         }
     }
 
@@ -475,11 +479,7 @@ impl AgentPanelState {
                 self.running = false;
                 self.drop_empty_answer();
                 // A tool still running when the turn ended did not finish.
-                for e in &mut self.entries {
-                    if let Entry::Tool { state: s @ ToolState::Running, .. } = e {
-                        *s = ToolState::Failed;
-                    }
-                }
+                unfinished_tools_failed(&mut self.entries);
                 // Calls still waiting can't be answered any more.
                 self.deny_all();
                 if stopped {
@@ -517,6 +517,7 @@ impl AgentPanelState {
         self.entries.push(Entry::User(text.to_string()));
         self.running = true;
         self.thread_ended = false;
+        self.clear_failed = None;
         Ok(())
     }
 
@@ -567,11 +568,14 @@ impl AgentPanelState {
             let _ = w.clear();
         }
         let old = std::mem::take(&mut self.entries);
+        self.clear_failed = None;
         if let Err(e) = self.write_transcript() {
             self.entries = old;
-            let words = self.words.clone();
-            self.say.push((words.clear_failed.fill(&[("error", &e)]), Politeness::Assertive));
-            self.entries.push(Entry::Error(e));
+            // The left turn's end is dropped, so its cards are closed here.
+            unfinished_tools_failed(&mut self.entries);
+            let line = self.words.clear_failed.fill(&[("error", &e)]);
+            self.say.push((line.clone(), Politeness::Assertive));
+            self.clear_failed = Some(line);
         }
     }
 
@@ -782,6 +786,9 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     if state.thread_ended {
         Notice::new(Tone::Bad, words.thread_ended.clone()).layout(NoticeLayout::Inline).show(ui);
     }
+    if let Some(line) = &state.clear_failed {
+        Notice::new(Tone::Bad, Label::from(line.clone())).layout(NoticeLayout::Inline).show(ui);
+    }
     if state.usage != Usage::default() {
         let line = words.usage.fill(&[("input", &state.usage.input.to_string()), ("output", &state.usage.output.to_string())]);
         Text::new(Label::from(line)).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
@@ -791,6 +798,15 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     }
     if let Some(text) = retry {
         state.draft = text;
+    }
+}
+
+/// Mark the tool cards still running as failed: their turn ended without finishing them.
+fn unfinished_tools_failed(entries: &mut [Entry]) {
+    for e in entries {
+        if let Entry::Tool { state: s @ ToolState::Running, .. } = e {
+            *s = ToolState::Failed;
+        }
     }
 }
 
@@ -990,9 +1006,14 @@ mod tests {
         std::fs::write(&blocked, b"").expect("file");
         s.folder = Some(blocked.clone());
         s.entries.push(Entry::User("old request".into()));
+        s.entries.push(Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running });
+        s.running = true;
         s.new_chat();
         assert_eq!(s.entries().first(), Some(&Entry::User("old request".into())), "{:?}", s.entries());
-        assert!(matches!(s.entries().last(), Some(Entry::Error(_))), "the failure is shown");
+        assert!(s.clear_failed.is_some(), "the failure is shown");
+        // Not as a failed request: its Try again would offer the old request again.
+        assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
+        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Failed, .. })), "the left turn's card still runs");
         s.folder = None;
         let _ = std::fs::remove_file(&blocked);
     }

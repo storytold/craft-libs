@@ -20,10 +20,10 @@ use std::time::Duration;
 use craft_jsonrpc::RpcError;
 use serde_json::{Value, json};
 
-use crate::TurnFlag;
 use crate::bridge::Remote;
 use crate::session::{ChatEvent, summarize};
 use crate::tools::{AgentContext, ToolResult};
+use crate::{Run, TurnFlag};
 
 /// The largest request body accepted (tool arguments are small; an image goes the other way).
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -36,6 +36,11 @@ const ALLOW_WAIT: Duration = Duration::from_secs(600);
 const ALLOW_POLL: Duration = Duration::from_millis(100);
 /// The most connections served at once; more are closed unread. The program opens a few.
 const MAX_CONNECTIONS: usize = 32;
+/// How long a connection may wait for the program's next request: it thinks between them.
+const IDLE_WAIT: Duration = Duration::from_secs(900);
+/// How long one request may take to arrive once its first byte has: a peer that trickles one in
+/// can't hold a connection for longer.
+const REQUEST_TIME: Duration = Duration::from_secs(60);
 
 /// Where a tool call reports to the panel, and how much it may do without asking.
 #[derive(Clone)]
@@ -68,14 +73,14 @@ impl Gate {
 }
 
 /// The flag of the turn running now.
-fn current(turn: &TurnFlag) -> Arc<AtomicBool> {
-    turn.read().map(|t| t.clone()).unwrap_or_else(|_| Arc::new(AtomicBool::new(true)))
+fn current(turn: &TurnFlag) -> Arc<Run> {
+    turn.read().map(|t| t.clone()).unwrap_or_else(|_| Run::ended())
 }
 
 /// Whether a request that arrived in the turn of `stamp` may still act: that turn runs and was not
 /// stopped.
-fn live(turn: &TurnFlag, stamp: &Arc<AtomicBool>) -> bool {
-    !stamp.load(Ordering::Relaxed) && Arc::ptr_eq(&current(turn), stamp)
+fn live(turn: &TurnFlag, stamp: &Arc<Run>) -> bool {
+    !stamp.stopped() && Arc::ptr_eq(&current(turn), stamp)
 }
 
 /// A running endpoint; dropping it stops the listener.
@@ -113,7 +118,7 @@ impl Drop for Endpoint {
 
 /// One JSON-RPC message on its way to the server thread, the Stop flag of the turn it arrived in,
 /// and where its answer goes.
-type Job = (Value, Arc<AtomicBool>, Sender<Option<Value>>);
+type Job = (Value, Arc<Run>, Sender<Option<Value>>);
 
 /// Counts a connection while it is served.
 struct Open(Arc<AtomicUsize>);
@@ -198,7 +203,7 @@ impl<'a> Server<'a> {
 
     /// The answer to one JSON-RPC message or batch that arrived in the turn of `stamp`; `None` for
     /// notifications alone.
-    pub(crate) fn handle(&mut self, msg: &Value, stamp: &Arc<AtomicBool>) -> Option<Value> {
+    pub(crate) fn handle(&mut self, msg: &Value, stamp: &Arc<Run>) -> Option<Value> {
         let in_batch = msg.is_array();
         let limits = craft_mcp::jsonrpc_limits();
         let Self { session, remote, gate } = self;
@@ -211,7 +216,7 @@ impl<'a> Server<'a> {
                     return answer;
                 }
                 match request.method {
-                    "tools/list" => Ok(craft_mcp::tool_list(Value::Array(list(remote, gate)?))),
+                    "tools/list" => Ok(craft_mcp::tool_list(Value::Array(list(remote, gate, stamp)?))),
                     "tools/call" => {
                         let params = request.params.cloned().unwrap_or_else(|| json!({}));
                         let (name, args) = craft_mcp::tool_call(&params)?;
@@ -231,9 +236,16 @@ impl<'a> Server<'a> {
 }
 
 /// The tools the agent is offered: the app's, `load_skill`, and only the read-only ones while the
-/// app reads only.
-fn list(remote: &Remote, gate: &Gate) -> Result<Vec<Value>, RpcError> {
+/// app reads only. A run that is over gets none: the window may show another document by now.
+fn list(remote: &Remote, gate: &Gate, stamp: &Arc<Run>) -> Result<Vec<Value>, RpcError> {
+    let over = || RpcError::new(-32603, "the agent's run is over");
+    if !live(&gate.turn, stamp) {
+        return Err(over());
+    }
     let mut tools = remote.tools().map_err(|e| RpcError::new(-32603, e))?;
+    if !live(&gate.turn, stamp) {
+        return Err(over());
+    }
     tools.push(crate::skills::tool_definition());
     if gate.reading_only() {
         tools = match gate.context.read_only() {
@@ -246,7 +258,7 @@ fn list(remote: &Remote, gate: &Gate) -> Result<Vec<Value>, RpcError> {
 
 /// Run one call that arrived in the turn of `stamp` through the Stop check, the read-only refusal
 /// and the Ask/Auto gate, reporting its card to the panel.
-pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_id: &str, name: &str, args: &Value) -> ToolResult {
+pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<Run>, call_id: &str, name: &str, args: &Value) -> ToolResult {
     let context = &gate.context;
     let end = |ok: bool, title: String, text: &str| {
         (gate.sink)(ChatEvent::ToolEnd { id: call_id.to_string(), name: name.to_string(), ok, title, text: summarize(text) });
@@ -320,9 +332,11 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_i
     let (turn, own, held) = (gate.clone(), stamp.clone(), (name.to_string(), args.clone()));
     let wanted = move || live(&turn.turn, &own) && !(turn.reading_only() && turn.context.read_only_refusal(&held.0, &held.1).is_some());
     let result = remote.call_while(name, args, Box::new(wanted));
-    // The turn ended while the window had the call: its answer still goes to the program, but the
-    // panel (maybe showing the next chat by now) and the next turn's edit mark hear nothing of it.
-    if !live(&gate.turn, stamp) {
+    // The run ended while the window had the call: its answer still goes to the program, but the
+    // panel (maybe showing the next chat by now) and the next run's edit mark hear nothing of it.
+    // The run can't end in between: its end waits for this read guard, so `Done` comes after.
+    let Ok(now) = gate.turn.read() else { return result };
+    if stamp.stopped() || !Arc::ptr_eq(&now, stamp) {
         return result;
     }
     if !result.is_error && context.mutating(name, args) {
@@ -332,15 +346,13 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_i
     for shown in &result.shown {
         (gate.sink)(ChatEvent::Shown(shown.clone()));
     }
+    drop(now);
     result
 }
 
 /// Serve one keep-alive connection until it closes or sends something unreadable. Each request is
 /// tied to the turn running when it arrived.
 fn connection(stream: TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: &Sender<Job>) {
-    if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(900))) {
-        log::warn!("can't set the read timeout: {e}");
-    }
     let mut out = match stream.try_clone() {
         Ok(s) => s,
         Err(e) => {
@@ -348,9 +360,9 @@ fn connection(stream: TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: 
             return;
         }
     };
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Deadlined { stream, deadline: None });
     loop {
-        let request = match read_request(&mut reader) {
+        let request = match timed_request(&mut reader, REQUEST_TIME) {
             Ok(Some(r)) => r,
             Ok(None) => return,
             Err(status) => {
@@ -495,6 +507,38 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>, u16> {
     Ok(Some(Request { body, ..req }))
 }
 
+/// A connection whose reads end at `deadline`, or wait [`IDLE_WAIT`] each without one.
+struct Deadlined {
+    stream: TcpStream,
+    deadline: Option<std::time::Instant>,
+}
+
+impl std::io::Read for Deadlined {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let wait = match self.deadline {
+            Some(d) => d.saturating_duration_since(std::time::Instant::now()),
+            None => IDLE_WAIT,
+        };
+        if wait.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(wait))?;
+        self.stream.read(buf)
+    }
+}
+
+/// The next request: waiting for its first byte as long as the program thinks, then at most `time`
+/// for the rest of it.
+fn timed_request(reader: &mut BufReader<Deadlined>, time: Duration) -> Result<Option<Request>, u16> {
+    reader.get_mut().deadline = None;
+    match reader.fill_buf() {
+        Ok([]) | Err(_) => return Ok(None),
+        Ok(_) => {}
+    }
+    reader.get_mut().deadline = Some(std::time::Instant::now() + time);
+    read_request(reader)
+}
+
 enum LineError {
     TooLong,
     Io,
@@ -616,7 +660,7 @@ mod tests {
             context: Arc::new(Sample),
             permission: Arc::new(AtomicU8::new(1)),
             sink: Arc::new(|_| {}),
-            turn: Arc::new(std::sync::RwLock::new(Arc::new(AtomicBool::new(false)))),
+            turn: Arc::new(std::sync::RwLock::new(Run::of(&Arc::new(AtomicBool::new(false))))),
             edited: Arc::new(AtomicBool::new(false)),
             skills: Arc::new(std::sync::RwLock::new(Vec::new())),
             read_only: Arc::new(AtomicBool::new(live)),
@@ -732,7 +776,7 @@ mod tests {
         let answer = server.handle(&init, &stamp).unwrap_or_default();
         assert_eq!(answer.pointer("/result/serverInfo/name").and_then(Value::as_str), Some("sample"));
         assert!(server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &stamp).is_none());
-        stamp.store(true, Ordering::Relaxed);
+        stamp.stop.store(true, Ordering::Relaxed);
         let create = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
         let answer = server.handle(&create, &stamp).unwrap_or_default();
         assert!(answer.to_string().contains("stopped"), "{answer}");
@@ -746,13 +790,17 @@ mod tests {
         // Queued in the first turn, which has ended (not stopped); the next turn has started since.
         let old = current(&g.turn);
         if let Ok(mut t) = g.turn.write() {
-            *t = Arc::new(AtomicBool::new(false));
+            *t = Run::of(&Arc::new(AtomicBool::new(false)));
         }
         let create = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
         let answer = server.handle(&create, &old).unwrap_or_default();
         assert!(!answer.to_string().contains("ran create"), "{answer}");
         let answer = server.handle(&create, &current(&g.turn)).unwrap_or_default();
         assert!(answer.to_string().contains("ran create"), "the new turn's own call runs: {answer}");
+        // Nor does it read the tools of the next one (the window may show another document).
+        let list = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"});
+        assert!(names(server.handle(&list, &old)).is_empty(), "an earlier run got the tools of now");
+        assert!(!names(server.handle(&list, &current(&g.turn))).is_empty());
     }
 
     #[test]
@@ -841,7 +889,7 @@ mod tests {
         std::thread::spawn(move || {
             std::thread::sleep(after);
             if let Ok(mut t) = turn.write() {
-                *t = Arc::new(AtomicBool::new(true));
+                *t = Run::ended();
             }
         })
     }
@@ -863,10 +911,9 @@ mod tests {
         });
         let ended = retire_later(&g, Duration::from_millis(200));
         let save = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_file", "arguments": {}}});
-        let started = std::time::Instant::now();
         let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
         let _ = ended.join();
-        assert!(started.elapsed() < ALLOW_WAIT / 2, "the wait outlived its turn");
+        // "stopped", not "did not answer in time": the turn's end, not the time limit, ended the wait.
         assert!(answer.to_string().contains("stopped"), "{answer}");
         assert!(expired.load(Ordering::Relaxed), "the card is taken down");
     }
@@ -907,6 +954,39 @@ mod tests {
         assert!(answer.pointer("/result").is_some(), "the program still gets its answer: {answer}");
         assert_eq!(ends.load(Ordering::Relaxed), 0, "the late answer reached the panel");
         assert!(!g.edited.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_request_trickled_in_is_cut_off_at_its_deadline() {
+        use std::io::Write as _;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let mut peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        // One header byte at a time for a few seconds, then the end of the request: whole, it
+        // would be read, but its deadline comes long before.
+        let trickle = std::thread::spawn(move || {
+            let _ = peer.write_all(
+                b"POST /mcp HTTP/1.1
+X: ",
+            );
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(30));
+                if peer.write_all(b"a").is_err() {
+                    return;
+                }
+            }
+            let _ = peer.write_all(
+                b"
+Content-Length: 0
+
+",
+            );
+        });
+        let mut reader = BufReader::new(Deadlined { stream, deadline: None });
+        let read = timed_request(&mut reader, Duration::from_millis(200));
+        drop(reader);
+        let _ = trickle.join();
+        assert!(read.is_err(), "the trickled request was read whole");
     }
 
     #[test]

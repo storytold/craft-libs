@@ -255,8 +255,33 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     done
 }
 
-/// The Stop flag of the turn that is running now (each turn has its own).
-pub type TurnFlag = Arc<std::sync::RwLock<Arc<AtomicBool>>>;
+/// One run of the program: a tool call belongs to the run it arrived in, and acts only while that
+/// run is the current one and its turn was not stopped. A turn's request and its look at the result
+/// are two runs sharing one Stop flag.
+pub struct Run {
+    stop: Arc<AtomicBool>,
+}
+
+impl Run {
+    /// A run of the turn whose Stop flag is `stop`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn of(stop: &Arc<AtomicBool>) -> Arc<Self> {
+        Arc::new(Self { stop: stop.clone() })
+    }
+
+    /// The stand-in between runs: nothing belongs to it.
+    pub(crate) fn ended() -> Arc<Self> {
+        Arc::new(Self { stop: Arc::new(AtomicBool::new(true)) })
+    }
+
+    /// Whether the person stopped its turn (always, for the stand-in between runs).
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// The run going on now.
+pub type TurnFlag = Arc<std::sync::RwLock<Arc<Run>>>;
 
 /// What the panel tells the worker to do.
 enum Command {
@@ -343,11 +368,14 @@ impl Worker {
             while let Ok(command) = inbox.recv() {
                 match command {
                     Command::Turn { text, context, images, read_only, cancel } => {
-                        if let Err(e) = agent.run_turn(&text, context, &images, read_only, &sink, &cancel) {
+                        let stopped = agent.run_turn(&text, context, &images, read_only, &sink, &cancel).unwrap_or_else(|e| {
                             sink(ChatEvent::Error(e));
-                            sink(ChatEvent::Done { stopped: false });
-                        }
+                            false
+                        });
+                        // The program's conversation is saved before the panel saves the transcript on
+                        // `Done`: a reopened chat never pairs this turn with an older conversation.
                         save(&agent, history.as_deref());
+                        sink(ChatEvent::Done { stopped });
                     }
                     Command::Clear => {
                         agent.clear();
@@ -459,6 +487,13 @@ fn save(agent: &Agent, path: Option<&Path>) {
         && let Err(e) = agent.save_history(path)
     {
         log::warn!("{e}");
+        // The file left would resume an older conversation than the transcript shows: without it,
+        // the chat goes on in a new one.
+        if let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("can't remove the outdated conversation: {}", e.kind());
+        }
     }
 }
 

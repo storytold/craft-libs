@@ -85,7 +85,7 @@ impl Agent {
             review: Arc::new(AtomicBool::new(true)),
             read_only: Arc::new(AtomicBool::new(false)),
             turn_read_only: Arc::new(AtomicBool::new(false)),
-            turn: Arc::new(std::sync::RwLock::new(Arc::new(AtomicBool::new(false)))),
+            turn: Arc::new(std::sync::RwLock::new(crate::Run::ended())),
             sink: None,
             workdir: None,
             cli_session: None,
@@ -119,7 +119,9 @@ impl Agent {
     }
 
     /// Run one request to its end. `read_only`: the turn reads only, as decided when it was sent.
-    /// Reports everything through `out`; the error is the one the panel shows as a failed turn.
+    /// Reports everything through `out` but the turn's end: `true` when the person stopped it, the
+    /// error the one the panel shows as a failed turn. The caller sends [`ChatEvent::Done`] once it
+    /// has saved what it keeps of the conversation, as the panel saves the transcript on it.
     pub fn run_turn(
         &mut self,
         text: &str,
@@ -128,18 +130,20 @@ impl Agent {
         read_only: bool,
         out: &dyn Fn(ChatEvent),
         cancel: &Arc<AtomicBool>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let context = context.filter(|c| !c.trim().is_empty());
         self.turn_read_only.store(read_only, Ordering::Relaxed);
-        if let Ok(mut turn) = self.turn.write() {
-            *turn = cancel.clone();
-        }
         let prompt = context.map_or_else(|| text.to_string(), |c| format!("{c}\n\n{text}"));
         let outcome = self.passes(&prompt, images, out, cancel);
-        // The turn is over: a call of it still waiting for the window runs nothing, and the
-        // program's token no longer reaches the tools.
+        self.retire();
+        outcome
+    }
+
+    /// End the run going on: a call of it still waiting for the window runs nothing, and the
+    /// program's token no longer reaches the tools.
+    fn retire(&self) {
         if let Ok(mut turn) = self.turn.write() {
-            *turn = Arc::new(AtomicBool::new(true));
+            *turn = crate::Run::ended();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(endpoint) = &self.endpoint
@@ -147,8 +151,6 @@ impl Agent {
         {
             log::warn!("{e}");
         }
-        out(ChatEvent::Done { stopped: outcome? });
-        Ok(())
     }
 
     /// The request and the optional look at its result; `true` when the person stopped it.
@@ -157,12 +159,15 @@ impl Agent {
         if self.pass(prompt, images, out, cancel)? {
             return Ok(true);
         }
+        // What the request's run still has queued must not run during the look or the next run.
+        self.retire();
         // One look at the result after a turn that changed it: the program gets the picture in the
         // same conversation and fixes what it sees.
         if self.review.load(Ordering::Relaxed)
             && self.edited.load(Ordering::Relaxed)
             && !cancel.load(Ordering::Relaxed)
             && let Some(review) = self.context.review()
+            && !refused_now(&self.context, &self.read_only, &self.turn_read_only, &review)
             && let Some(image) = self.look(&review, out, cancel)
         {
             // The request itself is done; a program that can't take the picture leaves it at that.
@@ -228,8 +233,11 @@ impl Agent {
             self.endpoint = Some(endpoint);
         }
         let endpoint = self.endpoint.as_ref().ok_or_else(|| "can't serve the app's tools".to_string())?;
-        // Each run gets a token of its own: an earlier run, or what it left behind, is refused.
+        // Each run gets a token and a stamp of its own: an earlier run, or what it left behind, is refused.
         let token = endpoint.renew()?;
+        if let Ok(mut turn) = self.turn.write() {
+            *turn = crate::Run::of(cancel);
+        }
         let app = self.context.app_id().to_string();
         let workdir = self.workdir.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("{}-agent", crate::cli::server_name(&app))));
         let session = self.cli_session.as_ref().filter(|(k, _)| *k == kind).map(|(_, s)| s.clone());
@@ -289,8 +297,11 @@ impl Agent {
     fn look(&self, review: &crate::tools::Review, out: &dyn Fn(ChatEvent), cancel: &Arc<AtomicBool>) -> Option<Image> {
         let id = "self-review".to_string();
         out(ChatEvent::ToolStart { id: id.clone(), name: review.tool.clone(), args: review.args.clone() });
-        let stop = cancel.clone();
-        let result = self.remote.call_while(&review.tool, &review.args, Box::new(move || !stop.load(Ordering::Relaxed)));
+        // The window gets to the capture later: Stop or the read-only mode may come first.
+        let (stop, context, read_only, turn_read_only, held) =
+            (cancel.clone(), self.context.clone(), self.read_only.clone(), self.turn_read_only.clone(), review.clone());
+        let wanted = move || !stop.load(Ordering::Relaxed) && !refused_now(&context, &read_only, &turn_read_only, &held);
+        let result = self.remote.call_while(&review.tool, &review.args, Box::new(wanted));
         let image = result.first_image().filter(|_| !result.is_error);
         out(ChatEvent::ToolEnd {
             id,
@@ -362,6 +373,12 @@ pub fn approval_detail(args: &Value) -> String {
         v => v.to_string(),
     };
     crate::clip(&text, 300)
+}
+
+/// Whether the read-only mode, as it is now, refuses the look at the result: the app's read-only
+/// set decides it as it does for the program's own calls.
+fn refused_now(context: &Arc<dyn AgentContext>, read_only: &AtomicBool, turn_read_only: &AtomicBool, review: &crate::tools::Review) -> bool {
+    (read_only.load(Ordering::Relaxed) || turn_read_only.load(Ordering::Relaxed)) && context.read_only_refusal(&review.tool, &review.args).is_some()
 }
 
 #[cfg(test)]
@@ -459,9 +476,12 @@ mod tests {
         // No panel to report to (and maybe no program): the turn fails, which is one of its ends.
         let mut a = agent(CliKind::ClaudeCode);
         let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut t) = a.turn.write() {
+            *t = crate::Run::of(&cancel);
+        }
         assert!(a.run_turn("hi", None, &[], false, &|_| {}, &cancel).is_err());
         let now = a.turn.read().map(|t| t.clone()).ok();
-        assert!(now.is_some_and(|t| !Arc::ptr_eq(&t, &cancel) && t.load(Ordering::Relaxed)), "a call of the ended turn could still run");
+        assert!(now.is_some_and(|t| t.stopped()), "a call of the ended turn could still run");
     }
 
     #[test]

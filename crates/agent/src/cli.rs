@@ -296,11 +296,15 @@ fn opencode_standalone(program: &Path, cancel: &AtomicBool) -> bool {
     if let Some(s) = known.lock().ok().and_then(|k| k.get(program).copied()) {
         return s;
     }
-    let Some((ok, help, _)) = finished(program, &["run", "--help"], Some(cancel)) else { return false };
+    let Some((ok, help, cut)) = finished(program, &["run", "--help"], Some(cancel)) else { return false };
     let standalone = lists_standalone(&help);
-    // Remembered only when the program answered: one that failed to start (or was stopped) is
-    // asked again on the next turn, instead of losing the flag until the app restarts.
-    if ok && let Ok(mut k) = known.lock() {
+    // Remembered only when the program answered in full: one that failed to start (or was
+    // stopped), or a help cut before the flag, is asked again on the next turn, instead of losing
+    // the flag until the app restarts.
+    if ok
+        && (standalone || !cut)
+        && let Ok(mut k) = known.lock()
+    {
         k.insert(program.to_path_buf(), standalone);
     }
     standalone
@@ -436,7 +440,8 @@ impl Staged {
             return Ok(dir.clone());
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let parent = workdir.join("runs");
+        // Absolute: the program runs in `workdir`, where a relative path would point elsewhere.
+        let parent = std::path::absolute(workdir.join("runs"))?;
         std::fs::create_dir_all(&parent)?;
         let dir = parent.join(format!("{stamp}-{}", std::process::id()));
         // A new folder, never one that is there already.
@@ -1253,6 +1258,19 @@ mod tests {
         assert!(args(&command(&turn, std::slice::from_ref(&file), Path::new("mcp.json"), false)).windows(2).any(|w| w == ["--file", "/tmp/a.png"]));
         turn.kind = CliKind::Codex;
         assert!(args(&command(&turn, std::slice::from_ref(&file), Path::new("mcp.json"), false)).windows(2).any(|w| w == ["--image", "/tmp/a.png"]));
+    }
+
+    #[test]
+    fn staged_files_are_found_from_inside_a_relative_working_folder() {
+        // The program runs in the working folder: a path relative to the app's folder would miss.
+        let top = format!("craft-agent-staged-{}", std::process::id());
+        let workdir = Path::new(&top).join("cli");
+        let mut staged = Staged(None);
+        let path = staged.write(&workdir, "mcp.json", b"{}").expect("staged");
+        assert!(path.is_absolute(), "{}", path.display());
+        assert!(path.is_file());
+        drop(staged);
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
