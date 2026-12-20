@@ -7,7 +7,7 @@
 use craft_behavior::{EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
-use craft_ui::contract::OpenChange;
+use craft_ui::contract::{DropPayload, OpenChange};
 
 use super::footer::{LayersFooterAction, LayersFooterButton};
 use crate::ui::filter::LayerFilter;
@@ -56,7 +56,9 @@ pub enum LayersEvent<K> {
     /// view change: no undo step.
     Open(OpenChange<K>),
     /// A layer's effects and Smart Filter rows asked to open or close: the `fx` disclosure, or the
-    /// effects commands on the lead; `all` (Alt) for every layer.
+    /// effects commands on the lead; `all` (Alt) for every layer. A stack thumbnail's badge
+    /// ([`LayerInfo::stack_thumbs`](crate::ui::tree::LayerInfo::stack_thumbs)) sends none: its activation arrives as
+    /// the thumbnail's click, and the host opens or closes that thumbnail's group.
     #[non_exhaustive]
     FxOpen {
         /// The layer.
@@ -69,8 +71,8 @@ pub enum LayersEvent<K> {
     /// A rename committed: never empty after trimming, never the unchanged name.
     #[non_exhaustive]
     Rename {
-        /// The layer.
-        layer: K,
+        /// The renamed row: a layer or a renamable sub-row.
+        row: LayerRowKey<K>,
         /// The new name, trimmed.
         text: String,
     },
@@ -112,10 +114,22 @@ pub enum LayersEvent<K> {
     /// layer.
     Properties(LayerPropertyEdit),
     /// The filter bar's edit, for a filter binding that does not write through.
-    Filter(EditEvent<LayerFilter>),
+    Filter(Box<EditEvent<LayerFilter>>),
     /// A drop of rows or a mask thumbnail (a drag, a stacking key in the list, or a stacking command): one `Set`, one
     /// undo step.
     Drop(EditEvent<LayerDrop<K>>),
+    /// A mask thumbnail's drag released over a row with no drop: onto its own row, or onto a row that does not take
+    /// the mask. Nothing moved; the app may select `layer` and target its composite. A release outside the rows, an
+    /// Escape and a taken drop (`Drop`) report none.
+    #[non_exhaustive]
+    MaskReleased {
+        /// The layer the mask belongs to.
+        layer: K,
+        /// The mask: [`LayerPart::LayerMask`] or [`LayerPart::VectorMask`].
+        part: LayerPart,
+        /// The layer of the row it was released over.
+        over: K,
+    },
     /// A press on a footer button.
     Footer(LayersFooterAction),
     /// Rows dropped on a footer button: Delete deletes layers, clears effects, removes filters,
@@ -126,6 +140,8 @@ pub enum LayersEvent<K> {
         button: LayersFooterButton,
         /// What was dropped: layer rows, effects or filter rows, or one [`LayerRowKey::Mask`].
         rows: Vec<LayerRowKey<K>>,
+        /// The modifiers held at release, even if the keys changed before delivery.
+        mods: Mods,
     },
     /// Alt-click on the line between two sibling layers (Photoshop): clip the upper layer to the one below, or release
     /// it when it is clipped already.
@@ -144,6 +160,35 @@ pub enum LayersEvent<K> {
         /// The host's command.
         command: String,
     },
+    /// A claimed press on a cell of the eye or lock column ([`LayersPanel::row_look`](super::LayersPanel::row_look)),
+    /// with no `Toggle`: the app applies its own rule on the modifiers (Cmd on an eye is Outline, Cmd+Alt Outline
+    /// Others, Alt on a lock Lock Others).
+    #[non_exhaustive]
+    CellClick {
+        /// The row.
+        row: LayerRowKey<K>,
+        /// The column.
+        column: LayerColumn,
+        /// The modifiers held.
+        mods: Mods,
+    },
+    /// Delete or Backspace in the rows of a [`deletable`](super::LayersPanel::deletable) panel: the selected rows when
+    /// the lead is selected, else the lead.
+    Delete(Vec<LayerRowKey<K>>),
+    /// A payload of the host's type, dragged from outside the list, released `position` of the layer `target`
+    /// ([`LayersPanel::takes_drop`](super::LayersPanel::takes_drop)); `copy` when the operation is Copy. A
+    /// `LayersDrag` still reports `Drop`.
+    #[non_exhaustive]
+    HostDrop {
+        /// The payload dragged.
+        payload: DropPayload,
+        /// The layer the payload was released on.
+        target: K,
+        /// Where in relation to `target`.
+        position: LayerPosition,
+        /// Whether the drop operation is Copy.
+        copy: bool,
+    },
 }
 
 // `#[non_exhaustive]` variants have no struct literal outside the crate: these constructors are what the
@@ -159,9 +204,19 @@ impl<K> LayersEvent<K> {
         Self::MaskLink { layer, part, linked }
     }
 
+    /// The mask `part` of `layer` released over the row of `over` with no drop.
+    pub fn mask_released(layer: K, part: LayerPart, over: K) -> Self {
+        Self::MaskReleased { layer, part, over }
+    }
+
     /// A double click or Enter on `row` that isn't a rename.
     pub fn activate(row: LayerRowKey<K>, on: ActivateOn) -> Self {
         Self::Activate { row, on }
+    }
+
+    /// A committed rename of `row` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
+    pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
+        Self::Rename { row, text: text.into() }
     }
 
     /// A layer's effects and Smart Filter rows asked to open or close.
@@ -169,14 +224,29 @@ impl<K> LayersEvent<K> {
         Self::FxOpen { layer, open, all }
     }
 
-    /// `rows` dropped on footer `button`.
+    /// `rows` dropped on footer `button` with no modifiers, preserving legacy callers.
     pub fn footer_drop(button: LayersFooterButton, rows: Vec<LayerRowKey<K>>) -> Self {
-        Self::FooterDrop { button, rows }
+        Self::footer_drop_with_mods(button, rows, Mods::NONE)
+    }
+
+    /// `rows` dropped on footer `button`, with the modifiers held at release.
+    pub fn footer_drop_with_mods(button: LayersFooterButton, rows: Vec<LayerRowKey<K>>, mods: Mods) -> Self {
+        Self::FooterDrop { button, rows, mods }
     }
 
     /// A pick of the host's `command` in the row menu opened at `target`.
     pub fn menu(target: MenuTarget<K>, command: impl Into<String>) -> Self {
         Self::Menu { target, command: command.into() }
+    }
+
+    /// A host payload released `position` of the layer `target`; `copy` when the operation is Copy.
+    pub fn host_drop(payload: DropPayload, target: K, position: LayerPosition, copy: bool) -> Self {
+        Self::HostDrop { payload, target, position, copy }
+    }
+
+    /// A claimed press on `column` of `row`, with the modifiers held.
+    pub fn cell_click(row: LayerRowKey<K>, column: LayerColumn, mods: Mods) -> Self {
+        Self::CellClick { row, column, mods }
     }
 }
 
@@ -193,12 +263,24 @@ pub struct LayerSelect<Id> {
     /// The effects or Smart Filter row a click, a right-click or a selection key picked, which the app may select on
     /// its own ([`LayerSelection::sub_row`](crate::ui::tree::LayerSelection::sub_row)); `None` on a layer row.
     pub row: Option<LayerRowKey<Id>>,
+    /// The modifiers of the press that made the change; `Mods::NONE` from keys.
+    pub mods: Mods,
+    /// A primary-button click on the row made the change. `false` for a key, a right-click, a marquee, an access
+    /// action and a select the filter bar makes, so a host can act on a row click alone (photocraft#19671).
+    pub click: bool,
 }
 
 impl<Id> LayerSelect<Id> {
-    /// A selection change with an optional thumbnail target, made on a layer row.
+    /// A selection change with an optional thumbnail target, made on a layer row, not by a click.
     pub fn new(change: SelectionChange<Id>, part: Option<LayerPart>) -> Self {
-        Self { change, part, row: None }
+        Self { change, part, row: None, mods: Mods::NONE, click: false }
+    }
+
+    /// The change made by a primary-button click on the row.
+    #[must_use]
+    pub fn by_click(mut self) -> Self {
+        self.click = true;
+        self
     }
 
     /// The change made on `row`; a layer row leaves [`row`](Self::row) `None`.
@@ -378,6 +460,10 @@ pub struct MenuTarget<Id> {
     pub row: Option<LayerRowKey<Id>>,
     /// The thumbnail the press landed on, if known.
     pub part: Option<LayerPart>,
+    /// The pointer opened the menu on the layer's effects badge.
+    pub on_effects_badge: bool,
+    /// The pointer opened the menu on a group's disclosure triangle.
+    pub on_disclosure: bool,
     /// The row is one of several selected rows: the command applies to all of them.
     pub on_selection: bool,
 }
@@ -385,6 +471,6 @@ pub struct MenuTarget<Id> {
 impl<Id> MenuTarget<Id> {
     /// A menu opened on `row` (`None`: the empty space), on no thumbnail and no multi-selection.
     pub fn new(row: Option<LayerRowKey<Id>>) -> Self {
-        Self { row, part: None, on_selection: false }
+        Self { row, part: None, on_effects_badge: false, on_disclosure: false, on_selection: false }
     }
 }

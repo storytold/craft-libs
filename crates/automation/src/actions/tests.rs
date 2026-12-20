@@ -80,24 +80,57 @@ fn action_list_file_round_trip_keeps_pc_json() {
     assert_eq!(back.sets, ["Empty"]);
     assert_eq!(ActionList::from_file(back).sets(), ["S", "Empty"]);
 }
-// A file that repeats a name keeps a later action's own name: `Foo, Foo, Foo 2` renames the repeat
-// (`Foo 3`), never the real `Foo 2`; a merge does the same against the names already in the list.
+// An empty set made before filled ones keeps its place through a save; a file of the older layout
+// (empty sets in `sets`, no `set_order`) loads with its filled sets first.
 #[trial]
-fn action_names_in_a_file_keep_their_own_names_and_rename_only_repeats() {
+fn set_order_survives_the_file() {
+    let mut list = ActionList::new();
+    list.new_set("A").unwrap();
+    list.new_set("B").unwrap();
+    list.new_set("C").unwrap();
+    list.push(Action { set: Some("B".into()), ..action("X", &[]) }).unwrap();
+    list.push(Action { set: Some("C".into()), ..action("Y", &[]) }).unwrap();
+    let back = ActionList::from_file(ActionsFile::from_json(&list.to_file().to_json().unwrap()).unwrap());
+    assert_eq!(back.sets(), ["A", "B", "C"]);
+
+    let old = r#"{"version":1,"actions":[{"name":"X","steps":[],"set":"F"}],"sets":["E"]}"#;
+    assert_eq!(ActionList::from_file(ActionsFile::from_json(old).unwrap()).sets(), ["F", "E"]);
+}
+// A file's action names are kept, also where the file repeats one or the list has it already, as
+// Photoshop loads a file (#26172).
+#[trial]
+fn action_names_in_a_file_are_kept_where_they_repeat() {
     let names = |list: &ActionList| list.actions.iter().map(|action| action.name.clone()).collect::<Vec<_>>();
     let file = || ActionsFile::new(vec![action("Foo", &[]), action("Foo", &[]), action("Foo 2", &[])], Vec::new());
-    assert_eq!(names(&ActionList::from_file(file())), ["Foo", "Foo 3", "Foo 2"]);
+    assert_eq!(names(&ActionList::from_file(file())), ["Foo", "Foo", "Foo 2"]);
 
     let mut list = list_of(vec![action("Foo", &[])]);
     let merged = list.merge_file(file(), false, |_, _| {});
-    assert_eq!(names(&list), ["Foo", "Foo 3", "Foo 4", "Foo 2"]);
-    assert_eq!(merged.renames, [("Foo".to_owned(), "Foo 3".to_owned()), ("Foo".to_owned(), "Foo 4".to_owned())]);
+    assert_eq!(names(&list), ["Foo", "Foo", "Foo", "Foo 2"]);
+    assert!(merged.renames.is_empty());
+}
+
+// An action may take a name another action has, in another set or its own (#26172): New Action,
+// a whole action pushed and Rename keep the name. Set names stay unique.
+#[trial]
+fn action_names_may_repeat_in_any_set() {
+    let mut list = ActionList::new();
+    list.new_action("Twin", Some("C".into())).unwrap();
+    list.new_action("Twin", Some("D".into())).unwrap();
+    list.new_action("Twin", Some("D".into())).unwrap();
+    list.push(Action { set: Some("C".into()), ..action("Twin", &[]) }).unwrap();
+    let other = list.new_action("Other", Some("C".into())).unwrap();
+    list.rename(other, "Twin", |_, _, _| {}).unwrap();
+    let rows: Vec<(&str, Option<&str>)> = list.actions().iter().map(|action| (action.name.as_str(), action.set.as_deref())).collect();
+    assert_eq!(rows, [("Twin", Some("C")), ("Twin", Some("D")), ("Twin", Some("D")), ("Twin", Some("C")), ("Twin", Some("C"))]);
+
+    assert_eq!(list.new_set("C"), Err(ActionListError::NameTaken("C".into())));
 }
 
 // A PhotoCraft file with folder occurrences: two folders named "Basics" and an empty one become
-// sets with unique names, the empty one an empty set; of two actions named "Play", the shortcut
-// owner keeps the name; each unique stored id maps to its action's final name, a repeated one to
-// none; and the occurrence fields are never written back.
+// sets with unique names, the empty one an empty set; the two actions named "Play" keep the name;
+// each unique stored id maps to its action's name and row, a repeated one to none; and the
+// occurrence fields are never written back.
 #[trial]
 fn action_file_folder_occurrences_become_unique_names() {
     let text = r#"{"version":1,"set_rows":["Basics","Basics","Empty"],"actions":[
@@ -107,9 +140,10 @@ fn action_file_folder_occurrences_become_unique_names() {
         {"name":"Twin","steps":[],"action_id":"ffffffffffffffffffffffffffffffff"}]}"#;
     let (list, merged) = ActionList::load(ActionsFile::from_json(text).unwrap());
     let names: Vec<(&str, Option<&str>)> = list.actions().iter().map(|action| (action.name.as_str(), action.set.as_deref())).collect();
-    assert_eq!(names, [("Play 2", Some("Basics")), ("Play", Some("Basics 2")), ("Loose", None), ("Twin", None)]);
+    assert_eq!(names, [("Play", Some("Basics")), ("Play", Some("Basics 2")), ("Loose", None), ("Twin", None)]);
     assert_eq!(list.sets(), ["Basics", "Basics 2", "Empty"]);
-    assert_eq!(merged.ids, [("0123456789abcdef0123456789abcdef".to_owned(), "Play 2".to_owned())]);
+    assert_eq!(merged.ids, [("0123456789abcdef0123456789abcdef".to_owned(), "Play".to_owned())]);
+    assert_eq!(merged.id_rows, [("0123456789abcdef0123456789abcdef".to_owned(), 0)]);
     let saved = list.to_file().to_json().unwrap();
     assert!(["set_rows", "set_slot", "action_id", "legacy_shortcut_owner"].iter().all(|field| !saved.contains(field)));
 }
@@ -132,7 +166,7 @@ fn action_library_commands_keep_one_undo() {
 
     list.reset(defaults(), true, |_, _| {});
     let names: Vec<&str> = list.actions().iter().map(|action| action.name.as_str()).collect();
-    assert_eq!(names, ["Invert Colors", "Invert Colors 2"]);
+    assert_eq!(names, ["Invert Colors", "Invert Colors"], "appended defaults keep their names");
     assert_eq!(list.undo_library(), Ok(LibraryEdit::Reset));
     assert_eq!(state(&list), before);
 
@@ -236,6 +270,30 @@ fn paused_waiting_and_stopped_steps_end_playback_as_reported() {
     assert_eq!(report.ran, 2);
     assert_eq!(runner.ran, ["a"], "the no-op counted without running");
 }
+// An action calling another of the same name (another set's "Foo") is no loop; a call back to the
+// first one still is (#26172).
+#[trial]
+fn action_player_tells_same_named_actions_apart() {
+    struct ByRow<'a>(&'a ActionList, Vec<PlaybackRefusal>, u32);
+    impl ActionRunner for ByRow<'_> {
+        fn run_step(&mut self, _: &Action, _: usize, step: &ActionStep, _: bool, budget: &mut PlaybackBudget) -> StepOutcome {
+            if let Some(row) = step.command.strip_prefix("row:") {
+                let report = ActionPlayer::play(self.0, row.parse().unwrap(), 0, self, budget);
+                self.1.extend(report.refused);
+            } else {
+                self.2 += 1;
+            }
+            StepOutcome::Done(Value::Null)
+        }
+    }
+    let foo = |set: &str, commands: &[&str]| Action { set: Some(set.into()), ..action("Foo", commands) };
+    let list = list_of(vec![foo("C", &["c", "row:1"]), foo("D", &["d", "row:0"])]);
+    let mut runner = ByRow(&list, Vec::new(), 0);
+    ActionPlayer::play(&list, 0, 0, &mut runner, &mut PlaybackBudget::new());
+    assert_eq!(runner.2, 2, "set D's Foo played inside set C's Foo");
+    assert_eq!(runner.1, [PlaybackRefusal::Recursive("Foo".to_owned())], "set D's call back to set C's Foo is a loop");
+}
+
 // One budget is charged across nested plays and stops at the limit; a call back to a running
 // action is refused as `Recursive`.
 #[trial]
@@ -270,4 +328,82 @@ fn action_player_charges_a_shared_budget_and_detects_loops() {
         deep.enter(&n.to_string()).unwrap();
     }
     assert_eq!(deep.enter("more"), Err(PlaybackRefusal::TooDeep));
+}
+
+// A set keeps its place as it gets its first action and loses its last; a duplicate goes right after its source;
+// rename keeps the place and moves the members and refuses empty, taken and unknown names; delete returns the members
+// in list order.
+#[trial]
+fn sets_keep_their_place_as_they_fill_empty_rename_and_go() {
+    let mut list = ActionList::new();
+    for set in ["A", "B", "C"] {
+        list.new_set(set).unwrap();
+    }
+    list.new_action("x", Some("B".into())).unwrap();
+    assert_eq!(list.sets(), ["A", "B", "C"], "B keeps its place when it gets its first action");
+    list.delete_action(0).unwrap();
+    assert_eq!(list.sets(), ["A", "B", "C"], "B keeps its place when it loses its last");
+
+    assert_eq!(list.duplicate_set("A", |_, _, _| {}).unwrap(), "A copy");
+    list.new_action("y", Some("B".into())).unwrap();
+    assert_eq!(list.duplicate_set("B", |_, _, _| {}).unwrap(), "B copy");
+    list.new_action("z", Some("B".into())).unwrap();
+    assert_eq!(list.sets(), ["A", "A copy", "B", "B copy", "C"], "a copy follows its source, with or without actions");
+
+    let revision = list.revision();
+    list.rename_set("B", "B").unwrap();
+    assert_eq!(list.revision(), revision, "the same name changes nothing");
+    assert_eq!(list.rename_set("B", "  "), Err(ActionListError::EmptyName));
+    assert_eq!(list.rename_set("B", "C"), Err(ActionListError::NameTaken("C".into())));
+    assert_eq!(list.rename_set("Nope", "Z"), Err(ActionListError::NoSuchSet("Nope".into())));
+    assert_eq!(list.revision(), revision, "a refused rename changes nothing");
+    list.rename_set("B", " Beta ").unwrap();
+    assert_eq!(list.sets(), ["A", "A copy", "Beta", "B copy", "C"]);
+    let members = list.actions().iter().filter(|action| action.set.as_deref() == Some("Beta")).count();
+    assert_eq!(members, 2, "the members follow the rename");
+
+    let gone = list.delete_set("Beta").unwrap();
+    assert_eq!(gone.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(), ["y", "z"]);
+    assert_eq!(list.sets(), ["A", "A copy", "B copy", "C"]);
+    assert_eq!(list.actions().len(), 1);
+    assert_eq!(list.delete_set("Beta"), Err(ActionListError::NoSuchSet("Beta".into())));
+}
+
+// An option of an action stays with it through a duplicate, a set duplicate, a step move, the file and a merge.
+#[trial]
+fn app_options_ride_with_an_action_through_edits_and_files() {
+    let mut base = action("A", &["a", "b"]);
+    base.set = Some("S".into());
+    base.options.insert("key".into(), json!(3));
+    let mut list = list_of(vec![base]);
+    list.duplicate_action(0, |_, _, _| {}).unwrap();
+    list.duplicate_set("S", |_, _, _| {}).unwrap();
+    list.move_step(0, 0, 0, 1).unwrap();
+    assert_eq!(list.actions().len(), 4);
+    assert!(list.actions().iter().all(|action| action.options.get("key") == Some(&json!(3))));
+
+    let text = list.to_file().to_json().unwrap();
+    assert!(text.contains("\"options\""));
+    let loaded = ActionList::from_file(ActionsFile::from_json(&text).unwrap());
+    assert!(loaded.actions().iter().all(|action| action.options.get("key") == Some(&json!(3))));
+    let mut merged = ActionList::new();
+    merged.merge_file(ActionsFile::from_json(&text).unwrap(), false, |_, _| {});
+    assert!(merged.actions().iter().all(|action| action.options.get("key") == Some(&json!(3))));
+}
+
+// An action's options are set in the list, kept through a duplicate and the file, and the same options or an unknown
+// action change nothing.
+#[trial]
+fn an_actions_options_are_set_and_kept_through_a_duplicate_and_the_file() {
+    let mut list = list_of(vec![action("a", &["one"])]);
+    let options = json!({"key": "F5", "automaticAlignTo": "artboard"}).as_object().cloned().unwrap();
+    list.set_options(0, options.clone()).unwrap();
+    assert_eq!(list.action(0).unwrap().options, options);
+    let revision = list.revision();
+    list.set_options(0, options.clone()).unwrap();
+    assert_eq!(list.revision(), revision, "the options it holds change nothing");
+    assert_eq!(list.set_options(7, serde_json::Map::new()), Err(ActionListError::NoSuchAction(7)));
+    let copy = list.duplicate_action(0, |_, _, _| {}).unwrap();
+    assert_eq!(list.action(copy).unwrap().options, options, "a duplicate keeps them");
+    assert_eq!(ActionList::from_file(list.to_file()).action(0).unwrap().options, options, "the file keeps them");
 }

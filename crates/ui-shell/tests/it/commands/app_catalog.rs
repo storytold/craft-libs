@@ -1,11 +1,12 @@
 //! Commands an app defines at run time (`AppCatalog`): their chords fire them into the frame's output under the key
-//! rules every app command follows, and a frame builds a keymap only for a catalog generation it has not built.
+//! rules every app command follows, a def for a linked set's id adds to the set's, and a frame builds a keymap only for
+//! a catalog generation it has not built.
 // The catalog is given through `Frames::commands`, which keeps it for every later frame.
 
 use craft_ui::contract::{Bind, Props as _, Show as _, Tracked};
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandKind, CommandRef, CommandState, CommandStates, EditCommands, FirePhase, Scope,
-    keymap_builds,
+    AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandKind, CommandRef, CommandState, CommandStates, Dispatch, EditCommands,
+    FirePhase, Scope, SetEntry, keymap_builds, resolve,
 };
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::take_output;
@@ -13,7 +14,7 @@ use craft_ui::shell::AppShell;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, Registry, trial};
 use craft_ui::text::TextField;
 use egui::{Id, Key, Modifiers, Rect, Ui};
 use std::cell::{Cell, RefCell};
@@ -217,6 +218,89 @@ fn an_app_catalogs_alternate_key_for_a_registry_command_runs_it() {
     assert_eq!(fired(&frames), by_registry_key, "the catalog's alternate key does what the registry's key does");
 }
 
+const PANEL: &str = "trialCatalog.panel";
+const CLOSE: &str = "trialCatalog.close";
+
+/// A def of the parameterised `PANEL` command with `params` (a JSON object text), bound to `chord`.
+fn panel(params: &str, label: &str, chord: &str) -> CommandDef {
+    let command = CommandRef::parse_key(&format!("{PANEL} {params}")).expect("the trial's key parses");
+    CommandDef::new(command, label, Scope::app()).with_default(Binding::parse(chord).expect("the trial's chord parses"))
+}
+
+/// Two defs with one id and different params build, each with its own chord and label; the bare id's def answers a ref
+/// with other params; two defs with one key are refused.
+#[trial]
+fn parameterised_catalog_rows_keep_their_own_kinds_and_defaults() {
+    let layers = panel(r#"{"panel":"layers"}"#, "Layers", "Cmd+Alt+1");
+    let info = panel(r#"{"panel":"info"}"#, "Info", "Cmd+Alt+2");
+    let bare = def(PANEL, "Panel", "Cmd+Alt+3");
+    assert!(AppCatalog::new(vec![layers.clone(), layers.clone()], 1).is_err(), "one key twice is a duplicate");
+    let catalog = AppCatalog::new(vec![layers.clone(), info.clone(), bare], 1).expect("two params of one id are two rows");
+    let mut show = |ui: &mut Ui| {
+        AppShell::new(WindowKey::main()).show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(3, &mut show);
+    for (key, def) in [(Key::Num1, &layers), (Key::Num2, &info), (Key::Num3, &CommandDef::new(PANEL, "Panel", Scope::app()))] {
+        let chord = Modifiers::COMMAND | Modifiers::ALT;
+        frames.frame(vec![key_press(key, chord)], &mut show);
+        frames.frame(vec![key_release(key, chord)], &mut show);
+        let got: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.key()).collect();
+        assert_eq!(got, [def.command.key()], "the chord fires the row's own ref");
+    }
+    let label = |command: &CommandRef| craft_ui::runtime::commands::resolve(&frames.ctx, command.clone()).label.to_string();
+    assert_eq!(label(&layers.command), "Layers");
+    assert_eq!(label(&info.command), "Info");
+    let unknown = CommandRef::parse_key(&format!(r#"{PANEL} {{"panel":"nope"}}"#)).expect("the trial's key parses");
+    assert_eq!(label(&unknown), "Panel", "the bare id's def answers a ref with other params");
+}
+
+/// The runtime's keymap reserves the system chords: a catalog default on one is not bound, and the keymap answers what
+/// `bindings` reads. It is `None` before the first frame.
+#[trial]
+fn the_runtime_keymap_reserves_the_system_chords() {
+    let untouched = Frames::uninstalled();
+    assert!(craft_ui::runtime::commands::keymap(&untouched.ctx).is_none(), "no keymap before the first frame");
+
+    let close = CommandRef::new(CLOSE);
+    let defs = vec![def(CLOSE, "Alt+F4", "Alt+F4"), def(QUICK, "Quick Mask", "Q")];
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Windows);
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(defs, 1).expect("the trial's catalog is valid")));
+    let mut show = |ui: &mut Ui| {
+        AppShell::new(WindowKey::main()).show(ui, &mut ());
+    };
+    frames.idle(3, &mut show);
+    let keymap = craft_ui::runtime::commands::keymap(&frames.ctx).expect("a keymap after the first frame");
+    assert!(keymap.bindings(&close).is_empty(), "Alt+F4 is reserved on Windows");
+    assert_eq!(craft_ui::runtime::commands::bindings(&frames.ctx, &close), keymap.bindings(&close));
+    assert!(!keymap.bindings(&CommandRef::new(QUICK)).is_empty(), "an ordinary chord stays bound");
+    frames.frame(vec![key_press(Key::F4, Modifiers::ALT)], &mut show);
+    frames.frame(vec![key_release(Key::F4, Modifiers::ALT)], &mut show);
+    assert!(fired(&frames).is_empty(), "the reserved chord fires nothing");
+}
+
+/// A holder recorded in a pass is shown in the next, never in its own or before any pass.
+#[trial]
+fn a_command_shown_in_view_is_found_and_one_under_a_layer_is_not() {
+    use craft_ui::runtime::commands::{holds, shown};
+    let command = CommandRef::new(QUICK);
+    let rect = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(60.0, 20.0));
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        seen.borrow_mut().push(shown(ui.ctx(), &command));
+        holds(ui.ctx(), ui.layer_id(), rect, &std::sync::Arc::from([command.clone()]), "Quick".into());
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let seen = seen.into_inner();
+    assert_eq!(seen[0], None, "before any pass");
+    let last = seen.last().expect("passes ran").clone().expect("shown after a pass that recorded it");
+    assert!(last.holder, "a holder's rect");
+    assert_eq!(last.rect, rect);
+}
+
 /// A story's commands: only an install that shows stories loads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui::contract::CommandSet)]
 #[command(prefix = "trialStory", story)]
@@ -242,4 +326,72 @@ fn a_story_command_set_loads_only_in_an_install_that_shows_stories() {
     assert!(craft_ui::runtime::commands::bindings(&app.ctx, &eraser).is_empty(), "an app's install has no story's set");
     let save = CommandRef::new("trial.save");
     assert!(!craft_ui::runtime::commands::bindings(&app.ctx, &save).is_empty(), "the app's install keeps the other sets");
+}
+
+/// What a press of F8 fires, and the chord Play resolves, under an app catalog whose def for the linked set's Play says
+/// the app runs its keys itself with `own`.
+fn play_pressed(own: bool) -> (Vec<String>, Option<String>) {
+    let play = CommandRef::new("trial.play");
+    let marker = CommandDef::new(play.clone(), "Play", Scope::app());
+    let marker = if own { marker.with_dispatch(Dispatch::App) } else { marker };
+    let catalog = AppCatalog::new(vec![marker], 1).expect("the trial's catalog is valid");
+    let chord = RefCell::new(None);
+    let mut show = |ui: &mut Ui| {
+        AppShell::new(WindowKey::main()).show(ui, &mut ());
+        chord.replace(resolve(ui.ctx(), play.clone()).chord_text.as_deref().map(str::to_owned));
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(3, &mut show);
+    frames.frame(vec![key_press(Key::F8, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_release(Key::F8, Modifiers::NONE)], &mut show);
+    (fired(&frames).into_iter().map(|(id, _, _)| id).collect(), chord.into_inner())
+}
+
+/// An app that runs a linked set's command from its own key handling says so on its def for the id: the set's def
+/// follows, so the chord still resolves for the surfaces and the key stage leaves the key alone, where the same catalog
+/// without it fires the command.
+#[trial]
+fn an_apps_own_dispatch_on_a_linked_sets_command_shows_its_chord_and_leaves_the_key() {
+    assert_eq!(play_pressed(false), (vec!["trial.play".to_owned()], Some("F8".to_owned())), "the set's command fires by its chord");
+    assert_eq!(play_pressed(true), (Vec::new(), Some("F8".to_owned())), "marked as the app's, the chord still shows and the board runs nothing");
+}
+
+const OWN: &str = "trialCatalog.own";
+
+/// The linked set of the own-dispatch trial, as a library writes one by hand: `trialCatalog.own` on F9, whose keys the
+/// set runs itself. A story set, so only the frame this trial installs it in loads it.
+fn own_set(registry: &mut Registry) {
+    fn defs() -> Result<Vec<CommandDef>, CommandDefError> {
+        Ok(vec![
+            CommandDef::new(CommandRef::new(OWN), "Own", Scope::app())
+                .with_default(Binding::parse("F9").expect("the trial's chord parses"))
+                .with_dispatch(Dispatch::App),
+        ])
+    }
+    registry.add_story_set(SetEntry::new(|| "TrialOwnSet", defs, Vec::new, Vec::new, Vec::new, None, || Ok(Vec::new())));
+}
+
+/// An app's def for a linked set's command adds its keys without taking the set's dispatch away: a set that runs its
+/// command itself keeps that, so neither the set's chord nor the app's alternate key fires on the board.
+#[trial]
+fn an_apps_key_for_a_linked_sets_command_leaves_the_sets_own_dispatch_alone() {
+    let registry = Registry::of(&[own_set]);
+    assert!(registry.install_story_sets(), "the trial's linked set loads");
+    let own = CommandRef::new(OWN);
+    let alternate = CommandDef::new(own.clone(), "Own", Scope::app()).with_default(Binding::parse("Cmd+Alt+9").expect("the trial's chord parses"));
+    let mut show = |ui: &mut Ui| {
+        AppShell::new(WindowKey::main()).show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![alternate], 1).expect("the trial's catalog is valid")));
+    frames.idle(3, &mut show);
+    assert_eq!(craft_ui::runtime::commands::bindings(&frames.ctx, &own).len(), 2, "the app's alternate key joins the set's");
+    assert_eq!(resolve(&frames.ctx, own).chord_text.as_deref(), Some("F9"), "the set's chord still shows");
+    let chord = Modifiers::COMMAND | Modifiers::ALT;
+    for (key, mods) in [(Key::F9, Modifiers::NONE), (Key::Num9, chord)] {
+        frames.frame(vec![key_press(key, mods)], &mut show);
+        frames.frame(vec![key_release(key, mods)], &mut show);
+    }
+    assert!(fired(&frames).is_empty(), "the set runs its own keys: neither chord fires on the board");
 }
