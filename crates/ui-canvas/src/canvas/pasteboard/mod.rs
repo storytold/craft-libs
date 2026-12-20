@@ -295,13 +295,22 @@ impl<'a> Pasteboard<'a> {
         // Keep the boards in vertical order once. The active set then yields the same sorted spans for each strip
         // without visiting the boards to its left or right.
         boards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        let mut out = Vec::new();
+        // A direct scan of a short, already sorted list costs less than preparing a sweep.
+        if boards.len() <= 32 {
+            for pair in xs.windows(2) {
+                let (x0, x1) = (pair[0], pair[1]);
+                let spans = boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1);
+                append_gaps(view, canvas, x0, x1, spans, &mut out);
+            }
+            return out;
+        }
         let mut starts: Vec<_> = (0..boards.len()).collect();
         let mut ends = starts.clone();
         starts.sort_unstable_by(|&a, &b| boards[a].x0.total_cmp(&boards[b].x0));
         ends.sort_unstable_by(|&a, &b| boards[a].x1.total_cmp(&boards[b].x1));
         let (mut start, mut end) = (0, 0);
         let mut active = BTreeSet::new();
-        let mut out = Vec::new();
         for pair in xs.windows(2) {
             let (x0, x1) = (pair[0], pair[1]);
             while let Some(&index) = starts.get(start)
@@ -316,17 +325,7 @@ impl<'a> Pasteboard<'a> {
                 active.remove(&index);
                 end += 1;
             }
-            let mut y = canvas.y0;
-            for &index in &active {
-                let (top, bottom) = (boards[index].y0, boards[index].y1);
-                if top > y {
-                    out.push(view.quad(DocRect::new(x0, y, x1, top)));
-                }
-                y = y.max(bottom);
-            }
-            if y < canvas.y1 {
-                out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
-            }
+            append_gaps(view, canvas, x0, x1, active.iter().map(|&index| &boards[index]), &mut out);
         }
         out
     }
@@ -334,6 +333,20 @@ impl<'a> Pasteboard<'a> {
     /// The page under the document point `at`, if any; of overlapping pages the last one.
     pub fn page_at(pages: &[PageFrame], at: Point) -> Option<usize> {
         pages.iter().rposition(|page| page.rect.abs().contains(at))
+    }
+}
+
+/// The uncovered vertical spans in one strip, with the covering boards in ascending top-edge order.
+fn append_gaps<'a>(view: &CanvasView, canvas: DocRect, x0: f64, x1: f64, spans: impl Iterator<Item = &'a DocRect>, out: &mut Vec<[Pos2; 4]>) {
+    let mut y = canvas.y0;
+    for board in spans {
+        if board.y0 > y {
+            out.push(view.quad(DocRect::new(x0, y, x1, board.y0)));
+        }
+        y = y.max(board.y1);
+    }
+    if y < canvas.y1 {
+        out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
     }
 }
 
