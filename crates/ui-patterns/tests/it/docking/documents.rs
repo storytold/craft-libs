@@ -8,7 +8,7 @@ use craft_ui::docking::{DockConfig, DockEvent, DockPanels, DockSource, PanelDocu
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::pointer::{middle, moved};
 use craft_ui::testing::{Fixture, Target, access, trial};
-use egui::{Ui, Vec2};
+use egui::{Key, Modifiers, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,8 +18,10 @@ type Shared<T> = Rc<RefCell<Vec<T>>>;
 
 const TIMELINE: u32 = 1;
 const OTHER: u32 = 2;
+/// A second panel with documents, beside the Timeline in the same group.
+const TAKES: u32 = 3;
 
-/// The Timeline lists two compositions; the other panel has none.
+/// The Timeline lists two compositions and Takes two takes; the other panel has none.
 #[derive(PlainData)]
 struct Specs;
 
@@ -28,6 +30,8 @@ impl PanelSpecs<u32> for Specs {
         match *panel {
             TIMELINE => PanelSpec::new("Timeline")
                 .documents(vec![PanelDocument::new(1, "Comp 1").closable(true).shown(true), PanelDocument::new(2, "Comp 2").closable(true)]),
+            TAKES => PanelSpec::new("Takes")
+                .documents(vec![PanelDocument::new(3, "Take 1").closable(true), PanelDocument::new(4, "Take 2").closable(true)]),
             _ => PanelSpec::new("Effects"),
         }
     }
@@ -54,7 +58,12 @@ fn bed(width: f32) -> Bed {
 }
 
 fn dock_bed(width: f32, locked: bool) -> Bed {
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![TIMELINE, OTHER], 1)), Vec::new())))));
+    group_bed(width, locked, Node::tabs(vec![TIMELINE, OTHER], 1))
+}
+
+/// A dock of the one group `group`, in a room `width` wide, read only when `locked`.
+fn group_bed(width: f32, locked: bool, group: Node<u32>) -> Bed {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(group), Vec::new())))));
     let (events, actions): (Shared<DockEvent<u32>>, Shared<Action<u32>>) = Default::default();
     let (held, seen, taken, specs) = (Rc::clone(&workspace), Rc::clone(&events), Rc::clone(&actions), Tracked::new(Specs));
     let sources: Rc<RefCell<Vec<DockSource<u32>>>> = Rc::default();
@@ -139,6 +148,55 @@ fn a_document_tab_dragged_past_its_neighbour_reports_its_new_place() {
     assert_eq!(moved[0].1, 1, "it lands after the other document: {moved:?}");
     assert_eq!(bed.workspace.borrow().layout(), &before, "the panels stay where they were");
     assert!(bed.actions.borrow().iter().all(|action| *action == Action::activate(TIMELINE)), "no panel moves: {:?}", bed.actions.borrow());
+}
+
+/// The keyboard moves a document tab within its panel's run, also at the run's edge beside another panel's run, and
+/// refuses the move that would leave it: no event, so the host's order stays.
+#[trial]
+fn a_keyboard_move_at_the_edge_of_a_documents_run_stays_within_the_panels_documents() {
+    let mut bed = group_bed(900.0, false, Node::tabs(vec![TIMELINE, TAKES], 0));
+    let names: Vec<String> = tabs(&bed.fixture).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["Timeline", "Takes", "Comp 1", "Comp 2", "Take 1", "Take 2"], "two runs of documents side by side");
+    let focused = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    // Each case: the tab the keyboard is on, the key, and the move it reports (the document and its new place), if any.
+    let later = Key::CloseBracket;
+    let earlier = Key::OpenBracket;
+    let cases = [
+        ("Comp 2", later, None),
+        ("Comp 2", earlier, Some((2, 0))),
+        ("Take 1", earlier, None),
+        ("Take 1", later, Some((3, 1))),
+        ("Comp 1", earlier, None),
+        ("Take 2", later, None),
+    ];
+    for (name, key, moved) in cases {
+        // Tab reaches the strip; the arrows walk its tabs.
+        for _ in 0..12 {
+            if focused(&bed.fixture).is_some_and(|now| names.contains(&now)) {
+                break;
+            }
+            bed.fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+        }
+        let at =
+            |fixture: &Fixture| names.iter().position(|tab| focused(fixture).as_deref() == Some(tab.as_str())).expect("the keyboard is on a tab");
+        let goal = names.iter().position(|tab| tab == name).expect("a tab of the strip");
+        while at(&bed.fixture) != goal {
+            let arrow = if at(&bed.fixture) < goal { Key::ArrowRight } else { Key::ArrowLeft };
+            bed.fixture.key(arrow, Modifiers::NONE).idle(1);
+        }
+        bed.events.borrow_mut().clear();
+        bed.fixture.key(key, Modifiers::COMMAND).settle();
+        let reported: Vec<(u64, usize)> = bed
+            .events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                DockEvent::DocumentMoved { document, index, .. } => Some((*document, *index)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reported, moved.into_iter().collect::<Vec<_>>(), "{key:?} on {name}: {:?}", bed.events.borrow());
+    }
 }
 
 /// Each document tab is a gesture source of its own, named by its panel and document, where the tab shows.
