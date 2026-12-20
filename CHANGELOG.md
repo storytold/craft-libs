@@ -811,7 +811,11 @@ Breaking (migrate as shown):
   `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows. A glass scan is refused
   (`ErrorKind::Unsupported`) while a feeder that can sense paper holds some, as such a driver may scan the feeder.
 - TWAIN loads nothing until the app asks, and every TWAIN call takes a `DriverMarker`. If the app stopped
-  with a driver loaded, TWAIN calls return `ErrorKind::ConfirmReload` until the person agrees to load it again.
+  with a driver loaded, TWAIN calls return `ErrorKind::ConfirmReload` until the person agrees to load it again;
+  `DriverMarker::confirm_reload` takes the load they were shown and clears only that. A TWAIN stop the driver did
+  not confirm, or a driver that did not close, keeps the device from other jobs, by any route, until the app checks
+  it (`TwainScan::check_before_retry`, `ScanError::check_before_retry`), and a stop asked for after the last page
+  reports `Completed` only when the scan succeeded.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.
 - Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition

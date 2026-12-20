@@ -75,7 +75,8 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     println!("1. planted marker: listing and opening refused, manager not loaded");
 
     // 2. Only the person's confirmation lets loading go ahead.
-    marker.confirm_reload().unwrap();
+    let shown = marker.left_over().unwrap().expect("the planted marker is shown");
+    marker.confirm_reload(&shown).unwrap();
     assert_eq!(marker.left_over().unwrap(), None);
     let drivers = installed(&marker).expect("the drivers are listed");
     let matching: Vec<_> = drivers.iter().filter(|d| d.name.contains(&wanted)).collect();

@@ -87,15 +87,21 @@ impl DriverMarker {
         }
     }
 
-    /// The person agreed to load TWAIN again after being told why ([`DriverMarker::left_over`]): clear the marker.
-    pub fn confirm_reload(&self) -> Result<(), ScanError> {
-        let file = match OpenOptions::new().write(true).open(&self.path) {
+    /// The person agreed to load TWAIN again after being told why: `shown` is the [`DriverMarker::left_over`] they
+    /// saw. Clears the marker only while it still records that load; a marker another app or run has since changed
+    /// is not cleared, and `ConfirmReload` names what it records now, for the person to see first.
+    pub fn confirm_reload(&self, shown: &DriverLoad) -> Result<(), ScanError> {
+        let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(self.failed(&e)),
         };
         self.lock(&file)?;
-        file.set_len(0).and_then(|()| file.sync_data()).map_err(|e| self.failed(&e))
+        match self.read(&mut file)? {
+            None => Ok(()),
+            Some(left) if left == *shown => file.set_len(0).and_then(|()| file.sync_data()).map_err(|e| self.failed(&e)),
+            Some(left) => Err(Self::refused(&left)),
+        }
     }
 
     /// Refuse, before anything else is tried, while a marker is left over.

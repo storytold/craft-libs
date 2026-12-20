@@ -25,7 +25,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use self::ffi::{Session, TWRC_BUSY, TWRC_CANCEL, TWRC_SCANNERLOCKED};
+use self::ffi::{Session, TWRC_BUSY, TWRC_CANCEL, TWRC_SCANNERLOCKED, Unopened};
 use crate::capabilities::Profile;
 use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, StopOutcome, guard};
 
@@ -101,13 +101,13 @@ pub fn installed(marker: &DriverMarker) -> Result<Vec<TwainSource>, ScanError> {
 }
 
 /// The drivers a session from `load` lists, under the marker.
-fn listed(marker: &DriverMarker, load: impl FnOnce() -> Result<Session, ScanError>) -> Result<Vec<TwainSource>, ScanError> {
+fn listed(marker: &DriverMarker, load: impl FnOnce() -> Result<Session, Unopened>) -> Result<Vec<TwainSource>, ScanError> {
     guarded(marker, &DriverLoad::Listing, load, Session::sources)
         .map(|sources| sources.into_iter().map(|(name, manufacturer)| TwainSource { name, manufacturer }).collect())
 }
 
 /// Load the manager, as [`Session::open`] does. Tests count the loads, to show which calls never reach it.
-fn load_manager() -> Result<Session, ScanError> {
+fn load_manager() -> Result<Session, Unopened> {
     #[cfg(test)]
     tests::MANAGER_LOADS.with(|n| n.set(n.get() + 1));
     Session::open()
@@ -115,15 +115,21 @@ fn load_manager() -> Result<Session, ScanError> {
 
 /// Run `work` in a session from `load` that the marker covers from before the manager loads until it closes. The
 /// result comes only once the session has closed: a manager that does not close says so, and keeps the marker for the
-/// next run to ask about. A failure of `work` says that first, read before the session closes.
+/// next run to ask about, as does a manager that did not close after it failed to open. A failure of `work` says that
+/// first, read before the session closes.
 fn guarded<T>(
     marker: &DriverMarker,
     what: &DriverLoad,
-    load: impl FnOnce() -> Result<Session, ScanError>,
+    load: impl FnOnce() -> Result<Session, Unopened>,
     work: impl FnOnce(&mut Session) -> Result<T, ScanError>,
 ) -> Result<T, ScanError> {
     let mut flight = marker.begin(what)?;
-    let mut session = load()?;
+    let mut session = load().map_err(|unopened| {
+        if !unopened.closed {
+            flight.keep();
+        }
+        unopened.error
+    })?;
     let result = work(&mut session);
     let closed = session.close();
     if closed.is_err() {
@@ -822,9 +828,18 @@ pub struct TwainScan {
     pub own_window: bool,
     /// The caller asked to stop and the scan acted on it.
     stopping: bool,
+    /// Set when the driver did not confirm the scan stopped or did not close: the device takes no other job until
+    /// the app has checked it is idle.
+    check: Option<crate::DeviceCheck>,
 }
 
 impl TwainScan {
+    /// The pages are usable, but the scanner may still be busy: when this returns `Some`, check independently that it
+    /// is idle and call [`crate::DeviceCheck::confirm_idle`] before another scan of this device, by any route.
+    pub fn check_before_retry(&self) -> Option<&crate::DeviceCheck> {
+        self.check.as_ref().filter(|check| check.required())
+    }
+
     fn fail(&mut self, error: &ScanError) {
         self.failure.get_or_insert(error.kind());
         self.warn(error.message());
@@ -954,6 +969,7 @@ fn run<D: Driver>(
         failure: None,
         own_window: shown,
         stopping: false,
+        check: None,
     };
     if shown {
         scan.warn("The TWAIN driver showed its own window, so its settings may differ from the ones chosen here.");
@@ -984,7 +1000,7 @@ fn run<D: Driver>(
         scan.failure = Some(scan.failure.filter(|earlier| *earlier != ErrorKind::FeederEmpty).unwrap_or(cleanup));
         scan.warn(&format!("The TWAIN driver did not end the scan: {}", e.message()));
     }
-    scan.stop = stop_outcome(scan.stopping, disabled.is_ok(), cancelled());
+    scan.stop = stop_outcome(scan.stopping, disabled.is_ok(), cancelled(), scan.failure.is_some());
     if scan.stop == Some(StopOutcome::Unconfirmed) {
         // A Source that did not go back to state 4 may still be scanning: not a cancel that took effect.
         if scan.failure == Some(ErrorKind::Cancelled) {
@@ -1001,13 +1017,15 @@ fn run<D: Driver>(
 }
 
 /// What became of a stop: `stopping` when the scan acted on the caller's request, `disabled` when the Source then went
-/// back to state 4, `asked` when the request stands at the end. A request the scan never reached, as after its last
-/// page, finds the scan completed.
-fn stop_outcome(stopping: bool, disabled: bool, asked: bool) -> Option<StopOutcome> {
+/// back to state 4, `asked` when the request stands at the end, `failed` when the scan failed. A request the scan
+/// never reached, as after its last page, finds the scan completed only when it succeeded and the Source went back
+/// to state 4.
+fn stop_outcome(stopping: bool, disabled: bool, asked: bool, failed: bool) -> Option<StopOutcome> {
     match (stopping, disabled) {
         (true, true) => Some(StopOutcome::Cancelled),
         (true, false) => Some(StopOutcome::Unconfirmed),
-        (false, _) => asked.then_some(StopOutcome::Completed),
+        (false, false) => asked.then_some(StopOutcome::Unconfirmed),
+        (false, true) => asked.then_some(if failed { StopOutcome::Failed } else { StopOutcome::Completed }),
     }
 }
 
@@ -1175,6 +1193,7 @@ impl<S: Close> Held<S> {
         if self.session.asked_to_enable() || closed.is_err() {
             self.lease.sent();
         }
+        let unclosed = closed.is_err();
         if let Err(e) = closed {
             // The next run asks before loading the driver again.
             self.marker.keep();
@@ -1185,7 +1204,25 @@ impl<S: Close> Held<S> {
                 Err(error) => error.append_detail(&message),
             }
         }
-        self.lease.outcome(clean(&result));
+        let stop = match &result {
+            Ok(scan) => scan.stop,
+            Err(error) => error.stop_outcome().map(|(_, stop)| stop),
+        };
+        let running = unclosed || stop == Some(StopOutcome::Unconfirmed);
+        if running {
+            // The job may still be running: the device, by this route or another, takes no job until the app has
+            // checked that it is idle.
+            let check = crate::DeviceCheck::pending();
+            self.lease.submitting(&check);
+            result = match result {
+                Ok(mut scan) => {
+                    scan.check = Some(check);
+                    Ok(scan)
+                }
+                Err(error) => Err(error.with_check(&check)),
+            };
+        }
+        self.lease.outcome(clean(&result) && !running);
         result
     }
 }
@@ -1291,11 +1328,27 @@ impl TwainJob {
             return Err(ScanError::cancelled());
         }
         // Marked on the calling thread, before the scan's thread loads anything; a marker left over stops here.
-        let marker = self.scanner.marker.begin(&DriverLoad::Driver(self.scanner.name.clone()))?;
+        let mut marker = self.scanner.marker.begin(&DriverLoad::Driver(self.scanner.name.clone()))?;
         on_own_thread(&cancelled, &report, |cancelled, report| {
-            let session = load_manager()?;
-            // A refused lease drops the session, which closes it, before the closure's marker clears.
-            let lease = guard::lease(&self.scanner.key)?.before_sending();
+            // A manager that does not close, after it failed to open or the lease was refused, keeps the marker.
+            let mut session = match load_manager() {
+                Ok(session) => session,
+                Err(unopened) => {
+                    if !unopened.closed {
+                        marker.keep();
+                    }
+                    return Err(unopened.error);
+                }
+            };
+            let lease = match guard::lease(&self.scanner.key) {
+                Ok(lease) => lease.before_sending(),
+                Err(e) => {
+                    if session.close().is_err() {
+                        marker.keep();
+                    }
+                    return Err(e);
+                }
+            };
             let mut held = Held { session, marker, lease };
             let result = self.scan(&mut held.session, cancelled, report);
             held.finish(result)

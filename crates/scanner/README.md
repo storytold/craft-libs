@@ -125,7 +125,9 @@ Under [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-
 the proposed basis for admission with one consumer is a common platform contract. The proposal is for
 the craft-libs maintainers to oversee compatibility, releases and security updates and review continued
 shared ownership at the first release after adoption if no second app has adopted it. The team assignment,
-milestone and admission exception await maintainer confirmation. No exception to workspace lints is needed.
+milestone and admission exception await maintainer confirmation. The crate's one lint exception is TWAIN's: under
+[RFC-0137](https://github.com/storytold/craft-contrib/blob/main/rfcs/0137-windows-twain-unsafe.md) its `Cargo.toml`
+copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, allowed only in `src/twain/ffi.rs`.
 
 ## Limits and network boundary
 
@@ -213,7 +215,8 @@ milestone and admission exception await maintainer confirmation. No exception to
   `TwainScanner::open` only once they pick a scanner. Every TWAIN call takes a `twain::DriverMarker`, a file the
   app chooses. It records what is loading and empties on a clean close or cancel. If the app stopped with a
   driver loaded, every TWAIN call returns `ErrorKind::ConfirmReload` without loading anything until the app
-  shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload`.
+  shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload` with the load
+  they were shown. A marker that records another load by then is not cleared, and returns `ConfirmReload` again.
 
 Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
 stay in each app. Acquisition errors use `ScanError`. Its `message()` gives an English explanation and

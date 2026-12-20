@@ -572,6 +572,20 @@ fn delivered_dpi(after: (f64, f64), dib: &[u8]) -> (f64, f64) {
     (axis(after.0, 24..28), axis(after.1, 28..32))
 }
 
+/// A session that did not open: why, and whether the manager is closed, so a manager that would not close after a
+/// later step failed keeps the crash marker.
+pub(super) struct Unopened {
+    pub(super) error: ScanError,
+    pub(super) closed: bool,
+}
+
+impl From<ScanError> for Unopened {
+    /// A failure before the manager opened leaves nothing to close.
+    fn from(error: ScanError) -> Self {
+        Self { error, closed: true }
+    }
+}
+
 /// One TWAIN session, from loading the DSM (state 2) to an enabled Source (state 5 and above). Dropping it walks the
 /// states back down as chapter 3 describes. It holds a window, so it cannot leave the thread that opened it, which
 /// is also the thread the specification asks every TWAIN call to come from.
@@ -594,8 +608,8 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// Load the DSM and open it (states 1 to 3).
-    pub(super) fn open() -> Result<Self, ScanError> {
+    /// Load the DSM and open it (states 1 to 3). A step that fails once the manager is open closes it again first.
+    pub(super) fn open() -> Result<Self, Unopened> {
         let com = ComGuard::enter();
         let (library, entry) = Library::load()?;
         let window = Window::new()?;
@@ -627,23 +641,31 @@ impl Session {
         let rc = session.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
         if rc != TWRC_SUCCESS {
             let failure = session.failure(rc, false);
-            return Err(ScanError::new(failure.kind(), format!("The TWAIN manager did not open ({failure}).")));
+            return Err(ScanError::new(failure.kind(), format!("The TWAIN manager did not open ({failure}).")).into());
         }
         session.dsm_open = true;
-        if session.app.supported_groups & DF_DSM2 == 0 {
+        match session.memory_functions() {
+            Ok(()) => Ok(session),
+            Err(error) => Err(Unopened { error, closed: session.close().is_ok() }),
+        }
+    }
+
+    /// The checks once the manager is open: TWAIN 2, and the memory functions it lends.
+    fn memory_functions(&mut self) -> Result<(), ScanError> {
+        if self.app.supported_groups & DF_DSM2 == 0 {
             return Err(ScanError::new(
                 ErrorKind::NotInstalled,
                 "The installed TWAIN manager is older than TWAIN 2. Install the current TWAIN manager.",
             ));
         }
         let mut points = EntryPoint { size: size_of::<EntryPoint>() as u32, dsm_entry: None, allocate: None, free: None, lock: None, unlock: None };
-        let rc = session.entry(false, DG_CONTROL, DAT_ENTRYPOINT, MSG_GET, (&raw mut points).cast());
+        let rc = self.entry(false, DG_CONTROL, DAT_ENTRYPOINT, MSG_GET, (&raw mut points).cast());
         let (allocate, free, lock, unlock) = (points.allocate, points.free, points.lock, points.unlock);
         match (rc, allocate, free, lock, unlock) {
-            (TWRC_SUCCESS, Some(allocate), Some(free), Some(lock), Some(unlock)) => session.memory = Some(Memory { allocate, free, lock, unlock }),
+            (TWRC_SUCCESS, Some(allocate), Some(free), Some(lock), Some(unlock)) => self.memory = Some(Memory { allocate, free, lock, unlock }),
             _ => return Err("The TWAIN manager did not provide its memory functions.".into()),
         }
-        Ok(session)
+        Ok(())
     }
 
     /// Call DSM_Entry. `data` must point to the structure the specification names for the triplet, live for the call.

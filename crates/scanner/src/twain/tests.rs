@@ -471,6 +471,7 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
         failure: None,
         own_window: false,
         stopping: false,
+        check: None,
     };
     let (_dir, marker) = marker();
     let held = Held { session: Stuck, marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap() };
@@ -1065,6 +1066,43 @@ fn a_stop_asked_after_the_last_page_finds_the_scan_completed() {
 }
 
 #[test]
+fn a_stop_asked_after_the_last_page_of_a_failed_or_undisabled_scan_is_not_completed() {
+    let jam = || Err(ScanError::new(ErrorKind::PaperJam, "The paper jammed."));
+    let scripts = || {
+        [
+            // A jam after a kept page, a jam before any page, and a clean scan whose Source will not disable.
+            Script { notices: [Notice::Ready].into(), transfers: [page(), jam()].into(), pending: [-1, 0].into(), ..Script::default() },
+            Script { notices: [Notice::Ready].into(), transfers: [jam()].into(), pending: [0].into(), ..Script::default() },
+            Script { notices: [Notice::Ready].into(), transfers: [page()].into(), pending: [0].into(), refuses_disable: true, ..Script::default() },
+        ]
+    };
+    let expected = [StopOutcome::Failed, StopOutcome::Failed, StopOutcome::Unconfirmed];
+    for ((mut dry, mut driver), outcome) in scripts().into_iter().zip(scripts()).zip(expected) {
+        // The request stands only at the scan's last check, after the transfers stopped looking for it.
+        let checks = RefCell::new(0);
+        let _ = run(
+            &mut dry,
+            &|| {
+                *checks.borrow_mut() += 1;
+                false
+            },
+            &|_| {},
+        );
+        let last = *checks.borrow();
+        let asked = RefCell::new(0);
+        let cancelled = || {
+            *asked.borrow_mut() += 1;
+            *asked.borrow() >= last
+        };
+        let stop = match run(&mut driver, &cancelled, &|_| {}) {
+            Ok(scan) => scan.stop,
+            Err(error) => error.stop_outcome().map(|(_, stop)| stop),
+        };
+        assert_eq!(stop, Some(outcome));
+    }
+}
+
+#[test]
 fn a_failed_transfer_ends_it_and_returns_the_source_to_state_five_before_disabling() {
     // After the jam, MSG_ENDXFER says how many sheets are left: none puts the Source in state 5 (disable next); some
     // leave it in state 6, where they are reset first.
@@ -1303,6 +1341,7 @@ fn one_page() -> TwainScan {
         failure: None,
         own_window: false,
         stopping: false,
+        check: None,
     }
 }
 
@@ -1338,7 +1377,11 @@ fn only_confirming_the_reload_lets_the_next_load_go_ahead() {
     for attempt in 0..2 {
         assert_eq!(marker.begin(&DriverLoad::Listing).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload), "attempt {attempt}");
     }
-    marker.confirm_reload().unwrap();
+    // An agreement to another load than the one recorded, as another app's run left since it was shown, clears nothing.
+    let other = DriverLoad::Driver("Office feeder".into());
+    assert_eq!(marker.confirm_reload(&other).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload));
+    assert_eq!(marker.left_over().unwrap(), Some(DriverLoad::Listing), "an agreement to another load cleared the marker");
+    marker.confirm_reload(&DriverLoad::Listing).unwrap();
     assert_eq!(marker.left_over().unwrap(), None);
     drop(marker.begin(&DriverLoad::Listing).expect("loading goes ahead once confirmed"));
     assert_eq!(marker.left_over().unwrap(), None, "a load that ended cleanly left the marker");
@@ -1367,6 +1410,51 @@ fn the_marker_clears_after_a_clean_cancel_or_close_and_stays_after_a_failed_clos
     assert_eq!(left_after("cancel", true, Err(ScanError::cancelled())), None, "a clean cancel left the marker");
     assert_eq!(left_after("close", true, Ok(one_page())), None, "a clean close left the marker");
     assert!(left_after("stuck", false, Ok(one_page())).is_some(), "a driver that did not close cleared the marker");
+}
+
+#[test]
+fn a_stop_the_driver_did_not_confirm_keeps_the_device_from_other_jobs_until_it_is_checked() {
+    /// Stands for a session that closes cleanly or not.
+    struct Closes(bool);
+    impl Close for Closes {
+        fn close(&mut self) -> Result<(), ScanError> {
+            if self.0 { Ok(()) } else { Err("TWRC_FAILURE".into()) }
+        }
+        fn asked_to_enable(&self) -> bool {
+            true
+        }
+    }
+    let unconfirmed = || TwainScan { stop: Some(StopOutcome::Unconfirmed), ..one_page() };
+    for (label, closes, scan, held_back) in
+        [("unconfirmed", true, unconfirmed(), true), ("unclosed", false, one_page(), true), ("clean", true, one_page(), false)]
+    {
+        let (_dir, marker) = marker();
+        // Any route to the device, WIA included, takes the same key's lease.
+        let key = format!("twain-test-{}-{label}", line!());
+        let held = Held { session: Closes(closes), marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap() };
+        let scan = held.finish(Ok(scan)).expect("the page is kept");
+        let next = guard::lease(&key);
+        if held_back {
+            let check = scan.check_before_retry().expect("the app is asked to check the scanner");
+            let refused = next.err().expect("another job is refused");
+            assert_eq!(refused.check_before_retry(), Some(check), "{label}");
+        } else {
+            assert!(scan.check_before_retry().is_none(), "{label}");
+            assert!(next.is_ok(), "{label}: a clean job held the device back");
+        }
+    }
+}
+
+#[test]
+fn a_manager_that_fails_to_open_clears_the_marker_only_once_it_has_closed() {
+    let left_after = |closed: bool| {
+        let (_dir, marker) = marker();
+        let failed = listed(&marker, || Err(ffi::Unopened { error: "TWAIN 1 manager".into(), closed }));
+        assert!(failed.is_err());
+        marker.left_over().unwrap()
+    };
+    assert_eq!(left_after(true), None, "an ordinary load failure left the marker");
+    assert_eq!(left_after(false), Some(DriverLoad::Listing), "a manager that did not close cleared the marker");
 }
 
 /// RFC-0137 §2.4.2: where TWAIN or a scanner may be absent, as on CI runners, listing returns the drivers or a typed
