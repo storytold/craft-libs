@@ -3,7 +3,9 @@
 //! each text-showing operator's position and paint, and each clip path set by `W`/`W*`.
 //!
 //! It reads the content streams with the syntax layer alone (feature `read`), without an
-//! interpreter, so an app can check its own export against what it meant to paint.
+//! interpreter, so an app can check its own export against what it meant to paint. The caller
+//! opens the PDF (for example with [`crate::open_slice_with_options_and_cancel`]), and [`Limits`]
+//! bound the whole call.
 //!
 //! Positions are in points on the page as a layout app places them: from the top-left corner of
 //! the TrimBox (the CropBox when there is none), y down, with the page's `/Rotate` and `/UserUnit`
@@ -15,24 +17,39 @@ use crate::syntax::Pdf;
 use crate::syntax::content::TypedIter;
 use crate::syntax::content::ops::TypedInstruction as Op;
 use crate::syntax::object::dict::keys::{BBOX, FORM, MATRIX, OP, OP_NS, RESOURCES, SUBTYPE, TRIM_BOX};
-use crate::syntax::object::{Dict, Name, Rect as PdfRect, Stream};
+use crate::syntax::object::{Dict, Name, ObjectIdentifier, Rect as PdfRect, Stream};
 use crate::syntax::page::{Resources, Rotation};
+use std::collections::HashMap;
+use std::rc::Rc;
 
-/// Most entries (paths, texts and clips together) returned for one page.
-const MAX_ENTRIES: usize = 50_000;
 /// Deepest nesting of Form XObjects read.
 const MAX_FORM_DEPTH: usize = 12;
-/// Most decoded bytes of one Form XObject's content.
-const MAX_FORM_BYTES: usize = 64 << 20;
-/// Most decoded bytes of Form XObject content on one page, counting each time a form is drawn.
-const MAX_PAGE_FORM_BYTES: usize = 256 << 20;
-/// Most decoded bytes of the page's own content.
-const MAX_PAGE_BYTES: usize = 256 << 20;
-/// Most operators read on one page, counting each time a form is drawn.
-const MAX_OPS: usize = 10_000_000;
 /// Deepest graphics state stack: the `q` saves at once, plus one state for the page and one for
 /// each form being drawn.
 const MAX_SAVES: usize = 1024;
+
+/// Bounds on one call to [`inspect`]. Each budget runs across the whole call: a page gets what the
+/// pages before it left, and a page cut short by a spent budget is reported `truncated`.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Most pages one call reads; a call that selects more fails with [`Error::Pages`].
+    pub max_pages: usize,
+    /// Most entries (paths, texts and clips together) returned.
+    pub max_entries: usize,
+    /// Most operators read, counting a form's operators each time it is drawn.
+    pub max_ops: usize,
+    /// Most bytes decoded: each page's content, and each Form XObject's content once.
+    pub max_decoded_bytes: usize,
+    /// Most decoded bytes read through: each page's content, and a form's content each time it is
+    /// drawn.
+    pub max_walked_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { max_pages: 1000, max_entries: 200_000, max_ops: 20_000_000, max_decoded_bytes: 256 << 20, max_walked_bytes: 1 << 30 }
+    }
+}
 
 /// `[x, y, w, h]` in points on the page.
 pub type PageRect = [f64; 4];
@@ -47,15 +64,16 @@ pub struct PageContent {
     pub texts: Vec<TextPaint>,
     /// Each clip path set by `W` or `W*`, by its bounds.
     pub clips: Vec<PageRect>,
-    /// Part of the page was not read: it has more entries, operators, nested forms or saved
-    /// graphics states than the reader follows, more decoded form or page content, or content that
-    /// could not be decoded.
+    /// Part of the page was not read: a [`Limits`] budget ran out on it, it nests forms or saves
+    /// graphics states deeper than the reader follows, or content could not be decoded or was cut
+    /// short.
     pub truncated: bool,
 }
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PathPaint {
+    /// The path's own bounds, before clipping.
     pub rect: PageRect,
     pub fill: bool,
     pub stroke: bool,
@@ -63,15 +81,15 @@ pub struct PathPaint {
     pub overprint_fill: bool,
     /// The stroke overprints (false when the path isn't stroked).
     pub overprint_stroke: bool,
-    /// The bounds of the area the active clips leave, when any clip is active.
+    /// Intersection of the active clips' bounds, not the exact clip geometry.
     pub clip: Option<PageRect>,
 }
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TextPaint {
-    /// The text position at the operator. Glyph advances are not applied, so operators that
-    /// follow one another without moving the text position share it.
+    /// The baseline origin at the operator, including text rise. Glyph advances are not applied,
+    /// so operators that follow one another without moving the text position share it.
     pub at: [f64; 2],
     /// The text render mode fills and strokes the glyphs. Invisible text is not listed.
     pub fill: bool,
@@ -84,21 +102,36 @@ pub struct TextPaint {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error(transparent)]
-    Open(#[from] crate::read::OpenError),
     #[error("the PDF has {count} page(s); page {index} (from 0) is not one of them")]
     PageIndex { index: usize, count: usize },
+    #[error("{count} page(s) selected, more than the {limit} one call reads")]
+    Pages { count: usize, limit: usize },
 }
 
-/// The pages of `bytes`, or only page `page` (from 0).
-pub fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, Error> {
-    let pdf = crate::open_slice(bytes, None)?;
+/// The pages of `pdf`, or only page `page` (from 0), within `limits`.
+pub fn inspect(pdf: &Pdf, page: Option<usize>, limits: Limits) -> Result<Vec<PageContent>, Error> {
     let pages = pdf.pages();
     if let Some(index) = page
         && index >= pages.len()
     {
         return Err(Error::PageIndex { index, count: pages.len() });
     }
+    let count = if page.is_some() { 1 } else { pages.len() };
+    if count > limits.max_pages {
+        return Err(Error::Pages { count, limit: limits.max_pages });
+    }
+    let mut walker = Walker {
+        space: PageSpace { trim: PdfRect::ZERO, quarter_turns: 0, unit: 1.0 },
+        content: PageContent::default(),
+        stack: Vec::new(),
+        path: None,
+        clip_next: false,
+        entries: limits.max_entries,
+        ops: limits.max_ops,
+        decoded: limits.max_decoded_bytes,
+        walked: limits.max_walked_bytes,
+        forms: HashMap::new(),
+    };
     let mut out = Vec::new();
     for (i, p) in pages.iter().enumerate() {
         if page.is_some_and(|n| n != i) {
@@ -112,31 +145,43 @@ pub fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, Er
             Rotation::Flipped => 2,
             Rotation::FlippedHorizontal => 3,
         };
-        let space = PageSpace { trim, quarter_turns, unit: f64::from(p.user_unit()) };
-        let mut walker = Walker {
-            space,
-            content: PageContent::default(),
-            stack: vec![State::default()],
-            path: None,
-            clip_next: false,
-            ops: 0,
-            form_bytes: MAX_PAGE_FORM_BYTES,
-        };
-        walker.content.size = space.size();
+        walker.space = PageSpace { trim, quarter_turns, unit: f64::from(p.user_unit()) };
+        walker.content = PageContent { size: walker.space.size(), ..PageContent::default() };
+        (walker.stack, walker.path, walker.clip_next) = (vec![State::default()], None, false);
         // The content reader says when a stream failed to decode or was cut short; the page's
         // decoded stream would leave that out.
-        let mut reader = p.content_reader();
+        let max = walker.decoded.min(walker.walked);
+        // One byte over the budget tells content that fits exactly from content that goes on.
+        let mut reader = p.content_reader_for_inspection(max.saturating_add(1));
         let mut data = Vec::new();
-        let mut room = MAX_PAGE_BYTES.min(1 << 20);
+        let mut room = max.min(1 << 20);
         while room > 0 && reader.read_into(&mut data, room) > 0 {
-            room = MAX_PAGE_BYTES.saturating_sub(data.len()).min(1 << 20);
+            room = max.saturating_sub(data.len()).min(1 << 20);
         }
-        let cut = reader.truncated() || data.len() >= MAX_PAGE_BYTES;
-        walker.run(&mut TypedIter::new(&data), p.resources(), &pdf, 0);
+        // Content that fills the budget exactly is whole when nothing follows it. The probe comes
+        // first: the reader learns that its last piece ended early only when asked for more.
+        let more = data.len() >= max && reader.read_into(&mut Vec::new(), 1) > 0;
+        let cut = more || reader.truncated();
+        walker.decoded = walker.decoded.saturating_sub(data.len().max(reader.materialized_len()));
+        walker.walked = walker.walked.saturating_sub(data.len());
+        let body = if cut { whole_tokens(&data) } else { &data };
+        walker.run(&mut TypedIter::new(body), p.resources(), pdf, 0);
         walker.content.truncated |= cut;
-        out.push(walker.content);
+        out.push(std::mem::take(&mut walker.content));
     }
     Ok(out)
+}
+
+/// `data` up to its last whitespace or delimiter byte (ISO 32000-2 §7.2.3), so that content cut
+/// short ends on a whole token: a cut operator such as `BT` must not read as another (`B`).
+fn whole_tokens(data: &[u8]) -> &[u8] {
+    let end = data
+        .iter()
+        .rposition(|b| {
+            matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'\0' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+        })
+        .unwrap_or(0);
+    &data[..end]
 }
 
 /// A PDF matrix `[a b c d e f]`, applied to row vectors as in ISO 32000.
@@ -223,6 +268,7 @@ struct State {
     tm: Matrix,
     tlm: Matrix,
     leading: f64,
+    rise: f64,
     render_mode: i64,
 }
 
@@ -236,6 +282,7 @@ impl Default for State {
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
             leading: 0.0,
+            rise: 0.0,
             render_mode: 0,
         }
     }
@@ -249,11 +296,18 @@ struct Walker {
     path: Option<Bounds>,
     /// `W`/`W*` was given: the path clips once it is painted or ended.
     clip_next: bool,
-    /// Operators read so far on the page.
+    /// What the call may still return, read, decode and read through ([`Limits`]).
+    entries: usize,
     ops: usize,
-    /// Decoded form bytes the page may still read.
-    form_bytes: usize,
+    decoded: usize,
+    walked: usize,
+    /// Each form decoded so far: its content and whether it decoded whole, or `None` when it
+    /// failed to decode.
+    forms: HashMap<ObjectIdentifier, Option<FormContent>>,
 }
+
+/// A form's decoded content, and whether it decoded whole.
+type FormContent = (Rc<[u8]>, bool);
 
 impl Walker {
     fn state(&mut self) -> &mut State {
@@ -266,12 +320,16 @@ impl Walker {
         self.space.rect(b)
     }
 
-    fn full(&mut self) -> bool {
-        let c = &self.content;
-        if c.paths.len() + c.texts.len() + c.clips.len() >= MAX_ENTRIES {
+    /// Takes one entry from the budget: false, and the page `truncated`, when none is left.
+    fn take_entry(&mut self) -> bool {
+        if self.entries == 0 {
             self.content.truncated = true;
         }
-        self.content.truncated
+        if self.content.truncated {
+            return false;
+        }
+        self.entries -= 1;
+        true
     }
 
     fn point(&mut self, x: f64, y: f64) {
@@ -284,7 +342,7 @@ impl Walker {
         let path = self.path.take();
         if (fill || stroke)
             && let Some(b) = path
-            && !self.full()
+            && self.take_entry()
         {
             let s = self.stack.last().cloned().unwrap_or_default();
             let clip = s.clip.map(|c| self.page_rect(c));
@@ -302,7 +360,7 @@ impl Walker {
         {
             let s = self.state();
             s.clip = Some(intersect(s.clip, b));
-            if !self.full() {
+            if self.take_entry() {
                 let r = self.page_rect(b);
                 self.content.clips.push(r);
             }
@@ -318,10 +376,11 @@ impl Walker {
             2 => (true, true),
             _ => (false, false),
         };
-        if !(fill || stroke) || self.full() {
+        if !(fill || stroke) || !self.take_entry() {
             return;
         }
-        let [x, y] = s.tm.then(&s.ctm).apply(0.0, 0.0);
+        // ISO 32000-1:2008 §9.3.7: text rise moves the baseline in unscaled text space.
+        let [x, y] = s.tm.then(&s.ctm).apply(0.0, s.rise);
         let clip = s.clip.map(|c| self.page_rect(c));
         self.content.texts.push(TextPaint {
             at: self.space.point(x, y),
@@ -356,15 +415,20 @@ impl Walker {
         if dict.get::<Name<'_>>(SUBTYPE).as_deref() != Some(FORM) {
             return;
         }
-        let max = MAX_FORM_BYTES.min(self.form_bytes);
-        if depth >= MAX_FORM_DEPTH || max == 0 {
+        if depth >= MAX_FORM_DEPTH || self.stack.len() >= MAX_SAVES {
             self.content.truncated = true;
             return;
         }
-        let Ok(data) = stream.decoded_within(max) else {
+        let Some((data, complete)) = self.decode_form(stream) else {
             self.content.truncated = true;
             return;
         };
+        // A form that doesn't fit what is left to read through is skipped, not read in part.
+        if data.len() > self.walked {
+            self.content.truncated = true;
+            return;
+        }
+        self.walked -= data.len();
         let matrix = Matrix(dict.get::<[f64; 6]>(MATRIX).unwrap_or(Matrix::IDENTITY.0));
         let own = dict.contains_key(RESOURCES).then(|| dict.get::<Dict<'_>>(RESOURCES).unwrap_or_default());
         let inner = Resources::for_form(own, resources.clone());
@@ -381,30 +445,48 @@ impl Walker {
         }
         self.stack.push(saved);
         let (path, clip_next) = (self.path.take(), std::mem::take(&mut self.clip_next));
-        // A form without filters comes back whole, whatever its length.
-        let body = data.get(..max).unwrap_or(&data);
-        self.form_bytes = self.form_bytes.saturating_sub(body.len());
+        let body = if complete { &data[..] } else { whole_tokens(&data) };
         self.run(&mut TypedIter::new(body), &inner, pdf, depth + 1);
         self.stack.truncate(self.stack.len() - 1);
         (self.path, self.clip_next) = (path, clip_next);
-        if data.len() >= max {
+        if !complete {
             self.content.truncated = true;
         }
+    }
+
+    /// The form's content and whether it decoded whole. Each form is decoded once per call and
+    /// charged against the decode budget then; `None` when it does not decode.
+    fn decode_form(&mut self, stream: &Stream<'_>) -> Option<FormContent> {
+        let id = stream.dict().obj_id();
+        if let Some(seen) = id.and_then(|id| self.forms.get(&id)) {
+            return seen.clone();
+        }
+        // One byte over the budget tells a form that fits exactly from one that goes on.
+        let decoded: Option<FormContent> = stream.decoded_content_within(self.decoded.saturating_add(1)).ok().map(|(data, complete)| {
+            let fits = data.len() <= self.decoded;
+            (Rc::from(&data[..data.len().min(self.decoded)]), complete && fits)
+        });
+        let len = decoded.as_ref().map_or(0, |(data, _)| data.len());
+        self.decoded = self.decoded.saturating_sub(len);
+        if let Some(id) = id {
+            self.forms.insert(id, decoded.clone());
+        }
+        decoded
     }
 
     fn run<'a>(&mut self, ops: &mut TypedIter<'_>, resources: &Resources<'a>, pdf: &Pdf, depth: usize) {
         let base = self.stack.len();
         while let Some(op) = ops.next() {
-            self.ops += 1;
-            if self.ops > MAX_OPS {
+            if self.ops == 0 {
                 self.content.truncated = true;
             }
             if self.content.truncated {
                 break;
             }
+            self.ops -= 1;
             match op {
                 Op::SaveState(_) => {
-                    if self.stack.len() > MAX_SAVES {
+                    if self.stack.len() >= MAX_SAVES {
                         self.content.truncated = true;
                         break;
                     }
@@ -469,6 +551,7 @@ impl Walker {
                     s.tm = s.tlm;
                 }
                 Op::TextLeading(l) => self.state().leading = l.0.as_f64(),
+                Op::TextRise(r) => self.state().rise = r.0.as_f64(),
                 Op::TextRenderingMode(m) => self.state().render_mode = m.0.as_f64() as i64,
                 Op::NextLine(t) => self.next_line(t.0.as_f64(), t.1.as_f64()),
                 Op::NextLineAndSetLeading(t) => {
