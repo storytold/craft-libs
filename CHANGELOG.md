@@ -1356,8 +1356,8 @@ Breaking (migrate as shown):
   the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
   itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
   is refused when the job is prepared; the scan then reports them as unconfirmed, with its source as the device's
-  default, since they may still change before the scan; and a scan folder path past the system limit is refused before
-  the driver starts.
+  default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
+  device on its own; and a scan folder path past the system limit is refused before the driver starts.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
   scanner's settings or probing its resolutions, such as the device being busy, is reported instead of
   "unsupported" when no setting survives; a page size and orientation
