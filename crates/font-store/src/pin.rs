@@ -29,10 +29,10 @@ impl IndexPin {
     }
 }
 
-/// The built-in sources of this build: storytold/craft-font-index at `995ef20` (Google Fonts at
-/// google/fonts `45e3d52`, and Noto), the copy `Index::bundled` compiles in.
+/// The built-in sources of this build: storytold/craft-font-index at `96acbe2` (Google Fonts at
+/// google/fonts `45e3d52`, Noto, and Craft Fonts, format 1.3), the copy `Index::bundled` compiles in.
 pub const PINNED_INDEX: IndexPin = IndexPin {
     repo: "storytold/craft-font-index",
-    commit: "995ef2000a0159d70da245e22cfa0797a0756ae8",
-    sha256: "743cfb4c57176befe8190108efcba43f315de33e747b15ec8694c0625a14c24f",
+    commit: "96acbe21fe22804645b33ffeeb7e86f97a2d905a",
+    sha256: "f7639737a11e7ee509a1f2d16b2b2c8bac3b0d886060de1efb26299583426143",
 };
