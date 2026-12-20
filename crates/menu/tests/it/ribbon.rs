@@ -558,7 +558,7 @@ fn a_groups_title_sits_under_its_body_and_the_group_ends_with_it() {
     assert!(plain.rect.top() - third.bottom() < plain.rect.height(), "the title {:?} sits directly under the body {third:?}", plain.rect);
     let launcher = fixture.by_label("Launched settings").expect("the launcher").rect;
     assert!((launcher.center().y - launched.rect.center().y).abs() <= 1.0, "the launcher {launcher:?} is on the title's line {:?}", launched.rect);
-    assert!(launcher.left() >= launched.rect.right() - 0.5, "the launcher {launcher:?} is after the title {:?}", launched.rect);
+    assert!(launcher.contains_rect(launched.rect), "the launcher {launcher:?} covers the full caption row containing {:?}", launched.rect);
     let foot = plain.rect.bottom().max(launcher.bottom());
     for group in
         fixture.by_role(Role::GROUP).iter().filter(|group| group.rect.contains(plain.rect.center()) || group.rect.contains(launched.rect.center()))
