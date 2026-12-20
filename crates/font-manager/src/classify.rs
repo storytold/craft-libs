@@ -1,7 +1,7 @@
 //! A family's class and the scripts its regular face covers, read from the faces' tables without the UI. The picker's
 //! class and script filters use these, and so can an app that filters families headless with the same class set.
 
-use craft_font_catalog::{Catalog, FaceData, FaceInfo};
+use craft_font_catalog::{Catalog, CatalogView, FaceData, FaceInfo, FontFileError};
 use skrifa::MetadataProvider as _;
 use skrifa::raw::{FontRef, TableProvider};
 
@@ -46,6 +46,11 @@ impl FontClass {
     /// face can't be read.
     pub fn of(catalog: &Catalog, family: &str) -> Option<FontClass> {
         class_of(catalog, family)
+    }
+
+    /// [`FontClass::of`] in a document's view of the catalog ([`Catalog::view`]).
+    pub fn of_in(view: &CatalogView, family: &str) -> Option<FontClass> {
+        class_of_in(view, family)
     }
 }
 
@@ -146,8 +151,47 @@ impl FontScript {
     /// The scripts the regular face of `family` covers, read from its tables as the picker's script filter reads them;
     /// none when the catalog lacks the family or its face can't be read. Each call reads the face again.
     pub fn of_family(catalog: &Catalog, family: &str) -> Vec<FontScript> {
-        let faces = catalog.styles(family);
-        regular_face(&faces).and_then(|face| read_scripts(catalog, face, &mut |_| {})).unwrap_or_default()
+        scripts_of(catalog, family)
+    }
+
+    /// [`FontScript::of_family`] in a document's view of the catalog ([`Catalog::view`]): a family only the document
+    /// holds has its scripts too.
+    pub fn of_family_in(view: &CatalogView, family: &str) -> Vec<FontScript> {
+        scripts_of(view, family)
+    }
+}
+
+/// [`FontScript::of_family`] over `faces`.
+fn scripts_of(faces: &(impl Faces + ?Sized), family: &str) -> Vec<FontScript> {
+    let styles = faces.styles(family);
+    regular_face(&styles).and_then(|face| read_scripts(faces, face, &mut |_| {})).unwrap_or_default()
+}
+
+/// Where a family's faces are looked up and read: the catalog, or a document's view of it.
+pub(crate) trait Faces {
+    /// The faces of `family`.
+    fn styles(&self, family: &str) -> Vec<FaceInfo>;
+    /// The data of `face`.
+    fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError>;
+}
+
+impl Faces for Catalog {
+    fn styles(&self, family: &str) -> Vec<FaceInfo> {
+        Catalog::styles(self, family)
+    }
+
+    fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
+        Catalog::face_data(self, face)
+    }
+}
+
+impl Faces for CatalogView {
+    fn styles(&self, family: &str) -> Vec<FaceInfo> {
+        CatalogView::styles(self, family)
+    }
+
+    fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
+        CatalogView::face_data(self, face)
     }
 }
 
@@ -201,8 +245,8 @@ const INDIC_AA: u32 = 0x3E;
 
 /// The data of `face` for reading its tables: a face the app carries in its binary is read in place, without a copy.
 /// `seen` gets the bytes the read uses.
-pub(crate) fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<FaceData> {
-    let data = catalog.face_data(face).ok()?;
+pub(crate) fn face_data(faces: &(impl Faces + ?Sized), face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<FaceData> {
+    let data = faces.face_data(face).ok()?;
     seen(data.bytes());
     Some(data)
 }
@@ -212,8 +256,8 @@ pub(crate) fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut
 /// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Thai, ก and า in its `cmap`;
 /// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts). `seen` gets the
 /// bytes the read uses.
-pub(crate) fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Vec<FontScript>> {
-    let data = face_data(catalog, face, seen)?;
+pub(crate) fn read_scripts(faces: &(impl Faces + ?Sized), face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Vec<FontScript>> {
+    let data = face_data(faces, face, seen)?;
     let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
     let map = font.charmap();
     let mapped = |c: char| map.map(c).is_some();
@@ -235,8 +279,18 @@ pub(crate) fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn Fn
 
 /// The class of a family from its regular face, `None` when the catalog lacks it.
 pub fn class_of(catalog: &Catalog, family: &str) -> Option<FontClass> {
-    let faces = catalog.styles(family);
-    let face = regular_face(&faces)?;
+    class_from(&catalog.styles(family))
+}
+
+/// [`class_of`] in a document's view of the catalog ([`Catalog::view`]): a family only the document holds has its
+/// class too.
+pub fn class_of_in(view: &CatalogView, family: &str) -> Option<FontClass> {
+    class_from(&view.styles(family))
+}
+
+/// The class of the family of `faces` from its regular face.
+fn class_from(faces: &[FaceInfo]) -> Option<FontClass> {
+    let face = regular_face(faces)?;
     classify(&face.family, face.family_class, face.panose, face.fixed_pitch)
 }
 

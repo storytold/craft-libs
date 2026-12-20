@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::classify::{FontClass, FontScript};
 use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
-pub use rank::FamilyInfos;
+pub use rank::{FamilyInfos, FamilyOptions};
 use rank::{Info, Lookup, shown_name};
 #[doc(hidden)]
 #[cfg(feature = "screen-testing")]
@@ -624,7 +624,8 @@ pub struct FamilyRow {
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
 /// then, under [`FontPickerSettings::language_fonts_first`], the families that cover `language`'s script, then the
 /// matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
-/// For apps that draw their own list from the picker's filtering. `infos` is [`FamilyInfos::of`] of `catalog`, built
+/// For apps that draw their own list from the picker's filtering. `infos` is [`FamilyInfos::of`] of `catalog` (or
+/// [`FamilyInfos::with_options`], to list a document's view or the picker's format options), built
 /// again by the app when the catalog's generation moves.
 ///
 /// Font files the list needs read are read on the calling thread and kept in `infos`. With
@@ -1223,6 +1224,14 @@ pub struct FontPicker<'a> {
     ui_language: Option<String>,
 }
 
+/// The collator of the language `code`, built once per code for the process: a pass asks for it several times, and
+/// building one loads the language's collation data.
+fn collator_of(code: &str) -> Arc<craft_i18n::Collator> {
+    static BUILT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Arc<craft_i18n::Collator>>>> = std::sync::OnceLock::new();
+    let mut built = BUILT.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(built.entry(code.to_owned()).or_insert_with_key(|code| Arc::new(craft_i18n::Collator::new(code))))
+}
+
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
 #[cfg(feature = "screen-testing")]
 #[derive(Clone, Copy, Default)]
@@ -1312,7 +1321,7 @@ impl<'a> FontPicker<'a> {
     /// ([`ui_language`](Self::ui_language)), else the scope's.
     fn language_order(&self, env: &EnvView<'_>) -> (craft_i18n::Folder, std::sync::Arc<craft_i18n::Collator>) {
         match &self.ui_language {
-            Some(code) => (craft_i18n::Folder::new(code), std::sync::Arc::new(craft_i18n::Collator::new(code))),
+            Some(code) => (craft_i18n::Folder::new(code), collator_of(code)),
             None => (env.folder(), env.collator()),
         }
     }

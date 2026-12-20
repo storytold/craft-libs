@@ -27,6 +27,10 @@ use super::{
     Grade, HostFontGroup, HostFontKind, SIMILAR_COUNT,
 };
 
+#[cfg(feature = "suite")]
+#[path = "rank_tests.rs"]
+pub(crate) mod rank_tests;
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -254,6 +258,21 @@ pub(crate) struct Lookup {
     pub(super) color: bool,
 }
 
+/// Where [`FamilyInfos::with_options`] takes its families from beyond the catalog as it is: the options of
+/// [`FontPicker`] of the same names, for an app that lists families without the picker ([`super::family_rows`]). The
+/// default lists the catalog as it is, as [`FamilyInfos::of`] does.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct FamilyOptions {
+    /// A document's view of the catalog ([`Catalog::view`]): its own families listed with the catalog's.
+    pub view: Option<CatalogView>,
+    /// A family of two different fonts in two technologies as one row per technology (`"<family> (TT)"`,
+    /// `"<family> (OTF)"`).
+    pub distinct_duplicates: bool,
+    /// A family whose regular face draws in colour as [`FontFormat::Color`].
+    pub color_format: bool,
+}
+
 impl Lookup {
     /// What family data built with this lookup holds for: the catalog's id, the generation its lookups see, the view's
     /// scope and the options.
@@ -285,24 +304,28 @@ impl Lookup {
     }
 
     /// Whether `name` names a face where the picker looks: in the view, else in the catalog. A name with a format
-    /// suffix resolves as the catalog resolves one.
+    /// suffix names a face only of that technology, as [`crate::missing::document_fonts`] counts it: another
+    /// technology's face only stands in for it.
     pub(super) fn resolves(&self, catalog: &Catalog, name: &str) -> bool {
-        match &self.view {
-            Some(view) => view.resolve(name, "").is_some(),
-            None => catalog.resolve(name, "").is_some(),
-        }
+        let found = match &self.view {
+            Some(view) => view.resolve(name, ""),
+            None => catalog.resolve(name, ""),
+        };
+        found.is_some_and(|(face, _)| crate::missing::of_named_technology(name, crate::missing::face_names(&face), &face))
     }
 }
 
 /// Whether `faces` come in two technologies, TrueType outlines and the others, as two different fonts: a TrueType face
 /// and another face that don't share a PostScript name. Copies of one font share it, and the catalog lists one of them.
+/// No pair differs only when every face of both technologies has one PostScript name, so one pass over the faces tells.
 fn two_technologies(faces: &[FaceInfo]) -> bool {
-    let same_font = |a: &FaceInfo, b: &FaceInfo| match (&a.postscript_name, &b.postscript_name) {
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        _ => false,
-    };
-    let (tt, other): (Vec<&FaceInfo>, Vec<&FaceInfo>) = faces.iter().partition(|face| format_suffix(face) == "TT");
-    tt.iter().any(|a| other.iter().any(|b| !same_font(a, b)))
+    let has_tt = faces.iter().any(|face| format_suffix(face) == "TT");
+    let has_other = faces.iter().any(|face| format_suffix(face) != "TT");
+    if !has_tt || !has_other {
+        return false;
+    }
+    let Some(Some(name)) = faces.first().map(|face| face.postscript_name.as_deref()) else { return true };
+    !faces.iter().all(|face| face.postscript_name.as_deref().is_some_and(|other| other.eq_ignore_ascii_case(name)))
 }
 
 /// A family's row name for one technology: `"<family> (TT)"` or `"<family> (OTF)"`.
@@ -373,6 +396,13 @@ impl FamilyInfos {
         Self::with_lookup(catalog, Lookup::default())
     }
 
+    /// The family data of `catalog` as `options` list it: in a document's view, with rows per technology, with the
+    /// colour format. Build it again when the generation of the catalog, or of the view, moves.
+    pub fn with_options(catalog: &Catalog, options: FamilyOptions) -> FamilyInfos {
+        let FamilyOptions { view, distinct_duplicates, color_format } = options;
+        Self::with_lookup(catalog, Lookup { view, split: distinct_duplicates, color: color_format })
+    }
+
     /// The family data of `catalog` as `lookup` lists it. A split family keeps its whole family's data under its own
     /// name too, so a name without a suffix stays a known family. A family stays one row when a face has the name of
     /// one of its rows as any name the catalog finds it by before a format suffix, so that row's pick would name that
@@ -384,7 +414,11 @@ impl FamilyInfos {
         for face in lookup.faces(catalog).iter() {
             groups.entry(face.family.to_ascii_lowercase()).or_default().push(face.clone());
         }
-        let named: HashSet<String> = groups.values().flatten().flat_map(crate::missing::face_names).map(crate::missing::name_key).collect();
+        let named: HashSet<String> = if lookup.split {
+            groups.values().flatten().flat_map(crate::missing::face_names).map(crate::missing::name_key).collect()
+        } else {
+            HashSet::new()
+        };
         let row_key = |lower: &str, suffix: &str| suffixed(lower, suffix).to_ascii_lowercase();
         let mut families: HashMap<String, Info> = HashMap::new();
         let mut split: HashSet<String> = HashSet::new();
@@ -845,8 +879,31 @@ pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: boo
         return family.to_owned();
     }
     let exact = |n: &&LocalizedName| n.language.as_deref().is_some_and(|l| l.replace('_', "-").eq_ignore_ascii_case(&language.replace('_', "-")));
+    let script = chinese_script(language);
+    let same_script = |n: &&LocalizedName| script.is_some() && n.language.as_deref().is_some_and(|l| chinese_script(l) == script);
     let same_language = |n: &&LocalizedName| n.language.as_deref().is_some_and(|l| primary(l) == primary(language));
-    info.localized.iter().find(exact).or_else(|| info.localized.iter().find(same_language)).map_or_else(|| family.to_owned(), |n| n.name.clone())
+    info.localized
+        .iter()
+        .find(exact)
+        .or_else(|| info.localized.iter().find(same_script))
+        .or_else(|| info.localized.iter().find(same_language))
+        .map_or_else(|| family.to_owned(), |n| n.name.clone())
+}
+
+/// The script a Chinese language tag is written in, `"hans"` or `"hant"`: its script subtag, else its region's
+/// (`zh-CN`, `zh-SG` and `zh-MY` Simplified; `zh-TW`, `zh-HK` and `zh-MO` Traditional). `None` for another language
+/// or a tag that says neither. Font name records carry region tags (Windows language IDs), interface languages often
+/// script tags.
+fn chinese_script(tag: &str) -> Option<&'static str> {
+    let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
+    if subtags.next().as_deref() != Some("zh") {
+        return None;
+    }
+    subtags.find_map(|subtag| match subtag.as_str() {
+        "hans" | "cn" | "sg" | "my" => Some("hans"),
+        "hant" | "tw" | "hk" | "mo" => Some("hant"),
+        _ => None,
+    })
 }
 
 /// A face's class, PANOSE and weight from its `OS/2` and `post` tables, as the catalog's scan recorded them.

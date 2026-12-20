@@ -25,7 +25,7 @@ use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
-const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
+pub(crate) const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf");
 
 pub(crate) fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
@@ -3313,6 +3313,31 @@ fn a_search_naming_a_family_lists_similar_families_only_with_the_option() {
 
     let fx = searched(three_faces(), "int", true);
     assert!(others.iter().all(|family| fx.by_label(family).is_none()), "a query that names no whole family adds no group");
+}
+
+/// While a search that names a family lists the similar group, passes that change nothing rank the candidates no
+/// more, with served families beside the installed ones.
+#[trial]
+fn a_search_listing_similar_families_ranks_no_more_while_nothing_changes() {
+    let catalog = three_faces();
+    let served = vec!["Served Sans".to_owned()];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).served(&served).similar_in_search(true).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("inter");
+    fx.settle();
+    assert!(present(&fx, &FontPickerWords::default().similar_group.fill(&[("family", "Inter")])), "the similar group lists");
+    let before = craft_font_manager::picker::rankings(fx.ctx());
+    for _ in 0..3 {
+        fx.frame(vec![]);
+    }
+    assert_eq!(craft_font_manager::picker::rankings(fx.ctx()), before, "unchanged passes reuse the ranking");
 }
 
 /// A host row marked `kept_while_searching` stays listed while a search that doesn't match its name narrows the list;

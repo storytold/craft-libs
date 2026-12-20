@@ -146,7 +146,7 @@ fn rows_of(
 /// when `name` has no suffix or is one of `own`, the face's names of the kind looked up (its PostScript name for a
 /// PostScript name, [`face_names`] for a family), which the catalog finds before it reads a suffix. A face of another
 /// technology only stands in for the font, which stays missing.
-fn of_named_technology<'a>(name: &str, mut own: impl Iterator<Item = &'a str>, face: &FaceInfo) -> bool {
+pub(crate) fn of_named_technology<'a>(name: &str, mut own: impl Iterator<Item = &'a str>, face: &FaceInfo) -> bool {
     match split_format_suffix(name) {
         Some((_, suffix)) if !own.any(|own| name_key(own) == name_key(name)) => has_technology(face, suffix),
         _ => true,
