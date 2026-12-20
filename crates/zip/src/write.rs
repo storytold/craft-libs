@@ -170,8 +170,14 @@ impl<W: Write + Seek> Writer<W> {
         let Some((from, range, file)) = source.raw_entry(index)? else {
             return Err(Error::Write(format!("{name}: the source has no entry {index}")));
         };
-        claim_copy(self.copied.entry(id).or_default(), index, range).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))?;
-        self.zip.raw_copy_file_rename(file, name).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))
+        let claims = self.copied.entry(id).or_default();
+        check_copy(claims, index, &range).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))?;
+        self.zip.raw_copy_file_rename(file, name).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))?;
+        // Only bytes actually written are claimed: a copy refused (a name already used) claims none.
+        if !range.is_empty() {
+            claims.insert(range.start, (range.end, index));
+        }
+        Ok(())
     }
 
     fn check_rollback(&self) -> Result<(), Error> {
@@ -197,21 +203,17 @@ impl<W: Write + Seek> Writer<W> {
     }
 }
 
-/// Notes that entry `index`'s stored bytes, `range` of its source, are being copied, or why not:
-/// another entry already copied from that source shares some of those bytes (two names for one
-/// payload, or overlapping entries), which would write them twice. The same entry may be copied
-/// again. `copied` holds the ranges taken so far, start to end and entry, none overlapping.
-fn claim_copy(copied: &mut BTreeMap<u64, (u64, usize)>, index: usize, range: std::ops::Range<u64>) -> Result<(), String> {
+/// Whether entry `index`'s stored bytes, `range` of its source, may be copied: not when another
+/// entry already copied from that source shares some of those bytes (two names for one payload,
+/// or overlapping entries), which would write them twice. The same entry may be copied again.
+/// `copied` holds the ranges written so far, start to end and entry, none overlapping.
+fn check_copy(copied: &BTreeMap<u64, (u64, usize)>, index: usize, range: &std::ops::Range<u64>) -> Result<(), String> {
     if range.is_empty() {
         return Ok(());
     }
     match copied.range(..range.end).next_back().filter(|(_, (end, _))| *end > range.start) {
-        Some((_, (_, other))) if *other == index => Ok(()),
-        Some((_, (_, other))) => Err(format!("its stored bytes overlap those of entry {other}, already copied")),
-        None => {
-            copied.insert(range.start, (range.end, index));
-            Ok(())
-        }
+        Some((_, (_, other))) if *other != index => Err(format!("its stored bytes overlap those of entry {other}, already copied")),
+        _ => Ok(()),
     }
 }
 
@@ -334,5 +336,24 @@ mod streaming_rollback {
         let mut read = SeekableArchive::open(Cursor::new(archive.finish().unwrap()), limits).unwrap();
         assert_eq!(read.read("one", 128).unwrap().as_deref(), Some(b"finished".as_slice()));
         assert_eq!(read.read("two", 128).unwrap().as_deref(), Some(b"retried".as_slice()));
+    }
+
+    /// A copy refused before writing (its name already taken) claims none of its source's bytes,
+    /// so another name for the same payload can still be copied.
+    #[test]
+    fn a_refused_copy_claims_nothing() {
+        let mut source = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        source.start_file("media1.mp4", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        source.write_all(&[5; 256]).unwrap();
+        source.shallow_copy_file("media1.mp4", "media2.mp4").unwrap();
+        let limits = SeekableLimits { max_entries: 2, max_metadata_bytes: 1 << 20, max_total_bytes: 1024 };
+        let mut source = SeekableArchive::open(Cursor::new(source.finish().unwrap().into_inner()), limits).unwrap();
+        let index = |source: &mut SeekableArchive<_>, name: &str| (0..2).find(|&i| source.entry_name(i).unwrap().as_deref() == Some(name)).unwrap();
+        let (one, two) = (index(&mut source, "media1.mp4"), index(&mut source, "media2.mp4"));
+        let mut out = Writer::new();
+        out.add("taken.mp4", b"other", Compression::Stored).unwrap();
+        assert!(out.copy_from(&mut source, one, "taken.mp4").is_err(), "the name is taken");
+        out.copy_from(&mut source, two, "kept.mp4").unwrap();
+        assert!(out.copy_from(&mut source, one, "again.mp4").is_err(), "media2's bytes are written now");
     }
 }

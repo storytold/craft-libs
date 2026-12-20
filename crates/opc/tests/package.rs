@@ -6,8 +6,8 @@ use std::io::{Cursor, Write};
 use std::sync::Arc;
 
 use craft_opc::{
-    Compression, Error, LazyPackage, Limits, Oversized, Package, PackageOut, RT_BASE, RelsOut, SeekablePackage, ZipOut, compression_for,
-    declared_oversized, normalize, zip_entries,
+    CT_RELATIONSHIPS, Compression, Error, LazyPackage, Limits, Oversized, Package, PackageOut, RT_BASE, RelsOut, SeekablePackage, ZipOut,
+    compression_for, declared_oversized, normalize, zip_entries,
 };
 
 const LIMITS: Limits = Limits::new(20_000, 256 << 20, 512 << 20);
@@ -597,6 +597,12 @@ fn relationships_replace_a_part_added_in_another_case() {
     let written = out.finish().unwrap();
     let pkg = Package::open(&written, &LIMITS).unwrap();
     assert_eq!(pkg.rels("").list.len(), 1, "the relationships set, not the part added first");
+    // A part added with a type of its own loses it: the relationships Default types the part.
+    let mut out = PackageOut::default();
+    out.xml_part("_RELS/.rels", "application/xml", b"<old/>".to_vec());
+    out.rels("", &rels);
+    let pkg = Package::open(&out.finish().unwrap(), &LIMITS).unwrap();
+    assert_eq!(pkg.content_types().of("_rels/.rels"), Some(CT_RELATIONSHIPS));
 }
 
 /// A second part under a name already added is left out, and its content type with it: the part

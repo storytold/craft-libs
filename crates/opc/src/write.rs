@@ -173,7 +173,11 @@ impl PackageOut {
         // Found by normalized name, as `write` keeps only the first of a name in any case.
         let existing = if self.names.contains(&key) { self.files.iter_mut().find(|(name, ..)| normalize(name) == key) } else { None };
         match existing {
-            Some(existing) => existing.1 = PartOut::Bytes(rels.to_xml()),
+            Some(existing) => {
+                existing.1 = PartOut::Bytes(rels.to_xml());
+                // The part is relationships now: the `rels` Default types it, not what it was added with.
+                self.overrides.retain(|(name, _)| normalize(name) != key);
+            }
             None => {
                 self.names.insert(key);
                 self.files.push((path, PartOut::Bytes(rels.to_xml()), Compression::Deflate));
