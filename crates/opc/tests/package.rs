@@ -571,3 +571,28 @@ fn a_part_added_twice_keeps_its_first_content_type() {
     assert_eq!(types.of("ppt/a.xml"), Some("application/vnd.first+xml"));
     assert_eq!(pkg.get("ppt/a.xml"), Some(&b"<a/>"[..]));
 }
+
+/// A part that ends before the size its entry declares, its checksum matching what it holds, is
+/// read short from memory but refused from a file, as a damaged part that ends the running total.
+#[test]
+fn a_part_shorter_than_it_declares_is_refused_from_a_file() {
+    let mut z = zip_of(&[("a.xml", b"<a/>".to_vec()), ("b.xml", b"<b/>".to_vec())]);
+    let mut patched = 0;
+    for sig in [[0x50u8, 0x4B, 0x01, 0x02], [0x50, 0x4B, 0x03, 0x04]] {
+        if let Some(pos) = z.windows(4).position(|w| w == sig) {
+            let off = if sig[2] == 1 { pos + 24 } else { pos + 22 };
+            z[off..off + 4].copy_from_slice(&10u32.to_le_bytes());
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2, "a.xml declares more than it holds");
+    let mut lazy = LazyPackage::open(&z, &LIMITS).unwrap();
+    assert_eq!(lazy.read("a.xml"), Ok(Some(b"<a/>".to_vec())));
+    assert!(lazy.read("b.xml").unwrap().is_some());
+    let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert!(matches!(file.read("a.xml"), Err(Error::Zip(_))));
+    assert!(file.read("b.xml").is_err(), "the refused part ended the running total");
+    let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert!(file.read_optional_limited("a.xml", 64).is_err());
+    assert!(file.read("b.xml").unwrap().is_some(), "an optional read costs only its allowance");
+}

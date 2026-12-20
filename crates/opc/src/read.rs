@@ -421,7 +421,11 @@ impl<'a> LazyPackage<'a> {
 /// Parts stored without compression can also be read in place: [`SeekablePackage::stored_range`].
 ///
 /// The same limits, part names and running total as [`LazyPackage`] apply, and its reads fail in
-/// the same ways.
+/// the same ways but one, where this reader is stricter: a part that ends before the size its
+/// entry declares is refused as damaged, even when its checksum matches what it holds, where
+/// [`LazyPackage`] returns the shorter bytes. Like any damaged part, it ends the running total,
+/// so the parts read after it fail too; [`SeekablePackage::read_optional_limited`] charges only
+/// that part's allowance.
 pub struct SeekablePackage<R: Read + Seek> {
     inner: OnDemand<SeekableArchive<R>>,
 }
