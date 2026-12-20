@@ -571,15 +571,16 @@ fn with_notes(result: Result<SaneScan, ScanError>, notes: Vec<String>) -> Result
 }
 
 /// The file in a scan folder that names the process group of the driver writing into it, then the process that ran
-/// the scan, when it started, and the process namespace those numbers belong to (`group owner start namespace`).
+/// the scan, when it started, and where those numbers belong (`group owner start namespace`, see [`process_namespace`]).
 const GROUP_FILE: &str = ".craft-scan-group";
 
-/// This process's process namespace, as the system names it (`pid:[…]`), if it can be read.
+/// Where this process's process numbers belong: its process namespace, as the system names it (`pid:[…]`), on this
+/// boot of this system, named by its boot ID (`pid:[…]@<boot ID>`), if both can be read. A namespace's name alone can
+/// be the same on another system sharing the directory.
 fn process_namespace() -> Option<String> {
-    fs::read_link("/proc/self/ns/pid")
-        .ok()
-        .and_then(|name| name.into_os_string().into_string().ok())
-        .filter(|name| !name.contains(char::is_whitespace))
+    let space = fs::read_link("/proc/self/ns/pid").ok()?.into_os_string().into_string().ok()?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(format!("{space}@{}", boot.trim())).filter(|name| !name.contains(char::is_whitespace))
 }
 
 /// Whether a `craft-scan-` folder, such as one another instance of the app, or an earlier run of it, left, may still be
@@ -588,8 +589,10 @@ fn process_namespace() -> Option<String> {
 /// system with an empty signal, which reaches another user's process too, even one a restricted /proc hides: only "no
 /// such process" counts as ended, and any other answer as running. Delete a left folder only once this says no; one in
 /// use is left in place. The scan's own process is not counted, so within one process, check only folders that no scan
-/// of its own is still running in. Process numbers belong to a process namespace, so a folder a scan in another one
-/// wrote into, such as another container sharing the directory, is always in use.
+/// of its own is still running in. Process numbers belong to a process namespace on one boot of one system, so a folder
+/// a scan wrote into from another namespace, such as another container sharing the directory, from another system, or
+/// before this system last started, is always in use: after a restart, an app that knows the directory is this
+/// system's own deletes such folders itself.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
     let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
     let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
@@ -1213,6 +1216,34 @@ mod tests {
         // The same numbers from another process namespace, as another container sharing the directory, say nothing here.
         name_in(ended_group, std::process::id(), "pid:[1]");
         assert!(scan_folder_in_use(folder.path()), "a folder named from another process namespace counted as free");
+        // The same namespace's name on another system, or before this one last started, says nothing here either.
+        let (space, _) = here.split_once('@').unwrap();
+        name_in(ended_group, std::process::id(), &format!("{space}@00000000-0000-0000-0000-000000000000"));
+        assert!(scan_folder_in_use(folder.path()), "a folder named from another boot or system counted as free");
+    }
+
+    #[test]
+    fn a_folder_another_users_hidden_scan_uses_is_in_use() {
+        // Needs two processes of another user that /proc hides (`hidepid=2`), named in CRAFT_SCANNER_HIDDEN_PIDS as
+        // "<running group leader> <ended>"; the WSL script for the hidepid checks sets them up.
+        let pids = std::env::var("CRAFT_SCANNER_HIDDEN_PIDS").ok();
+        let mut named = pids.as_deref().unwrap_or_default().split_ascii_whitespace().map(|pid| pid.parse::<u32>().ok());
+        let (Some(Some(running)), Some(Some(ended))) = (named.next(), named.next()) else {
+            craft_testkit::skip::skip("CRAFT_SCANNER_HIDDEN_PIDS names no hidden processes of another user", craft_testkit::skip::REQUIRED_VAR);
+            return;
+        };
+        assert!(
+            !Path::new("/proc").join(running.to_string()).exists(),
+            "missing prerequisite: /proc shows process {running} (mount it with hidepid=2)"
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let here = process_namespace().unwrap();
+        // The hidden process ran the scan and leads its driver group; /proc cannot say when it started.
+        let name = |pid: u32| fs::write(folder.path().join(GROUP_FILE), format!("{pid} {pid} 0 {here}")).unwrap();
+        name(running);
+        assert!(scan_folder_in_use(folder.path()), "a folder another user's hidden scan uses counted as free");
+        name(ended);
+        assert!(!scan_folder_in_use(folder.path()), "a folder stayed in use after another user's hidden scan ended");
     }
 
     #[test]

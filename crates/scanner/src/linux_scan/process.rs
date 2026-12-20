@@ -956,6 +956,38 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn another_users_unreadable_process_leaves_a_clean_scan_its_lease() {
+        // Needs a running process of another user that /proc lists without letting its stat line be read (`hidepid=1`),
+        // named in CRAFT_SCANNER_UNREADABLE_PID; the WSL script for the hidepid checks sets it up.
+        let Some(other) = std::env::var("CRAFT_SCANNER_UNREADABLE_PID").ok().and_then(|pid| pid.trim().parse::<u32>().ok()) else {
+            craft_testkit::skip::skip("CRAFT_SCANNER_UNREADABLE_PID names no unreadable process of another user", craft_testkit::skip::REQUIRED_VAR);
+            return;
+        };
+        let entry = std::path::Path::new("/proc").join(other.to_string());
+        assert!(
+            entry.exists() && std::fs::read(entry.join("stat")).is_err(),
+            "missing prerequisite: /proc does not list process {other} with its stat line unreadable (mount it with hidepid=1)"
+        );
+        let key = format!("unreadable-other-{}", line!());
+        let mut lease = Some(crate::guard::lease(&key).unwrap());
+        let mut driver = Driver::spawn(&mut Command::new("/bin/true")).unwrap();
+        driver.lease = Some(&mut lease);
+        driver.hold_folder(tempfile::tempdir().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(driver.exited(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        driver.drained();
+        let kept = driver.finish();
+        assert!(kept.is_some() && lease.is_some(), "another user's unreadable process kept a clean scan's lease or folder from it");
+        // The scan ends its lease cleanly, as acquisition does after a clean scan, so a second scan gets the device at once.
+        if let Some(lease) = lease {
+            lease.ended(true);
+        }
+        assert!(crate::guard::lease(&key).is_ok(), "a second scan could not get the device after a clean one");
+    }
+
+    #[test]
     fn a_clean_query_stops_a_helper_that_closed_its_pipes() {
         let marks = tempfile::tempdir().unwrap();
         let mut cmd = Command::new("/bin/sh");

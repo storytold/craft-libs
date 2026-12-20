@@ -19,7 +19,9 @@ the app, a restarted one included, deletes such a folder only once `linux_scan::
 says no: the folder names its driver's group and the process that ran the scan, and the function
 answers yes while any process of that group runs, while that process runs if it is another one, as
 another instance does until it has collected its pages, or when it cannot tell, as for a folder
-written from another process namespace, such as another container sharing the directory. It asks the
+written from another process namespace, such as another container sharing the directory, from another
+system sharing it, or before this system last started. After a restart, delete such folders only where
+the directory is known to be this system's own. It asks the
 system with an empty signal, which reaches another user's processes even where `/proc` hides them;
 only "no such process" counts as ended. Within one
 process, check only folders no scan of its own is still running in. A finished scan or query, a
