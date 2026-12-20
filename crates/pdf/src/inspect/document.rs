@@ -31,6 +31,8 @@ const MAX_ACTION_DEPTH: usize = 64;
 const MAX_TARGETS: usize = 1_000;
 /// Most named destinations read.
 const MAX_NAMES: usize = 100_000;
+/// Most dictionary entries, tree nodes and key-value pairs inspected for named destinations.
+const MAX_NAME_STEPS: usize = MAX_NAMES * 2;
 /// Deepest name tree read.
 const MAX_NAME_TREE_DEPTH: usize = 32;
 /// Most optional content groups read.
@@ -89,7 +91,7 @@ pub enum StructKid {
     Element(StructElement),
     /// The marked content on `page` whose `BDC` gives this MCID ([`super::PathPaint::mcid`]): in
     /// the page's content, or in the content of the XObject `stream` (by object number) when an
-    /// MCR names one.
+    /// MCR names one. Match form-local paint using [`super::PathPaint::mcid_stream`] as well.
     #[non_exhaustive]
     Content {
         page: Option<usize>,
@@ -241,7 +243,7 @@ pub fn document(pdf: &Pdf) -> Document {
         lang: links.text_of(&catalog, LANG),
         structure,
         layers,
-        destinations: links.names.iter().map(|(name, dest)| NamedDestination { name: name.clone(), dest: dest.clone() }).collect(),
+        destinations: links.named_destinations(),
         truncated: truncated || links.truncated(),
     }
 }
@@ -333,12 +335,20 @@ fn is_standard(role: &str) -> bool {
     STANDARD.contains(&role) || role.strip_prefix('H').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && n != "0")
 }
 
+/// ISO 32000-1:2008 §12.3.2.3: a name object looks in `/Dests`; a byte string looks in the
+/// `/Names /Dests` tree. Their bytes are identifiers, not decoded display labels.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum DestinationKey {
+    Name(Vec<u8>),
+    String(Vec<u8>),
+}
+
 /// What resolving destinations and layers needs: the pages by object, and the named
 /// destinations.
 pub(super) struct Links<'p> {
     pdf: &'p Pdf,
     pages: HashMap<ObjectIdentifier, usize>,
-    names: BTreeMap<String, Destination>,
+    names: BTreeMap<DestinationKey, NamedDestination>,
     /// Not every named destination was read.
     names_truncated: bool,
     /// Bytes of strings and names the call may still decode.
@@ -382,6 +392,12 @@ impl<'p> Links<'p> {
         self.charge(n.len()).then(|| decode_name(n))
     }
 
+    fn named_destinations(&self) -> Vec<NamedDestination> {
+        let mut destinations: Vec<_> = self.names.values().cloned().collect();
+        destinations.sort_by(|a, b| a.name.cmp(&b.name));
+        destinations
+    }
+
     fn text_of(&self, d: &Dict<'_>, key: &[u8]) -> Option<String> {
         d.get::<PdfString<'_>>(key).and_then(|s| self.text(&s))
     }
@@ -397,7 +413,13 @@ impl<'p> Links<'p> {
         let mut node = Some(d.clone());
         for _ in 0..MAX_FIELD_DEPTH {
             let Some(d) = node.take() else { break };
-            parts.extend(self.text_of(&d, T));
+            if let Some(part) = d.get::<PdfString<'_>>(T) {
+                let Some(part) = self.text(&part) else {
+                    *cut = true;
+                    return None;
+                };
+                parts.push(part);
+            }
             node = d.get::<Dict<'_>>(PARENT);
         }
         if node.is_some() {
@@ -419,29 +441,43 @@ impl<'p> Links<'p> {
     fn read_names(&mut self) {
         let catalog = self.catalog();
         let mut found = Vec::new();
+        let mut steps = MAX_NAME_STEPS;
         // PDF 1.1: a dictionary from names to destinations.
         if let Some(dests) = catalog.get::<Dict<'p>>(DESTS) {
             for (key, value) in dests.entries() {
-                if found.len() >= MAX_NAMES {
+                if found.len() >= MAX_NAMES || steps == 0 {
                     self.names_truncated = true;
                     break;
                 }
+                steps -= 1;
                 if let Some(value) = resolve(self.pdf, value).1 {
-                    found.extend(self.name(&key).map(|k| (k, value)));
+                    found.extend(self.name(&key).map(|name| (DestinationKey::Name(key.as_ref().to_vec()), name, value)));
                 }
             }
         }
         if let Some(tree) = catalog.get::<Dict<'p>>(NAMES).and_then(|n| n.get_raw::<Object<'p>>(DESTS)) {
-            self.name_tree(tree, 0, &mut HashSet::new(), &mut found);
+            self.name_tree(tree, 0, &mut HashSet::new(), &mut found, &mut steps);
         }
-        for (name, value) in found {
+        for (key, name, value) in found {
             if let Some(dest) = self.destination(&value, true) {
-                self.names.entry(name).or_insert(dest);
+                self.names.entry(key).or_insert(NamedDestination { name, dest });
             }
         }
     }
 
-    fn name_tree(&mut self, node: MaybeRef<Object<'p>>, depth: usize, seen: &mut HashSet<ObjectIdentifier>, found: &mut Vec<(String, Object<'p>)>) {
+    fn name_tree(
+        &mut self,
+        node: MaybeRef<Object<'p>>,
+        depth: usize,
+        seen: &mut HashSet<ObjectIdentifier>,
+        found: &mut Vec<(DestinationKey, String, Object<'p>)>,
+        steps: &mut usize,
+    ) {
+        if *steps == 0 {
+            self.names_truncated = true;
+            return;
+        }
+        *steps -= 1;
         let (id, Some(Object::Dict(node))) = resolve(self.pdf, node) else { return };
         if id.is_some_and(|id| !seen.insert(id)) {
             return;
@@ -453,17 +489,18 @@ impl<'p> Links<'p> {
         if let Some(names) = node.get::<Array<'p>>(NAMES) {
             let mut items = names.raw_iter();
             while let (Some(key), Some(value)) = (items.next(), items.next()) {
-                if found.len() >= MAX_NAMES {
+                if found.len() >= MAX_NAMES || *steps == 0 {
                     self.names_truncated = true;
                     return;
                 }
+                *steps -= 1;
                 if let (Some(Object::String(key)), Some(value)) = (resolve(self.pdf, key).1, resolve(self.pdf, value).1) {
-                    found.extend(self.text(&key).map(|k| (k, value)));
+                    found.extend(self.text(&key).map(|name| (DestinationKey::String(key.as_bytes().to_vec()), name, value)));
                 }
             }
         }
         for kid in node.get::<Array<'p>>(KIDS).map(|a| a.raw_iter()).into_iter().flatten() {
-            self.name_tree(kid, depth + 1, seen, found);
+            self.name_tree(kid, depth + 1, seen, found, steps);
             if self.names_truncated {
                 return;
             }
@@ -474,15 +511,15 @@ impl<'p> Links<'p> {
     /// `local`: it is in this file, so its page is a page of this file and a name resolves through
     /// this file's named destinations.
     fn destination(&self, obj: &Object<'p>, local: bool) -> Option<Destination> {
-        let named = |name: String| {
-            let mut dest = if local { self.names.get(&name).cloned().unwrap_or_default() } else { Destination::default() };
+        let named = |key: DestinationKey, name: String| {
+            let mut dest = if local { self.names.get(&key).map(|n| n.dest.clone()).unwrap_or_default() } else { Destination::default() };
             dest.name = Some(name);
             dest
         };
         match obj {
             Object::Array(a) => Some(self.explicit(a, local)),
-            Object::Name(n) => self.name(n).map(named),
-            Object::String(s) => self.text(s).map(named),
+            Object::Name(n) => self.name(n).map(|name| named(DestinationKey::Name(n.as_ref().to_vec()), name)),
+            Object::String(s) => self.text(s).map(|name| named(DestinationKey::String(s.as_bytes().to_vec()), name)),
             Object::Dict(d) => d.get::<Array<'p>>(D).map(|a| self.explicit(&a, local)),
             _ => None,
         }
@@ -699,14 +736,19 @@ impl<'p> Actions<'_, 'p> {
 
     fn layer_states(&mut self, state: Option<Array<'p>>) -> Vec<LayerState> {
         let mut out: Vec<LayerState> = Vec::new();
+        let mut active_state = false;
         for (i, item) in state.map(|a| a.raw_iter()).into_iter().flatten().enumerate() {
             if i >= MAX_TARGETS {
                 self.truncated = true;
                 break;
             }
             match resolve(self.links.pdf, item) {
-                (_, Some(Object::Name(n))) => out.extend(self.links.name(&n).map(|state| LayerState { state, layers: Vec::new() })),
-                (_, Some(Object::Dict(group))) => {
+                (_, Some(Object::Name(n))) => {
+                    let state = self.links.name(&n);
+                    active_state = state.is_some();
+                    out.extend(state.map(|state| LayerState { state, layers: Vec::new() }));
+                }
+                (_, Some(Object::Dict(group))) if active_state => {
                     if let Some(last) = out.last_mut() {
                         last.layers.extend(self.links.text_of(&group, NAME));
                     }
@@ -803,7 +845,7 @@ impl<'p> Tree<'_, 'p> {
     fn standard(&self, role: &Name<'_>) -> Option<String> {
         let mut name = role.clone();
         for step in 0..=MAX_ROLE_STEPS {
-            let text = decode_name(&name);
+            let text = self.links.name(&name)?;
             if is_standard(&text) {
                 return Some(text);
             }

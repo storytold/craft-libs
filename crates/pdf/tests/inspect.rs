@@ -610,3 +610,62 @@ fn an_action_that_follows_itself_is_truncated() {
     let action = page.annotations.first().and_then(|a| a.action.as_ref()).unwrap_or_else(|| panic!("{page:?}"));
     assert!(page.truncated && action.next.is_empty(), "{page:?}");
 }
+
+#[test]
+fn named_destinations_keep_their_pdf_object_kind_and_bytes() {
+    // Original fixture: the two legacy name objects display as the same character, but their
+    // bytes differ. The name tree can also use the same label without replacing either one.
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Dests 6 0 R /Names << /Dests << /Names [<e9> [5 0 R /Fit]] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Annots [7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] >>".into(),
+        "<< /#E9 [3 0 R /Fit] /#C3#A9 [4 0 R /Fit] >>".into(),
+        "<< /Subtype /Link /Rect [0 0 10 10] /Dest /#E9 >>".into(),
+        "<< /Subtype /Link /Rect [0 10 10 20] /Dest /#C3#A9 >>".into(),
+        "<< /Subtype /Link /Rect [0 20 10 30] /Dest <e9> >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let pages: Vec<_> = page.annotations.iter().map(|a| a.dest.as_ref().and_then(|d| d.page)).collect();
+    assert_eq!(pages, [Some(0), Some(1), Some(2)]);
+    let doc = document(&pdf);
+    assert_eq!(doc.destinations.len(), page.annotations.len(), "{doc:?}");
+}
+
+#[test]
+fn form_local_paint_retains_the_stream_that_defines_its_mcid() {
+    // Original fixture: both forms use MCID 0. The second form also contains untagged paint
+    // inside a marked page draw, which keeps the page's MCID rather than the form's identity.
+    let page_content = "/One Do /P << /MCID 1 >> BDC /Two Do EMC";
+    let one = "/Span << /MCID 0 >> BDC 0 0 10 10 re f EMC";
+    let two = "/Span << /MCID 0 >> BDC 0 0 10 10 re f EMC 10 10 5 5 re f";
+    let form = |content: &str| {
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << >> /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Resources << /XObject << /One 5 0 R /Two 6 0 R >> >> /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{page_content}\nendstream", page_content.len()),
+        form(one),
+        form(two),
+        "<< /Type /StructTreeRoot /K 8 0 R >>".into(),
+        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K [<< /Type /MCR /Stm 5 0 R /MCID 0 >> << /Type /MCR /Stm 6 0 R /MCID 0 >> 1] >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let doc = document(&pdf);
+    let tree = doc.structure.expect("the catalog has a structure tree");
+    let geometry: Vec<_> = page.paths.iter().map(|p| (p.mcid, p.mcid_stream)).collect();
+    let content: Vec<_> = tree[0]
+        .kids
+        .iter()
+        .filter_map(|kid| match kid {
+            StructKid::Content { mcid, stream, .. } => Some((Some(*mcid), *stream)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(geometry, content);
+    assert_ne!(geometry[0].1, geometry[1].1, "equal MCIDs belong to different streams");
+    assert!(geometry[2].1.is_none(), "the last paint inherits its MCID from the page");
+}

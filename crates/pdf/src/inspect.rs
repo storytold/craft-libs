@@ -104,6 +104,8 @@ pub struct PathPaint {
     pub artifact: bool,
     /// The MCID of the innermost marked content that gives one.
     pub mcid: Option<i64>,
+    /// The form stream that defines `mcid`, if it is not defined on the page itself.
+    pub mcid_stream: Option<i32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -121,6 +123,8 @@ pub struct TextPaint {
     pub clip: Option<PageRect>,
     pub artifact: bool,
     pub mcid: Option<i64>,
+    /// The form stream that defines `mcid`, if it is not defined on the page itself.
+    pub mcid_stream: Option<i32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -191,7 +195,7 @@ pub fn inspect(pdf: &Pdf, page: Option<usize>, limits: Limits) -> Result<Vec<Pag
         walker.decoded = walker.decoded.saturating_sub(data.len().max(reader.materialized_len()));
         walker.walked = walker.walked.saturating_sub(data.len());
         let body = if cut { whole_tokens(&data) } else { &data };
-        walker.run(&mut TypedIter::new(body), p.resources(), pdf, 0);
+        walker.run(&mut TypedIter::new(body), p.resources(), pdf, 0, None);
         let (annotations, annots_cut) = document::annotations(p, &walker.space, &links);
         walker.content.annotations = annotations;
         walker.content.truncated |= cut || annots_cut || links.truncated();
@@ -321,6 +325,7 @@ impl Default for State {
 struct Mark {
     artifact: bool,
     mcid: Option<i64>,
+    mcid_stream: Option<i32>,
 }
 
 struct Walker {
@@ -362,14 +367,15 @@ impl Walker {
     }
 
     /// `BMC` or `BDC` with tag `tag` and, for `BDC`, its properties.
-    fn begin_mark(&mut self, tag: &Name<'_>, props: Option<Dict<'_>>) {
+    fn begin_mark(&mut self, tag: &Name<'_>, props: Option<Dict<'_>>, stream: Option<i32>) {
         if self.marks.len() >= MAX_MARKS {
             self.content.truncated = true;
             return;
         }
         let outer = self.mark();
-        let mcid = props.and_then(|p| p.get::<i64>(MCID)).or(outer.mcid);
-        self.marks.push(Mark { artifact: outer.artifact || tag.as_ref() == b"Artifact", mcid });
+        let own_mcid = props.and_then(|p| p.get::<i64>(MCID));
+        let (mcid, mcid_stream) = own_mcid.map_or((outer.mcid, outer.mcid_stream), |mcid| (Some(mcid), stream));
+        self.marks.push(Mark { artifact: outer.artifact || tag.as_ref() == b"Artifact", mcid, mcid_stream });
     }
 
     /// Takes one entry from the budget: false, and the page `truncated`, when none is left.
@@ -408,6 +414,7 @@ impl Walker {
                 clip,
                 artifact: mark.artifact,
                 mcid: mark.mcid,
+                mcid_stream: mark.mcid_stream,
             });
         }
         if std::mem::take(&mut self.clip_next)
@@ -447,6 +454,7 @@ impl Walker {
             clip,
             artifact: mark.artifact,
             mcid: mark.mcid,
+            mcid_stream: mark.mcid_stream,
         });
     }
 
@@ -504,7 +512,7 @@ impl Walker {
         self.stack.push(saved);
         let (path, clip_next) = (self.path.take(), std::mem::take(&mut self.clip_next));
         let body = if complete { &data[..] } else { whole_tokens(&data) };
-        self.run(&mut TypedIter::new(body), &inner, pdf, depth + 1);
+        self.run(&mut TypedIter::new(body), &inner, pdf, depth + 1, Some(stream.obj_id().obj_number));
         self.stack.truncate(self.stack.len() - 1);
         (self.path, self.clip_next) = (path, clip_next);
         if !complete {
@@ -532,7 +540,7 @@ impl Walker {
         decoded
     }
 
-    fn run<'a>(&mut self, ops: &mut TypedIter<'_>, resources: &Resources<'a>, pdf: &Pdf, depth: usize) {
+    fn run<'a>(&mut self, ops: &mut TypedIter<'_>, resources: &Resources<'a>, pdf: &Pdf, depth: usize, stream: Option<i32>) {
         let base = self.stack.len();
         let marks_base = self.marks.len();
         while let Some(op) = ops.next() {
@@ -600,14 +608,14 @@ impl Walker {
                         self.form(&stream, resources, pdf, depth);
                     }
                 }
-                Op::BeginMarkedContent(m) => self.begin_mark(m.0, None),
+                Op::BeginMarkedContent(m) => self.begin_mark(m.0, None, stream),
                 Op::BeginMarkedContentWithProperties(m) => {
                     let props = match m.1 {
                         Object::Dict(d) => Some(d.clone()),
                         Object::Name(n) => resources.properties.get::<Dict<'_>>(n.as_ref()),
                         _ => None,
                     };
-                    self.begin_mark(m.0, props);
+                    self.begin_mark(m.0, props, stream);
                 }
                 Op::EndMarkedContent(_) => {
                     if self.marks.len() > marks_base {
