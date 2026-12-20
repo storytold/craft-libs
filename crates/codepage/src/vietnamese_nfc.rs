@@ -603,10 +603,11 @@ fn flush_cluster(starter: &mut Option<char>, buckets: &mut [Vec<char>; 4], remai
 /// *O*(*n*) time and *O*(*n*) worst-case space.
 ///
 /// Returns `Cow::Borrowed(s)` with zero allocations when `s` is pure ASCII or contains no
-/// combining marks from the Vietnamese / Windows-1258 repertoire. A borrowed result does not
-/// mean the string is NFC for pairs outside that repertoire: for example `c` + `U+0302` or
-/// Cyrillic `и` + `U+0306` are left untouched because those marks are outside this normalizer's
-/// buckets.
+/// combining marks from the Vietnamese / Windows-1258 repertoire. `U+0302` and `U+0306` are
+/// both in the CCC buckets, but a borrowed result does not mean the string is NFC for pairs
+/// outside the composition table: for example `c` + `U+0302` or Cyrillic `и` + `U+0306` remain
+/// decomposed because their `(base, mark)` pairs are not in `compose_cp1258_pair`, not because
+/// those marks are outside the buckets.
 ///
 /// # Scope
 /// This targets Vietnamese text and Windows-1258 combining sequences; it is not a
