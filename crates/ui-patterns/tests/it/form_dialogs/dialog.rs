@@ -3161,7 +3161,6 @@ fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
     }
 }
 
-
 // Original synthetic range rows. The opt-in changes typing only; the ordinary native row is the pointer control.
 fn independent_precision_row(fields: Rc<RefCell<DialogFields>>, typed: bool, popup: bool, max: f64) -> Fixture {
     use craft_ui::value_drag::SliderScale;
