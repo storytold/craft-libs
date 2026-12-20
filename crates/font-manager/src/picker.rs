@@ -1215,8 +1215,11 @@ pub struct FontPicker<'a> {
     /// default: the whole catalog.
     #[prop]
     view: Option<&'a CatalogView>,
-    /// The interface language ([`ui_language`](Self::ui_language)). None by default: the host's I18n language, else
-    /// English.
+    /// The interface language as a BCP 47 code (`"ja"`, `"zh-Hant"`), for a host that keeps its interface language
+    /// outside the framework host's I18n: the language's group
+    /// ([`FontPickerSettings::language_fonts_first`]) and the family names' language follow it in place of the host's.
+    /// Unset by default: the host's I18n language, else English.
+    #[prop(into)]
     ui_language: Option<String>,
 }
 
@@ -1297,15 +1300,6 @@ impl<'a> FontPicker<'a> {
     #[must_use]
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
-        self
-    }
-
-    /// The interface language as a BCP 47 code (`"ja"`, `"zh-Hant"`), for a host that keeps its interface language
-    /// outside the framework host's I18n: the language's group
-    /// ([`FontPickerSettings::language_fonts_first`]) and the family names' language follow it in place of the host's.
-    #[must_use]
-    pub fn ui_language(mut self, code: impl Into<String>) -> Self {
-        self.ui_language = Some(code.into());
         self
     }
 
