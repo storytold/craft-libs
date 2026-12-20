@@ -347,3 +347,36 @@ impl Detail {
         Some(Detail { request, rect: Rect::from_min_max(at(part.min), at(part.max)) })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_ui::primitives::textures::CachedTexture;
+    use egui::TextureId;
+
+    fn texture(width: u32, height: u32) -> CachedTexture {
+        let size = PixelSize::new(width, height);
+        CachedTexture { id: TextureId::default(), size, origin: [0, 0], page: size }
+    }
+
+    /// An aspect-matching picture (ready, or a stand-in from another zoom) covers the placed
+    /// rect's pixel bounds, grown a pixel a side, so no paper shows at its edges; a picture of
+    /// another aspect, or none, keeps the contain fit into the rect itself. Guards the cover
+    /// against regressing to the texel-sized contain that left paper strips at the edges.
+    #[test]
+    fn aspect_matching_picture_covers_the_pixel_bounds() {
+        let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
+        let ppp = 1.1;
+        let ready = TextureState::Ready(texture(110, 55));
+        let (target, fit) = texel_aligned(rect, &ready, ppp);
+        assert_eq!(fit, ThumbFit::Cover);
+        assert_eq!(target, pixel_bounds(rect, ppp));
+        assert!((target.min.x * ppp).fract() == 0.0 && (target.max.y * ppp).fract() == 0.0);
+        assert!(target.min.x < rect.min.x && target.max.y > rect.max.y);
+        let stand_in = TextureState::Loading { stand_in: Some(texture(220, 110)), waited: None };
+        assert_eq!(texel_aligned(rect, &stand_in, ppp), (target, ThumbFit::Cover));
+        let other = TextureState::Ready(texture(110, 110));
+        assert_eq!(texel_aligned(rect, &other, ppp), (rect, ThumbFit::Contain));
+        assert_eq!(texel_aligned(rect, &TextureState::Missing, ppp), (rect, ThumbFit::Contain));
+    }
+}
