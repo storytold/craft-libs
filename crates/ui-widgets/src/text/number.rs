@@ -471,6 +471,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and not implied by `whole_only`.
     #[prop]
     refuse_typed_decimal: bool,
+    /// Ignore typed periods and letters without consuming the selection. Other input uses the usual parser,
+    /// including a comma where the locale uses it as a decimal separator. Paste and composition are unchanged.
+    #[prop]
+    refuse_typed_period_and_letters: bool,
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
@@ -688,6 +692,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             offset_precision: OffsetPrecision::Shown,
             whole_only: false,
             refuse_typed_decimal: false,
+            refuse_typed_period_and_letters: false,
             numeric_only: false,
             refuse_letters: false,
             clamp_display: false,
@@ -1176,6 +1181,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_typed_period_and_letters: self.refuse_typed_period_and_letters,
             clamp_display: self.clamp_display,
             numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
@@ -1765,7 +1771,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
         let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || refuses_letters;
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_period_and_letters || refuses_letters;
         self.options.steps_draft = self.applies_on_commit;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();

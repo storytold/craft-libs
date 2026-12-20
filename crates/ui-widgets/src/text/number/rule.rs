@@ -323,6 +323,8 @@ pub(super) struct Ruled<V> {
     pub(super) whole_only: bool,
     /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
     pub(super) refuse_typed_decimal: bool,
+    /// A typed period or letter never reaches the draft.
+    pub(super) refuse_typed_period_and_letters: bool,
     pub(super) clamp_display: bool,
     pub(super) numeric_only: bool,
     /// A typed number that would round on commit keeps the field's value instead, and notes the hold; see
@@ -358,6 +360,7 @@ impl<V> Clone for Ruled<V> {
             decimals: self.decimals,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_typed_period_and_letters: self.refuse_typed_period_and_letters,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
@@ -595,10 +598,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
         filtered
     }
 
-    /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
-    /// locale writes; a pasted fraction keeps its separator.
+    /// Reject opted-out keys before they can change the draft. Paste and composition still use the ordinary parser.
     fn key_rule(&self, c: char) -> bool {
-        !(self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
+        let refused_separator = self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}');
+        let refused_period_or_letter = self.refuse_typed_period_and_letters && (c == '.' || c.is_alphabetic());
+        !refused_separator && !refused_period_or_letter && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {
