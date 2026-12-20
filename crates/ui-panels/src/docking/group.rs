@@ -265,8 +265,22 @@ const CLOSE: PartKey = PartKey::new("close");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
 const MENU_AT: &str = "menu_at";
 
+#[derive(Clone, Copy)]
+enum PointMenu {
+    Group(Pos2),
+    Tab(Pos2),
+}
+
+impl PointMenu {
+    fn at(self) -> Pos2 {
+        match self {
+            Self::Group(at) | Self::Tab(at) => at,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
-struct MenuAt(Option<Pos2>);
+struct MenuAt(Option<PointMenu>);
 
 /// Whether the open group menu shows the rows the user hid: its Show All Menu Items ran. The menu's next opening hides
 /// them again.
@@ -278,12 +292,12 @@ struct ShowHidden(bool);
 /// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
 /// request on a tab in the last pass, or a host's request ([`ask_menu`]).
 #[derive(Clone, Copy, Default)]
-struct MenuAsked(Option<Pos2>);
+struct MenuAsked(Option<PointMenu>);
 
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
-    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(at)));
+    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(PointMenu::Group(at))));
 }
 
 type HeaderHookFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -466,7 +480,7 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// `DockConfig::tab_context_menu` at the dock. The panel menu button still opens the group menu.
     #[prop]
     tab_menu: Vec<PanelRow>,
-    /// Context requests follow their tab even when the shown tab has no menu rows.
+    /// Context requests follow their tab. An enabled tab menu with no rows opens nothing.
     #[prop]
     tab_context_enabled: bool,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
@@ -839,11 +853,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     /// point. A context request opens the tab menu when the dock gave one, and the group menu otherwise; the button
     /// always opens the group menu. Its rows are built only while it is open.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("panel_menu");
+        let at_id = sub(cx.core.id, MENU_AT);
+        let at = cx.core.memory.shown::<MenuAt>(at_id).0;
+        if matches!(at, Some(PointMenu::Tab(_))) && self.tab_menu.is_empty() {
+            popup.close(cx);
+            cx.core.memory.shown::<MenuAt>(at_id).0 = None;
+            return;
+        }
         if self.menu.is_none() && self.tab_menu.is_empty() {
             return;
         }
-        let popup = cx.popup("panel_menu");
-        let at_id = sub(cx.core.id, MENU_AT);
         let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
@@ -851,15 +871,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             return;
         }
         let show_hidden = cx.core.memory.shown::<ShowHidden>(hidden_id).0;
-        let at = cx.core.memory.shown::<MenuAt>(at_id).0;
         let anchor = match at {
-            Some(at) => Anchor::Point(at),
+            Some(menu) => Anchor::Point(menu.at()),
             None if cx.part_if_declared(MENU).is_some() => ui.anchor_part(MENU),
             None => Anchor::Pointer,
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
         let rows = match at {
-            Some(_) if !self.tab_menu.is_empty() => self.tab_menu.clone(),
+            Some(PointMenu::Tab(_)) => self.tab_menu.clone(),
             _ => self.menu.as_mut().map_or_else(Vec::new, |menu| menu.rows()),
         };
         // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
@@ -915,11 +934,19 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // A context request on a tab in the last pass, or a host's request, opens the group or tab menu at its point.
         // The slot moves out, so a later pass of the frame opens nothing again, and a host's request made while the
         // header or body runs stays for the next pass.
-        let asked = cx.take::<MenuAsked>().and_then(|asked| asked.0);
-        if self.menu.is_some() || !self.tab_menu.is_empty() {
+        if let Some(request) = cx.take::<MenuAsked>().and_then(|asked| asked.0) {
+            let dedicated = matches!(request, PointMenu::Tab(_)) && self.tab_context_enabled;
             let popup = cx.popup("panel_menu");
-            if let Some(at) = asked {
-                cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(at);
+            let menu = if !self.tab_menu.is_empty() {
+                Some(PointMenu::Tab(request.at()))
+            } else if dedicated {
+                popup.close(cx);
+                None
+            } else {
+                self.menu.as_ref().map(|_| PointMenu::Group(request.at()))
+            };
+            if let Some(menu) = menu {
+                cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(menu);
                 popup.open(cx);
             }
         }
@@ -958,7 +985,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             self.start_drag(&mut cx);
         }
         if let Some(request) = &self.reported.menu {
-            cx.memory::<MenuAsked>().0 = Some(request.at);
+            cx.memory::<MenuAsked>().0 = Some(PointMenu::Tab(request.at));
             // The next pass must run the group, so its `update` opens the menu: a host whose columns are memoized on
             // their panels' versions would otherwise replay the group and keep the request unread.
             crate::runtime::frame::request_repaint(&cx.core.ctx);

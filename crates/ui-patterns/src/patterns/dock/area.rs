@@ -1688,9 +1688,9 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     let config = scene.config;
     let host = panels.panel_rows(panel);
     let hosted = !host.is_empty();
-    // With the Tab Group item on, the menu starts with Tab Group > and a separator in either order (photocraft#19814).
+    // For panels with the full dock menu, the Tab Group option adds the submenu first in either order.
     let mut rows = Vec::new();
-    if config.tab_group_item {
+    if shows_tab_group_item(config, panels, panel) {
         let (tabs, active) = group_tabs(scene.layout, panel);
         let tabs = tabs
             .iter()
@@ -1723,6 +1723,10 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     }
     rows.extend(group);
     (rows, hosted)
+}
+
+fn shows_tab_group_item<P>(config: &DockConfig, panels: &dyn DockPanels<P>, panel: &P) -> bool {
+    config.tab_group_item && !panels.dock_menu_close_only(panel)
 }
 
 /// The dock's own rows of the menu of `panel`'s group, in the order the dock lists them: each one the config shows and
@@ -2090,7 +2094,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let tab = if tab_context_enabled { panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown) } else { Vec::new() };
                 // A menu with no rows never opens, so its group takes none, and shows no button for it. The Tab Group
                 // submenu is a row of its own.
-                let menu = hosted || scene.config.tab_group_item || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
+                let host = panels.borrow();
+                let menu = hosted || shows_tab_group_item(scene.config, &**host, shown) || !dock_menu_rows(scene, &**host, &words, shown).is_empty();
+                drop(host);
                 let permissions = |panel: &P| scene.permissions(panel);
                 let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), shown);
                 names.retitle(&mut states, &command_words);

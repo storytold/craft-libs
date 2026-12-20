@@ -816,37 +816,45 @@ fn a_hidden_row_leaves_the_panel_menu_until_show_all_menu_items_runs() {
     assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "and ends with Show All Menu Items again");
 }
 
-/// Panel zero has no host rows and keeps only the dock's closing commands.
-struct EmptyClosingMenu;
+/// Panel zero keeps only the dock's closing commands and can supply a button-only row.
+struct EmptyClosingMenu {
+    button_rows: bool,
+}
 
 impl DockPanels<usize> for EmptyClosingMenu {
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, panel: &usize) -> Vec<PanelRow> {
+        if *panel == 0 && self.button_rows { vec![PanelRow::Submenu("Button-only command".into(), Vec::new())] } else { Vec::new() }
+    }
 
     fn dock_menu_close_only(&self, panel: &usize) -> bool {
         *panel == 0
     }
 }
 
-#[trial]
-fn an_empty_closing_menu_has_no_button_or_context_popup() {
-    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize, 1], 0), Node::tabs(vec![2, 3], 0));
-    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+fn docked_closing_menu(button_rows: bool) -> Fixture {
+    use craft_behavior::dock::PanelPlace;
+
+    let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0usize, 1], 0)])]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(260.0), dock, Node::tabs(vec![2, 3], 0));
+    let layout = Layout::new(Some(root), Vec::new());
+    assert!(matches!(layout.place(&0), Some(PanelPlace::Dock { .. })), "the active tab uses the dock context path");
+    let mut workspace = Arc::new(Workspace::new(layout));
     let specs = Tracked::new(Specs);
-    let config = DockConfig::default().close_menu_items(false).panel_menu_always(true).tab_context_menu(true);
+    let config = DockConfig::default().close_menu_items(false).panel_menu_always(true).tab_context_menu(true).tab_group_item(true);
     let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut EmptyClosingMenu, config.clone()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut EmptyClosingMenu { button_rows }, config.clone()).show(ui);
     });
-    fixture.room(Vec2::new(1200.0, 600.0)).settle();
-    let buttons: Vec<_> =
-        fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
-    assert_eq!(buttons.len(), 1, "only the adjacent group has a menu");
-    let tab = fixture.by_label("Panel 0").expect("the empty-menu tab");
-    let at = tab.center();
-    fixture.frame(vec![pointer::moved(at)]);
-    fixture.frame(vec![pointer::secondary(at, true)]);
-    fixture.frame(vec![pointer::secondary(at, false)]);
-    fixture.idle(3);
-    assert!(fixture.by_role(Role::MENU).is_empty(), "right click opens no empty menu");
+    fixture.room(Vec2::new(1000.0, 600.0)).settle();
+    fixture
+}
+
+fn closing_menu_buttons(fixture: &Fixture) -> Vec<Target> {
+    fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect()
+}
+
+fn focus_closing_menu_active_tab(fixture: &mut Fixture) {
     for _ in 0..12 {
         if fixture.tree().name_of(fixture.tree().focused_key()) == Some("Panel 0") {
             break;
@@ -854,44 +862,61 @@ fn an_empty_closing_menu_has_no_button_or_context_popup() {
         fixture.key(Key::Tab, Modifiers::NONE).idle(1);
     }
     assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Panel 0"));
+}
+
+#[trial]
+fn an_empty_closing_menu_has_no_button_or_context_popup() {
+    let mut fixture = docked_closing_menu(false);
+    let buttons = closing_menu_buttons(&fixture);
+    assert_eq!(buttons.len(), 1, "only the adjacent group has a menu");
+    let tab = fixture.by_label("Panel 0").expect("the empty-menu tab");
+    right_click(&mut fixture, &tab);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "right click opens no empty menu");
+    focus_closing_menu_active_tab(&mut fixture);
     fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
     assert!(fixture.by_role(Role::MENU).is_empty(), "keyboard opens no empty menu");
     fixture.click(&buttons[0]).idle(3);
     assert!(fixture.by_label("Float").is_some(), "the adjacent group keeps its normal menu");
+    assert!(fixture.by_label("Tab Group").is_some(), "the adjacent group keeps explicitly enabled navigation");
 }
 
 #[trial]
 fn an_inactive_tab_opens_its_own_context_menu_when_the_active_tab_has_no_rows() {
     for keyboard in [false, true] {
-        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize, 1], 0)), Vec::new())));
-        let specs = Tracked::new(Specs);
-        let config = DockConfig::default().close_menu_items(false).panel_menu_always(true).tab_context_menu(true);
-        let mut fixture = Fixture::new(move |ui| {
-            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut EmptyClosingMenu, config.clone()).show(ui);
-        });
-        fixture.room(Vec2::new(800.0, 600.0)).settle();
-        assert!(fixture.by_label("Panel Menu").is_none(), "the active tab has no menu button");
+        let mut fixture = docked_closing_menu(false);
+        assert_eq!(closing_menu_buttons(&fixture).len(), 1, "the active dock tab has no menu button");
         if keyboard {
-            for _ in 0..12 {
-                if fixture.tree().name_of(fixture.tree().focused_key()) == Some("Panel 1") {
-                    break;
-                }
-                fixture.key(Key::Tab, Modifiers::NONE).idle(1);
-            }
+            focus_closing_menu_active_tab(&mut fixture);
+            fixture.key(Key::ArrowRight, Modifiers::NONE).idle(1);
             assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Panel 1"));
-            assert!(fixture.by_label("Panel Menu").is_none(), "focusing the neighbor leaves the empty-menu tab active");
+            assert_eq!(closing_menu_buttons(&fixture).len(), 1, "focusing the neighbor leaves the empty-menu tab active");
             fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
         } else {
-            let at = fixture.by_label("Panel 1").expect("the inactive tab").center();
-            fixture.frame(vec![pointer::moved(at)]);
-            fixture.frame(vec![pointer::secondary(at, true)]);
-            fixture.frame(vec![pointer::secondary(at, false)]);
-            fixture.idle(3);
+            let tab = fixture.by_label("Panel 1").expect("the inactive tab");
+            right_click(&mut fixture, &tab);
         }
         assert!(fixture.by_label("Collapse to Icons").is_some(), "the requested tab supplies its own menu rows");
         assert!(fixture.by_label("Auto-Collapse Iconic Panels").is_some(), "the regular tab keeps its management rows");
+        assert!(fixture.by_label("Tab Group").is_none(), "the tab menu excludes button-menu navigation");
         fixture.key(Key::Escape, Modifiers::NONE).idle(3);
         assert!(fixture.by_role(Role::MENU).is_empty(), "Escape closes the popup");
-        assert!(fixture.by_label("Panel Menu").is_some(), "the requested tab became active");
+        assert_eq!(closing_menu_buttons(&fixture).len(), 2, "the requested tab became active");
     }
+}
+
+#[trial]
+fn an_empty_dock_tab_context_does_not_open_the_button_menu() {
+    let mut fixture = docked_closing_menu(true);
+    let tab = fixture.by_label("Panel 0").expect("the empty dock tab");
+    right_click(&mut fixture, &tab);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the pointer does not fall back to button rows");
+    focus_closing_menu_active_tab(&mut fixture);
+    fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the keyboard does not fall back to button rows");
+    let separator = fixture.by_label("Panel 2").expect("a tab in the adjacent group").rect.left();
+    let button =
+        closing_menu_buttons(&fixture).into_iter().find(|button| button.rect.center().x < separator).expect("the docked panel's own menu button");
+    fixture.click(&button).idle(3);
+    assert!(fixture.by_label("Button-only command").is_some(), "the button still opens its host command");
+    assert!(fixture.by_label("Tab Group").is_none(), "the close-only button menu excludes dock navigation");
 }
