@@ -843,9 +843,10 @@ Breaking (migrate as shown):
   lease until no process of the group is left, and the warning says so; the folder stays until the scan has collected
   its pages. A clean scan or query stops any group member that outlives its driver. Add
   `linux_scan::scan_folder_in_use`, so an app, also after a restart, deletes a left folder only once neither the
-  instance that ran the scan nor any process of its driver group runs; where this process's `/proc` does not show
-  them, or the folder was written from another process namespace, such as another container, the answer is yes. It
-  does not count the calling process, so an app also leaves alone the folders its own scans are still using.
+  instance that ran the scan nor any process of its driver group runs. Whether they run is asked with an empty signal,
+  which reaches another user's processes even where `/proc` hides them: only "no such process" counts as ended. A folder
+  written from another process namespace, such as another container, is always in use. It does not count the calling
+  process, so an app also leaves alone the folders its own scans are still using.
 - On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
   resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, and one

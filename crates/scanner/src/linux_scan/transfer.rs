@@ -584,11 +584,12 @@ fn process_namespace() -> Option<String> {
 
 /// Whether a `craft-scan-` folder, such as one another instance of the app, or an earlier run of it, left, may still be
 /// in use: the process that ran its scan still runs, as it does until it has collected the pages, or a process of the
-/// driver group that wrote into it does, or the folder does not say which they were, or the system does not show its
-/// processes. Delete a left folder only once this says no; one in use is left in place. The scan's own process is not
-/// counted, so within one process, check only folders that no scan of its own is still running in. Process numbers
-/// belong to a process namespace, so a folder a scan in another one wrote into, such as another container sharing the
-/// directory, is always in use.
+/// driver group that wrote into it does, or the folder does not say which they were. Whether they run is asked of the
+/// system with an empty signal, which reaches another user's process too, even one a restricted /proc hides: only "no
+/// such process" counts as ended, and any other answer as running. Delete a left folder only once this says no; one in
+/// use is left in place. The scan's own process is not counted, so within one process, check only folders that no scan
+/// of its own is still running in. Process numbers belong to a process namespace, so a folder a scan in another one
+/// wrote into, such as another container sharing the directory, is always in use.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
     let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
     let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
@@ -603,9 +604,15 @@ pub fn scan_folder_in_use(folder: &Path) -> bool {
     if process_namespace().is_none_or(|here| here != space) {
         return true;
     }
-    // The owner is the same process only while it started at the same time: a number can be reused once it has ended.
-    let owner_runs = || !super::process::started_at(owner).is_ok_and(|now| now != Some(started));
-    (owner != std::process::id() && owner_runs()) || super::process::group_lives(group, true)
+    // An empty signal says "no such process" only when none matches; denied, the process lives under another user.
+    let exists = |test: rustix::io::Result<()>| !matches!(test, Err(rustix::io::Errno::SRCH));
+    // The owner is the same process only while it started at the same time, as a number can be reused once it has
+    // ended; where /proc does not show when it started, it counts as the same.
+    let owner_runs = || {
+        rustix::process::Pid::from_raw(owner.try_into().unwrap_or(0)).is_none_or(|pid| exists(rustix::process::test_kill_process(pid)))
+            && !super::process::started_at(owner).is_ok_and(|now| now.is_some_and(|now| now != started))
+    };
+    (owner != std::process::id() && owner_runs()) || exists(rustix::process::test_kill_process_group(group))
 }
 
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
