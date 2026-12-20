@@ -218,22 +218,39 @@ impl Component for PagePictures<'_> {
         let (thumbs, details) = page_stores(&ctx, self.owner, picture_options(&ctx));
         details.hold(self.hold_detail);
         let ppp = painter.pixels_per_point();
-        let paint = ThumbPaint::default().paper(self.paper).states(StateLook::Captioned);
+        let paint = ThumbPaint::default().paper(self.paper).paper_overscan(true).states(StateLook::Captioned);
         for placed in self.pages {
             let (top, bottom) = placed.band;
             let band = Rect::from_min_max(pos2(placed.rect.min.x, placed.rect.min.y + top), pos2(placed.rect.max.x, placed.rect.min.y + bottom))
                 .intersect(inside);
             // Whole pixels, so the clip does not feather the picture's pixel-aligned edge back
-            // over the paper behind it.
-            let band = pixel_bounds(band, ppp);
+            // over the paper behind it. Grow past the band only on outer edges: at a seam shared
+            // with a neighbouring page (a trimmed band, or a page sharing the edge) the clip
+            // keeps the seam, so this page's overscan cannot overwrite the neighbour.
+            let eps = 1.0 / ppp;
+            let shares = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
+                self.pages.iter().any(|other| {
+                    other.page != placed.page
+                        && (neighbour(other) - edge).abs() < eps
+                        && other.rect.max.y > placed.rect.min.y
+                        && other.rect.min.y < placed.rect.max.y
+                })
+            };
+            let grow = [
+                top == 0.0,
+                bottom >= placed.rect.height() - eps,
+                !shares(placed.rect.min.x, |other| other.rect.max.x),
+                !shares(placed.rect.max.x, |other| other.rect.min.x),
+            ];
+            let band = pixel_bounds(band, ppp, grow);
             painter.painter = base.with_clip_rect(band);
-            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp);
+            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, true);
             thumbs.paint(&painter, target, &placed.picture, &paint.fit(fit));
             if let Some(detail) = Detail::of(placed.rect, band, side, ppp) {
                 let state = details.state(&ctx, self.source, &placed.page, &detail.request, Priority::VISIBLE);
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
                 if matches!(state, TextureState::Ready(_)) {
-                    let (target, fit) = texel_aligned(detail.rect, &state, ppp);
+                    let (target, fit) = texel_aligned(detail.rect, &state, ppp, false);
                     details.paint(&painter, target, &state, &paint.fit(fit));
                 }
             }
@@ -260,19 +277,23 @@ impl Component for PagePictures<'_> {
 /// the renderer's rounding.
 const ASPECT_TOLERANCE: f32 = 0.01;
 
-/// `rect` grown out to whole device pixels, plus one pixel a side: the smallest pixel-aligned
-/// rect containing it and the fractional paper edge around it. The placed rect's corner is
-/// snapped to the nearest pixel while the page frame behind the picture stays fractional, so
-/// the frame can extend up to half a pixel beyond the placed rect on the near edges (and the
-/// far edges by rounding); the extra pixel puts the picture over the frame's antialiased edge
-/// everywhere. A rect with no area stays as it is.
-fn pixel_bounds(rect: Rect, ppp: f32) -> Rect {
+/// `rect` grown out to whole device pixels, plus one pixel on each flagged side (`[top, bottom,
+/// left, right]`): the smallest pixel-aligned rect containing it and, on the flagged sides, the
+/// fractional paper edge around it. The placed rect's corner is snapped to the nearest pixel
+/// while the page frame behind the picture stays fractional, so the frame can extend up to half
+/// a pixel beyond the placed rect on the near edges (and the far edges by rounding); the extra
+/// pixel puts the picture over the frame's antialiased edge there. Unflagged sides stay on the
+/// pixel boundary, so a seam shared with a neighbouring page is never overshot. A rect with no
+/// area stays as it is.
+fn pixel_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> Rect {
     if !(ppp.is_finite() && ppp > 0.0) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return rect;
     }
+    let [top, bottom, left, right] = grow;
+    let extra = |on: bool| if on { 1.0 } else { 0.0 };
     Rect::from_min_max(
-        pos2(((rect.min.x * ppp).floor() - 1.0) / ppp, ((rect.min.y * ppp).floor() - 1.0) / ppp),
-        pos2(((rect.max.x * ppp).ceil() + 1.0) / ppp, ((rect.max.y * ppp).ceil() + 1.0) / ppp),
+        pos2(((rect.min.x * ppp).floor() - extra(left)) / ppp, ((rect.min.y * ppp).floor() - extra(top)) / ppp),
+        pos2(((rect.max.x * ppp).ceil() + extra(right)) / ppp, ((rect.max.y * ppp).ceil() + extra(bottom)) / ppp),
     )
 }
 
@@ -286,7 +307,10 @@ fn pixel_bounds(rect: Rect, ppp: f32) -> Rect {
 /// percent at page sizes, where resampling by that much does not blur:
 /// storytold/pdfcraft#8820), and for a stand-in it is the same resampling `Contain` already
 /// did, without the letterbox. A picture of another aspect is fitted into `rect` as before.
-fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32) -> (Rect, ThumbFit) {
+/// With `grow` off (a detail region, whose rect is exactly the requested region) the target
+/// stays on the region's pixel bounds instead of growing a pixel past it, so the detail cannot
+/// shift against the base picture at an interior seam.
+fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, grow: bool) -> (Rect, ThumbFit) {
     let texture = match picture {
         TextureState::Ready(texture) => texture,
         TextureState::Loading { stand_in: Some(texture), .. } => texture,
@@ -301,7 +325,7 @@ fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32) -> (Rect, ThumbFi
         && placed.x > 0.0
         && placed.y > 0.0
         && (texels.x * placed.y - placed.x * texels.y).abs() <= ASPECT_TOLERANCE * (texels.x * placed.y).max(placed.x * texels.y);
-    if matches { (pixel_bounds(rect, ppp), ThumbFit::Cover) } else { (rect, ThumbFit::Contain) }
+    if matches { (pixel_bounds(rect, ppp, [grow; 4]), ThumbFit::Cover) } else { (rect, ThumbFit::Contain) }
 }
 
 /// Whether `page` at `shown` needs a detail texture on a device with `side` max texture side.
@@ -368,15 +392,17 @@ mod tests {
         let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
         let ppp = 1.1;
         let ready = TextureState::Ready(texture(110, 55));
-        let (target, fit) = texel_aligned(rect, &ready, ppp);
+        let (target, fit) = texel_aligned(rect, &ready, ppp, true);
         assert_eq!(fit, ThumbFit::Cover);
-        assert_eq!(target, pixel_bounds(rect, ppp));
+        assert_eq!(target, pixel_bounds(rect, ppp, [true; 4]));
         assert!((target.min.x * ppp).fract() == 0.0 && (target.max.y * ppp).fract() == 0.0);
         assert!(target.min.x < rect.min.x && target.max.y > rect.max.y);
+        // Without growth (a detail region) the target is the rect's pixel bounds exactly.
+        assert_eq!(texel_aligned(rect, &ready, ppp, false), (pixel_bounds(rect, ppp, [false; 4]), ThumbFit::Cover));
         let stand_in = TextureState::Loading { stand_in: Some(texture(220, 110)), waited: None };
-        assert_eq!(texel_aligned(rect, &stand_in, ppp), (target, ThumbFit::Cover));
+        assert_eq!(texel_aligned(rect, &stand_in, ppp, true), (target, ThumbFit::Cover));
         let other = TextureState::Ready(texture(110, 110));
-        assert_eq!(texel_aligned(rect, &other, ppp), (rect, ThumbFit::Contain));
-        assert_eq!(texel_aligned(rect, &TextureState::Missing, ppp), (rect, ThumbFit::Contain));
+        assert_eq!(texel_aligned(rect, &other, ppp, true), (rect, ThumbFit::Contain));
+        assert_eq!(texel_aligned(rect, &TextureState::Missing, ppp, true), (rect, ThumbFit::Contain));
     }
 }
