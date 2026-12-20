@@ -1198,8 +1198,8 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end, in the caption role and `text.muted`, as wide as it measures, that always shows.
-    /// The first item added is the outermost.
+    /// A text at the trailing end, in the caption role and the row's muted cell ink, as wide as it measures,
+    /// that always shows. The first item added is the outermost.
     #[must_use]
     pub fn trailing(mut self, text: impl Into<Label>) -> Self {
         self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false }, optional: false });

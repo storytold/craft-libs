@@ -915,6 +915,15 @@ fn a_double_click_on_a_floating_windows_band_collapses_and_expands_its_column() 
     assert!(!bed.workspace.borrow().layout().floating[0].column.iconic, "a second double click expanded it: {:?}", bed.actions.borrow());
 }
 
+/// A quick double click can deliver the first release and the next down together, as an injected double click does.
+#[trial]
+fn a_double_click_across_a_shared_release_frame_collapses_a_titled_window() {
+    let mut bed = bed_with(with_window(None), DockConfig::default().titled_headers(true).title_bar_docks(false));
+    let at = window_title();
+    bed.fixture.frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at), press(at)]).frame(vec![release(at)]).settle();
+    assert!(bed.workspace.borrow().layout().floating[0].column.iconic, "the window should collapse once: {:?}", bed.actions.borrow());
+}
+
 /// A floating window's title row is its column's bar, with the double arrow and Close and no menu button: a context
 /// request on its band opens the window's menu, collapsed or expanded, and the menu's Close entry closes the window.
 #[trial]

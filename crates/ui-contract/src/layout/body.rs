@@ -816,7 +816,9 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     // past the view scrolls. Across the width a measured width is a leaf's ideal, not its need, so a fill there keeps
     // the room (a long label still elides).
     let across = env.fill_body.is_none_or(|(_, along)| along != axis);
-    let view_scrolls = env.lazy.as_ref().is_some_and(|view| view.axes.1);
+    // A height set inside the view ends that rule. A fader inside a bounded strip, for example, must
+    // fit its row even when the bank around it scrolls. A share of the view still allows overflow.
+    let view_scrolls = (env.unbounded.1 || env.room_from_scroll_y) && env.lazy.as_ref().is_some_and(|view| view.axes.1);
     if axis == Axis::Y && across && view_scrolls {
         return measured.max(offered);
     }

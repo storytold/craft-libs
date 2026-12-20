@@ -541,6 +541,8 @@ pub struct ClipLook {
     pub(super) snap_reach: f32,
     /// The room around the name.
     pub(super) pad: f32,
+    /// Horizontal inset for a short music title with no dropdown arrow.
+    compact_title_pad: f32,
     /// How far a trim bracket stands in from the lane's top and bottom.
     bracket_inset: f32,
     /// The height of the band the name is drawn in: a caption line with a tight gap above and below.
@@ -655,6 +657,7 @@ impl ClipLook {
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
             pad: control.pad_x,
+            compact_title_pad: tokens.space.gap.tight,
             bracket_inset: control.pad_x / 2.0,
             hatch_step: control.height * HATCH_STEP_SHARE,
             menu_arrow: tokens.size.icon.sm,
@@ -2315,14 +2318,15 @@ impl<'a> ClipLane<'a> {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
                 // Keep the name and its menu in the same band, even when the clip starts outside the view.
+                let arrow = geometry.menu_arrow(clip).filter(|_| !*ghost);
                 let room = if look.video || music {
                     let band = face.name_band;
-                    Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()))
+                    let inset = if music && arrow.is_none() { look.compact_title_pad } else { look.pad };
+                    Rect::from_min_max(pos2(body.left() + inset, band.top()), pos2(body.right() - inset, band.bottom()))
                 } else {
                     Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()))
                 };
                 // The menu arrow keeps its place at the band's end: the name's room stops before it.
-                let arrow = geometry.menu_arrow(clip).filter(|_| !*ghost);
                 let room = match arrow {
                     Some(arrow) => Rect::from_min_max(room.min, pos2(room.right().min(arrow.left()), room.bottom())),
                     None => room,

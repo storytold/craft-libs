@@ -36,6 +36,9 @@ const MINUS: Chord = Chord::new(Mods::NONE, Key::Minus);
 /// The keys that step the angle by one step while the dial has the focus: + (or =, its unshifted key) raises it, −
 /// lowers it.
 const SIGNS: [Chord; 3] = [Chord::new(Mods::NONE, Key::Plus), Chord::new(Mods::NONE, Key::Equals), MINUS];
+/// Alt with the sign keys preserves fine adjustment when the arrows navigate a spatial group.
+const SPATIAL_SIGNS: [Chord; 6] =
+    [SIGNS[0], SIGNS[1], SIGNS[2], Chord::new(Mods::ALT, Key::Plus), Chord::new(Mods::ALT, Key::Equals), Chord::new(Mods::ALT, Key::Minus)];
 /// The grid Shift snaps the pointer to and the Page step of a pointing dial.
 const OCTANT: f64 = 45.0;
 /// The range and the step of a dial that is given none a usable one.
@@ -109,6 +112,8 @@ pub enum DialSize {
     /// One and three quarter standard control heights: 42 at a 24 control.
     #[default]
     Standard,
+    /// A parameter bank's dial, with a large icon and the control padding around it.
+    Panel,
     /// A header action's square: `size.icon.md` with `space.pad.control` round it (28 at the compact sizes), as
     /// FilmCraft's Clip Mixer drew its pan knobs.
     Small,
@@ -128,6 +133,18 @@ pub enum DialTravel {
     /// A drag of this many points goes over the whole range, whatever the density: an app whose users know its knobs'
     /// rate keeps it. A rate of drag, not a size the dial draws.
     Fixed(u16),
+}
+
+/// Which pointer movements turn a [relative dial](DialDrag::Relative). Set on the app or a scope of knobs.
+/// Pointing dials, keys, the wheel and assistive actions are unaffected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnvValue, MemoProps)]
+#[non_exhaustive]
+pub enum DialDragAxes {
+    /// Travel to the right and upwards both increase the value.
+    #[default]
+    Both,
+    /// Only vertical travel turns the knob. Up increases the value.
+    Vertical,
 }
 
 /// Pointer sensitivity keys for [relative dials](DialDrag::Relative). Set in the app's environment or a local scope.
@@ -498,6 +515,7 @@ impl Component for AngleDial<'_> {
         let colors = &cx.tokens.color;
         let standard = cx.tokens.size.control.md;
         let side = match cx.env::<DialSize>() {
+            DialSize::Panel => cx.tokens.size.icon.lg + 2.0 * cx.tokens.space.pad.control,
             DialSize::Small => cx.tokens.size.icon.md + 2.0 * cx.tokens.space.pad.control,
             DialSize::Icon => cx.tokens.size.icon.md,
             _ => standard * SIDE_IN_CONTROLS,
@@ -618,7 +636,7 @@ impl Component for AngleDial<'_> {
     /// A dial keeps all four arrows, except in a spatial roving group (a mixer's strips), which walks its members by
     /// them: there it steps by the Page keys, + and −, and Home and End where the group leaves them.
     fn keys(&self) -> KeyUse {
-        if self.spatial { Self::KEYS.with_keep(KeepKeys::None).with_value(true).with_moves() } else { Self::KEYS }
+        if self.spatial { Self::KEYS.with_keep(KeepKeys::None).with_value(true).with_moves().with_claims(&SPATIAL_SIGNS) } else { Self::KEYS }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -638,26 +656,34 @@ impl Component for AngleDial<'_> {
             if matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { .. }) && cx.gesture().is_some() {
                 let (min, max) = self.bounds();
                 let rate = (max - min) / f64::from(cx.style.travel.max(1.0));
-                let drag = ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY);
+                let axes = cx.env.get::<DialDragAxes>();
                 let modifiers = cx.env.get::<DialDragModifiers>();
                 let state = cx.memory::<RelativeDrag>();
                 let start = state.start;
-                let travel = match modifiers {
-                    DialDragModifiers::Standard => {
-                        let drag = drag.coarse(LARGE_STEPS);
-                        (drag.value(start, &press, false), drag.axis(Axis::Y).value(start, &press, false))
-                    }
-                    DialDragModifiers::ShiftFine => {
+                let travel = |axis, segments: &mut DragSegments| {
+                    let drag = ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY).axis(axis);
+                    match modifiers {
+                        DialDragModifiers::Standard => drag.coarse(LARGE_STEPS).value(start, &press, false),
                         // Pressing or releasing Shift partway through a turn keeps the travel already made.
-                        let drag = drag.modifiers(DragModifiers::new(Some(DragModifier::Shift), None));
-                        (
-                            drag.value_segmented(start, &press, false, &mut state.x),
-                            drag.axis(Axis::Y).value_segmented(start, &press, false, &mut state.y),
-                        )
+                        DialDragModifiers::ShiftFine => {
+                            drag.modifiers(DragModifiers::new(Some(DragModifier::Shift), None)).value_segmented(start, &press, false, segments)
+                        }
                     }
                 };
-                if let (Some(x), Some(y)) = travel {
-                    cx.propose(self.snap(x + y - start, self.step_size()));
+                let y = travel(Axis::Y, &mut state.y);
+                let next = match axes {
+                    DialDragAxes::Both => travel(Axis::X, &mut state.x).zip(y).map(|(x, y)| x + y - start),
+                    DialDragAxes::Vertical => y,
+                };
+                if let Some(next) = next {
+                    // A sideways drag must not snap an off-grid value. Returning to the start restores it exactly.
+                    if axes == DialDragAxes::Vertical && next == start {
+                        if shown.is_some_and(|value| value != start) {
+                            cx.propose(start);
+                        }
+                    } else {
+                        cx.propose(self.snap(next, self.step_size()));
+                    }
                 }
                 if matches!(press.phase, PressPhase::Release { .. }) {
                     cx.commit();
@@ -704,9 +730,10 @@ impl Component for AngleDial<'_> {
                 now = Some(next);
             }
         }
-        while let Some(sign) = cx.take_first_claimed(&SIGNS) {
-            let mv = if sign == MINUS { NavMove::Down } else { NavMove::Up };
-            if let Some(next) = self.key(now, mv, MoveMods::PLAIN, rtl).filter(|_| !running) {
+        let signs: &[Chord] = if self.spatial { &SPATIAL_SIGNS } else { &SIGNS };
+        while let Some(sign) = cx.take_first_claimed(signs) {
+            let mv = if sign.key == Key::Minus { NavMove::Down } else { NavMove::Up };
+            if let Some(next) = self.key(now, mv, MoveMods::PLAIN.fine(sign.mods.alt), rtl).filter(|_| !running) {
                 cx.set(next);
                 now = Some(next);
             }

@@ -5,7 +5,7 @@
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, ContainerProps, EditResponse, Props as _, Show as _, ShowContainer as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, DialDrag, DialDragModifiers, DialTravel, PointDrag, PointMark, PointPicker, PointPickerLeast};
+use craft_ui::value_drag::{AngleDial, DialDrag, DialDragAxes, DialDragModifiers, DialTravel, PointDrag, PointMark, PointPicker, PointPickerLeast};
 use craft_ui_test_kit::body::Slab;
 use egui::{Key, Modifiers, Ui, Vec2};
 
@@ -295,6 +295,27 @@ fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
 }
 
 #[trial]
+fn vertical_dial_travel_ignores_sideways_movement_even_on_a_diagonal() {
+    for modifiers in [DialDragModifiers::Standard, DialDragModifiers::ShiftFine] {
+        let turn = |dx, dy| {
+            let mut fixture = shown(relative_dial);
+            // The starting value is between steps. A sideways drag must leave it there.
+            *fixture.data().value("angle", 0.0) = 0.25_f64;
+            fixture.root_value(DialDragAxes::Vertical).root_value(modifiers).settle();
+            let start = angle(&fixture);
+            let at = fixture.by_label("Angle").expect("the dial").rect.center();
+            fixture.drag_at(at, Vec2::new(dx, dy));
+            angle(&fixture) - start
+        };
+        let down = turn(0.0, 28.0);
+        assert!(down < 0.0);
+        assert_eq!(turn(28.0, 28.0), down);
+        assert_eq!(turn(-28.0, 28.0), down);
+        assert_eq!(turn(28.0, 0.0), 0.0);
+    }
+}
+
+#[trial]
 fn shift_fine_scales_only_the_relative_dial_travel_made_while_shift_is_down() {
     let mut fixture = shown(relative_dial);
     fixture.root_value(DialTravel::Fixed(140)).root_value(DialDragModifiers::ShiftFine).settle();
@@ -428,6 +449,15 @@ fn a_small_dial_is_a_header_actions_square() {
     let mut fixture = Fixture::new(move |ui| {
         let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
         seen.set(tokens.size.icon.md + 2.0 * tokens.space.pad.control);
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::value_drag::DialSize::Panel);
+            },
+            |ui| {
+                let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Panel").id_salt("panel").show(ui);
+            },
+        );
         let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Standard").id_salt("standard").show(ui);
         craft_ui::runtime::env::with_env(
             ui,
@@ -445,6 +475,8 @@ fn a_small_dial_is_a_header_actions_square() {
     let side = side.get();
     assert!((small.width() - side).abs() < 0.5 && (small.height() - side).abs() < 0.5, "a small dial is {side} square: {small:?}");
     assert!(small.width() < standard.width(), "smaller than the standard dial: {small:?} {standard:?}");
+    let panel = fixture.by_label("Panel").expect("the parameter dial").rect;
+    assert!(small.width() < panel.width() && panel.width() < standard.width());
 }
 
 /// The well of a picker shown in a field's row beside two number fields, in a window `width` wide, under the app's

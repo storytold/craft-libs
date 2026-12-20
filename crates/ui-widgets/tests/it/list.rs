@@ -2576,6 +2576,25 @@ fn ink_of(shapes: &[egui::Shape], label: &str) -> egui::Color32 {
         .unwrap_or_else(|| panic!("{label} paints no text"))
 }
 
+/// A selected row's trailing captions use the ink paired with its selection, also while hovered.
+#[trial]
+fn a_selected_rows_trailing_text_uses_the_selection_ink() {
+    let mut fixture = Fixture::new(|ui| {
+        let row = ListRow::new("Layer").selected(true).trailing_named("Photo", "Photo").trailing_strong("fx", "Effects");
+        craft_ui::testing::show_as_only_item(ui, row);
+    });
+    fixture.settle();
+    let check = |shapes: &[egui::Shape]| {
+        let label = ink_of(shapes, "Layer");
+        assert_eq!(ink_of(shapes, "Photo"), label);
+        assert_eq!(ink_of(shapes, "fx"), label);
+    };
+    check(&fixture.frame_shapes());
+    let at = fixture.by_label("Layer").expect("the selected row").center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).settle();
+    check(&fixture.frame_shapes());
+}
+
 /// A disabled row's text takes the disabled ink, in a list row and an option row alike.
 #[trial]
 fn a_disabled_row_paints_its_text_in_the_disabled_ink() {

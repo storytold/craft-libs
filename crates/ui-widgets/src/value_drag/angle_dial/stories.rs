@@ -1,6 +1,6 @@
 //! Stories of `AngleDial`.
 
-use super::{AngleDial, AngleOrientation, DialDrag, DialFill, DialLook, DialSize, DialTravel, FACE};
+use super::{AngleDial, AngleOrientation, DialDrag, DialDragAxes, DialFill, DialLook, DialSize, DialTravel, FACE};
 use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
 use crate::layout_components::Row;
 use crate::runtime::env::{Message, with_env};
@@ -48,6 +48,19 @@ fn angle_dial_relative_sweep(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui).into()
 }
 
+/// A relative dial that turns only with vertical movement.
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE).toward(egui::Vec2::Y)), group = "Variants", title = "Vertical drag")]
+fn angle_dial_vertical_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialDragAxes::Vertical);
+        },
+        |ui| AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui),
+    )
+    .into()
+}
+
 /// A pan dial in an app that sets `DialLook::Ring` at its root: an open ring and a needle in the ring's ink, brighter
 /// under the pointer, with nothing filled and no centre dot or sweep arc.
 #[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Ring")]
@@ -65,7 +78,11 @@ fn angle_dial_ring(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A mixing desk's rotary knob. Its index stays legible even in densely packed rows of icon-sized controls.
 #[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Rotary knob")]
 fn angle_dial_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let size = *data.choice("size", DialSize::Small, &[("Icon", DialSize::Icon), ("Small", DialSize::Small), ("Standard", DialSize::Standard)]);
+    let size = *data.choice(
+        "size",
+        DialSize::Small,
+        &[("Icon", DialSize::Icon), ("Small", DialSize::Small), ("Panel", DialSize::Panel), ("Standard", DialSize::Standard)],
+    );
     with_env(
         ui,
         |overrides| {
@@ -135,13 +152,13 @@ fn angle_dial_fill_from_centre(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
         .into()
 }
 
-/// The same knob under each `DialSize` a container can set: the standard side, a header action's square and an icon's
-/// side.
+/// A dial at each size from a full control through a parameter bank, header and icon.
 #[story(AngleDial<'static>, covers = [], drive = Drive::Never, group = "Sizes", title = "Dial sizes")]
 fn angle_dial_sizes(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Row::new()
         .show(ui, |ui, _| {
-            for (size, label) in [(DialSize::Standard, "Standard"), (DialSize::Small, "Small"), (DialSize::Icon, "Icon")] {
+            for (size, label) in [(DialSize::Standard, "Standard"), (DialSize::Panel, "Panel"), (DialSize::Small, "Small"), (DialSize::Icon, "Icon")]
+            {
                 with_env(
                     ui,
                     |overrides| {

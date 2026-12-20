@@ -4,7 +4,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
-use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
+use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook, ThumbTarget};
 use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
@@ -43,7 +43,7 @@ impl ListRow<'_> {
             let shape = Rect::from_center_size(slot.center(), side);
             match &mut trailing.item {
                 TrailingItem::Text { text, strong, .. } => {
-                    ui.draw().text(*slot, &trailing_run(text, *strong));
+                    ui.draw().text(*slot, &trailing_run(text, *strong).color(cx.resolve(&cx.style.cell_muted.color)));
                 }
                 TrailingItem::Icon { icon, .. } => {
                     let mut icon = icon.clone();
@@ -78,11 +78,8 @@ impl ListRow<'_> {
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
                             let part = StateSet::new(if *enabled { State::Rest } else { State::Disabled }, Flags::empty(), StateMix::REST);
-                            let run = match part.resolve(&cx.style.part_text) {
-                                Some(ink) => disabled_run(text).color(ink),
-                                None => trailing_run(text, true),
-                            };
-                            ui.draw().text(*slot, &run);
+                            let ink = part.resolve(&cx.style.part_text).unwrap_or_else(|| cx.resolve(&cx.style.cell_muted.color));
+                            ui.draw().text(*slot, &trailing_run(text, true).color(ink));
                         }
                         TrailingFace::Toggle { icon, on_icon, on } => {
                             let mut button = ToggleButton::new(name.clone(), Bind::given(*on)).icon(icon.clone()).icon_only().enabled(*enabled);
