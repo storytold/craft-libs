@@ -1219,9 +1219,9 @@ impl<'p> Pass<'p> {
             // An arrow step leaves typed values at the row's decimals; they commit when the field does, as snapped ones do.
             if let Some(typed) = typed_places(&option, places, step) {
                 slider = slider.typed_decimals(typed).commit_typed(true).stored_offsets(places.map(|places| places as usize));
-                if option.length().is_some() && option.range_typed_decimals.is_some() {
-                    slider = slider.length_typed_decimals(typed);
-                }
+            }
+            if let Some(typed) = option.range_typed_decimals {
+                slider = slider.typing_decimals(typed).commit_typed(true);
             }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
@@ -1303,10 +1303,6 @@ impl<'p> Pass<'p> {
                     // in the stored unit and is converted for the field. Only a regular step snaps typed values.
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
-                        let field = match option.range_typed_decimals {
-                            Some(places) => field.commit_decimals(places),
-                            None => field,
-                        };
                         // A whole-only row keeps a set step only when it is whole in the shown unit.
                         let shown_step = set_step
                             .map(|step| step * length_scale.unwrap_or(1.0))
@@ -1351,7 +1347,7 @@ impl<'p> Pass<'p> {
                 // Typed values commit when the field does. The field caps the displayed precision at 12 places.
                 if let Some(typed) = typed_display {
                     field = field.commit_typed(true).stored_offsets(places.map(|places| places as usize));
-                    if lengths.is_none() || option.range_typed_decimals.is_some() {
+                    if lengths.is_none() {
                         field = field.max_decimals(typed);
                     }
                 }
@@ -1375,6 +1371,10 @@ impl<'p> Pass<'p> {
                 if let Some(tip) = line.param.tooltip_text() {
                     field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
                 }
+                let field = match option.range_typed_decimals {
+                    Some(typed) => field.typing_decimals(typed).commit_typed(true).snap_typed(false),
+                    None => field,
+                };
                 let shown = number_after_undo(ui, field).show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
@@ -2403,9 +2403,6 @@ fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option
 /// The decimals a range row with an [`arrow_step`](Param::arrow_step) keeps typed values at: its own `places`, else its
 /// `step`'s. Rows without an arrow step use the controls' existing typing rules.
 fn typed_places(option: &RowOptions, places: Option<u32>, step: Option<f64>) -> Option<usize> {
-    if let Some(typed) = option.range_typed_decimals {
-        return Some(typed);
-    }
     if !option.arrow_step {
         return None;
     }
