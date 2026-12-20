@@ -3,6 +3,8 @@ use super::graph::{
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
 use super::*;
+use crate::offset::close_all;
+use crate::scanline::crossings;
 
 /// What is left of input `shape` when the faces that hold `merged` merge on their own, with the
 /// inputs that cover them marked in `cover` ([`Map::merge`]).
@@ -469,7 +471,7 @@ impl Map {
 /// This returns [`TooManyPieces`] when the sweep cuts the paths into more than
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
 pub(super) fn build(shapes: &[Shape], precision: f64, art_count: usize) -> Result<Option<Built>, TooManyPieces> {
-    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, precision, art_count)))
+    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, art_count)))
 }
 
 /// Faces, edges and the open paths' pieces under another path, as [`build`] gives them.
@@ -480,13 +482,13 @@ pub(super) type Built = (Vec<Region>, Vec<Shape>, Vec<Shape>);
 /// in an even-odd path. `None` when the map can't be built within [`build`]'s limits.
 pub(super) fn filled_faces(shapes: &[Shape], precision: f64) -> Option<Vec<Region>> {
     let m = map_capped(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES, true, &mut false)?;
-    let mut faces = face_regions(&m, shapes, precision);
+    let mut faces = face_regions(&m, shapes);
     faces.retain(|f| !f.sources.is_empty());
     Some(faces)
 }
 
 /// The faces of `m`, the map of `shapes`, each with the inputs whose fill covers it.
-fn face_regions(m: &Map, shapes: &[Shape], precision: f64) -> Vec<Region> {
+fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
     let Map { edges, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
     let snap = *snap;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
@@ -502,20 +504,16 @@ fn face_regions(m: &Map, shapes: &[Shape], precision: f64) -> Vec<Region> {
             subpaths.extend(hs.iter().filter_map(|&k| holes.get(k)).filter_map(|(c, _)| subpath(c)));
             let path = unshear(PathData::new(subpaths), anchors, snap);
             let sources =
-                // A face finer than the default precision can need a finer outline to find a point in.
-                interior_point(&path)
-                    .or_else(|| (precision < DEFAULT_PRECISION).then(|| interior_point_within(&path, precision / 4.0)).flatten())
-                    .map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect())
-                    .unwrap_or_default();
+                interior_point(&path).map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect()).unwrap_or_default();
             Some(Region { path, sources })
         })
         .collect()
 }
 
-fn build_from(m: &Map, shapes: &[Shape], precision: f64, art_count: usize) -> Option<Built> {
+fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
     let Map { edges, around, tidy, anchors, snap, .. } = m;
     let snap = *snap;
-    let regions = face_regions(m, shapes, precision);
+    let regions = face_regions(m, shapes);
 
     // Edges: chains of segments through vertices where nothing else meets.
     let to_shapes = |chains: Vec<(Vec<Seg>, bool, usize)>| -> Vec<Shape> {
@@ -593,51 +591,17 @@ fn chains_by(edges: &[Edge], around: &[Vec<usize>], keys: impl Fn(&Edge) -> Vec<
     chains
 }
 
-/// A point strictly inside a filled path, well away from its edges where it can be (for re-finding
-/// a Live Paint face after a rebuild).
+/// A point strictly inside a filled path (non-zero rule, open subpaths closed with a straight line),
+/// well away from its edges where it can be (for re-finding a Live Paint face after a rebuild).
+/// `None` when no such point is found, as in a path that encloses nothing.
 pub fn interior_point(path: &PathData) -> Option<Point> {
     let bb = path.bounds()?;
-    interior_point_within(path, (bb.width().max(bb.height()) * 1e-3).max(1e-4))
-}
-
-/// [`interior_point`] with the path's curves flattened to within `tolerance`.
-fn interior_point_within(path: &PathData, tolerance: f64) -> Option<Point> {
-    let bb = path.bounds()?;
-    let bp = path.to_bezpath();
-    let mut edges: Vec<(Point, Point)> = vec![];
-    let (mut first, mut last) = (Point::ZERO, Point::ZERO);
-    // The kernel's flatten caps each curve's pieces: kurbo's sizes a buffer from far-out handles.
-    craft_geom::flatten(bp.iter(), tolerance, |el| match el {
-        kurbo::PathEl::MoveTo(p) => {
-            if last != first {
-                edges.push((last, first));
-            }
-            first = p;
-            last = p;
-        }
-        kurbo::PathEl::LineTo(p) => {
-            edges.push((last, p));
-            last = p;
-        }
-        kurbo::PathEl::ClosePath => {
-            if last != first {
-                edges.push((last, first));
-            }
-            last = first;
-        }
-        _ => {}
-    });
-    if last != first {
-        edges.push((last, first));
-    }
+    let bp = close_all(&path.to_bezpath());
+    // A little off the round fractions, which on art drawn to a grid fall on the height of some
+    // corner, where testing the point against other paths is unreliable.
+    let lines = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375].map(|f| bb.y0 + bb.height() * (f + 0.0061803));
     let mut best: Option<(f64, Point)> = None;
-    for f in [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375] {
-        // A little off the round fractions, which on art drawn to a grid fall on the height of
-        // some corner, where testing the point against other paths is unreliable.
-        let y = bb.y0 + bb.height() * (f + 0.0061803);
-        let mut xs: Vec<f64> =
-            edges.iter().filter(|(a, c)| (a.y <= y) != (c.y <= y)).map(|(a, c)| a.x + (y - a.y) / (c.y - a.y) * (c.x - a.x)).collect();
-        xs.sort_by(f64::total_cmp);
+    for (y, xs) in lines.into_iter().zip(crossings(&bp, lines)) {
         for w in xs.windows(2) {
             let m = Point::new((w[0] + w[1]) / 2.0, y);
             let width = w[1] - w[0];

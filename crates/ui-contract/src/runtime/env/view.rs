@@ -179,9 +179,8 @@ impl<'a> EnvView<'a> {
 
     /// A clone of the innermost app value, else `T::root()`.
     pub fn get<T: EnvValue>(&self) -> T {
-        let ty = std::any::TypeId::of::<T>();
-        if super::AppValues::read_types().contains(&ty) {
-            crate::runtime::replay::note_env_value(&self.scoped.owner, ty);
+        if T::KEYED_WHEN_READ {
+            crate::runtime::replay::note_env_value(&self.scoped.owner, std::any::TypeId::of::<T>());
         }
         self.scoped.values.get::<T>()
     }
