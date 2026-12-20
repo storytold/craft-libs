@@ -451,7 +451,9 @@ impl Autoscroll {
             axis(step.y, image.top(), image.bottom(), canvas.top(), canvas.bottom()),
         );
         let d = view.unmap_vec(step);
-        let moved = d.x.is_finite() && d.y.is_finite() && (d.x.abs() > 1e-3 || d.y.abs() > 1e-3);
+        // What is left of the step counts in screen points, so a deep zoom, where a point covers very little of the
+        // document, still scrolls.
+        let moved = d.x.is_finite() && d.y.is_finite() && (step.x.abs() > 1e-3 || step.y.abs() > 1e-3);
         if moved {
             view.center += d;
         }

@@ -1961,6 +1961,22 @@ fn autoscroll_stops_at_the_shown_image_edge() {
     let shift = oblique.to_screen(centre) - rect.center();
     assert!((shift.x + 100.0).abs() < 1e-3 && shift.y.abs() < 1e-3, "along the screen's x, and the fitting axis stays: {shift:?}");
 }
+
+/// The slowest edge scroll of one 60 Hz pass, 2 points, is 0.00002 document units at 100,000x: it scrolls as far on
+/// screen there as at any other zoom.
+#[trial]
+fn autoscroll_moves_at_a_deep_zoom() {
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let square = Size::new(1000.0, 1000.0);
+    for zoom in [0.5, 1.0e3, 1.0e5] {
+        let mut view = CanvasView::new(rect, Point::new(500.0, 500.0), zoom);
+        // At 0.5x the image is larger than the canvas too, so every zoom has room to scroll.
+        let moved = Autoscroll::scroll(&mut view, Vec2::new(2.0, 0.0), square);
+        assert!(moved.is_some_and(|d| (d.x * zoom - 2.0).abs() < 1e-6 && d.y == 0.0), "{zoom}x: {moved:?}");
+        assert!(view.center.x > 500.0, "{zoom}x: {:?}", view.center);
+    }
+}
+
 /// State owned by an app that opts into the extra Zoom option, separate from the shared navigation preferences.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ZoomBarState {
