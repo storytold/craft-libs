@@ -10,6 +10,7 @@ use linesweeper::topology::{ContourIdx, Contours};
 use crate::PathOpsError;
 use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_bez};
 use crate::edit::remove_redundant_points;
+use crate::scanline::crossings;
 
 /// Flattening/fit tolerance handed to kurbo's stroker.
 const STROKE_TOL: f64 = 1e-3;
@@ -50,8 +51,9 @@ fn stroke_bez_without_spine_compact(bp: &BezPath, width: f64, cap: Cap, join: Jo
     close_all(&kurbo::stroke(bp.iter(), &style, &StrokeOpts::default(), STROKE_TOL))
 }
 
-/// kurbo's stroker may leave the outline of an open path without a final `ClosePath`.
-fn close_all(bp: &BezPath) -> BezPath {
+/// `bp` with a `ClosePath` at the end of every subpath, such as the outline of an open path, which
+/// kurbo's stroker may leave without one.
+pub(crate) fn close_all(bp: &BezPath) -> BezPath {
     let mut out = BezPath::new();
     let mut open = false;
     for el in bp.iter() {
@@ -277,32 +279,16 @@ fn has_marked_ancestor(c: &Contours, mut i: usize, marked: &[bool]) -> bool {
 }
 
 /// A point well inside the face that the closed subpaths of `bp` bound under the even-odd rule: the
-/// midpoint of its widest span on three horizontal lines. The lines meet the curves themselves,
-/// because flattening moves a wall thinner than its tolerance off the face.
+/// midpoint of its widest span on three horizontal lines.
 fn deep_point(bp: &BezPath) -> Option<kurbo::Point> {
-    use kurbo::{ParamCurve, ParamCurveExtrema, Shape};
+    use kurbo::Shape;
     let r = bp.bounding_box();
     if !(r.width() > 0.0 && r.height() > 0.0) {
         return None;
     }
     let lines = [0.5, 0.3, 0.7].map(|f| r.y0 + r.height() * f);
-    let mut crossings = [const { Vec::new() }; 3];
-    for seg in bp.segments() {
-        // Between two extrema a segment only rises or only falls, so it meets each line at most once.
-        let (mut t0, mut y0) = (0.0, seg.start().y);
-        for t1 in seg.extrema().into_iter().chain([1.0]) {
-            let y1 = if t1 < 1.0 { seg.eval(t1).y } else { seg.end().y };
-            for (&y, xs) in lines.iter().zip(&mut crossings) {
-                if (y0 <= y) != (y1 <= y) {
-                    xs.push(x_at_height(&seg, t0, t1, y));
-                }
-            }
-            (t0, y0) = (t1, y1);
-        }
-    }
     let mut best: Option<(f64, kurbo::Point)> = None;
-    for (y, mut xs) in lines.into_iter().zip(crossings) {
-        xs.sort_by(f64::total_cmp);
+    for (y, xs) in lines.into_iter().zip(crossings(bp, lines)) {
         for w in xs.as_chunks::<2>().0 {
             let span = w[1] - w[0];
             if best.is_none_or(|(b, _)| span > b) {
@@ -311,22 +297,6 @@ fn deep_point(bp: &BezPath) -> Option<kurbo::Point> {
         }
     }
     best.map(|(_, p)| p)
-}
-
-/// The x at which `seg` passes height `y` between `t0` and `t1`, two parameters on either side of it
-/// between which `seg` only rises or only falls.
-fn x_at_height(seg: &kurbo::PathSeg, mut t0: f64, mut t1: f64, y: f64) -> f64 {
-    use kurbo::ParamCurve;
-    if let kurbo::PathSeg::Line(l) = seg {
-        return l.p0.x + (y - l.p0.y) / (l.p1.y - l.p0.y) * (l.p1.x - l.p0.x);
-    }
-    let first = seg.eval(t0).y <= y;
-    // 52 halvings bring the two parameters as close together as an `f64` can tell apart near 1.
-    for _ in 0..52 {
-        let t = 0.5 * (t0 + t1);
-        if (seg.eval(t).y <= y) == first { t0 = t } else { t1 = t }
-    }
-    seg.eval(0.5 * (t0 + t1)).x
 }
 
 /// Each segment of `bp` with its bounding box.
