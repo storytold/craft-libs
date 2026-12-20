@@ -260,35 +260,52 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
     }
 }
 
-/// Attaches the AppKit window titled `sheet` to the one titled `parent` as its sheet: it slides down from the
-/// parent's title bar and blocks only that window, and VoiceOver announces it as a sheet. egui has no viewport command
-/// for it; the windows are found by title as in [`set_opacity`]. Does nothing when the window is already a sheet, so it
-/// can run each frame. Returns whether the sheet is attached; false off macOS or while a window is missing.
-pub fn begin_sheet(parent: &str, sheet: &str) -> bool {
+/// One attachment of a sheet. Keep this until the dialog closes.
+#[must_use]
+pub struct Sheet {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    child: isize,
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    parent: isize,
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Attaches a new sheet by window title. Returns no handle if either window is missing,
+/// the child already belongs to a sheet session, or AppKit is unavailable.
+pub fn begin_sheet(parent: &str, sheet: &str) -> Option<Sheet> {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
-        let Some(child) = titled(sheet) else { return false };
-        if child.sheetParent().is_some() {
-            return true;
+        let child = titled(sheet)?;
+        let parent = titled(parent)?;
+        if child == parent || child.sheetParent().is_some() || parent.attachedSheet().is_some() {
+            return None;
         }
-        let Some(parent) = titled(parent).filter(|parent| *parent != child) else { return false };
-        parent.beginSheet_completionHandler(&child, None);
-        child.sheetParent().is_some()
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = ended.clone();
+        let completion = block2::RcBlock::new(move |_: isize| done.store(true, std::sync::atomic::Ordering::Relaxed));
+        parent.beginSheet_completionHandler(&child, Some(&completion));
+        (child.sheetParent().as_ref() == Some(&parent)).then(|| Sheet { child: child.windowNumber(), parent: parent.windowNumber(), ended })
     }
     #[cfg(not(all(feature = "appkit", target_os = "macos")))]
     {
         let _ = (parent, sheet);
-        false
+        None
     }
 }
 
-/// Ends the sheet [`begin_sheet`] attached, before its window closes: AppKit slides it up and gives the parent its
-/// keys and clicks back. Returns whether a sheet was ended.
-pub fn end_sheet(sheet: &str) -> bool {
+/// Ends just the attachment returned by [`begin_sheet`], even if the window was renamed.
+/// AppKit can end it independently before the dialog's cleanup runs.
+pub fn end_sheet(sheet: Sheet) -> bool {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
-        let Some(child) = titled(sheet) else { return false };
-        let Some(parent) = child.sheetParent() else { return false };
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+        if sheet.ended.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        let Some(child) = app.windowWithWindowNumber(sheet.child) else { return false };
+        let Some(parent) = child.sheetParent().filter(|p| p.windowNumber() == sheet.parent) else { return false };
         parent.endSheet(&child);
         true
     }
