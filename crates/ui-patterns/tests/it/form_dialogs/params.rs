@@ -3322,6 +3322,18 @@ fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {
     }
 }
 
+/// Scaling a number by its decimals can pass the largest `f64`: the number is kept, not moved to the numeric bound.
+#[trial]
+fn an_extended_range_keeps_numbers_too_large_to_round() {
+    for (default, places, stored) in [(1e307, 2, 1e307), (-1e307, 2, -1e307), (0.5, 400, 0.5), (2.345_6, 2, 2.35)] {
+        let row =
+            Param::new("offset", "Offset", ParamKind::range(0.0, 10.0, default, SliderScale::Linear)).decimals(places).numeric_range(-1e308..=1e308);
+        let mut fields = DialogFields::new();
+        open_fields(std::slice::from_ref(&row), &mut fields);
+        assert_eq!(fields.number("offset"), Some(stored), "default {default:e} at {places} decimals");
+    }
+}
+
 /// Wider numeric bounds leave a short track's own hundredth step: typing, arrow keys and the slider keep fractions.
 #[trial]
 fn an_extended_range_keeps_its_tracks_default_step() {

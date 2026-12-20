@@ -2113,7 +2113,9 @@ impl Param {
         let at_endpoint = [bounds, track_bounds].into_iter().flatten().any(|(low, high)| value == low || value == high);
         let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
             let scale = 10f64.powi(places as i32);
-            bound((value * scale).round() / scale)
+            let rounded = (value * scale).round() / scale;
+            // A number too large to scale keeps its digits.
+            if rounded.is_finite() { bound(rounded) } else { value }
         });
         // The cast saturates, so a whole value no `i64` holds stays a number. `-(i64::MIN as f64)` is the first one past them.
         let held = i64::MIN as f64..-(i64::MIN as f64);
