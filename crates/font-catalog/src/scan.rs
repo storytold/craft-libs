@@ -8,6 +8,8 @@ use skrifa::raw::tables::name::{Name, NameRecord};
 use skrifa::raw::{FileRef, TableProvider};
 use skrifa::string::{LocalizedString, StringId};
 
+use crate::catalog::ScopeId;
+
 /// Where a face comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -167,6 +169,8 @@ pub struct FaceInfo {
     pub(crate) indexed_stamp: IndexedStamp,
     /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
     pub(crate) hidden: bool,
+    /// The scope it was added to ([`FaceInfo::scope`]).
+    pub(crate) scope: Option<ScopeId>,
 }
 
 impl FaceInfo {
@@ -175,6 +179,11 @@ impl FaceInfo {
     /// it out ([`crate::Catalog::listed_families`]), while lookups by name still find it.
     pub fn is_hidden(&self) -> bool {
         self.hidden
+    }
+
+    /// The scope the face was added to ([`crate::Catalog::add_scoped_bytes`]); `None` for a face every lookup sees.
+    pub fn scope(&self) -> Option<ScopeId> {
+        self.scope
     }
 
     /// A number that changes when the face's file is saved again (its size or modification time), as the catalog
@@ -634,6 +643,7 @@ pub(crate) fn font_faces(
         blob: None,
         indexed_stamp: IndexedStamp::default(),
         hidden: false,
+        scope: None,
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript, wws };
     let instances = named_instances(font, &info, &mut keys);
