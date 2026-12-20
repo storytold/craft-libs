@@ -157,26 +157,33 @@ fn a_titled_close_closes_only_the_shown_document() {
     use craft_ui::docking::PanelDocument;
 
     let key = PanelKey::new(1);
-    let closed = Rc::new(Cell::new(false));
-    let seen = Rc::clone(&closed);
-    let mut fixture = Fixture::new(move |ui| {
-        let documents = vec![PanelDocument::new(1, "First.pdf"), PanelDocument::new(2, "Review.pdf").closable(true).shown(true)];
-        let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true).documents(documents)]);
-        let out = DockGroup::new(1usize, panels, key).titled().closable().show_at(
-            ui,
-            Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
-            |_, _| (),
-        );
-        assert!(out.output.closed.is_empty());
-        if !out.output.closed_documents.is_empty() {
-            assert_eq!(out.output.closed_documents, [(key, 2)]);
-            seen.set(true);
+    for closable in [false, true] {
+        let closed = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&closed);
+        let mut fixture = Fixture::new(move |ui| {
+            let documents =
+                vec![PanelDocument::new(1, "First.pdf").closable(!closable), PanelDocument::new(2, "Review.pdf").closable(closable).shown(true)];
+            let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true).documents(documents)]);
+            let out = DockGroup::new(1usize, panels, key).titled().closable().show_at(
+                ui,
+                Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+                |_, _| (),
+            );
+            assert!(out.output.closed.is_empty());
+            if !out.output.closed_documents.is_empty() {
+                assert_eq!(out.output.closed_documents, [(key, 2)]);
+                seen.set(true);
+            }
+        });
+        fixture.settle();
+        if !closable {
+            assert!(fixture.by_label("Close Pages").is_none());
+            continue;
         }
-    });
-    fixture.settle();
-    let close = fixture.by_label("Close Pages").expect("the title has a close button");
-    fixture.click(&close).settle();
-    assert!(closed.get());
+        let close = fixture.by_label("Close Pages").expect("the title has a close button");
+        fixture.click(&close).settle();
+        assert!(closed.get());
+    }
 }
 
 #[trial]

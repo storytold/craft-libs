@@ -658,7 +658,9 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// panel menu button, when it shows one.
     fn titled_close(&self) -> Option<&PanelTitle> {
         let panels = self.panels.as_slice();
-        panels.iter().find(|panel| panel.key == self.active && panel.closable).filter(|_| self.titled && self.closable)
+        panels.iter().find(|panel| panel.key == self.active && panel.closable).filter(|panel| {
+            self.titled && self.closable && panel.documents.iter().find(|document| document.shown).is_none_or(|document| document.closable)
+        })
     }
 
     fn close_face(panel: &PanelTitle, words: &DockWords) -> IconButton<'static> {
