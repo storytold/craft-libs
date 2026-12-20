@@ -515,7 +515,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
                 if let Some(page) = &snap.shown {
                     let source = Pages { entries: &snap.list, size };
                     let sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id);
-                    if let Some(key) = sections.show_rows(ui, cx, Sizing::Fill, |key| snap.row(key)) {
+                    if let Some(key) = sections.show_section_list(ui, cx, Sizing::Fill, |key| snap.row(key)) {
                         picked = Some(key);
                     }
                 }

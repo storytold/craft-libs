@@ -87,7 +87,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
         }
         columns.show(ui, |ui, cx| {
             let mut list = |ui: &mut Ui| {
-                if let Some(key) = self.show_rows(ui, cx, Sizing::Content, &mut row) {
+                if let Some(key) = self.show_section_list(ui, cx, Sizing::Content, &mut row) {
                     picked = Some(key);
                 }
             };
@@ -118,7 +118,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
 
     /// Draw the list inside the caller's column, after any search field has filtered its source.
     /// Both halves use the enclosing row's context so a section change resets the corresponding body.
-    pub(crate) fn show_rows(&self, ui: &mut Ui, cx: &BodyCx<'_>, sizing: Sizing, mut row: impl FnMut(&K) -> ListRow<'static>) -> Option<K> {
+    pub(crate) fn show_section_list(&self, ui: &mut Ui, cx: &BodyCx<'_>, sizing: Sizing, mut row: impl FnMut(&K) -> ListRow<'static>) -> Option<K> {
         let mut picked = None;
         let body_id = cx.key("body");
         // A change of the shown section resets the body's scroll before the body is laid out. The last key is kept
