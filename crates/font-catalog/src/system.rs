@@ -292,7 +292,7 @@ mod imp {
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let config = root.join("fonts.conf");
-            let dir = root.display();
+            let dir = root.display().to_string().replace('&', "&amp;").replace('<', "&lt;");
             let text = format!(
                 "<?xml version=\"1.0\"?><fontconfig><dir>{dir}/fonts</dir><cachedir>{dir}/cache</cachedir>\
                  <selectfont><rejectfont><glob>{dir}/fonts/rejected/*</glob></rejectfont></selectfont></fontconfig>"
