@@ -363,13 +363,7 @@ impl Index {
     }
 
     fn file_stamp(&self, face: &FaceInfo) -> Option<u64> {
-        let expected = face.indexed_stamp.for_fallback()?;
-        self.faces
-            .iter()
-            .map(|f| &f.info)
-            .chain(self.versions.values().flatten())
-            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected))
-            .then_some(expected)
+        indexed_stamp(self.faces.iter().map(|f| &f.info).chain(self.versions.values().flatten()), face)
     }
 
     /// The family `name` names: a family name ignoring ASCII case, else any family name of a face
@@ -486,6 +480,12 @@ impl Index {
             })
             .map(|(i, _)| (*i, Match::NearestStyle))
     }
+}
+
+/// The stamp of the file `face` was read from, when `infos` hold it as read from that file.
+fn indexed_stamp<'a>(infos: impl IntoIterator<Item = &'a FaceInfo>, face: &FaceInfo) -> Option<u64> {
+    let expected = face.indexed_stamp.for_fallback()?;
+    infos.into_iter().any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected)).then_some(expected)
 }
 
 /// The faces of `cands` of the technology a format suffix names ([`scan::has_technology`]).
@@ -740,7 +740,6 @@ pub struct Catalog {
     /// Locked while [`Catalog::publish`] moves the generation on, so it and the history agree.
     history: Mutex<History>,
     added: Mutex<Added>,
-    next_scope: AtomicU64,
     /// `added` holds static blobs whose faces have not been read. Changed only while `added` is locked.
     pending: AtomicBool,
     loaded: Mutex<HashMap<String, FamilyLoad>>,
@@ -1067,7 +1066,6 @@ impl Catalog {
             scans: AtomicU64::new(0),
             history: Mutex::new(History::default()),
             added: Mutex::new(Added::default()),
-            next_scope: AtomicU64::new(1),
             pending: AtomicBool::new(false),
             loaded: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
@@ -1608,8 +1606,12 @@ impl Catalog {
         let indexed_bytes = || {
             let (bytes, stamp) = held.as_ref()?;
             let bytes = bytes.upgrade()?;
-            let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
-            (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
+            // A scope's face is indexed only in its scope, and a removed scope holds none.
+            let indexed = match face.scope() {
+                Some(scope) => lock(&self.added).scopes.get(&scope).and_then(|s| indexed_stamp(s.faces.iter().map(|f| &f.info), face)),
+                None => self.index.read().unwrap_or_else(PoisonError::into_inner).file_stamp(face),
+            };
+            (indexed == Some(stamp.hash())).then_some(bytes)
         };
         let stamp = std::fs::metadata(path)
             .map_err(FontFileError::Io)
@@ -1749,7 +1751,9 @@ impl Catalog {
     /// [`Catalog::add_scoped_file`]) are seen only through its view ([`Catalog::view`]); every other method of the
     /// catalog ignores them, except [`Catalog::load`] and [`Catalog::face_data`], which load any face.
     pub fn new_scope(&self) -> ScopeId {
-        ScopeId(self.next_scope.fetch_add(1, Ordering::Relaxed))
+        // Numbered across every catalog, so a scope of one catalog never names a scope of another.
+        static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+        ScopeId(NEXT_SCOPE.fetch_add(1, Ordering::Relaxed))
     }
 
     /// [`Catalog::add_bytes`] into `scope`: only the scope's view sees the faces, and [`Catalog::generation`] stays.
@@ -1932,16 +1936,20 @@ impl Catalog {
         // A rescan that read no file, lost none and hid or listed none keeps the index and its generation, so the
         // caches keyed on the generation (the picker's family infos and samples) stay.
         let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
-        if !unchanged {
+        let scanned: Option<Arc<[Face]>> = (!unchanged).then(|| {
             let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
             by_path.sort_by(|a, b| a.0.cmp(b.0));
-            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect();
-        }
+            by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect()
+        });
         state.files = files;
-        drop(state);
-
         *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
+        // Stored with `added` locked, as the publish below, so a view's index reads the scanned faces of the index it
+        // is built over; and with the scan still locked, so a later scan's faces are never replaced by these.
+        if let Some(scanned) = scanned {
+            *lock(&self.scanned) = scanned;
+        }
+        drop(state);
         let read = self.read_pending(&mut added);
         let refreshed = refresh_added_files(&mut added);
         if !unchanged || read || refreshed {

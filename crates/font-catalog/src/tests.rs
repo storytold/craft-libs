@@ -1045,6 +1045,26 @@ fn loading_a_readded_face_keeps_fallback_for_its_indexed_version() {
     assert!(matches!(cat.load(&second[0]), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
 }
 
+/// A scoped file's face loads from the bytes still held once its file is gone, as an added file's does, until its
+/// scope is removed.
+#[test]
+fn loading_a_scoped_face_whose_file_is_gone_uses_held_bytes() {
+    let root = temp("load-scoped-gone");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttf");
+    write(&path, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    let scope = cat.new_scope();
+    let faces = cat.add_scoped_file(scope, &path, Source::Document, &Limits::default()).unwrap();
+    let view = cat.view(scope);
+    let held = view.load(&faces[0]).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(Arc::ptr_eq(&held.bytes, &view.load(&faces[0]).unwrap().bytes));
+    cat.remove_scope(scope);
+    assert!(view.load(&faces[0]).is_err(), "a removed scope's face doesn't load from held bytes");
+}
+
 /// Each time a file was added, the faces a scan read again take that time's place among the added faces, so a face
 /// added from another file in between still wins the same match.
 #[test]
