@@ -1587,23 +1587,28 @@ impl Exp<'_, '_> {
                         fmt_time(it.start - cursor, rate)
                     ));
                 }
-                // Import infers endpoints from immediate neighbours. A gap would turn a dissolve into a fade.
+                let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks.get(ti).and_then(|t| t.item(*a)));
+                let el = self.clip_el(it, audio, kind, ClipPlacement { offset: it.start, lane: None, primary: false }, seq);
+                // Import infers endpoints from the emitted neighbours, including placeholder gaps.
                 let adjacent = previous.filter(|_| cursor == it.start);
+                cursor = it.end();
+                if el.close == "gap" {
+                    story.push_str(&self.render_el(&el, 0));
+                    previous = None;
+                    continue;
+                }
+                previous = Some(it.id);
                 for tr in track.transitions.iter().filter(|tr| tr.to == Some(it.id) && (tr.from.is_none() || tr.from == adjacent)) {
                     story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
                     story.push('\n');
                     written += 1;
                 }
-                let audio = merged.get(&it.id).and_then(|a| seq.audio_tracks.get(ti).and_then(|t| t.item(*a)));
-                let el = self.clip_el(it, audio, kind, ClipPlacement { offset: it.start, lane: None, primary: false }, seq);
                 story.push_str(&self.render_el(&el, 0));
                 for tr in track.transitions.iter().filter(|tr| tr.from == Some(it.id) && tr.to.is_none()) {
                     story.push_str(&self.transition_xml(tr, Tick::ZERO, rate));
                     story.push('\n');
                     written += 1;
                 }
-                cursor = it.end();
-                previous = Some(it.id);
             }
             story.push_str("</spine>\n");
             parent.children.push(story);
@@ -1846,7 +1851,7 @@ impl Exp<'_, '_> {
     }
 }
 
-/// A primary-storyline `<gap>` standing in for a clip FCPXML cannot carry; it keeps the clip's place and length.
+/// A storyline `<gap>` standing in for a clip FCPXML cannot carry; it keeps the clip's place and length.
 fn gap_el(it: &TrackItem, name: &str, offset: Tick, rate: FrameRate) -> El {
     El {
         start: it.start,

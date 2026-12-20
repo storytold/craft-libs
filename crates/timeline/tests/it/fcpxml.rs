@@ -4,8 +4,8 @@
 use super::support;
 
 use craft_timeline::interchange::{
-    BinEntry, ClipId, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, Sequence, TrackKind,
-    TransitionAlign,
+    BinEntry, ClipId, Generator, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, Sequence,
+    TrackKind, TransitionAlign,
 };
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format, Report, detect_text as detect};
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
@@ -538,6 +538,35 @@ fn secondary_dissolve_across_a_gap_is_reported_instead_of_becoming_a_fade() {
 
     let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
     assert!(report.mentions("non-adjacent"), "{report}");
+    let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert_eq!(structure(&imp.project, only_seq(&imp), video), expected);
+}
+
+#[trial]
+fn secondary_transitions_cannot_use_a_generator_replaced_by_a_gap() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Unsupported endpoints");
+    let m = media(&mut p, "one.mov", true, false, r);
+    let g = generator(&mut p, "Black", Generator::BlackVideo);
+    let s = sequence(&mut p, "Cut", r, true);
+    let video = TrackKind::Video;
+    clip(&mut p, s, video, 0, m, 0..250, 300);
+    let middle = clip(&mut p, s, video, 1, m, 90..150, 40);
+    let expected = structure(&p, s, video);
+    let left = clip(&mut p, s, video, 1, g, 30..90, 0);
+    let right = clip(&mut p, s, video, 1, g, 150..210, 0);
+    let v2 = (video, 1);
+    transition(&mut p, s, v2, "dip_to_black", (None, Some(left)), 30..40, TransitionAlign::StartAtCut);
+    transition(&mut p, s, v2, "cross_dissolve", (Some(left), Some(middle)), 80..100, TransitionAlign::CenterAtCut);
+    transition(&mut p, s, v2, "cross_dissolve", (Some(middle), Some(right)), 140..160, TransitionAlign::CenterAtCut);
+    transition(&mut p, s, v2, "dip_to_black", (Some(right), None), 200..210, TransitionAlign::EndAtCut);
+
+    let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
+    let doc = craft_xml::parse(&bytes).unwrap();
+    let spine = doc.find_all("spine").find(|n| n.attr("lane") == Some("1")).unwrap();
+    assert_eq!(spine.children("gap").count(), 2);
+    assert_eq!(spine.children("transition").count(), 0);
+    assert!(report.mentions("transitions"), "{report}");
     let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
     assert_eq!(structure(&imp.project, only_seq(&imp), video), expected);
 }
