@@ -191,6 +191,13 @@ impl FaceInfo {
     pub fn file_revision(&self) -> Option<u64> {
         self.indexed_stamp.observed()
     }
+
+    /// A number that tells apart the bytes faces were added from ([`crate::Catalog::add_bytes`],
+    /// [`crate::Catalog::add_scoped_bytes`]): the same for the faces of one addition, and never given to another
+    /// addition by the same catalog; `None` for a face of a file.
+    pub fn bytes_revision(&self) -> Option<u64> {
+        self.blob
+    }
 }
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.

@@ -53,7 +53,7 @@ pub enum Owner {
 pub(crate) use craft_ui::fonts::FaceState as Shown;
 
 /// The registry key of `face` drawn whole: one family per file, its revision, index and variation setting, and the
-/// scope of a document's face. A file saved again gets new keys once the catalog has read it again, so its faces are
+/// scope and bytes of a document's face. A file saved again gets new keys once the catalog has read it again, so its faces are
 /// not drawn from the old file; documents' fonts of the same name in different scopes get different keys.
 fn key(owner: Owner, face: &FaceInfo) -> String {
     let file = match &face.path {
@@ -61,7 +61,8 @@ fn key(owner: Owner, face: &FaceInfo) -> String {
         None => face.postscript_name.clone().or_else(|| face.full_name.clone()).unwrap_or_else(|| face.family.clone()),
     };
     let coords: String = face.variations.iter().map(|(tag, v)| format!(" {}={v}", String::from_utf8_lossy(tag))).collect();
-    let scope = face.scope().map(|scope| format!(" {scope:?}")).unwrap_or_default();
+    // The bytes too: a scope's fonts can be replaced by others with the same names.
+    let scope = face.scope().map(|scope| format!(" {scope:?}@{:x}", face.bytes_revision().unwrap_or_default())).unwrap_or_default();
     format!("face:{owner:?}:{file}#{}{coords}{scope}", face.index)
 }
 
