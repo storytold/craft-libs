@@ -20,14 +20,18 @@ says no: the folder names its driver's group and the process that ran the scan, 
 answers yes while any process of that group runs, while that process runs if it is another one, as
 another instance does until it has collected its pages, or when it cannot tell, as for a folder
 written from another process namespace, such as another container sharing the directory, from another
-system sharing it, or before this system last started. After a restart, delete such folders only where
-the directory is known to be this system's own. It asks the
+system sharing it, or before this system last started. `linux_scan::scan_folder_from_another_boot`
+tells a folder whose marker names another boot than the current one: no process of an earlier boot
+still runs, so where the app knows the directory is this system's own, not shared with another system,
+it may delete such a folder. Containers on one system share its boot, so a folder another container
+uses is never from another boot; a folder from this boot stays protected. It asks the
 system with an empty signal, which reaches another user's processes even where `/proc` hides them;
 only "no such process" counts as ended. Within one
 process, check only folders no scan of its own is still running in. A finished scan or query, a
 clean one included, stops any member of its driver's group that outlives the driver. If the system does not show its
 processes in `/proc`, a stopped scan's folder and device reservation are kept for the life of the
-process.
+process. A folder left to be removed once its driver stops, which then cannot be removed, is named by
+`linux_scan::take_unremoved_scan_folders` with the reason, once each.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the

@@ -846,8 +846,10 @@ Breaking (migrate as shown):
   instance that ran the scan nor any process of its driver group runs. Whether they run is asked with an empty signal,
   which reaches another user's processes even where `/proc` hides them: only "no such process" counts as ended. A folder
   written from another process namespace, such as another container, from another system sharing the directory, or before
-  this system last started, is always in use: after a restart, an app deletes such folders itself only where it knows the
-  directory is this system's own. It does not count the calling
+  this system last started, is always in use. Add `linux_scan::scan_folder_from_another_boot`, which tells a folder
+  whose marker names another boot than the current one, so an app that knows the directory is this system's own may
+  delete it after a restart. Add `linux_scan::take_unremoved_scan_folders`, which names each folder whose removal,
+  left until its driver stopped, then failed, with the reason. It does not count the calling
   process, so an app also leaves alone the folders its own scans are still using.
 - On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed

@@ -17,7 +17,33 @@ struct Cleanup {
     lease: Option<Lease>,
     /// The worker's share of the scan folder the driver writes into, let go once its whole group has ended. The
     /// caller keeps its own share until it has collected the pages; the last share let go removes the folder.
-    folder: Option<std::sync::Arc<tempfile::TempDir>>,
+    folder: Option<std::sync::Arc<SharedFolder>>,
+}
+
+/// A share of a scan folder. The last share let go removes the folder, unless the caller took it back to remove it
+/// itself; a removal that fails there, once the call that started the scan may have returned, is recorded for
+/// [`take_unremoved_scan_folders`].
+struct SharedFolder(Option<tempfile::TempDir>);
+
+impl Drop for SharedFolder {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.take() {
+            let path = folder.path().to_path_buf();
+            if let Err(error) = folder.close() {
+                UNREMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, error));
+            }
+        }
+    }
+}
+
+static UNREMOVED: std::sync::Mutex<Vec<(std::path::PathBuf, io::Error)>> = std::sync::Mutex::new(Vec::new());
+
+/// Scan folders this process could not remove after the scan that wrote into them had returned, each with the reason,
+/// taken from the record so each is reported once. A scan whose driver was still stopping says so in its warning or
+/// error and leaves its folder to be removed once the driver's group has ended; a folder named here remains and may
+/// contain scanned documents: delete it once [`super::scan_folder_in_use`] says no.
+pub fn take_unremoved_scan_folders() -> Vec<(std::path::PathBuf, io::Error)> {
+    std::mem::take(&mut *UNREMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 /// Only the cleanup thread blocks these signals. Its child inherits the mask across exec,
@@ -308,7 +334,7 @@ pub(super) struct Driver<'a> {
     killed: bool,
     /// The folder the driver writes into. A driver handed to the reserved worker takes a share of it, so it is removed
     /// only once the group has ended and the caller has let go of its own share, after collecting the pages.
-    folder: Option<std::sync::Arc<tempfile::TempDir>>,
+    folder: Option<std::sync::Arc<SharedFolder>>,
 }
 
 impl Driver<'_> {
@@ -339,7 +365,7 @@ impl Driver<'_> {
 
     /// Keep `folder`, the one the driver writes into, until the driver's group has ended.
     pub(super) fn hold_folder(&mut self, folder: tempfile::TempDir) {
-        self.folder = Some(std::sync::Arc::new(folder));
+        self.folder = Some(std::sync::Arc::new(SharedFolder(Some(folder))));
     }
 
     /// Stop and reap the driver, as dropping it does. The folder comes back once no one else holds it: when the driver
@@ -347,7 +373,7 @@ impl Driver<'_> {
     /// `None` means the worker still waits for the group, and removes the folder once it has ended.
     pub(super) fn finish(mut self) -> Option<tempfile::TempDir> {
         self.stop_and_reap();
-        self.folder.take().and_then(|folder| std::sync::Arc::try_unwrap(folder).ok())
+        self.folder.take().and_then(|folder| std::sync::Arc::try_unwrap(folder).ok()).and_then(|mut shared| shared.0.take())
     }
 
     fn stop_and_reap(&mut self) {
@@ -818,6 +844,39 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!path.exists(), "the worker left the folder after the group ended");
+    }
+
+    #[test]
+    fn a_folder_the_worker_cannot_remove_is_recorded_for_the_app() {
+        // Root may remove a read-only folder's files, so only another user can make the removal fail.
+        if rustix::process::geteuid().is_root()
+            && !craft_testkit::skip::skip("running as root, which can remove the read-only folder", craft_testkit::skip::REQUIRED_VAR)
+        {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mut driver = Driver::spawn(Command::new("/bin/cat").stdin(Stdio::piped())).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        let locked = path.join("kept");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("page"), b"").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        driver.hold_folder(folder);
+        let input = driver.child.stdin.take();
+        let _ = driver.send(Signal::KILL, |_, _| Ok(()));
+        // The worker holds the last share once the caller lets go of its own, so the removal falls to it.
+        assert!(driver.finish().is_none(), "the caller got the folder of a driver still stopping");
+        drop(input);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut recorded = Vec::new();
+        while !recorded.iter().any(|(left, _): &(std::path::PathBuf, io::Error)| *left == path) && Instant::now() < deadline {
+            recorded.extend(take_unremoved_scan_folders());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::remove_dir_all(&path);
+        assert!(recorded.iter().any(|(left, _)| *left == path), "a folder the worker could not remove went unreported");
     }
 
     #[test]

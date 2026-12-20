@@ -520,7 +520,7 @@ impl SaneJob {
         notes.extend(match driver.finish() {
             Some(folder) => remove_folder(folder),
             None => Some(format!(
-                "The Linux scanner driver is still stopping. Its scan folder {name} is removed once it stops; if it remains after that, delete it from the temporary directory, or the one the app chose: it may contain scanned documents."
+                "The Linux scanner driver is still stopping. Its scan folder {name} is removed once it stops; if that fails, linux_scan::take_unremoved_scan_folders names it. Delete it then from the temporary directory, or the one the app chose: it may contain scanned documents."
             )),
         });
         if result.files.is_empty() {
@@ -579,8 +579,24 @@ const GROUP_FILE: &str = ".craft-scan-group";
 /// be the same on another system sharing the directory.
 fn process_namespace() -> Option<String> {
     let space = fs::read_link("/proc/self/ns/pid").ok()?.into_os_string().into_string().ok()?;
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    Some(format!("{space}@{}", boot.trim())).filter(|name| !name.contains(char::is_whitespace))
+    Some(format!("{space}@{}", boot_id()?)).filter(|name| !name.contains(char::is_whitespace))
+}
+
+/// This boot of this system, as the system names it. Containers on one system share it.
+fn boot_id() -> Option<String> {
+    Some(fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?.trim().to_owned())
+}
+
+/// Whether a `craft-scan-` folder was written on another boot than the current one: its marker names a boot ID other
+/// than this system's now, so it was written before this system last started, or on another system sharing the
+/// directory. Containers on this system share its boot ID, so a folder one of them uses never says yes. No process of
+/// an earlier boot still runs, so an app that knows the directory is this system's own, not shared with another
+/// system, may delete such a folder, though [`scan_folder_in_use`] says it is in use. A folder whose marker is missing
+/// or unreadable, or whose boot cannot be compared, says no.
+pub fn scan_folder_from_another_boot(folder: &Path) -> bool {
+    let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
+    let written = named.as_deref().and_then(|named| named.split_ascii_whitespace().nth(3)).and_then(|space| space.rsplit_once('@'));
+    written.zip(boot_id()).is_some_and(|((_, then), now)| !then.is_empty() && then != now)
 }
 
 /// Whether a `craft-scan-` folder, such as one another instance of the app, or an earlier run of it, left, may still be
@@ -591,8 +607,8 @@ fn process_namespace() -> Option<String> {
 /// use is left in place. The scan's own process is not counted, so within one process, check only folders that no scan
 /// of its own is still running in. Process numbers belong to a process namespace on one boot of one system, so a folder
 /// a scan wrote into from another namespace, such as another container sharing the directory, from another system, or
-/// before this system last started, is always in use: after a restart, an app that knows the directory is this
-/// system's own deletes such folders itself.
+/// before this system last started, is always in use: [`scan_folder_from_another_boot`] tells one written before the
+/// restart, which an app that knows the directory is this system's own may delete.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
     let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
     let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
@@ -1214,12 +1230,16 @@ mod tests {
         assert!(collecting, "the folder counted as free while the instance that ran its scan still ran");
         assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its owner and driver group ended");
         // The same numbers from another process namespace, as another container sharing the directory, say nothing here.
+        assert!(!scan_folder_from_another_boot(folder.path()), "a folder written on this boot counted as an earlier boot's");
         name_in(ended_group, std::process::id(), "pid:[1]");
         assert!(scan_folder_in_use(folder.path()), "a folder named from another process namespace counted as free");
-        // The same namespace's name on another system, or before this one last started, says nothing here either.
+        assert!(!scan_folder_from_another_boot(folder.path()), "a folder whose boot is unknown counted as an earlier boot's");
+        // The same namespace's name on another system, or before this one last started, says nothing here either, but
+        // the folder is known to come from another boot.
         let (space, _) = here.split_once('@').unwrap();
         name_in(ended_group, std::process::id(), &format!("{space}@00000000-0000-0000-0000-000000000000"));
         assert!(scan_folder_in_use(folder.path()), "a folder named from another boot or system counted as free");
+        assert!(scan_folder_from_another_boot(folder.path()), "a folder written on another boot was not told apart");
     }
 
     #[test]

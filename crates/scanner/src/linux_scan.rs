@@ -5,10 +5,11 @@ mod transfer;
 
 use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, Settings, Source};
 use options::{Mode, Options};
+pub use process::take_unremoved_scan_folders;
 use std::cell::Cell;
 use std::time::Instant;
 use transfer::Hardware;
-pub use transfer::{SaneJob, SaneScan, scan_folder_in_use};
+pub use transfer::{SaneJob, SaneScan, scan_folder_from_another_boot, scan_folder_in_use};
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, String)>, ScanError> {
     let text = process::query(&["--formatted-device-list=%d\t%v\t%m%n".into()], &cancelled)?;
