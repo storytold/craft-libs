@@ -12,7 +12,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, Target, pointer};
 use craft_ui::tile_grid::{
     Around, ArrangeSpacing, CaptionPlace, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid, TileGroup,
-    TileZoom, Tiling, ZoomStep, arrange,
+    TilePick, TileZoom, Tiling, ZoomStep, arrange,
 };
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -541,6 +541,22 @@ fn a_justified_row_but_the_last_fills_the_width_exactly() {
     }
     let last = laid.rows.last().expect("rows");
     assert!((last.height - ROW - around.height()).abs() < EPS, "the last row keeps the row height");
+}
+
+/// With a height for nested headers, a group's title stands right under its parent's when the parent has no tiles; without
+/// one, every header keeps the gap above it.
+#[craft_ui::testing::trial]
+fn a_nested_header_stands_right_under_a_parent_without_tiles() {
+    let groups = [TileGroup::new(0usize, 0, 0, "Alphas"), TileGroup::new(1, 0, 4, "Basic").depth(1)];
+    let between = |nested: Option<f32>| {
+        let mut spacing = spacing();
+        spacing.nested_header = nested;
+        let laid = arrange(&[1.0; 4], &groups, WIDTH, Tiling::cards(ROW, 1.0), spacing, Around::default());
+        (laid.headers[1].top() - laid.headers[0].bottom(), laid.headers[1].height())
+    };
+    let (gap, height) = between(Some(HEADER / 2.0));
+    assert!(gap.abs() < EPS && height < HEADER, "the nested title is close under its parent and lower");
+    assert!(between(None).0 > EPS, "by default the gap stays");
 }
 
 #[craft_ui::testing::trial]
@@ -1076,4 +1092,82 @@ fn an_insert_gap_at_rest_is_muted() {
     fixture.frame(vec![pointer::moved(gap.center())]).settle();
     let hovered = strokes(&fixture.frame_shapes());
     assert!(hovered.iter().any(|color| !rest.contains(color)), "the gap under the pointer is drawn in another colour: {rest:?} / {hovered:?}");
+}
+
+/// Under `GroupHeads::Plain` a closed group shows its tiles, its title is a heading that scrolls with them, and Tab finds no
+/// header to stop at.
+#[craft_ui::testing::trial]
+fn plain_group_titles_open_and_close_nothing() {
+    let opened = |heads: GroupHeads| {
+        let events = Rc::new(RefCell::new(0));
+        let held = events.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0usize, 1, 2, 3], |key: &usize| *key);
+            let groups = [TileGroup::new(100, 0, 2, "Morning"), TileGroup::new(101, 2, 2, "Evening")];
+            let out = TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)).groups(&groups).collapsible().group_heads(heads).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("Tile {key}")),
+            );
+            *held.borrow_mut() += out.events.iter().filter(|event| matches!(event, GridEvent::GroupOpen { .. })).count();
+        });
+        fixture.room(Vec2::new(300.0, 2000.0)).settle();
+        let title = fixture.by_label("Evening").expect("the group's title");
+        fixture.click_at(egui::pos2(title.rect.left() + 8.0, title.rect.center().y)).settle();
+        let count = *events.borrow();
+        (count, fixture.tree().role_of(title.node))
+    };
+    let (titled, _) = opened(GroupHeads::Titled);
+    assert!(titled > 0, "a titled group opens and closes from its disclosure");
+    let (plain, role) = opened(GroupHeads::Plain);
+    assert_eq!(plain, 0, "a plain title opens and closes nothing");
+    assert_eq!(role, Some(craft_ui::contract::Role::HEADING), "a plain title reads as a heading");
+}
+
+/// A title under `GroupHeads::Plain` draws the same under the pointer as at rest: it has nothing to press.
+#[craft_ui::testing::trial]
+fn a_plain_group_title_does_not_light_under_the_pointer() {
+    let lights = |heads: GroupHeads| {
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0usize, 1], |key: &usize| *key);
+            let groups = [TileGroup::new(100, 0, 2, "Morning")];
+            let _ =
+                TileGrid::new("Library").groups(&groups).group_heads(heads).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        });
+        fixture.room(Vec2::new(300.0, 600.0)).settle();
+        let title = fixture.by_label("Morning").expect("the group's title").rect;
+        fixture.frame(vec![pointer::moved(Pos2::new(290.0, 590.0))]).settle();
+        let rest = format!("{:?}", fixture.frame_shapes());
+        fixture.frame(vec![pointer::moved(title.center())]).settle();
+        rest != format!("{:?}", fixture.frame_shapes())
+    };
+    assert!(lights(GroupHeads::Titled), "a titled head lights under the pointer");
+    assert!(!lights(GroupHeads::Plain), "a plain title does not");
+}
+
+/// Under `TilePick::Tile` the accent outline of the picked tile goes round its name too; by default it goes round the
+/// picture alone.
+#[craft_ui::testing::trial]
+fn a_tile_picked_as_a_whole_is_outlined_round_its_name() {
+    let outlines_name = |pick: TilePick| {
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0usize, 1], |key: &usize| *key);
+            let _ = TileGrid::new("Alphas")
+                .selection(Bind::given(Selection::single(0)))
+                .show_items(ui, &source, &mut |key, _| Tile::new(format!("Alpha {key}")));
+        });
+        fixture.root_value(pick);
+        fixture.room(Vec2::new(300.0, 600.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let name = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(run) if run.galley.text() == "Alpha 0" => Some(run.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("the picked tile's name is painted");
+        shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.contains_rect(name) && rect.rect.width() < 200.0))
+    };
+    assert!(outlines_name(TilePick::Tile), "the whole tile is outlined");
+    assert!(!outlines_name(TilePick::Picture), "by default only its picture is");
 }

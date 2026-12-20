@@ -36,8 +36,11 @@ const JOINED_OPTION_PAD: f32 = 3.0;
 /// How far that label is set below the middle of its line, in points, as the text in the field is.
 const JOINED_OPTION_DROP: f32 = 0.5;
 
-/// How far a group's title is moved up in its line over the options of a list, in points.
+/// How far a group's title is moved in its line, in points: up over the options of a list, down over the tiles of a grid.
 const TITLE_DROP: f32 = 0.5;
+
+/// The size of a caption under a plain title against the caption role's: a little nearer the names of the tiles it heads.
+const PLAIN_CAPTION_SCALE: f32 = 22.0 / 21.0;
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
 pub(super) const TEXT_CELL: PartKey = PartKey::new("text-cell");
@@ -88,7 +91,7 @@ impl Component for ListRow<'_> {
         let form = RowForm::of(key.option, key.command);
         // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
         let card = key.progress_layout == ProgressLayout::Card;
-        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form, still: key.still });
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
@@ -144,6 +147,14 @@ impl Component for ListRow<'_> {
         if form == RowForm::Option && cx.env::<ChosenOption>() == ChosenOption::Sunken {
             sizes.pad = JOINED_OPTION_PAD;
             sizes.label_drop = JOINED_OPTION_DROP;
+        }
+        // A plain title stands just inside the tiles it heads.
+        if key.still {
+            sizes.pad = tokens.space.gap.inline - tokens.stroke.thin;
+            sizes.label_drop = TITLE_DROP;
+            if key.caption_head {
+                sizes.label_scale = PLAIN_CAPTION_SCALE;
+            }
         }
         let muted = match key.ink {
             RowInk::Dimmed => text.faint,

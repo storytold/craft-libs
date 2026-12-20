@@ -241,6 +241,8 @@ pub(super) struct FillKey {
     pub(super) striped: bool,
     pub(super) layer: bool,
     pub(super) form: RowForm,
+    /// The row shows no hover and no press (`ListRow::still`).
+    pub(super) still: bool,
 }
 
 /// The fill of a row: a stripe at rest, the hover and pressed tints over it, the selection's
@@ -272,9 +274,9 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
         c(selected_hover),
         c(selected),
     ));
-    if key.form != RowForm::List {
-        // A command row and an option are active by their lead alone: the pointer moves the lead, so the pointer
-        // resting on a row adds nothing, and a chosen option keeps the selected fill.
+    if key.form != RowForm::List || key.still {
+        // A still row has nothing to press. A command row and an option are active by their lead alone: the pointer
+        // moves the lead, so the pointer resting on a row adds nothing, and a chosen option keeps the selected fill.
         fill = fill.off(States::new(c(rest), c(rest), c(rest), c(rest)));
     }
     let chosen = cx.env::<ChosenOption>();
@@ -398,7 +400,7 @@ pub trait RowStyleCx {
 
 impl RowStyleCx for StyleCx<'_> {
     fn command_row_surface(&self) -> Stateful<StyleColor> {
-        fill_of(self, FillKey { striped: false, layer: false, form: RowForm::Command })
+        fill_of(self, FillKey { striped: false, layer: false, form: RowForm::Command, still: false })
     }
 
     fn command_row_look(&self) -> SurfaceLook {

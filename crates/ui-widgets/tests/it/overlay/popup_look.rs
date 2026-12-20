@@ -49,6 +49,10 @@ fn each_popup_look_draws_a_surface_of_its_own() {
     assert_eq!(fills(&card), fills(&theme), "a card keeps the theme's fill");
     assert_ne!(edges(&card), edges(&theme), "and has another edge");
     assert_ne!(fills(&tool), fills(&theme), "a tool menu has a fill of its own");
+    let picker = surface(PopupLook::Picker);
+    // Its hard shadow is a fill as well, so the theme's is one of two.
+    assert!(fills(&theme).iter().all(|fill| fills(&picker).contains(fill)), "a picker keeps the theme's fill");
+    assert_ne!(edges(&picker), edges(&card), "its edge is a control's, not a card's");
 }
 
 /// A card counts its edge into the padding beside its rows and gives its separators more room.

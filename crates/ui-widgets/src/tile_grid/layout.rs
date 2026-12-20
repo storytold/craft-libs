@@ -339,9 +339,9 @@ impl TileArrangement {
         if count == 0 {
             return;
         }
-        let ArrangeSpacing { gap, inset, .. } = spacing;
+        let ArrangeSpacing { gap, inset, row_air, .. } = spacing;
         let content = (width - 2.0 * inset).max(1.0);
-        let mut y = self.height - inset + gap;
+        let mut y = self.height - inset + gap + row_air;
         for _ in 0..count {
             self.tails.push(Rect::from_min_size(pos2(inset, y), vec2(content, height)));
             y += height;
@@ -390,8 +390,13 @@ pub struct ArrangeSpacing {
     pub gap: f32,
     /// Around the content.
     pub inset: f32,
+    /// Room added to `gap` between rows of tiles and above a group's header.
+    pub row_air: f32,
     /// A group header's height.
     pub group_header: f32,
+    /// The height of the header of a group inside another, set close under its parent's title when the parent has no
+    /// tiles of its own; `None` gives every header `group_header` and a gap above it.
+    pub nested_header: Option<f32>,
     /// The group headers are dividers (`GroupHeads::Rule`): a header that opens the grid draws nothing, so it takes no
     /// height and the first tiles keep the inset at the top.
     pub ruled: bool,
@@ -400,7 +405,7 @@ pub struct ArrangeSpacing {
 impl ArrangeSpacing {
     /// Spacing of `gap` between tiles, `inset` around the content and headers `group_header` high.
     pub fn new(gap: f32, inset: f32, group_header: f32) -> Self {
-        ArrangeSpacing { gap, inset, group_header, ruled: false }
+        ArrangeSpacing { gap, inset, row_air: 0.0, group_header, nested_header: None, ruled: false }
     }
 
     /// The spacing with group headers that are dividers when `ruled`.
@@ -438,7 +443,8 @@ pub fn aspects_of<K>(source: &dyn ItemSource<K>) -> Vec<f32> {
 pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: Tiling, spacing: ArrangeSpacing, around: Around) -> TileArrangement {
     let sanitized: Vec<f32> = aspects.iter().map(|a| if a.is_finite() && *a > 0.0 { *a } else { 1.0 }).collect();
     let n = sanitized.len();
-    let ArrangeSpacing { gap, inset, group_header, ruled } = spacing;
+    let ArrangeSpacing { gap, inset, row_air, group_header, nested_header, ruled } = spacing;
+    let row_gap = gap + row_air;
     let content = (width - 2.0 * inset).max(1.0);
     let mut out = TileArrangement { tiles: vec![Rect::NOTHING; n], ..TileArrangement::default() };
 
@@ -462,20 +468,26 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
     let leading = segments.first().is_some_and(|(group, _)| group.is_some());
     let mut y = if leading && !ruled { 0.0 } else { inset };
     let mut started = false;
+    let mut bare_title = false;
     for (group, range) in segments {
         let first = !started;
-        if started {
-            y += gap;
+        if started && !bare_title {
+            y += row_gap;
         }
+        bare_title = nested_header.is_some() && group.is_some() && range.is_empty();
         started = true;
         if let Some(index) = group {
-            let height = if first && ruled { 0.0 } else { group_header };
+            let height = match nested_header {
+                _ if first && ruled => 0.0,
+                Some(height) if groups[index].depth > 0 => height,
+                _ => group_header,
+            };
             out.headers.push(Rect::from_min_size(pos2(inset, y), vec2(content, height)));
             y += height;
             // A divider between groups has the gap below it as well as above it, so its rule sits midway between the
             // rows.
             if ruled && height > 0.0 {
-                y += gap;
+                y += row_gap;
             }
             if !groups[index].open {
                 continue;
@@ -484,7 +496,7 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
         let mut first_row = true;
         let mut place = |out: &mut TileArrangement, y: &mut f32, tiles: Range<usize>, height: f32| {
             if !first_row {
-                *y += gap;
+                *y += row_gap;
             }
             first_row = false;
             out.rows.push(TileRow { tiles, top: *y, height, group });

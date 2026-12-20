@@ -442,7 +442,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         // Under `Rule` every top-level group after the first is a divider row, not a titled one.
         let rule = self.group_heads == GroupHeads::Rule && row.group.is_some() && row.depth == Some(0) && !state.first;
         let row = row.rows(self.rows()).sub_row(state).leaves(self.tree_leaves);
-        let row = if rule { row.rule_head() } else { row };
+        let mut row = if rule { row.rule_head() } else { row };
+        // Under `Plain` a group's title opens and closes nothing.
+        if self.group_heads == GroupHeads::Plain && row.group.take().is_some() {
+            row = row.heading();
+        }
         let row = match self.document.clone() {
             Some(document) => row.document(document),
             None => row,

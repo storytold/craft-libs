@@ -23,7 +23,8 @@ use crate::contract::label::{self, LabelIn};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::{
-    Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, POPUP_PAD, Pad, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf,
+    Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, POPOVER_PAD, POPUP_PAD, Pad, PartsCx, Resolved, Scroll, SetPosition, Sizing,
+    ValueOf,
 };
 use crate::layout::{self};
 use crate::primitives::SurfaceSlot;
@@ -1023,7 +1024,7 @@ fn first_line_found(ctx: &Context, (header, body): (Id, Id), top: f32, moved: f3
 }
 
 /// The padding the app's popup look gives a popup with `props` in place of its own: a card's round its rows
-/// ([`Pad::Card`]), and a joined list's round its rows ([`Pad::Joined`]).
+/// ([`Pad::Card`]), a joined list's round its rows ([`Pad::Joined`]), a resource picker's round its browser ([`Pad::Picker`]).
 fn look_pad(props: &ContainerProps, env: &Env) -> Option<Pad> {
     if props.surface != Some(SurfaceKind::Popup) {
         return None;
@@ -1031,6 +1032,7 @@ fn look_pad(props: &ContainerProps, env: &Env) -> Option<Pad> {
     match env.get::<PopupLook>() {
         PopupLook::Card if props.pad == POPUP_PAD => Some(Pad::Card),
         PopupLook::Joined if props.pad == POPUP_PAD => Some(Pad::Joined),
+        PopupLook::Picker if props.pad == POPOVER_PAD => Some(Pad::Picker),
         _ => None,
     }
 }

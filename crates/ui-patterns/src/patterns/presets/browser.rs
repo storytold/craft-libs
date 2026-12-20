@@ -22,8 +22,8 @@ use crate::bars::{Bar, BarKind};
 use crate::choice::Segmented;
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DragPicture, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone,
-    Entry, ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, RowPreview, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
+    Entry, Gap, ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, RowPreview,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
@@ -1116,11 +1116,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 ];
                 let locked = view_lock.is_some();
                 let bar = Bar::new(Label::Empty, BarKind::Tool);
+                let bar = if group_heads == GroupHeads::Plain { bar.flush() } else { bar };
                 let mut search_field = |ui: &mut Ui| {
                     if search {
                         let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter))
                             .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
+                        // Under plain titles the field is the picker's head: it spans the presets, with no room left beside it.
                         let field = field.drives(list_id);
+                        let field = if group_heads == GroupHeads::Plain { field.sizing(Sizing::FillWidth) } else { field };
                         let field = if search_first { field.default_stop() } else { field };
                         let field = if search_passes_escape { field.keeps_on_escape() } else { field };
                         let field = match search_key.clone() {
@@ -1163,8 +1166,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 local.filter.clear();
             }
             let mut events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
-            // Under `Rule` every group is open and the state's open groups are not read.
-            let open: Vec<bool> = if group_heads == GroupHeads::Rule {
+            // Under `Rule` and `Plain` every group is open and the state's open groups are not read.
+            let open: Vec<bool> = if group_heads != GroupHeads::Titled {
                 vec![true; rows.len()]
             } else {
                 let test = local.open_test(rows, default_open);
@@ -1324,6 +1327,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         };
 
         let stack = room_height.map_or_else(|| Stack::new().fill(), |height| Stack::new().fill_width().room_height(height));
+        // Under plain titles the first one brings the room under the search field.
+        let stack = if group_heads == GroupHeads::Plain { stack.gap(Gap::None) } else { stack };
         let stack = if has_footer { stack.footer(footer_region) } else { stack };
         let shown = stack.show(ui, body);
         let (mut events, announcement) = shown.inner.unwrap_or_default();
@@ -1515,7 +1520,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
     let shown = shown_rows(rows, &open_flags, matcher.as_ref(), props.group_search);
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
-    let ruled_heads = group_heads == GroupHeads::Rule;
+    let ruled_heads = group_heads != GroupHeads::Titled;
     let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
     let shown_selection = Selection::new(
         held.items.iter().cloned().map(BrowserKey::of).collect(),

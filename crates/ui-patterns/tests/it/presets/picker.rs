@@ -11,6 +11,7 @@ use craft_ui::patterns::presets::{PickerField, PresetFns, PresetListStyle, Prese
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::FacePaint;
+use craft_ui::style::{PopupLook, ScrollBarRest};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
 use egui::{Key, Modifiers, Vec2, pos2};
 use std::cell::{Cell, RefCell};
@@ -702,4 +703,88 @@ fn escape_in_the_search_field_closes_the_popover_and_the_next_opening_has_no_sea
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "one Escape closes the popover");
     assert_eq!(host.borrow().1.filter, "", "and the search is empty for the next opening");
     assert_eq!(host.borrow().0, Some(100), "the value stays");
+}
+
+/// The popover of a picker that `opens_up`, with `above` points over its field, and the field.
+fn popover_opening_up(above: f32) -> (egui::Rect, egui::Rect) {
+    let rows =
+        PresetSource::new((), PresetFns::new(|_, _| (100..104).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
+    let (mut value, mut state) = (Some(100), PresetState::new());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(above);
+        let _ = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).opens_up(true).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 800.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    (fixture.by_role(Role::DIALOG).first().expect("the popover shows").rect, field.rect)
+}
+
+/// A picker that opens up hangs its popover over its field where it has the room, and under it where it has none.
+#[trial]
+fn a_picker_that_opens_up_takes_the_room_above_its_field() {
+    let (popover, field) = popover_opening_up(500.0);
+    assert!(popover.bottom() <= field.top() + 1.0, "with room above, it opens above: {popover:?} {field:?}");
+    let (popover, field) = popover_opening_up(0.0);
+    assert!(popover.top() >= field.bottom() - 1.0, "with none, it opens below: {popover:?} {field:?}");
+}
+
+/// A picker with a browser height opens its popover at that height over a long library and scrolls the rest.
+#[trial]
+fn a_picker_with_a_browser_height_shows_more_of_a_long_library_the_higher_it_is() {
+    let popover = |height: f32| {
+        let rows =
+            PresetSource::new((), PresetFns::new(|_, _| (100..180).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
+        let (mut value, mut state) = (Some(100), PresetState::new());
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).browser_height(height).show(ui);
+        });
+        fixture.room(Vec2::new(900.0, 900.0)).settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+        fixture.click(&field);
+        fixture.idle(3);
+        fixture.by_role(Role::DIALOG).first().expect("the popover shows").rect.height()
+    };
+    let (low, high) = (popover(200.0), popover(500.0));
+    assert!((high - low - 300.0).abs() < 1.0, "the popover follows the height asked for: {low}, {high}");
+}
+
+/// Under `ScrollBarRest::Pointed` a long library's bar shows at the popover's edge while the pointer is over the presets,
+/// and not while it is elsewhere.
+#[trial]
+fn a_pointed_bar_shows_at_the_popovers_edge_under_the_pointer_only() {
+    const BAR_WIDTH: f32 = 4.0;
+    let rows =
+        PresetSource::new((), PresetFns::new(|_, _| (100..180).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
+    let (mut value, mut state) = (Some(100), PresetState::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).max_rows(12).browser_height(300.0).show(ui);
+    });
+    fixture.root_value(ScrollBarRest::Pointed);
+    fixture.root_value(PopupLook::Picker);
+    fixture.room(Vec2::new(900.0, 900.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let popover = fixture.by_role(Role::DIALOG).first().expect("the popover shows").rect;
+    let mut bars = |at: egui::Pos2| {
+        fixture.frame(vec![egui::Event::PointerMoved(at)]);
+        fixture.idle(3);
+        let bar = |(clip, shape): (egui::Rect, egui::Shape)| match shape {
+            egui::Shape::Rect(rect)
+                if clip.contains(rect.rect.center())
+                    && rect.rect.width() <= BAR_WIDTH
+                    && rect.rect.height() > 2.0 * BAR_WIDTH
+                    && rect.fill.a() > 0 =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        };
+        fixture.frame_clipped_shapes().into_iter().filter_map(bar).filter(|bar| popover.contains(bar.center())).collect::<Vec<_>>()
+    };
+    let over = bars(popover.center());
+    assert!(over.iter().any(|bar| popover.right() - bar.right() < 2.0 * BAR_WIDTH), "a bar at the popover's edge {popover:?}: {over:?}");
+    assert_eq!(bars(popover.right_bottom() + Vec2::splat(50.0)), Vec::new(), "none with the pointer away");
 }

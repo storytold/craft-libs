@@ -50,6 +50,8 @@ pub(super) struct Sizes {
     pub(super) gap_row: f32,
     /// How far the label is set below the middle of its line, in points: a title's letters against the rows it heads.
     pub(super) label_drop: f32,
+    /// The label's size against its role's.
+    pub(super) label_scale: f32,
     /// The room a job card ([`ProgressLayout::Card`]) leaves above itself, parting it from the card or row before:
     /// `space.gap.item`.
     pub(super) card_gap: f32,
@@ -125,6 +127,7 @@ impl Sizes {
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
             label_drop: 0.0,
+            label_scale: 1.0,
             card_gap: tokens.space.gap.item,
             label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
@@ -934,6 +937,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         tight: 2.0,
         gap_row: 0.0,
         label_drop: 0.0,
+        label_scale: 1.0,
         card_gap: 0.0,
         label_line: 16.0,
         detail_line: 12.0,

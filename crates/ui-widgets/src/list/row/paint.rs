@@ -379,7 +379,7 @@ impl ListRow<'_> {
                 }
                 _ => {
                     let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
-                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(cut);
+                    let run = self.label_run(cx.resolved.label).role(look.role).size_scale(sizes.label_scale).color(ink).wrap(cut);
                     let room = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(width, sizes.label_line));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {

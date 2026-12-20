@@ -169,6 +169,7 @@ pub(crate) fn container_style(tokens: &UiTokens, kind: SurfaceKind, look: PopupL
         PopupLook::Theme => return style,
         PopupLook::Card => (style.fill, colors.line.divider, radius.surface + tokens.space.pad.chip, style.shadow),
         PopupLook::Tool => (color(colors.surface.background), colors.line.control_edge, radius.window, hard([3, 4])),
+        PopupLook::Picker => (style.fill, colors.line.control_edge, radius.window + 1.0, hard([2, 4])),
         PopupLook::Joined => {
             let fill = between(colors.surface.panel, colors.surface.background, OUTLINED_FILL);
             let edge = between(colors.line.control_edge, colors.text.normal, OUTLINED_EDGE_INK);
