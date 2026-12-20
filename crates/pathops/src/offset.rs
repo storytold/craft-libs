@@ -276,44 +276,32 @@ fn has_marked_ancestor(c: &Contours, mut i: usize, marked: &[bool]) -> bool {
     }
 }
 
-/// A point well inside a closed contour: the midpoint of the widest span on the horizontal line
-/// through its vertical centre.
+/// A point well inside the face that the closed subpaths of `bp` bound under the even-odd rule: the
+/// midpoint of its widest span on three horizontal lines. The lines meet the curves themselves,
+/// because flattening moves a wall thinner than its tolerance off the face.
 fn deep_point(bp: &BezPath) -> Option<kurbo::Point> {
-    use kurbo::Shape;
+    use kurbo::{ParamCurve, ParamCurveExtrema, Shape};
     let r = bp.bounding_box();
     if !(r.width() > 0.0 && r.height() > 0.0) {
         return None;
     }
+    let lines = [0.5, 0.3, 0.7].map(|f| r.y0 + r.height() * f);
+    let mut crossings = [const { Vec::new() }; 3];
+    for seg in bp.segments() {
+        // Between two extrema a segment only rises or only falls, so it meets each line at most once.
+        let (mut t0, mut y0) = (0.0, seg.start().y);
+        for t1 in seg.extrema().into_iter().chain([1.0]) {
+            let y1 = if t1 < 1.0 { seg.eval(t1).y } else { seg.end().y };
+            for (&y, xs) in lines.iter().zip(&mut crossings) {
+                if (y0 <= y) != (y1 <= y) {
+                    xs.push(x_at_height(&seg, t0, t1, y));
+                }
+            }
+            (t0, y0) = (t1, y1);
+        }
+    }
     let mut best: Option<(f64, kurbo::Point)> = None;
-    for f in [0.5, 0.3, 0.7] {
-        let y = r.y0 + r.height() * f;
-        let mut xs = vec![];
-        let mut prev: Option<kurbo::Point> = None;
-        let mut start = kurbo::Point::ZERO;
-        let edge = |a: kurbo::Point, b: kurbo::Point, xs: &mut Vec<f64>| {
-            if (a.y <= y) != (b.y <= y) {
-                xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
-            }
-        };
-        craft_geom::flatten(bp.iter(), 0.01 * r.width().min(r.height()).max(1e-6), |el| match el {
-            PathEl::MoveTo(p) => {
-                start = p;
-                prev = Some(p);
-            }
-            PathEl::LineTo(p) => {
-                if let Some(a) = prev {
-                    edge(a, p, &mut xs);
-                }
-                prev = Some(p);
-            }
-            PathEl::ClosePath => {
-                if let Some(a) = prev {
-                    edge(a, start, &mut xs);
-                }
-                prev = Some(start);
-            }
-            _ => {}
-        });
+    for (y, mut xs) in lines.into_iter().zip(crossings) {
         xs.sort_by(f64::total_cmp);
         for w in xs.as_chunks::<2>().0 {
             let span = w[1] - w[0];
@@ -323,6 +311,22 @@ fn deep_point(bp: &BezPath) -> Option<kurbo::Point> {
         }
     }
     best.map(|(_, p)| p)
+}
+
+/// The x at which `seg` passes height `y` between `t0` and `t1`, two parameters on either side of it
+/// between which `seg` only rises or only falls.
+fn x_at_height(seg: &kurbo::PathSeg, mut t0: f64, mut t1: f64, y: f64) -> f64 {
+    use kurbo::ParamCurve;
+    if let kurbo::PathSeg::Line(l) = seg {
+        return l.p0.x + (y - l.p0.y) / (l.p1.y - l.p0.y) * (l.p1.x - l.p0.x);
+    }
+    let first = seg.eval(t0).y <= y;
+    // 52 halvings bring the two parameters as close together as an `f64` can tell apart near 1.
+    for _ in 0..52 {
+        let t = 0.5 * (t0 + t1);
+        if (seg.eval(t).y <= y) == first { t0 = t } else { t1 = t }
+    }
+    seg.eval(0.5 * (t0 + t1)).x
 }
 
 /// Each segment of `bp` with its bounding box.
@@ -463,8 +467,43 @@ mod tests {
     fn inset_keeps_a_shape_with_a_counter_through_its_middle() {
         let bar = slit_bar();
         for d in [0.25, 0.5, 1.0, 2.0] {
-            let inset = offset_path(&bar, -d, Join::Round, 4.0);
-            assert!(inset.to_bezpath().bounding_box().width() > 90.0, "inset by {d} lost the bar");
+            let width = try_offset_path(&bar, -d, Join::Round, 4.0).unwrap().to_bezpath().bounding_box().width();
+            assert!((width - (100.0 - 2.0 * d)).abs() < 0.01, "inset by {d} left a bar {width} wide");
+        }
+    }
+
+    /// Growing a frame keeps the gap around an island that runs through the middle of its hole: the
+    /// widest span of the hole's outline runs through the island.
+    #[test]
+    fn growing_keeps_the_gap_around_an_island_through_its_middle() {
+        let mut frame = kurbo::Rect::new(-20.0, -20.0, 120.0, 60.0).to_path(0.1);
+        frame.extend(slit_bar().to_bezpath().reverse_subpaths());
+        let frame = PathData::from_bezpath(&frame);
+        for d in [0.25, 1.0, 2.0] {
+            let grown = try_offset_path(&frame, d, Join::Miter, 4.0).unwrap().to_bezpath();
+            assert_ne!(grown.winding(kurbo::Point::new(50.0, d / 2.0)), 0, "growing by {d} left the hole's edge in place");
+            assert_eq!(grown.winding(kurbo::Point::new(50.0, 10.0)), 0, "growing by {d} filled the gap");
+            assert_ne!(grown.winding(kurbo::Point::new(50.0, 20.0)), 0, "growing by {d} lost the island");
+        }
+    }
+
+    /// A curved ring whose wall is thin beside the size of the ring stays under an inset, and loses
+    /// `d` from each side of the wall.
+    #[test]
+    fn inset_keeps_a_thin_curved_ring() {
+        // The counter's anchors sit between those of the outline, so a coarse flattening bends the
+        // two curves differently.
+        let circle = |r: f64, turn: f64| kurbo::Affine::rotate(turn) * kurbo::Circle::new((0.0, 0.0), r).to_path(1.0);
+        for (size, wall) in [(10.0, 0.4), (100.0, 2.0), (1000.0, 8.0)] {
+            let mut ring = circle(size, 0.1);
+            ring.extend(circle(size - wall, 0.9).reverse_subpaths());
+            let ring = PathData::from_bezpath(&ring);
+            for part in [0.1, 0.25, 0.4] {
+                let d = wall * part;
+                let left = crate::area(&try_offset_path(&ring, -d, Join::Round, 4.0).unwrap(), FillRule::NonZero);
+                let want = crate::area(&ring, FillRule::NonZero) * (1.0 - 2.0 * part);
+                assert!((left - want).abs() < 0.1 * want, "ring of {size} with wall {wall} inset by {d}: {left}, not {want}");
+            }
         }
     }
 
