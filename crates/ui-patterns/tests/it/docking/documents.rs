@@ -180,10 +180,14 @@ fn a_keyboard_move_at_the_edge_of_a_documents_run_stays_within_the_panels_docume
         let at =
             |fixture: &Fixture| names.iter().position(|tab| focused(fixture).as_deref() == Some(tab.as_str())).expect("the keyboard is on a tab");
         let goal = names.iter().position(|tab| tab == name).expect("a tab of the strip");
-        while at(&bed.fixture) != goal {
+        for _ in 0..names.len() {
+            if at(&bed.fixture) == goal {
+                break;
+            }
             let arrow = if at(&bed.fixture) < goal { Key::ArrowRight } else { Key::ArrowLeft };
             bed.fixture.key(arrow, Modifiers::NONE).idle(1);
         }
+        assert_eq!(at(&bed.fixture), goal, "the arrow keys reach {name}");
         bed.events.borrow_mut().clear();
         bed.fixture.key(key, Modifiers::COMMAND).settle();
         let reported: Vec<(u64, usize)> = bed
