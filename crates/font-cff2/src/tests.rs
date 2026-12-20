@@ -110,6 +110,31 @@ fn variable_cubic_and_metrics_interpolate_at_default_middle_and_peak() -> Result
 }
 
 #[test]
+fn advance_only_hvar_leaves_changing_outline_extrema_to_the_rasterizer() -> Result<(), String> {
+    let triangle = Glyph {
+        outline: vec![CubicCommand::Move([0, 0]), CubicCommand::Line([-100, 1000]), CubicCommand::Line([200, 0])],
+        variations: vec![GlyphVariation {
+            region: 0,
+            outline_deltas: vec![CubicCommand::Move([0, 0]), CubicCommand::Line([213, 0]), CubicCommand::Line([0, 0])],
+            advance_delta: 100,
+            left_bearing_delta: 100,
+            right_bearing_delta: 100,
+        }],
+    };
+    let tables = encode_advance_only(1, &[region()], &[Glyph::default(), triangle], 1_000_000)?;
+    // HVAR's optional left and right side-bearing mapping offsets must be null.
+    assert_eq!(&tables.hvar[12..20], &[0; 8]);
+    let bytes = font(tables, 2);
+    let mut face = Face::parse(&bytes, 0).map_err(|error| error.to_string())?;
+    for (weight, left, advance) in [(400., -100, 400), (650., 0, 450), (900., 0, 500)] {
+        face.set_variation(Tag::from_bytes(b"wght"), weight).ok_or("Missing weight axis")?;
+        assert_eq!(face.glyph_bounding_box(GlyphId(1)).map(|bounds| bounds.x_min), Some(left));
+        assert_eq!(face.glyph_hor_advance(GlyphId(1)), Some(advance));
+    }
+    Ok(())
+}
+
+#[test]
 fn glyph_specific_regions_and_empty_metric_only_glyphs() -> Result<(), String> {
     let regions = [vec![AxisRegion { start: 0, peak: 8192, end: 16384 }], vec![AxisRegion { start: 8192, peak: 16384, end: 16384 }]];
     let first = glyph();
