@@ -1306,10 +1306,75 @@ static LEFTOVER: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::n
 /// The most folders remembered; past it one is left where it is, under the chosen spool directory.
 const MOST_LEFTOVER: usize = 64;
 
+/// Win32 file access and sharing flags (`winnt.h`, `fileapi.h`), as `std::os::windows::fs::OpenOptionsExt` takes them.
+const DELETE: u32 = 0x0001_0000;
+/// Listing a directory's contents: read access, which takes part in Windows' sharing checks as reading attributes alone does not.
+const FILE_LIST_DIRECTORY: u32 = 0x0001;
+const FILE_SHARE_READ: u32 = 0x0001;
+const FILE_SHARE_WRITE: u32 = 0x0002;
+const FILE_SHARE_DELETE: u32 = 0x0004;
+/// Needed to open a directory.
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// A handle on each scan folder of this process that the scan still uses, opened without letting another process
+/// delete the folder: Windows closes it when this process ends, however it ends, so [`scan_folder_in_use`] can tell
+/// a folder an ended process left from one a running scan still writes into.
+static OWNED: std::sync::Mutex<Vec<(std::path::PathBuf, fs::File)>> = std::sync::Mutex::new(Vec::new());
+
+/// Open the handle that marks `folder` as used by this process.
+fn own(folder: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let handle = fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)?;
+    OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((folder.to_owned(), handle));
+    Ok(())
+}
+
+/// Remove `folder` and its contents. Its handle is closed first, as it keeps the folder itself from being deleted, and
+/// opened again when the folder remains, so it stays marked as used until a later try removes it.
+fn remove_owned(folder: &Path) -> bool {
+    let released = {
+        let mut owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = owned.len();
+        owned.retain(|(path, _)| path != folder);
+        owned.len() != before
+    };
+    let removed = fs::remove_dir_all(folder).is_ok() || !folder.exists();
+    if !removed && released {
+        let _ = own(folder);
+    }
+    removed
+}
+
+/// Whether a `craft-scan-` folder under the chosen directory may still be in use: a scan, in this process or another,
+/// still writes into it or still holds it for a job Windows has not confirmed as stopped. The scanning process keeps a
+/// handle on its folder that does not let another process delete it, and Windows closes that handle when the process
+/// ends, however it ends. The system's scanner service writes a scan's data only into streams the scanning process
+/// supplies ([`IWiaTransferCallback::GetNextStream`](https://learn.microsoft.com/en-us/windows/win32/wia/-wia-iwiatransfercallback-getnextstream)),
+/// so once that process has ended, nothing writes into the folder any more. This asks Windows whether the folder can
+/// be opened for deletion: a folder that is gone is not in use, and any other answer than yes, another program's
+/// handle or a folder this user may not delete included, counts as in use. Delete a left folder, and the
+/// `<folder>-held-…` folders named after it, only once this says no, also after a restart.
+pub fn scan_folder_in_use(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    match fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+    {
+        Ok(_) => false,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Remove a spool folder, and remember it if it cannot be removed now: dropping the `TempDir` would not say.
 fn remove_spool(dir: tempfile::TempDir) -> bool {
     let path = dir.keep();
-    if fs::remove_dir_all(&path).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
+    if !remove_owned(&path) {
         let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if left.len() < MOST_LEFTOVER && !left.contains(&path) {
             left.push(path);
@@ -1330,6 +1395,9 @@ struct Spool {
 impl Spool {
     fn create(parent: &Path) -> Result<Self, ScanError> {
         let dir = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(parent).map_err(|e| e.to_string())?;
+        // A folder this process cannot mark as its own would count as free to another instance while the scan still
+        // writes into it, so the scan does not start.
+        own(dir.path()).map_err(|e| format!("Could not mark the scan folder as in use ({e}), so the scan did not start."))?;
         Ok(Self::new(dir))
     }
 
@@ -1354,7 +1422,7 @@ impl Spool {
         };
         let name = self.path.file_name()?.to_string_lossy();
         Some(format!(
-            "{reason} After the scanner stops, check the selected scan folder and delete {name}, and any folder whose name starts with {name}-held-, if they remain. They may contain scanned documents."
+            "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name}, and any folder whose name starts with {name}-held-, if they remain. They may contain scanned documents."
         ))
     }
 
@@ -1375,7 +1443,7 @@ impl Drop for Spool {
 /// Try again to remove the spool folders earlier cleanups left.
 fn retry_leftovers() {
     let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    left.retain(|path| fs::remove_dir_all(path).is_err() && path.exists());
+    left.retain(|path| !remove_owned(path));
 }
 
 /// Give a job Windows did not confirm as stopped its spool folder and the device's lease. `schedule` arranges for
@@ -2118,6 +2186,31 @@ mod tests {
         assert!(!measure_files(std::iter::once(MOST_FILE_BYTES), 0, 0).limited);
         assert!(measure_files(std::iter::repeat_n(1, MOST_FILES + 1), 0, 0).limited);
         assert!(!measure_files(std::iter::repeat_n(1, MOST_FILES), 0, 0).limited);
+    }
+
+    #[test]
+    fn a_scan_folder_is_in_use_while_its_scan_holds_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let plain = tempfile::tempdir_in(parent.path()).unwrap();
+        assert!(!scan_folder_in_use(plain.path()), "a folder no scan holds counted as in use");
+        let spool = Spool::create(parent.path()).unwrap();
+        let path = spool.path().to_owned();
+        let held = scan_folder_in_use(&path);
+        assert!(spool.cleanup().is_none(), "the scan could not remove its own folder");
+        assert!(held, "a folder its scan still held counted as free");
+        assert!(!scan_folder_in_use(&path), "a removed folder counted as in use");
+    }
+
+    #[test]
+    fn a_folder_whose_handle_was_closed_is_free_though_it_remains() {
+        // Windows closes a process's handles when it ends, however it ends: closing the handle here leaves the folder
+        // as an ended scan's process does.
+        let folder = tempfile::tempdir().unwrap();
+        own(folder.path()).unwrap();
+        let held = scan_folder_in_use(folder.path());
+        OWNED.lock().unwrap().retain(|(path, _)| path != folder.path());
+        assert!(held, "a folder this process held counted as free");
+        assert!(folder.path().exists() && !scan_folder_in_use(folder.path()), "a folder whose handle was closed counted as in use");
     }
 
     #[test]

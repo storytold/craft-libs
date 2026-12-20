@@ -73,10 +73,13 @@ process. A folder left to be removed once its driver stops, which then cannot be
   and can exceed those limits between checks or keep writing after cancellation. Applications
   that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
-  the selected directory. After the driver stops, delete that folder if it remains, including after
-  a restart. It may contain document files. A stop keeps the completed pages through hard links in a
-  sibling folder named after it (`<folder>-held-…`); delete that one with it. A later scan retries
-  failed deletions in the same process.
+  the selected directory. It may contain document files. A stop keeps the completed pages through
+  hard links in a sibling folder named after it (`<folder>-held-…`); delete that one with it. The
+  scanning process holds each of its folders open so that no other process can delete it, and Windows
+  closes that handle when the process ends, however it ends; the scanner service writes only into
+  streams that process supplies. So an app, a restarted one included, deletes a left `craft-scan-`
+  folder only once `windows_scan::scan_folder_in_use` says no. A scan whose folder cannot be held does
+  not start. A later scan retries failed deletions in the same process.
   Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove

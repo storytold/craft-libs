@@ -825,7 +825,11 @@ Breaking (migrate as shown):
   and report route verification timeouts. Preserve Windows stop outcomes after a status read fails.
 - Check Windows scan limits during transfer and at completion, including pending files.
   Apps can select a spool directory with `WindowsJob::acquire_in`. Windows can continue
-  writing after cancellation, so the scan limits cannot enforce a disk quota.
+  writing after cancellation, so the scan limits cannot enforce a disk quota. The scanning process
+  holds its scan folder open against deletion until the job has ended, and Windows closes that handle
+  when the process ends; add `windows_scan::scan_folder_in_use`, so an app, also after a restart,
+  deletes a left folder only once no running scan holds it. A scan whose folder cannot be held does
+  not start.
 - Keep IPv4 discovery active alongside IPv6, validate service hosts and retry missed questions on
   the correct links. Bound route checks by the transfer deadline and retain independent diagnostics.
   A missing completed Linux feeder page blocks automatic glass fallback.
