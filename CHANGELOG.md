@@ -1375,7 +1375,8 @@ Breaking (migrate as shown):
   is refused when the job is prepared; the scan then reports them as unconfirmed, with its source as the device's
   default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
   device on its own; a driver that fails after saying the feeder is out of documents still reports that failure with
-  the pages it kept; a driver that had to be killed while it still ran, a scan ended by a panic included, leaves a
+  the pages it kept, and with no page that failure is the scan's error, not an empty feeder an automatic scan would
+  answer with the glass; a driver that had to be killed while it still ran, a scan ended by a panic included, leaves a
   check that the scanner is idle with the scan or its error (`SaneScan::check_before_retry`) and with the refusal of
   the device's next job, as its job on the scanner may still be open; a job holds its driver's own device name as
   well as a device ID given with `with_device_id`, so jobs prepared before and after that call exclude one another;
@@ -1391,7 +1392,9 @@ Breaking (migrate as shown):
   with it; a file the final list cannot name is read from the scan folder, and the list's failure keeps Windows'
   code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
   out; the file limit, when it falls among complete files created at one moment, keeps those up to it; a final list
-  that names no file no longer costs the completed files still in the scan folder; and a settings change is refused
+  that names no file no longer costs the completed files still in the scan folder; a file known to be completed
+  before a stop is read again after it also when later files were created at its moment; a kept file the driver still
+  had open as the stop was asked for is read again once the job has stopped; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
@@ -1399,8 +1402,10 @@ Breaking (migrate as shown):
   reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
   has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
   nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
-  routes, and reports `Unsupported` where the system cannot bind a socket to an interface; and a timed read from a
-  discovered scanner that a signal interrupts is tried again within the time left, not reported as unreachable.
+  routes, and reports `Unsupported` where the system cannot bind a socket to an interface; a timed read from a
+  discovered scanner that a signal interrupts is tried again within the time left, not reported as unreachable; and
+  a hostname route for one advertised address connects to that address, also when a lookup of the name would return
+  only another of the host's addresses.
 
 ## v0.1.0 — 2026-10-12
 

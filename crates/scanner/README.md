@@ -90,6 +90,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   A page saved before a stop stays in the scan when Windows' final list of files leaves it out, in
   its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
+  A completed file that cannot be read as the stop is asked for, as while the driver still has it
+  open, is read again once the job has stopped.
   A final list that names no file, though Windows counted completed ones, does not cost those still
   in the scan folder: they are read before the folder is removed, and `warning` says so.
   Pages kept after a stop, a lost job or such a list are the files Windows counted as completed,
@@ -146,7 +148,10 @@ milestone and admission exception await maintainer confirmation. No exception to
 - An mDNS target whose name is not plain ASCII letters, digits and inner hyphens, such as a non-ASCII
   name or one with an underscore, can supply screened numeric routes. Discovery omits its hostname URL
   because a URL parser can change the name. HTTPS then requires a certificate for the address.
-- For HTTPS, each screened address normally has a route using the certificate hostname. If the host
+- For HTTPS, each screened address normally has a route using the certificate hostname. Such a route
+  connects to its own address and does not look the name up, as a lookup may return only another of
+  the host's addresses; the name still goes to TLS. A link-local IPv6 address is not offered as a
+  route: it needs a zone, which these addresses do not carry. If the host
   advertises both a loopback address and a private address, discovery withholds the hostname and
   offers the private address only as a numeric route. The certificate must then cover that address.
   Before an address record arrives, only a private or link-local IPv4 address on the receiving
@@ -174,6 +179,8 @@ milestone and admission exception await maintainer confirmation. No exception to
   and the scan reports its source as unconfirmed, as the switch can change again before the scan.
 - A completed SANE page that is missing or cannot be read is the scan's failure, said once in
   `warning`. The pages the driver completed after it are still returned, and their names show the gap.
+  A SANE driver that says the feeder is out of documents and then fails, with any exit status but 7,
+  has failed: with no page that is the scan's error, and an automatic scan does not go on to the glass.
 - Two discovered routes with different links or different pinned IPs have separate endpoint
   reservations. A link-only route overlaps every pin on that link. A manual address without a
   restriction overlaps every route with the same normalized service URL. Conflicting routes block

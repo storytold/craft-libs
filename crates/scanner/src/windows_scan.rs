@@ -873,19 +873,23 @@ fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], 
 
 /// Stop the job (`stop`) with its `completed` files kept in `scan`: held by `hold`'s links before the stop and read
 /// after it, which keeps the stop from waiting on the reads; where links cannot be made, as on a volume without
-/// hard links, read first, as the driver may remove its files once cancelled.
+/// hard links, read first, as the driver may remove its files once cancelled. Links whose read failed, as while the
+/// driver still has a file open, are returned to be read again once the job has stopped: they outlive the driver's
+/// own files.
 fn stop_keeping_completed<T>(
     root: &Path,
     completed: u32,
     scan: &mut WindowsScan,
     hold: impl FnOnce(&Path, u32) -> Result<HeldFiles, String>,
     stop: impl FnOnce() -> T,
-) -> (T, Result<(), ScanError>, Vec<std::ffi::OsString>) {
+) -> (T, Result<(), ScanError>, Vec<std::ffi::OsString>, Option<HeldFiles>) {
     match hold(root, completed) {
         Ok(held) => {
             let stopped = stop();
             let names = held.names.clone();
-            (stopped, held.read(scan), names)
+            let read = held.read(scan);
+            let unread = read.is_err().then_some(held);
+            (stopped, read, names, unread)
         }
         Err(_) => {
             let mut names = Vec::new();
@@ -893,7 +897,7 @@ fn stop_keeping_completed<T>(
                 names = paths.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
                 read_each(paths, root, scan)
             });
-            (stop(), saved, names)
+            (stop(), saved, names, None)
         }
     }
 }
@@ -918,7 +922,7 @@ impl HeldFiles {
     }
 
     /// Read the held files into `scan`, in the spool's order, under their spool names, each on its own: see [`read_each`].
-    fn read(self, scan: &mut WindowsScan) -> Result<(), ScanError> {
+    fn read(&self, scan: &mut WindowsScan) -> Result<(), ScanError> {
         read_each(self.names.iter().map(|name| self.root.join(name)).collect(), &self.root, scan)
     }
 }
@@ -950,9 +954,10 @@ fn identified_after(
 
 /// The completed files in the spool beyond those already kept (`kept`, saved or held): `completed` counts every
 /// completed file, ones the driver has since removed from the spool included, so only the rest of the total is looked
-/// for among the files still there. `counted` names the files already known to be completed, kept or not, whose
-/// removal is counted. The spool is listed once (`list`), so a file the driver removes meanwhile is either counted as
-/// gone or still listed, never both.
+/// for among the files still there. `counted` names the files already known to be completed, kept or not: each takes
+/// its share of the total whether or not it is still there, and stays completed whatever else was created at its
+/// moment, so only the other files are told apart by the count, among themselves. The spool is listed once (`list`),
+/// so a file the driver removes meanwhile is either counted as gone or still listed, never both.
 fn completed_after(
     mut list: impl FnMut() -> Result<Listing, String>,
     counted: &[std::ffi::OsString],
@@ -960,11 +965,11 @@ fn completed_after(
     completed: u32,
 ) -> Result<Vec<std::path::PathBuf>, String> {
     let listing = list()?;
-    let listed: std::collections::HashSet<&std::ffi::OsStr> = listing.iter().filter_map(|(_, path)| path.file_name()).collect();
-    let gone = counted.iter().filter(|name| !listed.contains(name.as_os_str())).count();
-    let still_in_spool = completed.saturating_sub(u32::try_from(gone).unwrap_or(u32::MAX));
-    let paths = first_completed(listing, still_in_spool);
-    Ok(paths.into_iter().filter(|path| path.file_name().is_none_or(|name| !kept.iter().any(|k| k == name))).collect())
+    let named = |path: &Path, names: &[std::ffi::OsString]| path.file_name().is_some_and(|name| names.iter().any(|known| known == name));
+    let others: Listing = listing.iter().filter(|(_, path)| !named(path, counted)).cloned().collect();
+    let more = first_completed(others, completed.saturating_sub(u32::try_from(counted.len()).unwrap_or(u32::MAX)));
+    let paths = listing.into_iter().map(|(_, path)| path).filter(|path| named(path, counted) || more.contains(path));
+    Ok(paths.filter(|path| path.file_name().is_none() || !named(path, kept)).collect())
 }
 
 /// Read `paths` one at a time after the files already kept: a file that cannot be read is left out, so the files after
@@ -1893,7 +1898,7 @@ impl OpenDevice {
                         // The stop is asked for before the completed files are read: holding them by links reads nothing,
                         // and keeps their bytes if the driver removes its files once cancelled. Where links cannot be made,
                         // the files are read first, as the driver may remove them.
-                        let (cancel, saved, listed) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
+                        let (cancel, saved, listed, unread) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
                         scan.fail(&reason);
                         if let Err(e) = saved {
                             scan.warn(e.message());
@@ -1905,6 +1910,12 @@ impl OpenDevice {
                             scan.warn(&format!("Windows could not cancel the job: {e}"));
                         }
                         let stopped = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
+                        // A held file that could not be read as the stop was asked for is read again through its
+                        // link, which is there even if the driver has removed its own file since. Its first failure
+                        // is already in the warning.
+                        if let Some(held) = unread {
+                            let _ = held.read(&mut scan);
+                        }
                         if let Err(e) = recover_during_stop(&root, completed, &listed, files.load(Ordering::Acquire), &mut scan) {
                             arrived_before_cancel = None;
                             scan.warn(e.message());
@@ -3111,7 +3122,7 @@ mod tests {
         spool_file(&root, "page-2.png", &[2], 0, 1);
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-1.png")).unwrap();
         let mut scan = feeder_scan();
-        let ((), saved, listed) = stop_keeping_completed(&root, 2, &mut scan, |_, _| Err("no links".into()), || drop(held));
+        let ((), saved, listed, _) = stop_keeping_completed(&root, 2, &mut scan, |_, _| Err("no links".into()), || drop(held));
         assert!(saved.is_err());
         scan.fail(&ScanError::cancelled());
         fs::remove_file(root.join("page-2.png")).unwrap();
@@ -3141,7 +3152,7 @@ mod tests {
         // A volume without hard links, and a driver that removes its file once cancelled.
         let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
         let stop = || fs::remove_file(root.join("page-1.png")).is_ok();
-        let (stopped, saved, listed) = stop_keeping_completed(&root, 1, &mut scan, no_links, stop);
+        let (stopped, saved, listed, _) = stop_keeping_completed(&root, 1, &mut scan, no_links, stop);
         assert!(stopped && saved.is_ok(), "{saved:?}");
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])], "the page went with the driver's file");
         fs::write(root.join("second.png"), [4]).unwrap();
@@ -3399,6 +3410,41 @@ mod tests {
         read_each(vec![root.join("page-1.png"), root.join("page-513.png")], &root, &mut scan).unwrap();
         let names: Vec<_> = scan.files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["page-1.png", "page-513.png"]);
+    }
+
+    #[test]
+    fn a_file_known_to_be_completed_is_tried_again_when_later_files_were_created_at_its_moment() {
+        let at = |second| std::time::UNIX_EPOCH + Duration::from_secs(second);
+        let [a, b, c] = ["a.png", "b.png", "c.png"].map(|name| Path::new("spool").join(name));
+        // a was listed as completed before the stop and could not be read then; b completed during the stop and c is
+        // still being written.
+        let known = [std::ffi::OsString::from("a.png")];
+        let one_moment = vec![(at(0), a.clone()), (at(0), b.clone()), (at(0), c.clone())];
+        let more = completed_after(|| Ok(one_moment.clone()), &known, &[], 2).unwrap();
+        assert_eq!(more, std::slice::from_ref(&a), "only the file already known is certain: b and c cannot be told apart");
+        let told_apart = vec![(at(0), a.clone()), (at(0), b.clone()), (at(1), c)];
+        assert_eq!(completed_after(|| Ok(told_apart.clone()), &known, &[], 2).unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn a_held_file_the_driver_still_has_open_at_the_stop_is_read_through_its_link_once_the_driver_lets_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        if !hard_links_supported(&root) {
+            return;
+        }
+        fs::write(root.join("page-1.png"), [1, 2, 3]).unwrap();
+        // As the stop is asked for, the driver still has its completed file open and shares it with no one.
+        let busy = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-1.png")).unwrap();
+        let mut scan = feeder_scan();
+        let ((), saved, _, unread) = stop_keeping_completed(&root, 1, &mut scan, hold_completed, || ());
+        assert!(saved.is_err() && scan.files.is_empty(), "{saved:?}");
+        // Once stopped, the driver closes its file and removes it.
+        drop(busy);
+        fs::remove_file(root.join("page-1.png")).unwrap();
+        unread.expect("the link is kept").read(&mut scan).expect("the held bytes are read");
+        assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
     }
 
     #[test]

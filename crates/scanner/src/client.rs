@@ -280,10 +280,22 @@ impl Resolver for LanResolver {
             addresses.push(*peer);
             return Ok(addresses);
         }
+        // A route pinned to one advertised address connects to that address: the system's lookup may return only
+        // another of the host's addresses, which `select` refuses, and the route would have none. The name still
+        // goes to TLS, and the route check and the interface binding still apply to the address.
+        if let Some(crate::discovery::Destination::Address(_, ip)) = self.edge.destination {
+            let port = port(uri).ok_or(ureq::Error::HostNotFound)?;
+            return self.select(&[std::net::SocketAddr::new(ip, port)]);
+        }
         #[cfg(test)]
         LOOKUPS.set(LOOKUPS.get() + 1);
         self.select(&DefaultResolver::default().resolve(uri, config, timeout)?)
     }
+}
+
+/// The port a connection to `uri` uses: its own, or its scheme's, as ureq's resolver has it.
+fn port(uri: &Uri) -> Option<u16> {
+    DefaultResolver::host_and_port(uri.scheme()?, uri.authority()?)?.rsplit_once(':')?.1.parse().ok()
 }
 
 impl LanResolver {
@@ -2282,6 +2294,24 @@ mod transfer_tests {
             "other",
         ] {
             assert!(Scanner::new(&format!("https://desk.local/#{invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn a_route_pinned_to_an_advertised_address_connects_to_it_whatever_a_lookup_of_the_name_would_return() {
+        let timeout = || NextTimeout {
+            after: ureq::unversioned::transport::time::Duration::Exact(Duration::from_secs(1)),
+            reason: ureq::Timeout::Resolve,
+            per_read: None,
+            per_write: None,
+        };
+        for (address, expected) in [("https://desk.local:8443/custom", "192.168.1.9:8443"), ("https://desk.local/custom", "192.168.1.9:443")] {
+            let scanner = Scanner::new(&format!("{address}#mdns-link=1&mdns-ip=192.168.1.9")).unwrap();
+            let resolver = LanResolver { edge: scanner.edge.clone() };
+            LOOKUPS.set(0);
+            let addresses = resolver.resolve(&address.parse().unwrap(), scanner.agent.config(), timeout());
+            assert_eq!(addresses.ok().as_deref(), Some(&[expected.parse().unwrap()][..]), "{address}");
+            assert_eq!(LOOKUPS.get(), 0, "the name was looked up, and the lookup may return another of the host's addresses");
         }
     }
 
