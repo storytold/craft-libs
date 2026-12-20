@@ -247,3 +247,17 @@ fn document_fonts_in_a_view_find_the_documents_own_fonts() {
     assert_eq!(status(document_fonts(&catalog, &fonts)), [FontStatus::Missing, FontStatus::Installed]);
     assert_eq!(status(document_fonts_in(&catalog.view(scope), &fonts)), [FontStatus::Installed, FontStatus::Installed]);
 }
+
+/// A document font named with a format suffix is installed only when a face of that technology is; another
+/// technology's face stands in for it, and it stays missing.
+#[trial]
+fn document_fonts_with_a_format_suffix_need_that_technology() {
+    let catalog = catalog_of(&[&face("Mono Sans", "MonoSans-Regular", Kind::TrueType)]);
+    let fonts = [
+        DocumentFont::new("Mono Sans (TT)", "Regular", None),
+        DocumentFont::new("Mono Sans (OTF)", "Regular", None),
+        DocumentFont::new("Mono Sans (OTF)", "Regular", Some("MonoSans-Regular (OTF)")),
+    ];
+    let status: Vec<FontStatus> = document_fonts(&catalog, &fonts).into_iter().map(|row| row.status).collect();
+    assert_eq!(status, [FontStatus::Installed, FontStatus::Missing, FontStatus::Missing]);
+}

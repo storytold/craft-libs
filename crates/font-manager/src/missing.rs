@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{DisplayOrder, ItemSource};
-use craft_font_catalog::{Catalog, CatalogView, FaceInfo, Match};
+use craft_font_catalog::{Catalog, CatalogView, FaceInfo, Match, has_technology, split_format_suffix};
 use craft_ui::contract::{Bind, Props as _, SaveKey, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::Text;
@@ -100,7 +100,8 @@ pub struct DocumentFontRow {
 /// Resolve each of `fonts` against the installed catalog, document order kept, duplicates merged.
 /// A font with an empty family is `Installed`; one whose PostScript name an installed face has is
 /// `Installed` whatever its family says; otherwise family and style go through
-/// [`Catalog::resolve`].
+/// [`Catalog::resolve`]. A name with a format suffix (`Minion Pro (OTF)`) counts only a face of
+/// that technology.
 // pc: crates/engine/src/cmd/type_extra_cmds.rs:617 `missing_fonts` (PostScript name first, then
 // family + style through `Catalog::resolve`).
 pub fn document_fonts(catalog: &Catalog, fonts: &[DocumentFont]) -> Vec<DocumentFontRow> {
@@ -124,10 +125,12 @@ fn rows_of(
         if rows.iter().any(|r| r.font == *font) {
             continue;
         }
-        let status = if font.family.is_empty() || font.postscript_name.as_deref().is_some_and(|ps| by_postscript_name(ps).is_some()) {
+        let named_face = |ps: &str| by_postscript_name(ps).is_some_and(|face| of_named_technology(ps, face.postscript_name.as_deref(), &face));
+        let status = if font.family.is_empty() || font.postscript_name.as_deref().is_some_and(named_face) {
             FontStatus::Installed
         } else {
             match resolve(&font.family, &font.style) {
+                Some((face, _)) if !of_named_technology(&font.family, Some(&face.family), &face) => FontStatus::Missing,
                 Some((_, Match::Exact)) => FontStatus::Installed,
                 Some((face, Match::NearestStyle)) => FontStatus::OtherStyle(face.style),
                 None => FontStatus::Missing,
@@ -136,6 +139,16 @@ fn rows_of(
         rows.push(DocumentFontRow { font: font.clone(), status });
     }
     rows
+}
+
+/// Whether `face`, found for `name`, is of the technology a format suffix of `name` names (`"Minion Pro (OTF)"`); true
+/// when `name` has no suffix or is the face's own name `own`. A face of another technology only stands in for the
+/// font, which stays missing.
+fn of_named_technology(name: &str, own: Option<&str>, face: &FaceInfo) -> bool {
+    match split_format_suffix(name) {
+        Some((_, suffix)) if !own.is_some_and(|own| own.eq_ignore_ascii_case(name)) => has_technology(face, suffix),
+        _ => true,
+    }
 }
 
 /// One warning per missing family for the open job's warning list, in document order, worded by
