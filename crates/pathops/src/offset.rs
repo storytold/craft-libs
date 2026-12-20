@@ -836,7 +836,7 @@ mod tests {
         assert!(crate::budget::sweep_fits([&inset_bez, &outline_bez]));
 
         let mixed = PathData::new(closed.subpaths.into_iter().chain(open.subpaths).collect());
-        assert_eq!(try_offset_path(&mixed, -1.0, Join::Miter, 4.0), Err(PathOpsError::TooComplex));
+        assert!(matches!(try_offset_path(&mixed, -1.0, Join::Miter, 4.0), Err(PathOpsError::TooComplex)), "mixed union must refuse excessive work");
         assert_eq!(offset_path(&mixed, -1.0, Join::Miter, 4.0), mixed);
     }
 
