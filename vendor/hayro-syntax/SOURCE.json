@@ -296,7 +296,7 @@
       "path": "src/page.rs",
       "source_sha256": "17be32b2eaa03a3367f1f20040556f7ee5b207588cf44a1af3e5253386fb46f9",
       "source_git_blob": "d7f0ec953722a938508f1f31f0adaecc0a181d20",
-      "sha256": "bc0866bfe2ec83bf08eba885acf6ca36c0a5c331343e100818acb5906cd21d26"
+      "sha256": "e9c3f5cfa5e45d96f6002b50c59af6d70ee1247769d87918dea223a2e2d00622"
     },
     {
       "path": "src/pdf.rs",
@@ -338,7 +338,7 @@
       "path": "src/xref.rs",
       "source_sha256": "51ffeeb7d4ac035bae2cd5ba9288c180088ae06cdcefe2b29dfeda560a793aa0",
       "source_git_blob": "20e33a410489d42e438a3f2b87d70c7bb8d66eae",
-      "sha256": "f3ea09998fa9023d206669a0e89fd2c6ebfa4a1c569ca6725bc7ec006053182f"
+      "sha256": "3abd4a97a93a3db4513fd625c7b968efeed872d02e5b7c485ed243c1404180ed"
     },
     {
       "path": "src/decode_limits_tests.rs",

@@ -450,11 +450,42 @@ fn a_form_that_fills_the_decode_budget_exactly_is_whole() {
 
 #[test]
 fn a_page_whose_contents_entry_is_null_is_blank_and_whole() {
-    let pdf = pdf_of(&[
+    // A reference to an object the file doesn't have stands for null (ISO 32000-2 §7.3.10).
+    for contents in ["null", "99 0 R"] {
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {contents} >>"),
+        ]);
+        let pages = inspect(&pdf, Some(0)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!pages[0].truncated, "/Contents {contents}: {:?}", pages[0]);
+    }
+}
+
+/// A content stream the reader can't parse (one naming an external file with `/F`) and a chain with
+/// an unknown filter, even one whose known filters could stream, are not read whole.
+#[test]
+fn content_the_reader_cannot_read_is_truncated() {
+    let hex: String = "0 0 10 10 re f".bytes().map(|b| format!("{b:02X}")).collect::<String>() + ">";
+    let short = pdf_of(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents null >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+        format!("<< /F [/AHx] /Length {} >>\nstream\n{hex}\nendstream", hex.len()),
     ]);
-    let pages = inspect(&pdf, Some(0)).unwrap_or_else(|e| panic!("{e}"));
-    assert!(!pages[0].truncated, "{:?}", pages[0]);
+    let pages = inspect(&short, Some(0)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(pages[0].truncated, "/F: {:?}", pages[0]);
+
+    let data = stored_zlib(b"0 0 10 10 re f", true);
+    let mut stream = format!("<< /Filter [/Unknown /FlateDecode] /Length {} >>\nstream\n", data.len()).into_bytes();
+    stream.extend_from_slice(&data);
+    stream.extend_from_slice(b"\nendstream");
+    let unknown = pdf_of_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+        stream,
+    ]);
+    let pages = inspect(&unknown, Some(0)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(pages[0].truncated, "an unknown filter: {:?}", pages[0]);
 }

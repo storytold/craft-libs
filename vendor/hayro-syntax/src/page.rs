@@ -354,7 +354,7 @@ impl<'a> ContentReader<'a> {
             // reader doesn't know, is not read whole.
             if verify_completion && !stream.is_declared_empty() {
                 truncated |= !stream.has_complete_content_payload(&raw);
-                if matches!(&incremental, Incremental::Plain) && stream.has_unresolved_filters() {
+                if stream.has_unresolved_filters() {
                     truncated = true;
                     continue;
                 }
@@ -589,8 +589,18 @@ impl<'a> Page<'a> {
                 warn!("contents entry of page was neither stream nor array of streams");
             }
             let mut reader = ContentReader::empty();
-            // Craft patch (inspect): `/Contents null` is no content, like a missing entry.
-            reader.truncated = verify_completion && self.inner.get::<Object<'_>>(CONTENTS).is_some_and(|o| !matches!(o, Object::Null(_)));
+            // Craft patch (inspect): `/Contents null`, or a reference to an object the file doesn't
+            // have, is no content, like a missing entry. Any other value, or an object that is there
+            // but can't be read as a stream or array, is content left out.
+            let is_null = |o: &Object<'_>| matches!(o, Object::Null(_));
+            let left_out = match self.inner.get_raw::<Object<'a>>(CONTENTS) {
+                None => false,
+                Some(MaybeRef::NotRef(o)) => !is_null(&o),
+                Some(MaybeRef::Ref(r)) => {
+                    self.inner.ctx().xref().has_entry(r.into()) && !self.inner.get::<Object<'_>>(CONTENTS).is_some_and(|o| is_null(&o))
+                }
+            };
+            reader.truncated = verify_completion && left_out;
             reader
         }
     }
