@@ -192,11 +192,15 @@ pub struct SliderField<'a> {
     /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
     /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
     /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
-    /// `typed_decimals` then has no other effect, and `field_decimals` and `unit_kind` have none. A `number_codec` reads and
+    /// `typed_decimals` then has no other effect; `length_typed_decimals` sets an explicit shown-unit typing precision.
+    /// `field_decimals` and `unit_kind` have none. A `number_codec` reads and
     /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
     /// amount is in `lengths.stored`.
     #[prop]
     lengths: Option<LengthUnits>,
+    /// The shown-unit precision for typed length values. Unset, the length field keeps its normal precision.
+    #[prop]
+    length_typed_decimals: Option<usize>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
@@ -345,6 +349,7 @@ impl<'a> SliderField<'a> {
             pointer_model_step: None,
             unit_kind: None,
             lengths: None,
+            length_typed_decimals: None,
             unit: None,
             unit_placement: UnitPlacement::Inside,
             fill: SliderFill::Start,
@@ -431,6 +436,7 @@ impl<'a> SliderField<'a> {
             pointer_model_step: self.pointer_model_step,
             unit_kind: self.unit_kind,
             lengths: self.lengths,
+            length_typed_decimals: self.length_typed_decimals,
             unit: self.unit.clone(),
             unit_placement: self.unit_placement,
             fill: self.fill,
@@ -485,6 +491,7 @@ struct Look {
     pointer_model_step: Option<f64>,
     unit_kind: Option<UnitKind>,
     lengths: Option<LengthUnits>,
+    length_typed_decimals: Option<usize>,
     unit: Option<Label>,
     unit_placement: UnitPlacement,
     fill: SliderFill,
@@ -632,7 +639,12 @@ impl Look {
                 .pointer_modifiers(self.pointer_modifiers)
                 .scalar_access_step(access_step);
             let field = match self.set_step() {
-                Some(step) => field.step(step * length_scale.unwrap_or(1.0)).snap_typed(self.typed_decimals.is_none()),
+                Some(step) => field.step(step * length_scale.unwrap_or(1.0))
+                    .snap_typed(self.typed_decimals.is_none() && self.length_typed_decimals.is_none()),
+                None => field,
+            };
+            let field = match self.length_typed_decimals {
+                Some(places) => field.commit_decimals(places).max_decimals(places.min(12)),
                 None => field,
             };
             return self.finish_field(field);

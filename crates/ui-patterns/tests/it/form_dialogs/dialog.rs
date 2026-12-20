@@ -3222,3 +3222,58 @@ fn range_typed_precision_does_not_add_pointer_track_stops() {
     let configured = pick(true);
     assert!((ordinary - configured).abs() < 1e-9, "the opt-in leaves pointer placement unchanged: {ordinary} vs {configured}");
 }
+
+
+#[trial]
+fn range_typed_precision_applies_to_length_fields() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+    for popup in [false, true] {
+        for shown in [UnitKind::Points, UnitKind::Inches] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let row = Param::new("length", "Length", ParamKind::range(0.0, 7200.0, 72.0, SliderScale::Linear))
+                .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
+                .typed_decimals(2);
+            let row = if popup { row.popup_slider() } else { row };
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("typed-length-precision", "Length", vec![row.clone()])
+                    .values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            type_into(&mut fixture, "Length", "1.2345");
+            let actual = fields.borrow().number("length").expect("typed length");
+            let expected = 1.23 * if shown == UnitKind::Inches { 72.0 } else { 1.0 };
+            assert!((actual - expected).abs() < 1e-9,
+                "explicit typed precision applies in the shown unit: popup={popup}, unit={shown:?}, actual={actual}, expected={expected}");
+        }
+    }
+}
+
+
+#[trial]
+fn range_typed_precision_keeps_native_length_arrow_steps() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+    for popup in [false, true] {
+        for shown in [UnitKind::Points, UnitKind::Inches] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 7200.0, 72.0, SliderScale::Linear))
+                .length(LengthUnits::new(UnitKind::Points, shown, 72.0));
+            let native = row("native", "Native");
+            let configured = row("configured", "Configured").typed_decimals(2);
+            let rows = if popup { vec![native.popup_slider(), configured.popup_slider()] } else { vec![native, configured] };
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("typed-length-steps", "Length steps", rows.clone())
+                    .values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            press_in(&mut fixture, "Native", Key::ArrowUp, Modifiers::NONE);
+            press_in(&mut fixture, "Configured", Key::ArrowUp, Modifiers::NONE);
+            let values = fields.borrow();
+            assert_ne!(values.number("native"), Some(72.0), "positive control: the native arrow steps");
+            assert_eq!(values.number("configured"), values.number("native"), "popup={popup}, unit={shown:?}: explicit precision preserves the native step");
+        }
+    }
+}

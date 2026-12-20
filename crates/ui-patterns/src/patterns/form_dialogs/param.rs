@@ -1729,6 +1729,7 @@ impl Param {
     /// arrow, wheel and scrub steps. The field commits the value when editing ends. Other row kinds are unchanged.
     /// Displayed precision is capped at twelve places, as on the native number field. A row's [`decimals`](Self::decimals)
     /// still sets the precision it stores; use this option alone to keep fractional values independently of the step.
+    /// A length row applies these places in its shown unit, keeping its unit parser and step.
     #[must_use]
     pub fn typed_decimals(mut self, places: usize) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) {
