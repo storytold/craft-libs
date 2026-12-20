@@ -366,22 +366,26 @@ impl SaneJob {
         {
             cmd.env("SANE_CONFIG_DIR", dirs);
         }
-        // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
-        let mut driver = Driver::spawn(
+        // Before the driver starts, the folder names the group it will run in, and this process with its start time and
+        // process namespace, so another instance, or this app once restarted, can tell whether either still runs
+        // (`scan_folder_in_use`). A folder that cannot be named would stay in use for good once this process ended
+        // abruptly, so the driver then does not start. From here on, any early end of `run`, a callback's panic
+        // included, stops and reaps the driver.
+        let marker = spool.join(GROUP_FILE);
+        let mark = |group: rustix::process::Pid| {
+            let started = super::process::started_at(std::process::id())?.ok_or_else(|| io::Error::other("this process's start time is unknown"))?;
+            let space = process_namespace().ok_or_else(|| io::Error::other("this process's namespace or boot ID is unknown"))?;
+            fs::write(&marker, format!("{} {} {started} {space}", group.as_raw_nonzero().get(), std::process::id()))
+        };
+        let mut driver = Driver::spawn_marked(
             cmd.current_dir(spool.as_path())
                 .args(&self.args)
                 .args(["--format=png", "--progress", "--batch=page-%06d.png"])
                 .arg(format!("--batch-count={limit}"))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
+            mark,
         )?;
-        // The folder names its driver's group, and this process with its start time and process namespace, so another
-        // instance, or this app once restarted, can tell whether either still runs (`scan_folder_in_use`). One that
-        // could not be named counts as in use.
-        if let (Ok(Some(started)), Some(space)) = (super::process::started_at(std::process::id()), process_namespace()) {
-            let owner = format!("{} {} {started} {space}", driver.group().as_raw_nonzero().get(), std::process::id());
-            let _ = fs::write(spool.join(GROUP_FILE), owner);
-        }
         // The driver keeps its folder, so a driver still stopping when the attempt ends keeps it too.
         driver.hold_folder(folder);
         if let Some(active) = lease.as_mut() {

@@ -340,12 +340,27 @@ pub(super) struct Driver<'a> {
 impl Driver<'_> {
     /// Start `cmd` in a new process group that its anchor leads.
     pub(super) fn spawn(cmd: &mut Command) -> Result<Self, ScanError> {
-        Self::spawn_with(cmd, waiter)
+        Self::spawn_with(cmd, waiter, |_| Ok(()))
     }
 
-    fn spawn_with(cmd: &mut Command, reserve: impl FnOnce() -> io::Result<Supervisor>) -> Result<Self, ScanError> {
+    /// Start `cmd` as [`Driver::spawn`] does, once `mark` has recorded the group it will run in. A `mark` that fails
+    /// stops the anchor, and `cmd` never starts.
+    pub(super) fn spawn_marked(cmd: &mut Command, mark: impl FnOnce(Pid) -> io::Result<()>) -> Result<Self, ScanError> {
+        Self::spawn_with(cmd, waiter, mark)
+    }
+
+    fn spawn_with(
+        cmd: &mut Command,
+        reserve: impl FnOnce() -> io::Result<Supervisor>,
+        mark: impl FnOnce(Pid) -> io::Result<()>,
+    ) -> Result<Self, ScanError> {
         let (mut anchor, cleanup) = reserve().map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
         let group = Pid::from_child(&anchor);
+        if let Err(e) = mark(group) {
+            drop(anchor.stdin.take());
+            let _ = anchor.wait();
+            return Err(format!("Could not mark the scan folder for cleanup ({e}), so the scan did not start.").into());
+        }
         let child = match DriverChild::spawn(cmd, group) {
             Ok(child) => child,
             Err(e) => {
@@ -356,11 +371,6 @@ impl Driver<'_> {
         };
         let pid = child.pid;
         Ok(Self { child, pid, group, anchor, cleanup, lease: None, drained: false, reaped: false, ended: false, killed: false, folder: None })
-    }
-
-    /// The driver's process group.
-    pub(super) fn group(&self) -> Pid {
-        self.group
     }
 
     /// Keep `folder`, the one the driver writes into, until the driver's group has ended.
@@ -710,9 +720,36 @@ pub(super) mod tests {
         let marker = dir.path().join("started");
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "echo started > started"]).current_dir(dir.path());
-        let result = Driver::spawn_with(&mut command, || Err(io::Error::other("no thread")));
+        let result = Driver::spawn_with(&mut command, || Err(io::Error::other("no thread")), |_| Ok(()));
         assert!(result.is_err_and(|e| e.message().contains("no thread")));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn the_driver_starts_only_after_its_group_is_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mark, seen) = (dir.path().join("mark"), dir.path().join("seen"));
+        // The driver copies what it finds of the mark: it is already written, naming the group the driver runs in.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "cat mark > seen; echo >> seen; cut -d' ' -f5 /proc/$$/stat >> seen"]).current_dir(dir.path());
+        let mut driver = Driver::spawn_marked(&mut command, |group| std::fs::write(&mark, group.as_raw_nonzero().get().to_string())).unwrap();
+        // Reaping waits for the driver to exit.
+        driver.reap();
+        let seen = std::fs::read_to_string(&seen).unwrap();
+        let mut lines = seen.split_whitespace();
+        let (named, ran_in) = (lines.next(), lines.next());
+        assert!(named.is_some() && named == ran_in, "the driver started before its group was marked, or in another group: {seen:?}");
+    }
+
+    #[test]
+    fn a_mark_that_fails_keeps_the_driver_from_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo started > started"]).current_dir(dir.path());
+        let result = Driver::spawn_marked(&mut command, |_| Err(io::Error::other("read-only folder")));
+        assert!(result.is_err_and(|e| e.message().contains("read-only folder")), "a scan whose folder could not be marked started");
+        assert!(!started.exists(), "the driver ran though its folder could not be marked");
     }
 
     #[test]
@@ -1087,7 +1124,7 @@ pub(super) mod tests {
             let _ = kept_pipe.set(anchor.stdin.as_ref().map(|pipe| pipe.as_fd().try_clone_to_owned()).transpose()?);
             Ok((anchor, send))
         };
-        let mut driver = Driver::spawn_with(&mut Command::new("/bin/true"), reserve).unwrap();
+        let mut driver = Driver::spawn_with(&mut Command::new("/bin/true"), reserve, |_| Ok(())).unwrap();
         driver.lease = Some(&mut lease);
         driver.hold_folder(tempfile::tempdir().unwrap());
         let deadline = Instant::now() + Duration::from_secs(5);

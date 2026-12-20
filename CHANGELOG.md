@@ -841,7 +841,9 @@ Breaking (migrate as shown):
 - On Linux, name a scan folder the crate could not remove in the scan's warning or error, also when an automatic
   scan goes on to the glass. A driver still stopping, or a group member that outlives a kill, keeps the folder and the
   lease until no process of the group is left, and the warning says so; the folder stays until the scan has collected
-  its pages. A clean scan or query stops any group member that outlives its driver. Add
+  its pages. A clean scan or query stops any group member that outlives its driver. The folder is marked with its
+  driver's group and the scanning process before the driver starts, and a scan whose folder cannot be marked does not
+  start. Add
   `linux_scan::scan_folder_in_use`, so an app, also after a restart, deletes a left folder only once neither the
   instance that ran the scan nor any process of its driver group runs. Whether they run is asked with an empty signal,
   which reaches another user's processes even where `/proc` hides them: only "no such process" counts as ended. A folder

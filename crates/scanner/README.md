@@ -16,7 +16,8 @@ group is left; the warning or error says so. A `craft-scan-` folder left that wa
 first, remains under the chosen directory and may contain document files. The driver runs in its own
 process group, which can include helpers that outlive `scanimage`, and does not end with the app. So
 the app, a restarted one included, deletes such a folder only once `linux_scan::scan_folder_in_use`
-says no: the folder names its driver's group and the process that ran the scan, and the function
+says no: before the driver starts, the folder names its driver's group and the process that ran the
+scan (a scan whose folder cannot be named does not start), and the function
 answers yes while any process of that group runs, while that process runs if it is another one, as
 another instance does until it has collected its pages, or when it cannot tell, as for a folder
 written from another process namespace, such as another container sharing the directory, from another
