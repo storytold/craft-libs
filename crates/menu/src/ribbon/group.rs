@@ -4,14 +4,15 @@ use std::hash::Hash;
 
 use craft_behavior::IconId;
 use craft_keymap::CommandRef;
-use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
+use craft_theme::Variant;
+use craft_ui::buttons::{Arrangement, Button, ControlPlace};
 use craft_ui::contract::MemoProps;
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::popover::Popover;
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{HAlign, IconSpec};
 use craft_ui::runtime::env::{Env, EnvValue, Label, with_env};
 use craft_ui::runtime::memory::key_salt;
 use craft_ui::style::TypeRole;
@@ -110,17 +111,25 @@ impl<'a> RibbonGroup<'a> {
             let rtl = Env::of(ui).direction.is_rtl();
             let x = if rtl { group.min.x } else { group.max.x - side };
             let y = if room.icons.untitled { group.max.y - side } else { title.center().y - side / 2.0 };
-            let at = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side));
+            let at = if room.icons.untitled { Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side)) } else { title };
             let words = Env::of(ui).words::<GroupWords>();
             let name = words.launcher.fill(&[("title", self.title.as_str())]);
-            // The launcher keeps the framework's glyph side: the ribbon's icon sides are its buttons', not this square's.
+            // The full caption row is the launcher target; the icon itself stays at the reading end.
             let icon = room.launcher.clone();
             with_env(
                 ui,
                 |overrides| {
                     overrides.values.set(RibbonLook::default());
                 },
-                |ui| IconButton::command(icon, command.clone()).label(name).show_at(ui, at),
+                |ui| {
+                    Button::command(command.clone())
+                        .label(name)
+                        .painted(Label::Empty)
+                        .trailing_icon(icon)
+                        .align(HAlign::End)
+                        .variant(Variant::GHOST)
+                        .show_at(ui, at);
+                },
             );
         }
     }
