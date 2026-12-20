@@ -3256,19 +3256,22 @@ fn searched(catalog: Arc<Catalog>, query: &str, on: bool) -> Fixture {
 fn a_search_naming_a_family_lists_similar_families_only_with_the_option() {
     let words = FontPickerWords::default();
     let heading = words.similar_group.fill(&[("family", "Inter")]);
+    // The list is sized for the catalog's three families, so the heading pushes the group's farther family below
+    // the fold: the group is seen by whichever of the others is drawn.
+    let others = ["Hack", "Ubuntu"];
     let fx = searched(three_faces(), "inter", true);
     let inter = fx.by_label("Inter").expect("the named family is listed");
-    let hack = fx.by_label("Hack").expect("a family that doesn't match the query is listed as similar");
+    let similar = others.iter().find_map(|family| fx.by_label(family)).expect("a family that doesn't match the query is listed as similar");
     assert!(present(&fx, &heading), "the similar group has its heading");
-    assert!(hack.rect.top() > inter.rect.top(), "the similar group follows the named family");
+    assert!(similar.rect.top() > inter.rect.top(), "the similar group follows the named family");
 
     let fx = searched(three_faces(), "inter", false);
     assert!(fx.by_label("Inter").is_some(), "the named family is listed");
-    assert!(fx.by_label("Hack").is_none(), "without the option no other family is listed");
+    assert!(others.iter().all(|family| fx.by_label(family).is_none()), "without the option no other family is listed");
     assert!(!present(&fx, &heading), "and no similar heading");
 
     let fx = searched(three_faces(), "int", true);
-    assert!(fx.by_label("Hack").is_none(), "a query that names no whole family adds no group");
+    assert!(others.iter().all(|family| fx.by_label(family).is_none()), "a query that names no whole family adds no group");
 }
 
 /// With `chips_summary`, the `Chips` layout shows how many families a search leaves of all of them and announces the
