@@ -77,7 +77,23 @@ pub enum PlaybackRefusal {
 pub struct PlaybackBudget {
     pub(super) steps: u64,
     pub(super) limit: u64,
-    pub(super) stack: Vec<String>,
+    pub(super) stack: Vec<Running>,
+}
+
+/// One action on a [`PlaybackBudget`]'s stack: its name, and its row (index and set) when the
+/// player entered it, so two actions that share a name are told apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Running {
+    name: String,
+    row: Option<(usize, Option<String>)>,
+}
+
+impl Running {
+    /// Whether `self` and `other` are the same action: the same row of the same name, or the same
+    /// name where either was entered by name alone.
+    fn same(&self, other: &Running) -> bool {
+        self.name == other.name && (self.row.is_none() || other.row.is_none() || self.row == other.row)
+    }
 }
 
 impl PlaybackBudget {
@@ -96,16 +112,27 @@ impl PlaybackBudget {
         true
     }
 
-    /// Enters the action named `name`: refused when it is already on the stack (a call back to a
-    /// running action) or the stack is [`MAX_PLAYBACK_DEPTH`] deep.
+    /// Enters the action named `name`: refused when an action of that name is already on the stack
+    /// (a call back to a running action) or the stack is [`MAX_PLAYBACK_DEPTH`] deep.
     pub fn enter(&mut self, name: &str) -> Result<(), PlaybackRefusal> {
-        if self.stack.iter().any(|running| running == name) {
-            return Err(PlaybackRefusal::Recursive(name.to_owned()));
+        self.push(Running { name: name.to_owned(), row: None })
+    }
+
+    /// Enters `action`, the one at `index` of its list: refused when that action is already on the
+    /// stack or the stack is [`MAX_PLAYBACK_DEPTH`] deep. Another action of the same name (in
+    /// another set, or another row of the same set) is not a loop.
+    pub fn enter_action(&mut self, index: usize, action: &Action) -> Result<(), PlaybackRefusal> {
+        self.push(Running { name: action.name.clone(), row: Some((index, action.set.clone())) })
+    }
+
+    fn push(&mut self, entry: Running) -> Result<(), PlaybackRefusal> {
+        if self.stack.iter().any(|running| running.same(&entry)) {
+            return Err(PlaybackRefusal::Recursive(entry.name));
         }
         if self.stack.len() >= MAX_PLAYBACK_DEPTH {
             return Err(PlaybackRefusal::TooDeep);
         }
-        self.stack.push(name.to_owned());
+        self.stack.push(entry);
         Ok(())
     }
 
@@ -176,7 +203,7 @@ impl ActionPlayer {
             return PlaybackReport { failed: Some(failure), ..PlaybackReport::default() };
         };
         let mut report = PlaybackReport::default();
-        if let Err(refusal) = budget.enter(&action.name) {
+        if let Err(refusal) = budget.enter_action(index, action) {
             report.refused = Some(refusal);
             return report;
         }

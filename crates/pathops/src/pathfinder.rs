@@ -660,6 +660,12 @@ impl FaceMerger {
         Self::new(&crate::planar::gap_inputs(shapes, gap))
     }
 
+    /// Reuse the bridges from the gap search that built these faces. `shapes` must be the
+    /// same original inputs, in arrangement order, with their original keys.
+    pub fn with_gap_report(shapes: &[Shape], report: &crate::GapSearchReport) -> Self {
+        Self::new(&crate::planar::inputs_with_gaps(shapes, &report.gaps))
+    }
+
     /// The union of `faces`.
     pub fn merge(&self, faces: &[&Region]) -> PathData {
         self.merge_with(faces, None)

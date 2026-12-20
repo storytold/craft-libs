@@ -4,6 +4,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: a panel without the effects badge and disclosure
+
+- `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
+  the Shift+Right and Shift+Left effects keys report nothing for it. An app that lists no effects rows under its layers
+  turns the parts off and keeps `LayerInfo::has_effects`, which the Effects filter and the row's description read. The
+  default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
+- The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
+  tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-ui-contract: a live room in a memoized view
+
+- `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
+  such as a status bar's frame-time readout. The view calls `LiveRoom::reserve(ui, content)` where the content would
+  stand, and the code around the view calls `LiveRoom::show(ui, content)` after it. The view then replays while only the
+  content changes, and the content runs on its own in every pass.
+- The content shows at the room's place in the env the view had there. Its AccessKit nodes go under the node of the
+  `Ui` that reserved the room, and its focus stops go where the room stands among the view's stops.
+- The room takes the size the content took in its last run. Before the content ran, `reserve` measures it, so the first
+  frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
+  gets a discard pass and the view runs in it at the new size.
+
 ### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
 
 - New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
@@ -272,6 +293,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
+### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
+
+- `SystemClipboard`'s `read_later`, `try_read_later` and `try_read_later_with_text` leave text and HTML to their
+  closure on macOS, Linux and the BSDs, as they do the other types. Before, the call itself read them, and an X11
+  owner that did not answer held it for 2 seconds. On X11 the call now only asks the owner for its formats, which
+  takes at most 250 ms, plus the connection.
+- The closure reads what the clipboard holds when it runs. It gives `Ok(None)` when the text is gone by then, or when
+  an X11 owner that gave no list of its formats turns out to hold none. A clipboard nobody owns still gives no closure.
+- On X11, and on Wayland with a data-control protocol, a deferred text or HTML read keeps the 2-second limit of a read
+  now, and one that passes it is `ClipboardError::TimedOut`, as is every deferred text or HTML read after it until the
+  owner answers or the read ends. Two reads that are both inside the limit do not fail each other. Through
+  `wl_data_device` a deferred read has the 30 seconds of the other deferred types, and reads as nothing when the
+  source stops sending.
+
 ### craft-platform: app-owned clipboard types and a copy with the app's snapshot
 
 - `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
@@ -462,6 +497,14 @@ even when the embedding binary disables defaults.
   unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
   by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
   (storytold/photocraft#19786).
+
+### craft-behavior: the page-switch keys belong to collections of pages
+
+- Cmd+Shift+] and Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, switch pages only while a
+  collection of pages (`KeyRole::pages`, such as a tab strip) has the focus. Before, any focused control took them and
+  nothing happened; now they reach the app's shortcuts (storytold/vectorcraft#12844).
+- The keys a control does use are unchanged: Ctrl+Page Up and Ctrl+Page Down still scroll a document canvas sideways,
+  and a collection reordered by the stacking keys still moves its items on Cmd+Shift+] and Cmd+Shift+[.
 
 ### craft-behavior, craft-ui-widgets, craft-ui-patterns, craft-layers: number fields that refuse a typed letter
 
@@ -850,6 +893,13 @@ even when the embedding binary disables defaults.
   (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
   and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
   `VideoStreamInfo` types of their own.
+
+### craft-material-source: the ambientCG material catalog (new crate)
+
+- A read-only client for ambientCG's CC0 materials: `Client::search`, `lookup`, `preview` and `download`,
+  with bounded pages, previews, archives and redirects. The app supplies a `Transport`, or uses the `Https`
+  one behind the `net` feature. A request that fails after its cancel flag is set returns
+  `Error::Cancelled` (storytold/vectorcraft#2561).
 
 ### craft-publish: YouTube uploads and Google sign-in (new crate)
 

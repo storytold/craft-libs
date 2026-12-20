@@ -154,6 +154,10 @@ impl BodyHooks<'_> {
                     && under.hover_top.is_none_or(|(winner, _)| !pointer::idle_control(&ctx, winner.owner))
             })
         };
+        // Where the band is the window's caption to the system (Windows), the system takes both presses and the window
+        // procedure reports the double click; its hit test already left the controls over the band to the app.
+        let viewport = crate::runtime::egui::pass::current_viewport(&ctx);
+        let double = double || crate::runtime::windows::band_double_at(&ctx, viewport, band.rect);
         core.memory.shown::<BandDouble>(sub(sub(core.id, "body"), "band_double")).0 = double;
     }
 }

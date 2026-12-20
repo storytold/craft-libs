@@ -30,7 +30,8 @@ pub use fake::{Call, FakeStore};
 pub struct RemoveRequest {
     /// The family name.
     pub family: String,
-    /// The files the catalog found for it in the font store.
+    /// The files the catalog found for it in the font store; for a whole family, its folder in the store
+    /// ([`StoreFamily::dir`]) names it as well.
     pub files: Vec<PathBuf>,
     /// The whole family, its licence included; otherwise only `files`.
     pub whole: bool,
@@ -40,6 +41,26 @@ impl RemoveRequest {
     /// A request to remove `files` of `family`, or the whole family when `whole`.
     pub fn new(family: impl Into<String>, files: Vec<PathBuf>, whole: bool) -> Self {
         RemoveRequest { family: family.into(), files, whole }
+    }
+}
+
+/// A family installed in the font store, as the store records it: one per source, so two sources' families of the
+/// same name are two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoreFamily {
+    /// The ID of the source it was installed from (`google/fonts`).
+    pub source: String,
+    /// Its name in that source's index, which can differ from the name in the fonts themselves.
+    pub family: String,
+    /// Its folder in the store, holding its files.
+    pub dir: PathBuf,
+}
+
+impl StoreFamily {
+    /// The family `family` of `source`, in `dir`.
+    pub fn new(source: impl Into<String>, family: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
+        StoreFamily { source: source.into(), family: family.into(), dir: dir.into() }
     }
 }
 
@@ -213,6 +234,12 @@ pub trait Installer: PreviewStore {
     /// The installed store families, by name, each with its folder in the store (which tells
     /// families of the same name from different sources apart, as `files` below).
     fn store_families(&self) -> Vec<(String, Vec<PathBuf>)> {
+        Vec::new()
+    }
+
+    /// The installed store families with the source each came from. A store that can't tell sources apart lists
+    /// none, and the panel then counts its fonts toward every family of their name.
+    fn installed_families(&self) -> Vec<StoreFamily> {
         Vec::new()
     }
 
@@ -416,6 +443,11 @@ impl Installer for SuiteStore {
     fn store_families(&self) -> Vec<(String, Vec<PathBuf>)> {
         let dir = self.store.dir();
         self.store.installed().into_iter().map(|f| (f.family, vec![dir.join(&f.dir)])).collect()
+    }
+
+    fn installed_families(&self) -> Vec<StoreFamily> {
+        let dir = self.store.dir();
+        self.store.installed().into_iter().map(|f| StoreFamily { dir: dir.join(&f.dir), source: f.source, family: f.family }).collect()
     }
 
     fn available_to_all_choice(&self, family: &str, files: &[PathBuf]) -> Option<bool> {

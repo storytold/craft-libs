@@ -157,6 +157,8 @@ pub use craft_font_info as font_info;
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
 pub use craft_font_os_windows as font_os_windows;
+#[cfg(feature = "font-source")]
+pub use craft_font_source as font_source;
 #[cfg(feature = "font-store")]
 pub use craft_font_store as font_store;
 #[cfg(feature = "font-subset")]
@@ -251,6 +253,8 @@ pub use craft_macho as macho;
 pub use craft_markdown as markdown;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-source")]
+pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
 pub use craft_materialx as materialx;
 #[cfg(feature = "math")]

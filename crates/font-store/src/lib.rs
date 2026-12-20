@@ -1,6 +1,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-//! The suite's font store: the font indexes of every source (Google Fonts, Noto, indexes the user
+//! The suite's font store: the font indexes of every source (Google Fonts, Noto, Craft Fonts, indexes the user
 //! adds), exact lookup of a missing font, verified installs into the one folder every app's font
 //! catalog reads, and, per family at the user's request, copies in the OS user font folder for
 //! every other program ([`FontStore::make_available`]).
@@ -44,14 +44,14 @@ pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
-pub use collection::{FontCollectionError, encode_font_collection};
+pub use collection::{FontCollectionError, FontCollectionFace, FontCollectionReadError, encode_font_collection, list_collection_faces};
 pub use index::{
     ArchiveMember, Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile,
     MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, Sample, Script, SourceProblem, Unavailable,
     parse_style,
 };
 pub use pin::{IndexPin, PINNED_INDEX};
-pub use preflight::{FontBinaryFormat, FontPreflight, FontPreflightError, preflight_font};
+pub use preflight::{FontBinaryFormat, FontInspection, FontMapping, FontPreflight, FontPreflightError, inspect_font, preflight_font};
 pub use service::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, PreviewStore};
 pub use signed::{
     Accepted, Algorithm, KEY_LIST, KeyList, MAX_AHEAD, MAX_ENVELOPE_BYTES, MAX_KEY_LIST_BYTES, MAX_RECORD_BYTES, PIN_RECORD, PublicKey, READER_MINOR,
