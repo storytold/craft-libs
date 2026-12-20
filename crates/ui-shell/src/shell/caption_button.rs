@@ -45,8 +45,14 @@ const BREEZE_CLOSE_STROKE: f32 = 1.2;
 const ADWAITA_FRAME_STROKE: f32 = 2.0;
 const ADWAITA_CLOSE_STROKE: f32 = 1.5;
 
+/// The alpha (0..=255) of the pressed close button over the bar, on `caption.close_hover`: Windows 11 draws the
+/// pressed close red at 90 %.
+const CLOSE_PRESSED_ALPHA: u8 = 0xe6;
+/// The alpha (0..=255) of the resting disc of an Adwaita button, on `text.normal`: libadwaita's 10 %.
+const ADWAITA_DISC_ALPHA: u8 = 26;
+
 /// The Windows restore glyph's offset of the front square from the back one.
-const RESTORE_OFFSET: f32 = 2.0;
+const RESTORE_OFFSET: f32 = 3.0;
 /// Breeze: down chevron to minimize, up chevron to maximize, diamond to restore, cross to close.
 const BREEZE_MINIMIZE: [(f32, f32); 3] = [(2.5, 5.5), (8.0, 11.0), (13.5, 5.5)];
 const BREEZE_MAXIMIZE: [(f32, f32); 3] = [(2.5, 10.5), (8.0, 5.0), (13.5, 10.5)];
@@ -306,18 +312,18 @@ impl Component for CaptionButton {
             Face::Generic => CaptionFamily::Generic,
         });
         // A window that is not active tints the glyphs until the pointer lights the button.
-        let resting = if cx.active { normal } else { cx.color(colors.caption.inactive) };
+        let resting = if cx.active { normal } else { cx.color(colors.text.faint) };
         let (hover, pressed) = (cx.color(colors.state.hover), cx.color(colors.state.pressed));
         let close = cx.color(colors.caption.close_hover);
-        let close_pressed = cx.color(colors.caption.close_pressed);
+        let close_pressed = cx.color(colors.caption.close_hover.with_alpha(CLOSE_PRESSED_ALPHA));
         let close_text = cx.color(colors.caption.close_text);
         let (fill, lit) = match (key.face, key.close) {
             (Face::Windows, true) => (states(transparent, close, close_pressed), close_text),
             (Face::Windows, false) | (Face::Generic, _) => (states(transparent, hover, pressed), normal),
-            (Face::Adwaita, _) => (states(cx.color(colors.caption.disc), hover, pressed), normal),
+            (Face::Adwaita, _) => (states(cx.color(colors.text.normal.with_alpha(ADWAITA_DISC_ALPHA)), hover, pressed), normal),
             // KWin inverts a lit button: the disc takes the glyph colour (Close its red) and the glyph the bar's.
             (Face::Breeze, true) => (states(transparent, close, close_pressed), close_text),
-            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.caption.pressed)), cx.color(colors.surface.chrome)),
+            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.text.muted)), cx.color(colors.surface.chrome)),
         };
         let glyph = IconLook::new(
             if key.face.round() { ROUND_GLYPH } else { WINDOWS_GLYPH },
@@ -422,23 +428,32 @@ impl Mark {
     fn windows(&self, painter: &Painter, rect: Rect, color: Color32) {
         let scale = rect.width() / WINDOWS_GLYPH;
         let stroke = Stroke::new(WINDOWS_STROKE * scale, color);
-        let offset = RESTORE_OFFSET * scale;
         match self.caption {
             Caption::Minimize => {
                 painter.line_segment([rect.left_center(), rect.right_center()], stroke);
             }
             // Restore: a front square with the corner of the one behind it.
             Caption::Maximize if self.maximized => {
+                let pixels_per_point = painter.pixels_per_point();
+                let rect = Rect::from_min_max(rect.min.round_to_pixels(pixels_per_point), rect.max.round_to_pixels(pixels_per_point));
+                let side = rect.width().min(rect.height());
+                let line = stroke.width.round_to_pixels(pixels_per_point).clamp(pixels_per_point.recip().min(side / 4.0), side / 4.0);
+                let offset = (RESTORE_OFFSET * scale).round_to_pixels(pixels_per_point).clamp(2.0 * line, side - 2.0 * line);
                 let front = Rect::from_min_max(rect.min + vec2(0.0, offset), rect.max - vec2(offset, 0.0));
-                painter.rect_stroke(front, 0.0, stroke, StrokeKind::Middle);
-                let back = vec![
-                    rect.min + vec2(offset, offset),
-                    rect.min + vec2(offset, 0.0),
-                    rect.right_top(),
-                    rect.max - vec2(0.0, offset),
-                    rect.max - vec2(offset, offset),
-                ];
-                painter.line(back, stroke);
+                let back = Rect::from_min_max(rect.min + vec2(offset, 0.0), rect.max - vec2(0.0, offset));
+                // Align the outlines to device pixels. Draw only the part of the back square visible around the front.
+                for (min, max) in [
+                    (front.min, pos2(front.right(), front.top() + line)),
+                    (pos2(front.left(), front.bottom() - line), front.max),
+                    (front.min, pos2(front.left() + line, front.bottom())),
+                    (pos2(front.right() - line, front.top()), front.max),
+                    (back.min, pos2(back.right(), back.top() + line)),
+                    (pos2(back.right() - line, back.top()), back.max),
+                    (back.min, pos2(back.left() + line, front.top())),
+                    (pos2(front.right(), back.bottom() - line), back.max),
+                ] {
+                    painter.rect_filled(Rect::from_min_max(min, max), 0.0, color);
+                }
             }
             Caption::Maximize => {
                 painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);

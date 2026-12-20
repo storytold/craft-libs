@@ -1,21 +1,22 @@
 # craft-font-manager
 
 Craft Font Manager as a library: every font the suite's apps can use, and the font collections to
-add to them: Google Fonts, Noto, and index URLs the user adds. ArtCraft Launcher shows it as its
+add to them: Google Fonts, Noto, Craft Fonts, and index URLs the user adds. ArtCraft Launcher shows it as its
 Fonts tab; the standalone app
 ([aiongg/craft-font-manager](https://github.com/aiongg/craft-font-manager)) shows it as its window.
 
 | Part | Feature | What it does |
 |---|---|---|
 | `filter` | always | Search over the index: family names ignoring case and accents, category, language (English name, autonym or id) and script |
-| `index` | always | The pinned built-in indexes (Google Fonts and Noto) compiled into [`craft-font-store`](../font-store/README.md) (`bundled`), each family's source (`source_label`: its name and whether it is curated), and the categories |
+| `index` | always | The pinned built-in indexes (Google Fonts, Noto and Craft Fonts) compiled into [`craft-font-store`](../font-store/README.md) (`bundled`), each family's source (`source_label`: its name and whether it is curated), and the categories |
 | `installed` | always | The installed fonts [`craft-font-catalog`](../font-catalog/README.md) sees, grouped by family and source |
 | `store` | always | `Installer`, what the interface needs from the font store: the download consent, install, remove, downloads for a preview, the indexes (`indexes`, `fetch_indexes`), the sources the user added (`user_sources`, `add_user_source`, `remove_user_source`), and a family's copies in the OS user font folder (`available_to_all_supported`, `is_available_to_all`, `not_yet_available`, `make_available`, `withdraw`) with its recorded choice (`available_to_all_choice`, `set_available_to_all_choice`, the default `craft_apps_only`, and `shares` for the two together). `SuiteStore` is craft-font-store's store (native only), `FakeStore` a stand-in for tests, `NoStore` one for when the store folder is unknown. What the preview pool (craft-font-store's `preview`) reads is the `PreviewStore` part |
 | `FontsPanel` | `ui` | The whole interface as one egui panel |
 | `glyphs` | `ui` | `GlyphsPanel`: the character grid of a face with categories, zoom and Recently Used; the app supplies the glyphs through `GlyphSource`, which also reports when it is ready and when its faces change. Sizes are the `glyphs.*` tokens |
 | `missing` | `ui` | `document_fonts`, `missing_font_warnings` and `MissingFontsDialog`: which fonts a document names are not installed, and a replacement for each |
-| `axes` | `ui` | `read_axes`, `read_named_instances` and `AxisSliders`: a variable face's axes as sliders with a Style list of its named instances |
-| `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, class and feature filters, similar fonts, previews, style rows, the served families and the banner) |
+| `axes` | always | `read_axes` and `read_named_instances` use [`craft-font-info`](../font-info/README.md) to read variable faces without inspecting layout features. `ui` adds `AxisSliders` and its Style list. |
+| `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, an opt-in emoji section, class, feature and Appearance filters, similar fonts, previews, style rows, the served families and the banner) |
+| cut faces | `subset` | The picker and the panel draw a face whose file is larger than 8 MiB from a cut of the face that holds the sample's characters, made with `craft-font-subset` (HarfBuzz, compiled from C++; native only). Without it, such a face is drawn whole up to 48 MiB and is not drawn above that. Implies `ui` |
 
 The stories (`patterns/font-picker/*`, `patterns/glyphs-panel/panel`, `patterns/missing-fonts-dialog/dialog`, `composites/axis-sliders/sliders`) use the two faces egui ships.
 
@@ -91,6 +92,8 @@ panel.ui(ui);
 | `settings()` | The panel's `FontsPanelSettings`: the sample text, preset and size, and whether the downloads note was closed. The panel reads them from the Host's `fonts_panel` section on its first frame and writes the section when they change; without a Host they stay in memory |
 | `downloads_allowed()`, `set_downloads_allowed(on)` | The download consent, for a host's settings page. It is the font store's own setting, shared by every Craft app |
 | `use_default_filters(language)` | Starts the catalogue on sans-serif families in the host's interface language (English when the index has none for it). Called once, after building the panel |
+| `source_counts()` | Every source of the catalogue (`SourceCount`: ID, name, families, installed families), whatever the filters, for a host that lists the sources |
+| `set_source(id)`, `set_show_filter(filter)` | The Source filter (a source ID, or `None` for every source) and the Show filter (`ShowFilter::All`, `Installed`, `NotInstalled`), for a host that opens the catalogue on one source. The panel's own filters show the choice; `source()` and `show_filter()` read it |
 | `with_previews(previews)` | The preview service's client (craft-font-store's `preview::Previews`), for a host that builds its own (native only) |
 | `reload_preview_settings()` | Reads the preview service and the previews setting again, after a host's settings page changed them. The panel also reads them when it first shows and when its window regains focus |
 | `loading_previews()` | Whether previews are being fetched |
@@ -108,6 +111,23 @@ previews off it uses only those in the disk cache. Files come from each source's
 records, through jsDelivr (raw GitHub as the fallback), and each is checked against the index's
 size and sha256 before use. Previews stay in memory and are never installed. A source the user
 adds is an index at an https URL; its families are never curated.
+
+## Font picker filters
+
+With `properties` on, a bound `filters` value and a kind other than `Plain`, the font picker offers the Appearance dropdowns (weight, width, height,
+contrast, case and figures): under the toggle row in the `Toolbar` layout, and behind an Appearance
+chip after Font Technology in the `Chips` layout. The font picker reads outline properties and script coverage through the host's jobs. While those
+reads are pending, the list shows "Font information is loading." Matching families appear as their
+reads finish. The headless `family_rows` function reads these properties synchronously.
+The default native job service runs these reads on background threads. On WebAssembly each picker
+runs at most one queued family read per frame on the UI thread.
+Closed-field arrow and wheel inputs wait for the complete filtered order before changing the family.
+Moving focus away cancels steps that wait for that order, and opening the list cancels every queued
+step. Either one commits a wheel gesture that an earlier replay began. Every font picker queues its closed-field
+steps: an arrow or a new wheel gesture that arrives while a wheel gesture is open commits that gesture,
+and the remaining steps replay in the next frame, so each gesture and each arrow is a separate edit.
+A wheel gesture that the device cancels drops its queued notches, and a picker that becomes read-only
+or disabled drops its queued steps.
 
 ## Strings
 

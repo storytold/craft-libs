@@ -107,6 +107,9 @@ pub enum Request {
     /// Copies the store families whose choice is the OS user font folder and that aren't all there yet: those
     /// installed before installs copied, or whose copy failed.
     ShareAtStart,
+    /// Removes other sources' families of the same name, then runs the install (a [`Request::Install`] or
+    /// [`Request::InstallFile`]), as one job: a failure of either ends it with that error.
+    Replace(Vec<RemoveRequest>, Box<Request>),
 }
 
 /// The panel's install, removal and preview jobs.
@@ -147,16 +150,25 @@ impl Jobs {
         self.running.values().find(|r| r.family.eq_ignore_ascii_case(family) && (source.is_empty() || r.source.is_empty() || r.source == source))
     }
 
+    /// The install, queued or running, of a family named `family` from a source other than `source`, if any.
+    pub fn installing_elsewhere(&self, source: &str, family: &str) -> Option<&Running> {
+        self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && r.family.eq_ignore_ascii_case(family))
+    }
+
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
     /// the family's choice and copies it into the OS user font folder when that is the choice.
     pub fn start(&mut self, host: Option<&Arc<Host>>, installer: Arc<dyn Installer>, catalog: Arc<Catalog>, request: Request) {
         let id = self.next;
         self.next += 1;
-        let share = if let Request::Install(_, _, share) = &request { *share } else { None };
-        let (source, family, kind, file, total) = match &request {
+        let install = match &request {
+            Request::Replace(_, install) => install.as_ref(),
+            other => other,
+        };
+        let share = if let Request::Install(_, _, share) = install { *share } else { None };
+        let (source, family, kind, file, total) = match install {
             Request::Install(index, i, _) | Request::Preview(index, i) => {
                 let Some(f) = index.families().get(*i) else { return };
-                let kind = if matches!(request, Request::Install(..)) { Kind::Install } else { Kind::Preview };
+                let kind = if matches!(install, Request::Install(..)) { Kind::Install } else { Kind::Preview };
                 (f.source.clone(), f.family.clone(), kind, None, f.size())
             }
             Request::InstallFile(index, i, path) => {
@@ -169,7 +181,7 @@ impl Jobs {
                 (String::new(), r.family.clone(), Kind::Remove, file, 0)
             }
             Request::AvailableToAll(family, ..) => (String::new(), family.clone(), Kind::SystemFonts, None, 0),
-            Request::ShareAtStart => (String::new(), String::new(), Kind::SystemFonts, None, 0),
+            Request::ShareAtStart | Request::Replace(..) => (String::new(), String::new(), Kind::SystemFonts, None, 0),
         };
         self.running.insert(id, Running { source, family, kind, file, share, progress: Progress { done: 0, total } });
         let tx = self.tx.clone();
@@ -188,7 +200,12 @@ impl Jobs {
                 installer.set_available_to_all_choice(name, &[], share)?;
                 Ok(Finished::Installed(share.then(|| installer.make_available(name, &[]))))
             };
-            let result = match request {
+            let (removals, request) = match request {
+                Request::Replace(removals, install) => (removals, *install),
+                request => (Vec::new(), request),
+            };
+            let removed = removals.iter().try_for_each(|r| installer.remove(r));
+            let result = removed.and_then(|()| match request {
                 Request::Install(index, i, share) => {
                     family(&index, i).and_then(|f| installer.install(&index, &f, &mut progress).and_then(|()| copy(&f.family, share)))
                 }
@@ -202,8 +219,9 @@ impl Jobs {
                         .map(Finished::Switched)
                 }),
                 Request::ShareAtStart => share_at_start(installer.as_ref()).map(Finished::SharedAtStart),
-            };
-            if matches!(result, Ok(Finished::Installed(_) | Finished::Removed)) {
+                Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
+            });
+            if !removals.is_empty() || matches!(result, Ok(Finished::Installed(_) | Finished::Removed)) {
                 catalog.rescan();
             }
             let _ = tx.send(Msg::Done(id, result));

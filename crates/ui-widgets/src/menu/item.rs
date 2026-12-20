@@ -2,33 +2,32 @@
 
 use super::popup::MenuStep;
 use crate::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
-    Styled as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Resolved,
+    Role, Styled as _,
 };
 use crate::display::Kbd;
 use crate::list::RowStyleCx as _;
 use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
 use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Sense};
+use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
 use std::borrow::Cow;
 
-use super::level::{MenuLevel, Row};
+use super::level::{MenuLevel, ValueMark};
 
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
 
-/// The column of a level's check and radio marks, and the gap after it, in the menu body's column group.
-const MARKS: ColumnKey = ColumnKey::new("menu_marks");
-
-/// The column of a level's row icons, and the gap after it, after the mark column.
-const ICONS: ColumnKey = ColumnKey::new("menu_icons");
+/// The column of a level's check and radio marks and row icons, and the gap after it, in the menu body's column group.
+/// A mark and an icon share one slot, as a native menu's check and bitmap do; the column is two slots wide only when a
+/// row of the level has both, and then marks keep the first slot and icons the second.
+const LEADS: ColumnKey = ColumnKey::new("menu_leads");
 
 /// The column of a level's samples, and the gap before it, between the label and the shortcut.
 const SAMPLES: ColumnKey = ColumnKey::new("menu_samples");
@@ -44,6 +43,47 @@ pub(crate) fn close_on_pick(ctx: &Context) {
     if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
         crate::runtime::focus::return_from_pick(ctx, crate::runtime::focus::PickedIn::Menus(menu));
     }
+}
+
+/// Registers the row `id` named `label` with its menu level for this pass: the level gives it its mnemonic (`own`, or
+/// its pick from the label) and runs it on a typed letter. Every row the level counts registers through here, in the
+/// measuring run of the menu body and in its real run.
+pub(super) fn register_row(ctx: &Context, level: &MenuLevel, id: Id, label: &str, own: Option<char>, enabled: bool) {
+    level.register(ctx.cumulative_pass_nr(), id, label, own, enabled);
+}
+
+/// The Back or Forward a row of `level` took this pass and does not use itself: Back in a submenu closes it, and in a
+/// top-level menu either one asks the bar for the neighbouring menu, in the keys' direction.
+pub(super) fn leave_level(ctx: &Context, level: &MenuLevel, rtl: bool, back: bool, forward: bool) {
+    if back && level.is_submenu() {
+        level.request_close();
+    } else if !level.is_submenu() && (back || forward) {
+        level.request_step(if back != rtl { MenuStep::Prev } else { MenuStep::Next });
+        frame::request_repaint(ctx);
+    }
+}
+
+/// Where a label of the menu body around `ctx`'s running row starts: past the level's shared lead column (its gaps
+/// included), so a row with no mark or icon lines its label up with the rows that have them. A row reporting no mark
+/// or icon of its own adds nothing to the column.
+pub(super) fn label_start(ctx: &Context) -> f32 {
+    shared_width(ctx, &LEADS, 0.0)
+}
+
+/// The width the column group of the menu body gives `column`, or the row's `own` outside a group.
+fn shared_width(ctx: &Context, column: &ColumnKey, own: f32) -> f32 {
+    crate::layout::ambient_width(ctx, column, own).unwrap_or(own)
+}
+
+/// The metrics of a menu row. Its content sits `space.pad.regular` in from the popup's own padding, so a label starts
+/// clear of the edge; under [`MenuGutters::Both`] the slots at the row's two ends are that inset. The text line sets a
+/// `compact` row's height, as in a classic menu; any other row stands a menu row high.
+pub(super) fn row_metrics(cx: &StyleCx<'_>, compact: bool) -> Metrics {
+    let pad = if cx.env::<MenuGutters>() == MenuGutters::Both { 0.0 } else { cx.tokens.space.pad.regular };
+    let mut metrics = cx.control().metrics();
+    metrics.padding = Insets::new(pad, pad, metrics.padding.top, metrics.padding.bottom);
+    metrics.min_size.y = if compact { 0.0 } else { cx.menu_row_height() };
+    metrics
 }
 
 /// What the pointer and the keyboard did to a menu row in this pass. Every row that can be the level's active row
@@ -77,7 +117,9 @@ impl RowInput {
     pub(crate) fn of<C: Component>(cx: &mut Cx<'_, C>, level: &MenuLevel) -> RowInput {
         // The rest restarts at each move: a tracked read.
         let moving = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
-        let hovered = cx.response.hovered();
+        // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
+        // the pass's resolution of what lies under the pointer answers for it.
+        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
         let by_key = cx.activation().is_some_and(|activation| activation.by_key);
@@ -108,19 +150,38 @@ impl RowInput {
     /// Makes the row `id` the level's active row when it `runs` and the keyboard landed on it. The pointer's row is
     /// made active by its `Menu` before the rows run (`MenuLevel::follow_pointer`); the focused row of a menu the
     /// pointer opened is not active until the keyboard lands on it, and a withheld first key does not make it so.
+    /// Rerun the pass when it changes the active row, so rows drawn earlier use the same selection.
     pub(crate) fn activate(&self, ctx: &Context, id: Id, level: &MenuLevel, runs: bool) {
         let landed = self.focused && self.keyboard && (self.gained || self.started);
         if runs && !self.withheld && landed && level.activate_row(id) {
             frame::request_repaint(ctx);
+            frame::discard_pass(ctx, "menu: keyboard changed the active row");
         }
+    }
+}
+
+/// The state of a check mark in the mark column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkState {
+    /// The tick.
+    On,
+    /// No mark, but the column is reserved.
+    Off,
+    /// The mixed dash: on for some of the targets and off for others.
+    Mixed,
+}
+
+impl From<bool> for MarkState {
+    fn from(on: bool) -> MarkState {
+        if on { MarkState::On } else { MarkState::Off }
     }
 }
 
 /// The mark a row shows in its mark column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    /// A check mark, shown while the value is true.
-    Check(bool),
+    /// A check mark: the tick, the mixed dash, or nothing.
+    Check(MarkState),
     /// A radio mark, shown while the value is true.
     Radio(bool),
 }
@@ -142,10 +203,12 @@ pub struct MenuItemStyle {
     /// The detail line under the label, in `text.muted`.
     #[style(text)]
     detail: TextLook,
-    /// The least space between the label and the shortcut: `space.gap.section`.
+    /// The least space between the label and the shortcut, and between the label and a sample: `space.gap.section`.
     shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
     submenu_gap: f32,
+    /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
+    shortcut_in_label_type: bool,
 }
 
 /// What a row reports.
@@ -195,22 +258,23 @@ impl Outcome for MenuItemOutput {
     }
 }
 
-/// The widths of a row's columns and its trailing items, in points; zero for a column the row does not show. The mark
-/// and icon columns include the gap after them, the sample column the gap before it.
+/// The widths of a row's columns and its trailing items, in points; zero for a column the row does not show. The lead
+/// column (marks and icons) includes the gap after it, the sample column the gap before it, the end slot
+/// ([`MenuGutters::Both`]) the gap before it.
 struct Columns {
-    mark: f32,
-    icon: f32,
+    lead: f32,
     sample: f32,
     trail: f32,
+    end: f32,
 }
 
 /// Where the parts of a row's label line lie.
 struct Placed {
-    mark: Rect,
-    icon: Rect,
+    lead: Rect,
     label: Rect,
     sample: Rect,
     trail: Rect,
+    end: Rect,
 }
 
 /// The label line of a row's content `area`: all of it but the detail line of height `detail` under it.
@@ -231,6 +295,76 @@ pub enum MenuShortcut {
     Hidden,
 }
 
+/// Whether the rows of a context menu show their shortcuts. An app sets it once at its root (`RootEnv::values`); a
+/// menu is a context menu when a right click or the Menu key opens it (an opener with `Trigger::Context`, as
+/// [`Menu::context`](super::Menu::context) names), and its submenus are too. The rows of every other menu (a menu
+/// bar's, a button's) show theirs whatever it says, and a hidden shortcut still runs its command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ContextMenuShortcuts {
+    /// A context menu's rows show their shortcuts, as every other menu's.
+    #[default]
+    Shown,
+    /// A context menu's rows show no shortcut column; the menu bar keeps it. FilmCraft's, as production drew them.
+    Hidden,
+}
+
+impl crate::runtime::env::EnvValue for ContextMenuShortcuts {
+    fn root() -> Self {
+        ContextMenuShortcuts::Shown
+    }
+}
+
+/// Whether menu rows show icons. An app sets it once at its root (`RootEnv::values`); it holds for every menu (a menu
+/// bar's, a button's, a context menu's) and their submenus. Marks and swatches stay: they carry state, not decoration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum MenuIcons {
+    /// A row shows its own icon, or the one its bound command names.
+    #[default]
+    Shown,
+    /// No row shows an icon and no level reserves an icon column: text-only menus. FilmCraft's, as production drew them.
+    Hidden,
+}
+
+impl crate::runtime::env::EnvValue for MenuIcons {
+    fn root() -> Self {
+        MenuIcons::Shown
+    }
+}
+
+/// Which slots at a menu row's two ends a level reserves. An app sets it once at its root (`RootEnv::values`); it holds
+/// for every menu (a menu bar's, a button's, a context menu's) and their submenus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuGutters {
+    /// A level reserves a lead slot only when one of its rows has a mark or an icon, and a submenu row's arrow ends
+    /// where the level's shortcuts end.
+    #[default]
+    Fit,
+    /// Every row keeps a slot at both ends, as a classic desktop menu does, so a level's labels start as far in from
+    /// one edge as its shortcuts end from the other: marks (or icons) in the start slot, whether or not a row of the
+    /// level has one, and a submenu row's arrow in the end slot, past the shortcuts. The slots are the row's inset
+    /// from the popup's padding: the row adds no `space.pad.regular` of its own. A level with a row that has both a
+    /// mark and an icon widens only its start side by the icon's slot, as a native menu widens only its check and
+    /// bitmap side; the end slot stays one arrow wide. PhotoCraft's.
+    Both,
+}
+
+/// The type a menu row's shortcut reads in. An app sets it once at its root (`RootEnv::values`); it holds for every
+/// menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuShortcutType {
+    /// In the caption type of a `Kbd`, smaller than the label.
+    #[default]
+    Caption,
+    /// In the row label's type, as a native menu's shortcut reads. FilmCraft's.
+    Label,
+}
+
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
 /// A row bound to a command takes its label, shortcut, enabled and checked state from the command and fires it as a
 /// menu row.
@@ -242,7 +376,8 @@ pub enum MenuShortcut {
 ///   after the row.
 /// - [`keep_open`](MenuItem::keep_open) keeps the menus open when the row runs (a check row that toggles).
 /// - The mnemonic is the `&` letter of the label, else the first letter no earlier row of the level uses. The
-///   underline sits under that letter while Alt is held or the keyboard drives the menu, never on macOS.
+///   underline sits under that letter while Alt is held or the keyboard drives the menu, never on macOS. A label the
+///   bound command gives has no `&` markers: "Mirror & Cut" shows its `&`.
 /// - The level's active row paints with the shared row fill: the row the pointer moved onto (its `Menu` sets it
 ///   before the rows run), or the one the keyboard moved to.
 /// - A [`tint`](MenuItem::tint) (a user label colour) fills the row behind its content at a strength the theme keeps
@@ -269,6 +404,9 @@ pub struct MenuItem<'a> {
     /// A check mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     check: Option<bool>,
+    /// The row's check mark is the mixed dash: checked, but not one value across the targets.
+    #[prop(flag)]
+    mixed: bool,
     /// A radio mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     radio_mark: Option<bool>,
@@ -280,6 +418,10 @@ pub struct MenuItem<'a> {
     /// line. It is the row's accessible description unless the row has a tooltip.
     #[prop(into)]
     detail: Option<Label>,
+    /// A swatch of a data colour in the mark column, which a text-only menu keeps (it hides the icon column); a checked
+    /// row draws its check instead, so a row shows one mark.
+    #[prop]
+    swatch: Option<craft_theme::Srgba>,
     /// A user label colour behind the row.
     #[style_key]
     #[prop(into)]
@@ -297,16 +439,26 @@ pub struct MenuItem<'a> {
     #[prop(name = "entry_checked")]
     entry: Option<bool>,
     sample: Option<(crate::list::ThumbAspect, crate::primitives::FacePaint)>,
+    /// The row is the current value of a value menu that marks it with the selection fill (`ValueMark::Fill`).
+    chosen: bool,
     ran: bool,
     /// The row took a key activation it does not run: the first key in a menu the pointer opened (`update`).
     withheld: bool,
     opens: bool,
     open: bool,
     active: bool,
+    active_highlight: bool,
     submenu_engaged: bool,
 }
 
 impl<'a> MenuItem<'a> {
+    /// Disables the row and sets its description and its tooltip's disabled text to `reason`.
+    #[must_use]
+    pub fn disabled_reason(self, reason: impl Into<Label>) -> Self {
+        let reason: Label = reason.into();
+        self.enabled(false).description(reason.as_str()).tooltip(crate::contract::TooltipSpec::new(reason.clone()).disabled_text(reason))
+    }
+
     /// A row showing `label`, which is also its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
         MenuItem {
@@ -318,20 +470,24 @@ impl<'a> MenuItem<'a> {
             no_icon: false,
             compact: false,
             check: None,
+            mixed: false,
             radio_mark: None,
             mnemonic: None,
             detail: None,
+            swatch: None,
             tint: None,
             shortcut: MenuShortcut::default(),
             sample_only: false,
             keep_open: false,
             entry: None,
             sample: None,
+            chosen: false,
             ran: false,
             withheld: false,
             opens: false,
             open: false,
             active: false,
+            active_highlight: false,
             submenu_engaged: false,
         }
         .label(label)
@@ -378,42 +534,56 @@ impl<'a> MenuItem<'a> {
         }
     }
 
-    fn lead_icon(&self, command: Option<&ResolvedCommand>) -> Option<IconSpec<'_>> {
-        if self.no_icon {
+    /// The icon before the label: none for a `no_icon` row or in an app whose menus show none (`MenuIcons::Hidden`).
+    fn lead_icon(&self, command: Option<&ResolvedCommand>, icons: MenuIcons) -> Option<IconSpec<'_>> {
+        if self.no_icon || icons == MenuIcons::Hidden {
             return None;
         }
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
     }
 
-    /// The mark in the mark column: the caller's own, the bound command's, or the entry's.
+    /// The mark in the mark column: the caller's own, the bound command's, or the entry's. A `mixed` row shows the
+    /// dash whatever the bound command reports: the dash is the caller's statement about its targets.
     fn mark(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Mark> {
         if let Some(on) = self.radio_mark {
             return Some(Mark::Radio(on));
         }
+        if self.mixed {
+            return Some(Mark::Check(MarkState::Mixed));
+        }
         if let Some(on) = self.check {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         if let Some(on) = command.and_then(|command| command.checked) {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         match self.entry {
+            // A filled value menu marks its current row with the selection fill (`flags`), not a mark.
+            Some(_) if level.values() && level.value_mark() == ValueMark::Fill => None,
             Some(on) if level.values() => Some(Mark::Radio(on)),
-            Some(true) => Some(Mark::Check(true)),
+            Some(true) => Some(Mark::Check(MarkState::On)),
             _ => None,
         }
     }
 
     /// The shortcut as the `Kbd` that shows it: the caller's text, even on a row whose command has a chord; nothing
-    /// when hidden; else the bound command's chord, and nothing for a row with no command or no chord.
-    fn keys(&self, command: Option<&ResolvedCommand>) -> Option<Kbd> {
-        match &self.shortcut {
-            MenuShortcut::Text(text) => Some(Kbd::new(text.clone())),
+    /// when hidden, or when the row's level is a context menu whose shortcuts the app hides
+    /// ([`ContextMenuShortcuts::Hidden`]); else the bound command's chord, and nothing for a row with no command or
+    /// no chord. The caller's text is resolved through `env`, so it draws in the language the access name reads.
+    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel, style: &MenuItemStyle, env: &EnvView<'_>) -> Option<Kbd> {
+        if level.shortcuts_hidden() {
+            return None;
+        }
+        // Under `MenuShortcutType::Label` the shortcut reads at the label's size, as a native menu's does.
+        let keys = match &self.shortcut {
+            MenuShortcut::Text(text) => Some(Kbd::new(env.resolve(text))),
             MenuShortcut::Hidden => None,
             MenuShortcut::Command => match (&self.command_ref, command) {
                 (Some(reference), Some(resolved)) if resolved.chord.is_some() => Some(Kbd::command(reference.clone())),
                 _ => None,
             },
-        }
+        };
+        if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys }
     }
 
     /// The shortcut text the caller set.
@@ -446,23 +616,50 @@ impl<'a> MenuItem<'a> {
     /// The parts of the label line `line`.
     fn place(&self, columns: &Columns, line: Rect, rtl: bool, trail_gap: f32) -> Placed {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
-        let (mark, flow) = Flow::new(line, rtl).take_start(columns.mark);
-        let (icon, flow) = flow.take_start(columns.icon);
+        let (lead, flow) = Flow::new(line, rtl).take_start(columns.lead);
+        let (end, flow) = flow.take_end(columns.end);
         let (trail, flow) = flow.take_end(step(columns.trail, trail_gap));
         let (sample, flow) = flow.take_end(columns.sample);
-        Placed { mark, icon, label: flow.rect(), sample, trail }
+        Placed { lead, label: flow.rect(), sample, trail, end }
     }
 
-    fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), Row { id, text: label.to_owned(), own: self.mnemonic, enabled });
+    /// The row's label as menu text with `&` markers. A label the bound command gives (its label, or its state's
+    /// title) is plain text: each `&` in it shows as written and marks no letter. A label the row was given keeps its
+    /// markers.
+    fn marked_label<'l>(resolved: &Resolved<'l>) -> Cow<'l, str> {
+        if resolved.label_from_command { Cow::Owned(mnemonic::literal(resolved.label)) } else { Cow::Borrowed(resolved.label) }
     }
 
-    /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
-    /// them (the widest of its rows, from this pass's measuring run), or the row's own outside a group.
-    fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
-        let own = |on: bool| if on { side + gap } else { 0.0 };
-        let shared = |column: &ColumnKey, width: f32| crate::layout::ambient_width(ctx, column, width).unwrap_or(width);
-        (shared(&MARKS, own(self.mark(command, level).is_some())), shared(&ICONS, own(self.lead_icon(command).is_some())))
+    /// The text the row shows for its label: its markers dropped.
+    fn shown_label(resolved: &Resolved<'_>, env: &EnvView<'_>) -> String {
+        mnemonic::marked(&Self::marked_label(resolved), &env.folder()).0
+    }
+
+    /// The row's lead column with the gap after each of its slots: a slot for a mark (a check, a radio or a swatch) or
+    /// an icon, two for both, as wide as the column group of the menu body gives it (the widest of its rows, from this
+    /// pass's measuring run), or the row's own outside a group. Under [`MenuGutters::Both`] a row has at least one slot.
+    fn lead_column(&self, ctx: &Context, (side, gap): (f32, f32), command: Option<&ResolvedCommand>, level: &MenuLevel, env: &EnvView<'_>) -> f32 {
+        let marked = self.mark(command, level).is_some() || self.swatch.is_some();
+        let slots = u8::from(marked) + u8::from(self.lead_icon(command, env.get::<MenuIcons>()).is_some());
+        let slots = if env.get::<MenuGutters>() == MenuGutters::Both { slots.max(1) } else { slots };
+        let own = f32::from(slots) * (side + gap);
+        shared_width(ctx, &LEADS, own)
+    }
+
+    /// The row's end slot with the gap before it, where a submenu row's arrow sits: one slot under
+    /// [`MenuGutters::Both`], none otherwise.
+    fn end_column(env: &EnvView<'_>, (side, gap): (f32, f32)) -> f32 {
+        if env.get::<MenuGutters>() == MenuGutters::Both { gap + side } else { 0.0 }
+    }
+
+    /// The width of the trailing column a row's arrow or shortcut takes, given the width of its shortcut: the arrow's
+    /// slot for a submenu row unless the end slot holds the arrow.
+    fn trail_width(&self, side: f32, end: f32, shortcut: impl FnOnce() -> f32) -> f32 {
+        match (self.submenu, end > 0.0) {
+            (true, true) => 0.0,
+            (true, false) => side,
+            (false, _) => shortcut(),
+        }
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -470,17 +667,23 @@ impl<'a> MenuItem<'a> {
     /// high; a level with no sample has no column.
     fn sample_column(&self, ctx: &Context, line: f32, gap: f32) -> f32 {
         let own = self.sample.as_ref().map_or(0.0, |(aspect, _)| gap + aspect.of(line));
-        crate::layout::ambient_width(ctx, &SAMPLES, own).unwrap_or(own)
+        shared_width(ctx, &SAMPLES, own)
     }
 
     /// The row's columns, for a label line `line` high.
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
         let side = cx.icon();
         let command = cx.command();
-        let (mark, icon) = self.lead_columns(cx.ui.ctx(), side, cx.gap(), command, level);
-        let sample = self.sample_column(cx.ui.ctx(), line, cx.gap());
-        let trail = if self.submenu { side } else { self.keys(command).map_or(0.0, |keys| cx.face(keys).x) };
-        Columns { mark, icon, sample, trail }
+        let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, &cx.env);
+        let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
+        let end = Self::end_column(&cx.env, (side, cx.gap()));
+        let trail = self.trail_width(side, end, || {
+            self.keys(command, level, cx.style, &cx.env).map_or(0.0, |keys| {
+                let least = cx.proposal == Proposal::Min;
+                level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
+            })
+        });
+        Columns { lead, sample, trail, end }
     }
 
     /// The size of the detail line; zero without one.
@@ -507,27 +710,39 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row drops the tint.
+        // A checked row shows its mark, not a selection fill; a disabled row keeps the tint (`update` draws it plain while the pointer rests on it). The current row of a filled
+        // value menu (`SELECTED`, `ValueMark::Fill`) takes the app's chosen-option fill and its ink, under the active row's.
+        let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
-        surface.fill = surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear));
+        surface.fill =
+            surface.fill.off(States::new(rest, rest, rest, rest)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
-        let ink = |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled)));
+        // A tinted row's disabled ink is moved until it reads on the tint; the `on` look draws the row without it.
+        let greyed = tint.map_or(text.disabled, |tint| {
+            craft_theme::ensure_contrast(
+                craft_theme::over(text.disabled, tint.fill),
+                tint.fill,
+                if cx.contrast() == Contrast::High { 4.5 } else { 3.0 },
+            )
+        });
+        let ink = |base: Rgba| {
+            cx.command_row_ink(base)
+                .off(States::new(c(base), c(base), c(base), c(greyed)))
+                .on(States::new(c(base), c(base), c(base), c(text.disabled)))
+                .when(Flags::SELECTED, c(chosen_ink))
+        };
         let control = cx.control();
-        // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge.
-        let mut metrics = control.metrics();
-        metrics.padding = Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, metrics.padding.top, metrics.padding.bottom);
-        // The text line sets a compact row's height, as in a classic menu; any other row stands a menu row high.
-        metrics.min_size.y = if key.compact { 0.0 } else { cx.menu_row_height() };
         MenuItemStyle {
             surface,
-            metrics,
+            metrics: row_metrics(cx, key.compact),
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(control.icon, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
+            shortcut_in_label_type: cx.env::<MenuShortcutType>() == MenuShortcutType::Label,
         }
     }
 
@@ -535,10 +750,10 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         // The measuring run of the menu body registers the rows, so the real run's letters come from this pass's rows.
         if !self.heading {
-            self.register(cx.ui.ctx(), &level, cx.id, cx.resolved.label, cx.resolved.enabled);
+            register_row(cx.ui.ctx(), &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, cx.resolved.enabled);
         }
         let detail = self.detail_size(cx);
-        let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
+        let text = Self::shown_label(cx.resolved, &cx.env);
         let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
         let metrics = &cx.style.metrics;
@@ -551,11 +766,11 @@ impl Component for MenuItem<'_> {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
         // A sample-only row's sample stands in the label's place: the label takes no width.
         let shown = if self.sample_replaces_label() { 0.0 } else { label.x };
-        let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap));
-        // A row measured before the level's widest mark, icon or sample read narrower columns: the body's group adds
-        // the widest columns to what the rows reach past them.
-        crate::layout::report_beyond(cx.ui.ctx(), &[MARKS, ICONS, SAMPLES], padding.start + padding.end + rest);
-        let width = columns.mark + columns.icon + columns.sample + rest;
+        let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap)) + columns.end;
+        // A row measured before the level's widest lead or sample read narrower columns: the body's group adds the
+        // widest columns to what the rows reach past them.
+        crate::layout::report_beyond(cx.ui.ctx(), &[LEADS, SAMPLES], padding.start + padding.end + rest);
+        let width = columns.lead + columns.sample + rest;
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), line + detail.y)
     }
 
@@ -588,8 +803,9 @@ impl Component for MenuItem<'_> {
         cx.join_roving();
         let ctx = cx.core.ctx.clone();
         let level = cx.env.get::<MenuLevel>();
+        self.chosen = self.entry == Some(true) && level.values() && level.value_mark() == ValueMark::Fill;
         let enabled = cx.resolved.enabled;
-        self.register(&ctx, &level, cx.id, cx.resolved.label, enabled);
+        register_row(&ctx, &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, enabled);
         let (mut forward, mut back) = (false, false);
         while let Some((step, _)) = cx.intents().take_move() {
             match step {
@@ -598,13 +814,7 @@ impl Component for MenuItem<'_> {
                 _ => {}
             }
         }
-        if back && level.is_submenu() {
-            level.request_close();
-        } else if !level.is_submenu() && (back || (forward && !self.submenu)) {
-            let rtl = cx.flow.is_rtl();
-            level.request_step(if back != rtl { MenuStep::Prev } else { MenuStep::Next });
-            frame::request_repaint(&ctx);
-        }
+        leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward && !self.submenu);
         let now = frame::clock(&ctx);
         let input = RowInput::of(cx, &level);
         let (moving, hovered, focused) = (input.moving, input.hovered, input.focused);
@@ -615,22 +825,31 @@ impl Component for MenuItem<'_> {
             // The rest starts at the pointer's last move over the row.
             if hovered && moving {
                 rest.since = Some(now);
+                rest.opened = false;
                 0.0
             } else if hovered {
                 now - *rest.since.get_or_insert(now)
             } else {
                 rest.since = None;
+                rest.opened = false;
                 0.0
             }
         };
         let takes_over = hovered && (!heading || rested >= AIM_REST);
+        // The pointer resting on a greyed tinted row draws it plain, without its tint and without a highlight: the fill's
+        // `on` look of a disabled row is clear, and the row shows it while the pointer is on it.
+        if hovered && !enabled && self.tint.is_some() {
+            cx.show_on_look();
+        }
         // The first key in a menu the pointer opened, on a row the pointer did not light, is answered by `RowInput::of`.
         let first_key = input.withheld;
         // The focused row of a menu that the pointer opened is not active: the keyboard makes it so when focus lands on
         // it or the keyboard starts driving the menu.
         input.activate(&ctx, cx.id, &level, enabled);
         // A disabled row is never active.
-        self.active = enabled && level.is_active(cx.id);
+        let (active, active_highlight) = level.row_activity(cx.id);
+        self.active = enabled && active;
+        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
         // A crossed row waits for the rest to end: one pass when it does.
         if hovered && heading && rested < AIM_REST {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
@@ -639,7 +858,17 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
-            self.opens = asked || (enabled && forward) || (enabled && takes_over);
+            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
+            if !enabled && takes_over && level.clear_submenu() {
+                frame::request_repaint(&ctx);
+            }
+            // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
+            // the pointer moves again.
+            let pointed = enabled && takes_over && !cx.memory::<Rest>().opened;
+            if pointed {
+                cx.memory::<Rest>().opened = true;
+            }
+            self.opens = asked || (enabled && forward) || pointed;
             if self.opens {
                 let replaces_sibling = level.sibling_submenu_open(cx.id);
                 if level.open_submenu(cx.id) {
@@ -683,8 +912,13 @@ impl Component for MenuItem<'_> {
 
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
-        flags.set(Flags::CHECKED, self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true));
-        let highlighted = self.active || self.submenu_engaged;
+        // A mixed row reports Mixed, not Checked, as the list's and the tile grid's toggles do. Only the mark the row
+        // really shows counts: a radio mark wins the mark column, so such a row reports Checked.
+        let mixed = self.mixed && self.radio_mark.is_none();
+        flags.set(Flags::CHECKED, !mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
+        flags.set(Flags::MIXED, mixed);
+        flags.set(Flags::SELECTED, self.chosen);
+        let highlighted = self.active_highlight || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
         // If aim holds an open submenu while a sibling takes the highlight, keep the parent's quieter tint.
         flags.set(Flags::EMPHASIZED, self.open && !highlighted);
@@ -695,34 +929,43 @@ impl Component for MenuItem<'_> {
         let (rtl, side, gap) = (cx.flow.is_rtl(), cx.style.icon.side, cx.style.metrics.gap);
         let level = cx.env.get::<MenuLevel>();
         let command = cx.command.as_deref();
-        let (mark_column, icon_column) = self.lead_columns(&cx.core.ctx, side, gap, command, &level);
-        let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
+        let icons = cx.env.get::<MenuIcons>();
+        let lead_column = self.lead_column(&cx.core.ctx, (side, gap), command, &level, &cx.env);
+        let end = Self::end_column(&cx.env, (side, gap));
+        let text = Self::shown_label(cx.resolved, &cx.env);
         let mark = self.mark(command, &level);
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
         let detail_run =
             detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(cx.style.detail.role).color(cx.resolve(&cx.style.detail.color)));
         let detail_height = detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y);
-        let trail = if self.submenu { side } else { cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()) };
+        let trail = self.trail_width(side, end, || cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()));
         let line = label_line(cx.content_rect, detail_height);
-        let sample_column = self.sample_column(&cx.core.ctx, line.height(), gap);
-        let columns = Columns { mark: mark_column, icon: icon_column, sample: sample_column, trail };
+        let sample_gap = cx.style.shortcut_gap.max(gap);
+        let sample_column = self.sample_column(&cx.core.ctx, line.height(), sample_gap);
+        let columns = Columns { lead: lead_column, sample: sample_column, trail, end };
         let placed = self.place(&columns, line, rtl, cx.style.shortcut_gap.max(gap));
         let ink = cx.resolve(&cx.style.icon.color);
         let centred = |slot: Rect| Rect::from_center_size(slot.center(), Vec2::splat(side));
-        if columns.mark > 0.0 {
-            let square = Rect::from_center_size(Flow::new(placed.mark, rtl).take_start(side).0.center(), Vec2::splat(side));
-            match mark {
-                Some(Mark::Radio(true)) => draw.fill(&glyph::dot(square.center(), side), ink),
-                Some(Mark::Radio(false)) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
-                Some(Mark::Check(true)) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+        // A mark takes the lead column's first slot, an icon its last: the same slot unless a row of the level has both.
+        if columns.lead > 0.0 {
+            let square = Rect::from_center_size(Flow::new(placed.lead, rtl).take_start(side).0.center(), Vec2::splat(side));
+            // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
+            // uses draws otherwise.
+            match (mark, self.swatch) {
+                (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
+                (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
+                (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
+                (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
                 _ => {}
             }
         }
-        if columns.icon > 0.0
-            && let Some(icon) = self.lead_icon(command)
+        if columns.lead > 0.0
+            && let Some(icon) = self.lead_icon(command, icons)
         {
-            let slot = Flow::new(placed.icon, rtl).take_start(side).0;
+            let slot = Flow::new(placed.lead, rtl).take_end(side + gap).0;
+            let slot = Flow::new(slot, rtl).take_start(side).0;
             let icon = if icon.color.is_some() { icon } else { icon.color(ink) };
             draw.icon(centred(slot), &icon);
         }
@@ -747,15 +990,19 @@ impl Component for MenuItem<'_> {
         // Samples start at one edge of the shared column, after its gap, so a level's samples line up; a sample-only
         // row's sample takes the label's room and the column.
         if let Some((aspect, face)) = &self.sample {
-            let rect =
-                if self.sample_only { placed.label.union(placed.sample) } else { Flow::new(placed.sample, rtl).span(gap, aspect.of(line.height())) };
+            let rect = if self.sample_only {
+                placed.label.union(placed.sample)
+            } else {
+                Flow::new(placed.sample, rtl).span(sample_gap, aspect.of(line.height()))
+            };
             face.paint(&ui.content_painter(cx), rect);
         }
         if self.submenu {
-            let slot = Flow::new(placed.trail, rtl).take_end(side).0;
+            // The arrow ends the row: in the end slot past the shortcuts when the row has one, else at the trailing column's end.
+            let slot = Flow::new(if columns.end > 0.0 { placed.end } else { placed.trail }, rtl).take_end(side).0;
             draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
-            && let Some(keys) = self.keys(command)
+            && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {
             ui.face(SHORTCUT, keys);
         }
@@ -763,7 +1010,7 @@ impl Component for MenuItem<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let level = cx.env.get::<MenuLevel>();
-        access.name(Name::Text(mnemonic::marked(cx.resolved.label, &cx.env.folder()).0));
+        access.name(Name::Text(Self::shown_label(cx.resolved, &cx.env)));
         if self.heading {
             access.role(Role::HEADING);
             return;
@@ -818,6 +1065,8 @@ impl Component for MenuItem<'_> {
 #[derive(Clone, Default)]
 struct Rest {
     since: Option<f64>,
+    /// Whether the pointer opened the row's submenu since its last move over the row.
+    opened: bool,
     focused: bool,
     /// Whether the keyboard drove the menu in the last pass.
     keyboard: bool,
