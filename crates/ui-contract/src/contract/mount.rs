@@ -273,8 +273,10 @@ impl Host for LayerHost {
         {
             let min = Pos2::from(pos).max(screen.min);
             let max = (Pos2::from(pos) + Vec2::from(size)).min(screen.max);
-            placement.pos = Some(min.into());
-            placement.size = Some((max - min).max(overlay.size_limits.min).into());
+            let size = (max - min).max(overlay.size_limits.min);
+            // A least size larger than the room left from there moves the shown rect inward, within the screen.
+            placement.pos = Some(min.min(screen.max - size).max(screen.min).into());
+            placement.size = Some(size.into());
         }
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));

@@ -644,10 +644,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             // toolbar, a band, the footer) take that share, the share gives way to them and a row of presets, so a
             // rename or a reveal has its row to show and focus.
             let floor = session.floor;
-            // The most a resize may keep the popover from shrinking to: the room the window leaves on the roomier side of
-            // its field, where the popover hangs.
+            // The most a resize may keep the popover from shrinking to: the room the layer room leaves on the roomier side
+            // of its field, where the popover hangs.
             let field_room = face_edit.as_ref().map(|edit| {
-                let (screen, field) = (ui.ctx().content_rect(), edit.response.rect);
+                let (screen, field) = (crate::contract::overlay::layer_room(ui.ctx()), edit.response.rect);
                 (screen.bottom() - field.bottom()).max(field.top() - screen.top()).max(0.0)
             });
             let popover = match (&face_edit, at) {

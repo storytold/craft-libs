@@ -118,6 +118,16 @@ impl<'s> PlacementSlot<'s> {
         }
     }
 
+    /// The side of its anchor the layer stood on where the user left it in this opening ([`Dropped`]), read through the
+    /// stage: once the slot is read, the stage holds it and [`dropped_side`] no longer sees it.
+    pub(super) fn retained_side(&mut self) -> Option<Side> {
+        if self.controlled.is_some() || !self.anchored || !self.keeps_drop {
+            return None;
+        }
+        let dropped = *self.stage.session::<Dropped>(dropped_id(self.id));
+        dropped.pos.and(dropped.side)
+    }
+
     /// Stores `placement`. A movable layer hung from its anchor keeps the position for this opening only: a cancel
     /// that restores the placement from before its first move or resize puts it back on its anchor. One the user
     /// cannot move, or whose caller offsets it, keeps no position, so it follows its anchor.

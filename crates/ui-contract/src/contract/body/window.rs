@@ -97,7 +97,7 @@ pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &U
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
         return 0.0;
     }
-    let pinned = Pinned::of(overlay, ctx, id, false);
+    let pinned = Pinned::of(overlay, ctx, id, false, super::placement::dropped_side(ctx, id));
     let top = [(0, -1), (-1, -1), (1, -1)].into_iter().any(|(dx, dy)| grip_stands(overlay.resize.edges, pinned, dx, dy));
     if top || overlay.movable { grip_band(tokens) } else { 0.0 }
 }
@@ -356,13 +356,15 @@ struct Pinned {
 impl Pinned {
     const NONE: Pinned = Pinned { x: [false; 2], y: [false; 2] };
 
-    fn of(overlay: &crate::contract::Overlay, ctx: &Context, id: Id, rtl: bool) -> Pinned {
+    /// `retained`: the side the layer stood on where the user left it in this opening, for a layer placed at that
+    /// position, which reports no side of its own (`placement::dropped_side`, or the slot's while a stage holds it).
+    fn of(overlay: &crate::contract::Overlay, ctx: &Context, id: Id, rtl: bool, retained: Option<craft_behavior::overlay::Side>) -> Pinned {
         use craft_behavior::overlay::{Align, Side};
         let crate::contract::overlay::Place::Anchored { side, align, .. } = &overlay.place else { return Pinned::NONE };
         if overlay.movable {
             return Pinned::NONE;
         }
-        let side = crate::runtime::overlay::placed_side(ctx, id).or_else(|| super::placement::dropped_side(ctx, id)).unwrap_or(*side);
+        let side = crate::runtime::overlay::placed_side(ctx, id).or(retained).unwrap_or(*side);
         // Index 0 is the left or top edge, 1 the right or bottom one; reading order flips the horizontal ones.
         let (start, end) = if rtl { (1, 0) } else { (0, 1) };
         let edge = |at: usize| {
@@ -444,6 +446,8 @@ impl BodyHooks<'_> {
         let rtl = core.env.direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
+        // Read through the stage, which holds the slot from here on.
+        let retained = slot.retained_side();
         let fit_saved_size =
             overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_));
         // A layer that keeps where the user left it in this opening resizes from the rect it shows, which the room may
@@ -484,7 +488,7 @@ impl BodyHooks<'_> {
         if let Some(kind) = mode.kind {
             let unit = self.nudge;
             // Size mode moves the edges whose grips stand at this pass's side of the anchor.
-            let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl));
+            let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
             // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
             let remembered_size = current.size;
@@ -984,7 +988,9 @@ impl BodyHooks<'_> {
         let handle = grip_band(at.tokens);
         let corner = 2.0 * handle;
         let top = top_band(props, &ctx, at.id, at.tokens);
-        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl()));
+        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| {
+            Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl(), super::placement::dropped_side(&ctx, at.id))
+        });
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
