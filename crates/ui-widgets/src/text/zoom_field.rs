@@ -298,15 +298,18 @@ impl InvalidZoom {
     pub fn message(&self, env: &Env) -> String {
         let format = env.format();
         let endpoint = |value: f64| {
-            let places = zoom_display_decimals(value, MESSAGE_DECIMALS);
-            let displayed = format!("{value:.places$}").parse::<f64>().unwrap_or(value);
-            // A number copied from the message must be accepted by the field. If rounding moves it
-            // outside the range, preserve enough places to round-trip the actual endpoint.
-            let places = if (self.low..=self.high).contains(&displayed) {
-                places
-            } else {
-                value.to_string().split_once('.').map_or(places, |(_, fraction)| places.max(fraction.len()))
-            };
+            let range = self.low..=self.high;
+            let accepted = |places: usize| format!("{value:.places$}").parse::<f64>().is_ok_and(|n| range.contains(&n));
+            let mut places = zoom_display_decimals(value, MESSAGE_DECIMALS);
+            // Start with the shortest round-trip spelling when the normal precision is outside the
+            // range. Fixed formatting at that precision can still round to an adjacent float.
+            if !accepted(places) && range.contains(&value) {
+                places = value.to_string().split_once('.').map_or(places, |(_, fraction)| places.max(fraction.len()));
+                // Even the smallest positive f64 has an exact decimal expansion within 1074 places.
+                while places < 1074 && !accepted(places) {
+                    places += 1;
+                }
+            }
             format.percent_value(value, places)
         };
         let low = endpoint(self.low);
