@@ -6,6 +6,8 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::BTreeSet;
+
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
@@ -281,7 +283,7 @@ impl<'a> Pasteboard<'a> {
         if !(canvas.x1 > canvas.x0 && canvas.y1 > canvas.y0 && canvas.area().is_finite()) {
             return Vec::new();
         }
-        let boards: Vec<DocRect> =
+        let mut boards: Vec<DocRect> =
             pages.iter().map(|page| page.rect).chain(uncovered.iter().copied()).filter_map(|rect| clip(rect.abs(), canvas)).collect();
         let mut xs = vec![canvas.x0, canvas.x1];
         for board in &boards {
@@ -289,14 +291,34 @@ impl<'a> Pasteboard<'a> {
         }
         xs.sort_by(f64::total_cmp);
         xs.dedup();
+
+        // Keep the boards in vertical order once. The active set then yields the same sorted spans for each strip
+        // without visiting the boards to its left or right.
+        boards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        let mut starts: Vec<_> = (0..boards.len()).collect();
+        let mut ends = starts.clone();
+        starts.sort_unstable_by(|&a, &b| boards[a].x0.total_cmp(&boards[b].x0));
+        ends.sort_unstable_by(|&a, &b| boards[a].x1.total_cmp(&boards[b].x1));
+        let (mut start, mut end) = (0, 0);
+        let mut active = BTreeSet::new();
         let mut out = Vec::new();
         for pair in xs.windows(2) {
             let (x0, x1) = (pair[0], pair[1]);
-            let mut spans: Vec<(f64, f64)> =
-                boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1).map(|board| (board.y0, board.y1)).collect();
-            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            while let Some(&index) = starts.get(start)
+                && boards[index].x0 <= x0
+            {
+                active.insert(index);
+                start += 1;
+            }
+            while let Some(&index) = ends.get(end)
+                && boards[index].x1 <= x0
+            {
+                active.remove(&index);
+                end += 1;
+            }
             let mut y = canvas.y0;
-            for (top, bottom) in spans {
+            for &index in &active {
+                let (top, bottom) = (boards[index].y0, boards[index].y1);
                 if top > y {
                     out.push(view.quad(DocRect::new(x0, y, x1, top)));
                 }
