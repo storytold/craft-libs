@@ -839,18 +839,21 @@ Breaking (migrate as shown):
 - Add `SaneJob::acquire_in`, so an app chooses where `scanimage` writes its pages, as `WindowsJob::acquire_in`
   does on Windows.
 - On Linux, name a scan folder the crate could not remove in the scan's warning or error, also when an automatic
-  scan goes on to the glass. A driver still stopping keeps its folder until it ends, and the warning says so.
+  scan goes on to the glass. A driver still stopping keeps its folder, and its lease, until no process of its group is
+  left, and the warning says so; the folder stays until the scan has collected its pages.
 - On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
-  resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder; a size
+  resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, and one
+  that cannot be resolved there is refused before the scan starts; a size
   the driver does not read back no longer counts as covering the paper; and a scan folder path past the system limit
   is refused before the driver starts.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
-  scanner's settings, such as the device being busy, is reported instead of "unsupported"; and a stop that ends in a
-  Windows error, such as a jam, keeps that error's reason and code.
+  scanner's settings, such as the device being busy, is reported instead of "unsupported"; a page size and orientation
+  are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
+  error's reason and code; and the folder of pages a stop keeps is named after the scan folder and removed as it is.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
-  the route check; discovery keeps its HTTPS hostname routes when a host also has a link-local address, publishes
+  the route check, and checking an alternative leaves a verified address at least half of it; discovery keeps its HTTPS hostname routes when a host also has a link-local address, publishes
   route changes that arrive without a reply, and reports `Unsupported` where the system cannot bind a socket to an
   interface.
 

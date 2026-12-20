@@ -241,6 +241,12 @@ fn largest_area<E>(
     )
 }
 
+/// Select a page size (`size`) and orientation (`orientation`) in whichever order the driver takes them: a driver may
+/// refuse a size that does not go with the orientation selected now, as Legal while Landscape is, or the reverse.
+fn select_page<E>(size: impl Fn() -> Result<(), E>, orientation: impl Fn() -> Result<(), E>) -> Result<(), E> {
+    size().and_then(|()| orientation()).or_else(|_| orientation().and_then(|()| size()))
+}
+
 fn refused(message: &str) -> windows::core::Error {
     windows::core::Error::new(windows::core::HRESULT(0x80070057u32 as i32), message)
 }
@@ -516,18 +522,11 @@ impl OpenDevice {
         let feeder = self.device.FeederConfiguration()?;
         let current = cfg.MaxScanArea()?;
         let Ok((size, orientation)) = feeder.PageSize().and_then(|size| Ok((size, feeder.PageOrientation()?))) else { return Ok(vec![current]) };
-        let largest = largest_area(
-            current,
-            |size, orientation| feeder.IsPageSizeSupported(size, orientation),
-            |size, orientation| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(orientation)),
-            || cfg.MaxScanArea(),
-        );
-        if apply && let Some((best, orientation)) = largest.1 {
-            feeder.SetPageSize(best)?;
-            feeder.SetPageOrientation(orientation)?;
-        } else {
-            feeder.SetPageSize(size)?;
-            feeder.SetPageOrientation(orientation)?;
+        let select = |size, orientation| select_page(|| feeder.SetPageSize(size), || feeder.SetPageOrientation(orientation));
+        let largest = largest_area(current, |size, orientation| feeder.IsPageSizeSupported(size, orientation), select, || cfg.MaxScanArea());
+        match largest.1 {
+            Some((best, orientation)) if apply => select(best, orientation)?,
+            _ => select(size, orientation)?,
         }
         Ok(largest.2)
     }
@@ -550,7 +549,7 @@ impl OpenDevice {
                     select_page_size(
                         s.paper,
                         |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
-                        |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
+                        |size| select_page(|| feeder.SetPageSize(size), || feeder.SetPageOrientation(PrintOrientation::Portrait)),
                     );
                 }
                 ImageScannerScanSource::Feeder
@@ -806,17 +805,29 @@ const MOST_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The completed spool files, held by hard links in a folder of their own beside the spool: making a link reads no
 /// bytes, so a stop is not kept waiting, and the bytes stay reachable if the driver removes its file once cancelled.
+/// The folder is named after the spool (`<spool>-held-…`), so one an ended process left is found with it, and it is
+/// removed as a spool is: one that cannot be removed is tried again by a later scan.
 struct HeldFiles {
-    _dir: tempfile::TempDir,
+    dir: Option<tempfile::TempDir>,
     root: std::path::PathBuf,
     identified: bool,
     names: Vec<std::ffi::OsString>,
 }
 
+impl Drop for HeldFiles {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            remove_spool(dir);
+        }
+    }
+}
+
 fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
     let paths = completed_paths(root, completed)?;
     let parent = root.parent().ok_or("The scan folder has no parent folder.")?;
-    let dir = tempfile::Builder::new().prefix("craft-scan-held-").tempdir_in(parent).map_err(|e| e.to_string())?;
+    let mut prefix = root.file_name().ok_or("The scan folder has no name.")?.to_owned();
+    prefix.push("-held-");
+    let dir = tempfile::Builder::new().prefix(&prefix).tempdir_in(parent).map_err(|e| e.to_string())?;
     let held = dir.path().canonicalize().map_err(|e| e.to_string())?;
     let mut names = Vec::new();
     for path in paths {
@@ -824,7 +835,7 @@ fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
         fs::hard_link(&path, held.join(&name)).map_err(|e| e.to_string())?;
         names.push(name);
     }
-    Ok(HeldFiles { _dir: dir, root: held, identified: names.len() == completed as usize, names })
+    Ok(HeldFiles { dir: Some(dir), root: held, identified: names.len() == completed as usize, names })
 }
 
 fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
@@ -1343,7 +1354,7 @@ impl Spool {
         };
         let name = self.path.file_name()?.to_string_lossy();
         Some(format!(
-            "{reason} After the scanner stops, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
+            "{reason} After the scanner stops, check the selected scan folder and delete {name}, and any folder whose name starts with {name}-held-, if they remain. They may contain scanned documents."
         ))
     }
 

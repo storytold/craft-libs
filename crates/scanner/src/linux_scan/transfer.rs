@@ -360,7 +360,10 @@ impl SaneJob {
             Some((_, value)) => value.map(std::ffi::OsStr::to_os_string),
             None => std::env::var_os("SANE_CONFIG_DIR"),
         };
-        if let Some(dirs) = configured.zip(std::env::current_dir().ok()).and_then(|(value, base)| absolute_config_dirs(&value, &base)) {
+        // One that cannot be given that way is refused here, before the scan starts under another configuration.
+        if let Some(value) = configured
+            && let Some(dirs) = absolute_config_dirs(&value, std::env::current_dir().ok().as_deref())?
+        {
             cmd.env("SANE_CONFIG_DIR", dirs);
         }
         // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
@@ -504,7 +507,8 @@ impl SaneJob {
             driver.drained();
         }
         // The driver's group is stopped and reaped before its folder is removed. A group still stopping went to the
-        // cleanup worker with its folder, which it removes once the group has ended.
+        // cleanup worker with a share of its folder; the pages were collected from this attempt's own share, and the
+        // worker removes the folder once the group has ended.
         drop(pipe);
         notes.extend(match driver.finish() {
             Some(folder) => remove_folder(folder),
@@ -523,20 +527,26 @@ impl SaneJob {
 }
 
 /// A `SANE_CONFIG_DIR` value (directories separated by `:`; an empty entry stands for SANE's own) with each relative
-/// directory made absolute against `base`; `None` when none is relative, or when `base` holds a `:` and cannot be
-/// written into the list.
-fn absolute_config_dirs(value: &std::ffi::OsStr, base: &Path) -> Option<std::ffi::OsString> {
+/// directory made absolute against `base`, the app's working directory; `None` when none is relative. A relative one
+/// is an error when `base` is unknown or holds a `:`, which cannot be written into the list.
+fn absolute_config_dirs(value: &std::ffi::OsStr, base: Option<&Path>) -> Result<Option<std::ffi::OsString>, ScanError> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let relative = |entry: &[u8]| !entry.is_empty() && !entry.starts_with(b"/");
     let entries: Vec<&[u8]> = value.as_bytes().split(|&b| b == b':').collect();
-    if !entries.iter().any(|entry| relative(entry)) || base.as_os_str().as_bytes().contains(&b':') {
-        return None;
+    if !entries.iter().any(|entry| relative(entry)) {
+        return Ok(None);
     }
+    let Some(base) = base.filter(|base| !base.as_os_str().as_bytes().contains(&b':')) else {
+        return Err(ScanError::new(
+            ErrorKind::Unsupported,
+            "SANE_CONFIG_DIR names a relative directory, and the app's working directory cannot be given to the Linux scanner driver with it. Use an absolute directory.",
+        ));
+    };
     let resolved: Vec<Vec<u8>> = entries
         .into_iter()
         .map(|entry| if relative(entry) { base.join(std::ffi::OsStr::from_bytes(entry)).into_os_string().into_vec() } else { entry.to_vec() })
         .collect();
-    Some(std::ffi::OsString::from_vec(resolved.join(&b':')))
+    Ok(Some(std::ffi::OsString::from_vec(resolved.join(&b':'))))
 }
 
 /// Add each attempt's notes to the scan's warning, or to its error when no page arrived.
@@ -1105,12 +1115,14 @@ mod tests {
     #[test]
     fn a_relative_sane_configuration_directory_still_names_the_apps_directory_from_the_scan_folder() {
         let base = Path::new("/srv/app");
-        let dirs = absolute_config_dirs(std::ffi::OsStr::new("./sane:/etc/sane.d:"), base).expect("a relative entry is resolved");
+        let dirs = absolute_config_dirs(std::ffi::OsStr::new("./sane:/etc/sane.d:"), Some(base)).unwrap().expect("a relative entry is resolved");
         let entries: Vec<_> = dirs.to_str().unwrap().split(':').collect();
         assert!(Path::new(entries[0]).starts_with(base), "the relative directory was left relative: {dirs:?}");
         // Absolute entries and the empty one that stands for SANE's own directories are kept as they are.
         assert_eq!(entries[1..], ["/etc/sane.d", ""]);
-        assert!(absolute_config_dirs(std::ffi::OsStr::new("/etc/sane.d:"), base).is_none());
+        assert!(absolute_config_dirs(std::ffi::OsStr::new("/etc/sane.d:"), Some(base)).unwrap().is_none());
+        // A working directory that cannot be written into the list refuses the scan rather than leave the entry relative.
+        assert!(absolute_config_dirs(std::ffi::OsStr::new("./sane"), Some(Path::new("/srv/a:b"))).is_err());
     }
 
     #[test]

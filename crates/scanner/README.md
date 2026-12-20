@@ -11,8 +11,8 @@ only after the group is ready. Neither program ships with this crate. `SaneJob::
 `SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
 independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
 write past them between checks. The crate removes the folder when the scan ends, and the warning or
-error names it if that fails. A driver still stopping then keeps its folder until it stops; the
-warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
+error names it if that fails. A driver still stopping then keeps its folder until no process of its
+group is left; the warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
 first, remains under the chosen directory and may contain document files: the app deletes it once
 no driver it started still runs. The driver runs in its own process group and does not end with the
 app, so a restarted app first checks that no `scanimage` from its earlier run remains, and never
@@ -57,7 +57,9 @@ deletes a folder another running instance of the app is using.
   that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
   the selected directory. After the driver stops, delete that folder if it remains, including after
-  a restart. It may contain document files. A later scan retries failed deletions in the same process.
+  a restart. It may contain document files. A stop keeps the completed pages through hard links in a
+  sibling folder named after it (`<folder>-held-…`); delete that one with it. A later scan retries
+  failed deletions in the same process.
   Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove

@@ -15,8 +15,9 @@ struct Cleanup {
     reaped: bool,
     pipe: Option<std::process::ChildStdin>,
     lease: Option<Lease>,
-    /// The scan folder the driver writes into, removed once its whole group has ended.
-    folder: Option<tempfile::TempDir>,
+    /// The worker's share of the scan folder the driver writes into, let go once its whole group has ended. The
+    /// caller keeps its own share until it has collected the pages; the last share let go removes the folder.
+    folder: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 /// Only the cleanup thread blocks these signals. Its child inherits the mask across exec,
@@ -53,6 +54,13 @@ fn waiter() -> io::Result<Supervisor> {
             if !job.reaped {
                 wait(job.pid);
             }
+            // A helper the driver started may outlive it and still write into the folder or use the device. The
+            // anchor can only be waited for, so the folder and lease are kept until no other member of the group is left.
+            if job.folder.is_some() || job.lease.is_some() {
+                while group_has_members(job.group) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
             drop(job.pipe);
             wait(job.group);
             drop(job.folder);
@@ -61,6 +69,29 @@ fn waiter() -> io::Result<Supervisor> {
     })?;
     let anchor = started.recv().map_err(|_| io::Error::other("The scanner cleanup worker stopped during startup."))??;
     Ok((anchor, send))
+}
+
+/// Whether a live process other than the group's leader is still in `group`, from each process's stat line in /proc.
+/// The group's number is not given to another process while one of its members lives. Where /proc cannot be read,
+/// none is seen.
+fn group_has_members(group: Pid) -> bool {
+    let leader = group.as_raw_nonzero().get();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+    entries.filter_map(Result::ok).any(|entry| {
+        entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()).is_some_and(|pid| pid != leader)
+            && std::fs::read(entry.path().join("stat")).is_ok_and(|stat| live_group(&stat) == Some(leader))
+    })
+}
+
+/// The process group of a stat line's process, unless it has ended and waits to be reaped (state `Z`). The command
+/// name in parentheses may hold spaces and parentheses, so the fields are counted from the last `)`: state, parent,
+/// group.
+fn live_group(stat: &[u8]) -> Option<i32> {
+    let rest = std::str::from_utf8(&stat[stat.iter().rposition(|&b| b == b')')? + 1..]).ok()?;
+    let mut fields = rest.split_ascii_whitespace();
+    let state = fields.next()?;
+    (state != "Z").then_some(())?;
+    fields.nth(1)?.parse().ok()
 }
 
 pub(super) fn command() -> Command {
@@ -195,8 +226,9 @@ impl DriverChild {
 
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
 /// caller's callback panics, stop its process group. If the driver is still stopping after the grace period, the
-/// reserved worker keeps the lease and the scan folder until the group ends; if only the anchor is, the worker reaps it
-/// and the lease and folder stay with the caller. Neither driver exit nor pipe closure ends the group: a
+/// reserved worker keeps the lease, and a share of the scan folder, until no member of the group is left; the folder
+/// is removed once the caller has collected its pages too. If only the anchor is, the worker reaps it and the lease and
+/// folder stay with the caller. Neither driver exit nor pipe closure ends the group: a
 /// helper it started may still hold them, or may have closed them and run on. So the group is killed unless the
 /// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
 /// killed too.
@@ -219,9 +251,9 @@ pub(super) struct Driver<'a> {
     reaped: bool,
     /// The anchor was killed or released: the group's number is no longer held, and no signal goes to it.
     ended: bool,
-    /// The folder the driver writes into. It goes with the driver to the reserved worker, so it is removed only once
-    /// the group has ended.
-    folder: Option<tempfile::TempDir>,
+    /// The folder the driver writes into. A driver handed to the reserved worker takes a share of it, so it is removed
+    /// only once the group has ended and the caller has let go of its own share, after collecting the pages.
+    folder: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 impl Driver<'_> {
@@ -247,15 +279,15 @@ impl Driver<'_> {
 
     /// Keep `folder`, the one the driver writes into, until the driver's group has ended.
     pub(super) fn hold_folder(&mut self, folder: tempfile::TempDir) {
-        self.folder = Some(folder);
+        self.folder = Some(std::sync::Arc::new(folder));
     }
 
-    /// Stop and reap the driver, as dropping it does. The folder comes back when the driver was reaped here, even if
-    /// its anchor went on to the reserved worker; `None` means the worker took the driver still stopping, and removes
-    /// the folder once the group has ended.
+    /// Stop and reap the driver, as dropping it does. The folder comes back once no one else holds it: when the driver
+    /// was reaped here, even if its anchor went on to the reserved worker, or when the worker it went to is done.
+    /// `None` means the worker still waits for the group, and removes the folder once it has ended.
     pub(super) fn finish(mut self) -> Option<tempfile::TempDir> {
         self.stop_and_reap();
-        self.folder.take()
+        self.folder.take().and_then(|folder| std::sync::Arc::try_unwrap(folder).ok())
     }
 
     fn stop_and_reap(&mut self) {
@@ -312,7 +344,8 @@ impl Driver<'_> {
         }
         self.ended = true;
         if sent.is_err() {
-            self.hand_off(!self.reaped)?;
+            // Undelivered, the kill leaves a helper of the group running even when the driver itself was reaped.
+            self.hand_off(!self.reaped || group_has_members(self.group))?;
             return sent;
         }
         // Delivery does not guarantee exit: a driver in kernel I/O may still own the device.
@@ -335,17 +368,17 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// Give the group to the reserved worker. While the driver itself may still run (`driver_pending`), the lease and
-    /// the folder go too; once it has been reaped, only its anchor is left, so they stay with the caller, which can still
-    /// end the lease cleanly and remove the folder.
-    fn hand_off(&mut self, driver_pending: bool) -> io::Result<()> {
+    /// Give the group to the reserved worker. While the driver or a helper of its group may still run (`pending`), the
+    /// lease and a share of the folder go too: the caller keeps its own share to collect the pages. Once only the
+    /// anchor is left, they stay with the caller, which can still end the lease cleanly and remove the folder.
+    fn hand_off(&mut self, pending: bool) -> io::Result<()> {
         let job = Cleanup {
             pid: self.pid,
             group: self.group,
             reaped: self.reaped,
             pipe: self.anchor.stdin.take(),
-            lease: if driver_pending { self.lease.as_deref_mut().and_then(Option::take) } else { None },
-            folder: if driver_pending { self.folder.take() } else { None },
+            lease: if pending { self.lease.as_deref_mut().and_then(Option::take) } else { None },
+            folder: if pending { self.folder.clone() } else { None },
         };
         // The reserved receiver waits for this one message for the lifetime of the sender.
         if let Err(failed) = self.cleanup.send(job) {
@@ -353,7 +386,6 @@ impl Driver<'_> {
             if let Some(slot) = self.lease.as_deref_mut() {
                 *slot = failed.0.lease;
             }
-            self.folder = failed.0.folder;
             return Err(io::Error::other("The scanner cleanup worker stopped."));
         }
         self.reaped = true;
@@ -712,6 +744,79 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!path.exists(), "the worker left the folder after the group ended");
+    }
+
+    #[test]
+    fn a_handed_off_folder_stays_for_collection_after_the_worker_is_done() {
+        let key = format!("collect-after-worker-{}", line!());
+        let mut lease = Some(crate::guard::lease(&key).unwrap());
+        let mut driver = Driver::spawn(Command::new("/bin/cat").stdin(Stdio::piped())).unwrap();
+        driver.lease = Some(&mut lease);
+        let folder = tempfile::tempdir().unwrap();
+        let page = folder.path().join("page-000001.png");
+        std::fs::write(&page, b"page").unwrap();
+        driver.hold_folder(folder);
+        let input = driver.child.stdin.take();
+        // Delivery succeeds, but the stand-in cannot exit until the test releases the input, so the worker takes it.
+        let _ = driver.send(Signal::KILL, |_, _| Ok(()));
+        drop(input);
+        // The worker lets go of the lease last, once the driver has ended. A lease ended so may start the device's rest,
+        // so only a job still holding the device (`Busy`) counts as held.
+        let busy = || crate::guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!busy(), "the worker kept the lease after the driver ended");
+        assert!(page.exists(), "the worker removed the page before the caller collected it");
+        let kept = driver.finish();
+        assert!(kept.is_some(), "the caller lost the folder once the worker was done");
+    }
+
+    #[test]
+    fn a_helper_that_outlives_its_driver_keeps_the_lease_with_the_worker() {
+        let key = format!("helper-outlives-{}", line!());
+        let mut lease = Some(crate::guard::lease(&key).unwrap());
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = Command::new("/bin/sh");
+        // The driver starts a helper in its group, records it, and waits for its input.
+        cmd.env("HELPER_PID", &helper_pid).stdin(Stdio::piped()).args([
+            "-c",
+            r#"sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"; read -r line"#,
+        ]);
+        let mut driver = Driver::spawn(&mut cmd).unwrap();
+        driver.lease = Some(&mut lease);
+        let input = driver.child.stdin.take();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !helper_pid.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let helper = std::fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        let driver_pid = driver.pid.as_raw_nonzero().get().to_string();
+        // Delivery succeeds, but nothing stops, so the worker takes the driver; then the driver alone ends.
+        let _ = driver.send(Signal::KILL, |_, _| Ok(()));
+        drop(input);
+        drop(driver);
+        assert!(!still_runs(&driver_pid), "the driver did not end");
+        // While the helper runs, the lease stays with the worker. A lease ended may start the device's rest, so only a
+        // job still holding the device (`Busy`) counts as held.
+        let busy = || crate::guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy);
+        let watch_until = Instant::now() + Duration::from_secs(1);
+        let mut held = busy();
+        while held && Instant::now() < watch_until {
+            std::thread::sleep(Duration::from_millis(20));
+            held = busy();
+        }
+        if let Some(pid) = helper.parse().ok().and_then(Pid::from_raw) {
+            let _ = rustix::process::kill_process(pid, Signal::KILL);
+        }
+        assert!(held, "the worker let go of the lease while a helper of the group still ran");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!busy(), "the worker kept the lease after the helper ended");
     }
 
     #[test]

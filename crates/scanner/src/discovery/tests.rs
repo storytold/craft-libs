@@ -1233,16 +1233,22 @@ fn each_screened_address_can_use_the_https_hostname() {
 #[test]
 fn real_route_backend_identifies_a_direct_interface_without_sending_a_packet() {
     let lookup = route::LOOKUP.expect("a supported desktop needs a route backend");
-    // Select a host number no local interface has on a connected IPv4 network. No host
-    // need exist there: the kernel lookup never connects or sends a probe.
+    // Select host numbers no local interface has on a connected IPv4 network, a few per network, since a more specific
+    // route (a VPN's) may take one of them elsewhere. No host need exist there: the kernel lookup never connects or
+    // sends a probe.
     let links = transport::subnets_by_link();
     let candidates: Vec<_> = links
         .iter()
         .filter(|s| !s.address.is_loopback() && (1..=30).contains(&s.prefix))
-        .filter_map(|s| {
+        .flat_map(|s| {
             let network = u32::from(s.address) & (u32::MAX << (32 - s.prefix));
             let hosts = (1u32 << (32 - s.prefix)) - 2;
-            (1..=hosts).map(|host| Ipv4Addr::from(network + host)).find(|ip| !links.iter().any(|local| local.address == *ip)).map(|ip| (s.link, ip))
+            let links = &links;
+            (1..=hosts)
+                .map(move |host| Ipv4Addr::from(network + host))
+                .filter(move |ip| !links.iter().any(|local| local.address == *ip))
+                .take(4)
+                .map(move |ip| (s.link, ip))
         })
         .collect();
     assert!(!candidates.is_empty(), "missing prerequisite: no connected non-loopback IPv4 subnet of prefix 1 to 30 has an unassigned host address");

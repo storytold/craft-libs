@@ -198,32 +198,42 @@ fn connect_before<T>(
     let end = if timeout.after.is_not_happening() { edge } else { now().checked_add(*timeout.after).unwrap_or(edge).min(edge) };
     // Leave the shortest usable TCP attempt inside the same deadline.
     let verify_by = end.checked_sub(LEAST_CONNECT).unwrap_or(end);
-    // The addresses are screened first, so only the ones that qualify share the connection time: a rejected one
-    // reserves none of it.
-    let mut screened = Vec::new();
-    for &address in addresses {
-        cap_connect_at(timeout, Some(end), now())?;
-        if eligible(address, verify_by) {
-            screened.push(address);
-        } else if now() >= verify_by {
-            // Expiring the verification window leaves only the reserved TCP time: the addresses already screened
-            // still get it, and with none, a timeout is reported even if this was the last candidate.
-            if screened.is_empty() {
-                return Err(ureq::Error::Timeout(timeout.reason));
+    // The next address that qualifies by `by`, from `next` on. A rejected one is passed over; one still unsettled at
+    // `by` is left where it is, for a later check with more time.
+    let mut screen = |next: &mut usize, by: Instant| -> Result<Option<std::net::SocketAddr>, ureq::Error> {
+        while let Some(&address) = addresses.get(*next) {
+            cap_connect_at(timeout, Some(end), now())?;
+            if eligible(address, by) {
+                *next += 1;
+                return Ok(Some(address));
             }
-            break;
+            if now() >= by {
+                return Ok(None);
+            }
+            *next += 1;
         }
-    }
-    let mut last = ureq::Error::ConnectionFailed;
-    for (index, &address) in screened.iter().enumerate() {
+        Ok(None)
+    };
+    let mut next = 0;
+    let Some(mut current) = screen(&mut next, verify_by)? else {
+        // Expiring the verification window with no address screened reports a timeout, even after the last one.
+        return Err(if now() >= verify_by { ureq::Error::Timeout(timeout.reason) } else { ureq::Error::ConnectionFailed });
+    };
+    let mut last: ureq::Error;
+    loop {
+        // Before this address connects, the next one is screened within half the time left, so only an alternative
+        // that qualifies shares the connection time, and checking it never takes the half this address keeps.
+        let checked = now();
+        let half = checked.checked_add(end.saturating_duration_since(checked) / 2).unwrap_or(end).min(verify_by);
+        let alternative = screen(&mut next, half)?;
         // Verification consumes the original deadline. TCP and TLS start their
         // remaining budget at the same instant after that check.
         let start = now();
         let mut budget = cap_connect_at(timeout, Some(end), start)?;
-        if index + 1 < screened.len() {
+        if alternative.is_some() {
             budget.after = ureq::unversioned::transport::time::Duration::Exact((*budget.after / 2).max(LEAST_CONNECT));
         }
-        match connect(address, start, budget) {
+        match connect(current, start, budget) {
             Err(e @ ureq::Error::Timeout(_)) => last = e,
             Err(ureq::Error::Io(e))
                 if matches!(e.kind(), Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable | Io::AddrNotAvailable)
@@ -233,8 +243,14 @@ fn connect_before<T>(
             }
             result => return result,
         }
+        current = match alternative {
+            Some(address) => address,
+            None => match screen(&mut next, verify_by)? {
+                Some(address) => address,
+                None => return Err(last),
+            },
+        };
     }
-    Err(last)
 }
 
 /// Closes the [`Edge`] when the request it was opened for returns.
@@ -1919,6 +1935,36 @@ mod transfer_tests {
         let alone = budget(|peer| peer.ip() == std::net::IpAddr::from([192, 168, 1, 8]));
         let shared = budget(|_| true);
         assert!(alone > shared, "the first address got {alone:?} with no eligible alternative, as when it shared {shared:?}");
+    }
+
+    #[test]
+    fn a_slow_check_of_an_alternative_leaves_a_verified_address_half_the_time() {
+        let peers: [std::net::SocketAddr; 2] = ["192.168.1.8:443".parse().unwrap(), "192.168.1.9:443".parse().unwrap()];
+        let start = Instant::now();
+        let end = start + Duration::from_secs(1);
+        let clock = std::cell::Cell::new(start);
+        let mut given = None;
+        let _ = connect_before(
+            &peers,
+            NextTimeout::default(),
+            end,
+            || clock.get(),
+            |peer, by| {
+                // The first address verifies at once; the second's check runs until its deadline without settling.
+                if peer == peers[1] {
+                    clock.set(by);
+                    return false;
+                }
+                true
+            },
+            |peer, _, timeout| {
+                given.get_or_insert((peer, *timeout.after));
+                Ok(())
+            },
+        );
+        let (first, budget) = given.expect("an address was tried");
+        assert_eq!(first, peers[0]);
+        assert!(budget >= (end - start) / 2, "the verified address kept only {budget:?} after its alternative's check");
     }
 
     #[test]
