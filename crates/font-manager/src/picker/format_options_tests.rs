@@ -262,16 +262,22 @@ fn document_fonts_in_a_view_find_the_documents_own_fonts() {
 /// technology's face stands in for it, and it stays missing.
 #[trial]
 fn document_fonts_with_a_format_suffix_need_that_technology() {
-    let catalog = catalog_of(&[&face("Mono Sans", "MonoSans-Regular", Kind::TrueType), &legacy_face("Legacy Sans", "Legacy Sans (OTF)")]);
+    let catalog = catalog_of(&[
+        &face("Mono Sans", "MonoSans-Regular", Kind::TrueType),
+        &legacy_face("Legacy Sans", "Legacy Sans (OTF)"),
+        &face("Alias (OTF)", "Alias", Kind::TrueType),
+    ]);
     let fonts = [
         DocumentFont::new("Mono Sans (TT)", "Regular", None),
         DocumentFont::new("Mono Sans (OTF)", "Regular", None),
         DocumentFont::new("Mono Sans (OTF)", "Regular", Some("MonoSans-Regular (OTF)")),
         // A face's own name that ends like a suffix names that face.
         DocumentFont::new("Legacy Sans (OTF)", "Regular", None),
+        // A PostScript name counts only the face's own PostScript name, not a family named like it.
+        DocumentFont::new("Absent", "Regular", Some("Alias (OTF)")),
     ];
     let status: Vec<FontStatus> = document_fonts(&catalog, &fonts).into_iter().map(|row| row.status).collect();
-    assert_eq!(status, [FontStatus::Installed, FontStatus::Missing, FontStatus::Missing, FontStatus::Installed]);
+    assert_eq!(status, [FontStatus::Installed, FontStatus::Missing, FontStatus::Missing, FontStatus::Installed, FontStatus::Missing]);
 }
 
 /// A TrueType face in Regular of the typographic family `family` (name ID 16) whose legacy family (ID 1) is `legacy`.

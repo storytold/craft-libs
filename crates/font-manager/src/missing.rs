@@ -125,12 +125,13 @@ fn rows_of(
         if rows.iter().any(|r| r.font == *font) {
             continue;
         }
-        let named_face = |ps: &str| by_postscript_name(ps).is_some_and(|face| of_named_technology(ps, &face));
+        let named_face =
+            |ps: &str| by_postscript_name(ps).is_some_and(|face| of_named_technology(ps, face.postscript_name.as_deref().into_iter(), &face));
         let status = if font.family.is_empty() || font.postscript_name.as_deref().is_some_and(named_face) {
             FontStatus::Installed
         } else {
             match resolve(&font.family, &font.style) {
-                Some((face, _)) if !of_named_technology(&font.family, &face) => FontStatus::Missing,
+                Some((face, _)) if !of_named_technology(&font.family, face_names(&face), &face) => FontStatus::Missing,
                 Some((_, Match::Exact)) => FontStatus::Installed,
                 Some((face, Match::NearestStyle)) => FontStatus::OtherStyle(face.style),
                 None => FontStatus::Missing,
@@ -142,11 +143,12 @@ fn rows_of(
 }
 
 /// Whether `face`, found for `name`, is of the technology a format suffix of `name` names (`"Minion Pro (OTF)"`); true
-/// when `name` has no suffix or is one of the face's own names ([`face_names`]), which the catalog finds before it reads
-/// a suffix. A face of another technology only stands in for the font, which stays missing.
-fn of_named_technology(name: &str, face: &FaceInfo) -> bool {
+/// when `name` has no suffix or is one of `own`, the face's names of the kind looked up (its PostScript name for a
+/// PostScript name, [`face_names`] for a family), which the catalog finds before it reads a suffix. A face of another
+/// technology only stands in for the font, which stays missing.
+fn of_named_technology<'a>(name: &str, mut own: impl Iterator<Item = &'a str>, face: &FaceInfo) -> bool {
     match split_format_suffix(name) {
-        Some((_, suffix)) if !face_names(face).any(|own| name_key(own) == name_key(name)) => has_technology(face, suffix),
+        Some((_, suffix)) if !own.any(|own| name_key(own) == name_key(name)) => has_technology(face, suffix),
         _ => true,
     }
 }
