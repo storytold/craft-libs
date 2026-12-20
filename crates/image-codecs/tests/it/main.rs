@@ -16,6 +16,8 @@ mod deep_exr;
 mod detect_caps;
 #[cfg(feature = "dpx")]
 mod dpx;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+mod esm;
 #[cfg(feature = "exr")]
 mod exr_cryptomatte;
 #[cfg(feature = "exr")]
