@@ -236,7 +236,7 @@ pub fn scene_log_mean(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> Opt
 /// photos, of which 16 have a starting look that Sony's in-camera DRO doesn't brighten. Held out one
 /// photo at a time, those 16 come out at a median dE76 of 6.4 from Lightroom's Auto results (8.3
 /// unedited; 18.8 with the previous percentile rule, which ended about 16 L* too bright); all 24 at 7.7
-/// (7.9 unedited). The steeper Exposure below [`EXPOSURE_KNEE`] and the per-photo Highlights, Shadows
+/// (7.9 unedited). The steeper Exposure below -1 EV and the per-photo Highlights, Shadows
 /// and Whites were tuned later on different photos (see the constants) and have not been measured on
 /// those 24.
 ///
