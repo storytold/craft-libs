@@ -697,13 +697,7 @@ pub(super) fn annotations<'p>(page: &Page<'p>, space: &PageSpace, links: &Links<
         let Some(Object::Dict(a)) = obj else { continue };
         let Some(r) = a.get::<PdfRect>(RECT) else { continue };
         let subtype = links.name_of(&a, SUBTYPE).unwrap_or_default();
-        let events = match a.get::<Dict<'p>>(AA) {
-            Some(aa) => aa
-                .entries()
-                .filter_map(|(key, value)| Some(Event { event: links.name(&key)?, action: actions.action(value, 0, &mut Vec::new())? }))
-                .collect(),
-            None => Vec::new(),
-        };
+        let events = actions.events(&a);
         out.push(Annotation {
             rect: space.rect([r.x0.min(r.x1), r.y0.min(r.y1), r.x0.max(r.x1), r.y0.max(r.y1)]),
             object: id.map(|id| id.obj_number),
@@ -730,6 +724,39 @@ struct Actions<'l, 'p> {
 }
 
 impl<'p> Actions<'_, 'p> {
+    /// An annotation's `/AA` actions, by event key in key order. Each entry counts against the
+    /// object budget, and nothing is read once the action, object or text budget is spent.
+    fn events(&mut self, a: &Dict<'p>) -> Vec<Event> {
+        let links = self.links;
+        if !a.contains_key(AA) {
+            return Vec::new();
+        }
+        if self.left == 0 || links.spent() || links.text_cut.get() {
+            self.truncated = true;
+            return Vec::new();
+        }
+        let Some(aa) = a.get::<Dict<'p>>(AA) else { return Vec::new() };
+        let mut events = Vec::new();
+        // `keys()` reads no values; `entries()` would read and sort every entry before the first
+        // one is charged.
+        for key in aa.keys() {
+            if self.left == 0 || !links.examine() {
+                self.truncated = true;
+                break;
+            }
+            let Some(value) = aa.get_raw::<Object<'p>>(key.as_ref()) else { continue };
+            let Some(event) = links.name(&key) else {
+                self.truncated = true;
+                break;
+            };
+            if let Some(action) = self.action(value, 0, &mut Vec::new()) {
+                events.push((key, Event { event, action }));
+            }
+        }
+        events.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
+        events.into_iter().map(|(_, event)| event).collect()
+    }
+
     /// `item` as an action, with the actions that follow it. `chain` holds the objects of the
     /// actions it follows, so a `/Next` loop ends.
     fn action(&mut self, item: MaybeRef<Object<'p>>, depth: usize, chain: &mut Vec<ObjectIdentifier>) -> Option<Action> {
@@ -794,7 +821,7 @@ impl<'p> Actions<'_, 'p> {
         let Some(t) = t else { return Vec::new() };
         let links = self.links;
         let target = |(id, obj): (Option<ObjectIdentifier>, Option<Object<'p>>), cut: &mut bool| match obj {
-            Some(Object::String(s)) => Some(Target { object: None, field: links.text(&s) }),
+            Some(Object::String(s)) => links.text(&s).map(|field| Target { object: None, field: Some(field) }),
             Some(Object::Dict(d)) => {
                 // A markup annotation's `/T` is its author, not a field name.
                 let field = matches!(d.get::<Name<'_>>(SUBTYPE).as_deref(), None | Some(b"Widget"));
@@ -834,8 +861,14 @@ impl<'p> Actions<'_, 'p> {
                     out.extend(state.map(|state| LayerState { state, layers: Vec::new() }));
                 }
                 (_, Some(Object::Dict(group))) if active_state => {
-                    if let Some(last) = out.last_mut() {
-                        last.layers.extend(self.links.text_of(&group, NAME));
+                    let name = self.links.text_of(&group, NAME);
+                    // A state that lost a group's name to the text budget is left out, not listed
+                    // with part of its groups.
+                    if name.is_none() && self.links.text_cut.get() {
+                        out.pop();
+                        active_state = false;
+                    } else if let Some(last) = out.last_mut() {
+                        last.layers.extend(name);
                     }
                 }
                 _ => {}
@@ -919,26 +952,28 @@ impl<'p> Tree<'_, 'p> {
                     self.truncated = true;
                     return None;
                 }
+                // The role is decoded before the subtree, which may spend the text budget.
                 let role = d.get::<Name<'p>>(S);
+                let role_text = role.as_ref().and_then(|r| self.links.name(r));
                 Some(StructKid::Element(StructElement {
-                    standard: role.as_ref().and_then(|r| self.standard(r)),
+                    standard: role.as_ref().zip(role_text.clone()).and_then(|(r, text)| self.standard(r, text)),
                     title: self.links.text_of(&d, T),
                     alt: self.links.text_of(&d, ALT),
                     actual_text: self.links.text_of(&d, ACTUAL_TEXT),
                     lang: self.links.text_of(&d, LANG),
                     page,
                     kids: self.kids(d.get_raw::<Object<'p>>(K), page, depth + 1),
-                    role: role.as_ref().and_then(|r| self.links.name(r)).unwrap_or_default(),
+                    role: role_text.unwrap_or_default(),
                 }))
             }
         }
     }
 
-    /// The standard type `role` is, or reaches within `MAX_ROLE_STEPS` RoleMap steps.
-    fn standard(&self, role: &Name<'_>) -> Option<String> {
+    /// The standard type `role` (decoded as `text`) is, or reaches within `MAX_ROLE_STEPS` RoleMap
+    /// steps.
+    fn standard(&self, role: &Name<'_>, mut text: String) -> Option<String> {
         let mut name = role.clone();
         for step in 0..=MAX_ROLE_STEPS {
-            let text = self.links.name(&name)?;
             if is_standard(&text) {
                 return Some(text);
             }
@@ -946,6 +981,7 @@ impl<'p> Tree<'_, 'p> {
                 break;
             }
             name = self.role_map.get::<Name<'p>>(name.as_ref())?;
+            text = self.links.name(&name)?;
         }
         None
     }

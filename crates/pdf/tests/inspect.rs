@@ -1025,5 +1025,68 @@ fn a_string_the_text_budget_rejects_drops_what_depends_on_it() {
         format!("{whole:?} then {cut:?}"),
     );
 
+    // "Link", "SetOCGState", "OFF", "C", "ON" and "A" fit; the second ON group's "BB" does not.
+    let pdf = annotated(
+        "",
+        &["<< /Subtype /Link /Rect [0 0 10 10] /A << /S /SetOCGState /State [/OFF 7 0 R /ON 5 0 R 6 0 R] >> >>".into()],
+        &["<< /Type /OCG /Name (A) >>".into(), "<< /Type /OCG /Name (BB) >>".into(), "<< /Type /OCG /Name (C) >>".into()],
+    );
+    let whole = states(&inspect_one(&pdf));
+    let page = page_with(&pdf, Limits { max_text_bytes: 23, ..Limits::default() });
+    let cut = states(&page);
+    let off_c = vec![("OFF".to_string(), vec!["C".to_string()])];
+    check("cut group name", whole.len() == 2 && cut == off_c && page.truncated, format!("{whole:?} then {cut:?}"));
+
+    // "Link" and "Hide" fit; the target's "FieldName" does not.
+    let pdf = annotated("", &["<< /Subtype /Link /Rect [0 0 10 10] /A << /S /Hide /T (FieldName) >> >>".into()], &[]);
+    let whole = target(&inspect_one(&pdf));
+    let page = page_with(&pdf, Limits { max_text_bytes: 12, ..Limits::default() });
+    let cut = target(&page);
+    check(
+        "string Hide target",
+        whole == Some((None, Some("FieldName".into()))) && cut.is_none() && page.truncated,
+        format!("{whole:?} then {cut:?}"),
+    );
+
+    // "Sect" and "P" fit; the paragraph's title does not. The section keeps the role it was read with.
+    let pdf = annotated(&format!("/StructTreeRoot << /K << /S /Sect /K << /S /P /T ({}) >> >> >>", "x".repeat(100)), &[], &[]);
+    let doc = document_with(&pdf, Limits { max_text_bytes: 10, ..Limits::default() });
+    let top = doc.structure.as_ref().and_then(|s| s.first()).map(|e| (e.role.clone(), e.standard.clone()));
+    check("role before the subtree", doc.truncated && top == Some(("Sect".into(), Some("Sect".into()))), format!("{top:?}"));
+
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// An annotation's `/AA` walk stops once a budget is spent and reads no key after: an annotation
+/// listed past the page's action budget, and one whose walk runs past the object budget, leave
+/// the text budget to the strings read after it.
+#[test]
+fn an_additional_actions_walk_reads_nothing_once_a_budget_is_spent() {
+    let keys: String = (0..100).map(|i| format!("/A{i} 1 ")).collect();
+    let annot = format!("<< /Subtype /Link /Rect [0 0 10 10] /Contents (c) /AA << {keys}>> >>");
+    let mut failures = Vec::new();
+
+    // 150 listings of 100 entries each pass the 10,000 actions a page reads; the text budget holds
+    // the keys of 100 walks, not of 150.
+    let listed = 150;
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [{}] >>", "4 0 R ".repeat(listed)),
+    ];
+    objects.push(annot.clone());
+    let page = page_with(&pdf_of(&objects), Limits { max_text_bytes: 35_000, ..Limits::default() });
+    let read = page.annotations.iter().filter(|a| a.contents.as_deref() == Some("c")).count();
+    if !page.truncated || page.annotations.len() != listed || read != listed {
+        failures.push(format!("action budget: {read} of {} listings read their contents, truncated {}", page.annotations.len(), page.truncated));
+    }
+
+    // An object budget of 50 ends the walk early; the text budget doesn't hold all 100 keys.
+    let page = page_with(&annotated("", &[annot], &[]), Limits { max_objects: 50, max_text_bytes: 155, ..Limits::default() });
+    let contents = page.annotations.first().map(|a| a.contents.clone());
+    if !page.truncated || contents != Some(Some("c".into())) {
+        failures.push(format!("object budget: contents {contents:?}, truncated {}", page.truncated));
+    }
+
     assert!(failures.is_empty(), "{failures:#?}");
 }
