@@ -315,6 +315,66 @@ mod tests {
     }
 
     #[test]
+    fn collection_listing_rejects_duplicate_table_tags_in_any_face() -> Result<(), Box<dyn std::error::Error>> {
+        let regular = face("Regular")?;
+        let bold = face("Bold")?;
+        let packed = encode_font_collection(&[&regular, &bold], 8192)?;
+        assert_eq!(list_collection_faces(&packed)?.len(), 2);
+        for index in 0..2 {
+            let mut malformed = packed.clone();
+            let offset = HEADER_BYTES + index * 4;
+            let directory = u32::from_be_bytes(malformed[offset..offset + 4].try_into()?) as usize;
+            let count = usize::from(u16::from_be_bytes(malformed[directory + 4..directory + 6].try_into()?));
+            let records = directory + HEADER_BYTES;
+            let last_tag = records + (count - 1) * RECORD_BYTES;
+            malformed.copy_within(records..records + 4, last_tag);
+            assert_eq!(list_collection_faces(&malformed), Err(FontCollectionReadError::InvalidCollection), "face {index}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn collection_listing_rejects_out_of_file_table_records() -> Result<(), Box<dyn std::error::Error>> {
+        let regular = face("Regular")?;
+        let cff: &[u8] = include_bytes!("../../font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf");
+        let packed = encode_font_collection(&[&regular, cff], 64 << 10)?;
+        let collection = CollectionRef::new(&packed)?;
+        for (index, tag) in [(0, b"name"), (0, b"glyf"), (0, b"loca"), (0, b"head"), (1, b"CFF ")] {
+            let font = collection.get(index)?;
+            let record = font.table_directory().table_records().iter().position(|record| record.tag() == Tag::new(tag)).ok_or("Missing fixture table")?;
+            let offset = HEADER_BYTES + index as usize * 4;
+            let directory = u32::from_be_bytes(packed[offset..offset + 4].try_into()?) as usize;
+            let entry = directory + HEADER_BYTES + record * RECORD_BYTES;
+            for field in [8, 12] {
+                let mut malformed = packed.clone();
+                malformed[entry + field..entry + field + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+                assert_eq!(list_collection_faces(&malformed), Err(FontCollectionReadError::InvalidCollection), "face {index}, {tag:?}, field {field}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn collection_listing_accepts_a_missing_name_table_as_partial() -> Result<(), Box<dyn std::error::Error>> {
+        let regular = face("Regular")?;
+        let mut packed = encode_font_collection(&[&regular], 4096)?;
+        let font = CollectionRef::new(&packed)?.get(0)?;
+        let records = font.table_directory().table_records();
+        let count = records.len();
+        let name = records.iter().position(|record| record.tag() == Tag::new(b"name")).ok_or("Missing fixture table")?;
+        let directory = u32::from_be_bytes(packed[HEADER_BYTES..HEADER_BYTES + 4].try_into()?) as usize;
+        let start = directory + HEADER_BYTES + name * RECORD_BYTES;
+        let end = directory + HEADER_BYTES + count * RECORD_BYTES;
+        packed.copy_within(start + RECORD_BYTES..end, start);
+        packed[directory + 4..directory + 6].copy_from_slice(&u16::try_from(count - 1)?.to_be_bytes());
+        let listed = list_collection_faces(&packed)?;
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].family.is_none() && listed[0].style.is_none() && listed[0].names_partial);
+        assert_eq!(listed[0].sfnt_format, Some(FontBinaryFormat::TrueType));
+        Ok(())
+    }
+
+    #[test]
     fn lists_truetype_faces_with_only_empty_glyphs() -> Result<(), Box<dyn std::error::Error>> {
         let regular = face("Regular")?;
         let original = FontRef::new(&regular)?;
