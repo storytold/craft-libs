@@ -1886,6 +1886,7 @@ dependencies = [
  "craft-font-features",
  "craft-font-info",
  "craft-font-manager",
+ "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "craft-font-source",
  "craft-font-store",
@@ -2940,6 +2941,7 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "encoding_rs",
  "fontique",
@@ -2951,6 +2953,7 @@ dependencies = [
  "unicode-segmentation",
  "windows-registry",
  "write-fonts 0.54.1",
+ "yeslogic-fontconfig-sys",
 ]
 
 [[package]]
@@ -3006,6 +3009,13 @@ dependencies = [
  "skrifa 0.47.0",
  "tempfile",
  "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-os-fontconfig"
+version = "0.1.0"
+dependencies = [
+ "yeslogic-fontconfig-sys",
 ]
 
 [[package]]

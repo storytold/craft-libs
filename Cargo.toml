@@ -134,6 +134,7 @@ craft-font-color = { path = "crates/font-color" }
 craft-font-features = { path = "crates/font-features" }
 craft-font-info = { path = "crates/font-info" }
 craft-font-manager = { path = "crates/font-manager" }
+craft-font-os-fontconfig = { path = "crates/font-os-fontconfig" }
 craft-font-os-windows = { path = "crates/font-os-windows" }
 craft-font-source = { path = "crates/font-source" }
 craft-font-store = { path = "crates/font-store" }
