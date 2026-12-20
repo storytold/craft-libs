@@ -923,13 +923,17 @@ fn an_inactive_tab_opens_its_own_context_menu_when_the_active_tab_has_no_rows() 
 
 #[trial]
 fn an_empty_dock_tab_context_does_not_open_the_button_menu() {
-    let mut fixture = docked_closing_menu(true);
+    let requested = Rc::new(Cell::new(None));
+    let mut fixture = docked_closing_menu_with_tab_rows(true, Rc::new(Cell::new(false)), Rc::clone(&requested));
     let tab = fixture.by_label("Panel 0").expect("the empty dock tab");
     right_click(&mut fixture, &tab);
     assert!(fixture.by_role(Role::MENU).is_empty(), "the pointer does not fall back to button rows");
     focus_closing_menu_active_tab(&mut fixture);
     fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
     assert!(fixture.by_role(Role::MENU).is_empty(), "the keyboard does not fall back to button rows");
+    requested.set(Some(tab.center()));
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the host context request does not fall back to button rows");
     let separator = fixture.by_label("Panel 2").expect("a tab in the adjacent group").rect.left();
     let button =
         closing_menu_buttons(&fixture).into_iter().find(|button| button.rect.center().x < separator).expect("the docked panel's own menu button");

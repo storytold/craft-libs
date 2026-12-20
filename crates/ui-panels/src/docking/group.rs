@@ -289,15 +289,14 @@ const SHOW_HIDDEN: &str = "menu_show_hidden";
 #[derive(Clone, Copy, Default)]
 struct ShowHidden(bool);
 
-/// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
-/// request on a tab in the last pass, or a host's request ([`ask_menu`]).
+/// A tab-context request's point, read once by the group's next `update`, whether sent by the tab or by the host.
 #[derive(Clone, Copy, Default)]
-struct MenuAsked(Option<PointMenu>);
+struct MenuAsked(Option<Pos2>);
 
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
-    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(PointMenu::Group(at))));
+    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(at)));
 }
 
 type HeaderHookFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -936,15 +935,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // header or body runs stays for the next pass.
         // Register even without a new request or a visible button; the popup can outlive both.
         let popup = cx.popup("panel_menu");
-        if let Some(request) = cx.take::<MenuAsked>().and_then(|asked| asked.0) {
-            let dedicated = matches!(request, PointMenu::Tab(_)) && self.tab_context_enabled;
+        if let Some(at) = cx.take::<MenuAsked>().and_then(|asked| asked.0) {
             let menu = if !self.tab_menu.is_empty() {
-                Some(PointMenu::Tab(request.at()))
-            } else if dedicated {
+                Some(PointMenu::Tab(at))
+            } else if self.tab_context_enabled {
                 popup.close(cx);
                 None
             } else {
-                self.menu.as_ref().map(|_| PointMenu::Group(request.at()))
+                self.menu.as_ref().map(|_| PointMenu::Group(at))
             };
             if let Some(menu) = menu {
                 cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(menu);
@@ -986,7 +984,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             self.start_drag(&mut cx);
         }
         if let Some(request) = &self.reported.menu {
-            cx.memory::<MenuAsked>().0 = Some(PointMenu::Tab(request.at));
+            cx.memory::<MenuAsked>().0 = Some(request.at);
             // The next pass must run the group, so its `update` opens the menu: a host whose columns are memoized on
             // their panels' versions would otherwise replay the group and keep the request unread.
             crate::runtime::frame::request_repaint(&cx.core.ctx);
