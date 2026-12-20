@@ -8,7 +8,7 @@ use super::sizes::{Leaf, Preset, Slot, leaves};
 use super::theme::{Size, TextSizeSteps};
 
 /// The value of one override: a length in logical pixels; a corner radius of 999 gives pills.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum SizeValue {
     /// A length.
     Number(f32),
@@ -20,7 +20,7 @@ pub type SizeMap = BTreeMap<String, SizeValue>;
 /// An app's size overrides. A path is a base value (`size.*`, `space.*`, `radius.*`,
 /// `stroke.*`, `typography.<role>.size` and `.line_height`), which every size derived from it
 /// follows. A size set's own map wins over `all`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct AppSizes {
     /// For every size set.
     pub all: SizeMap,
@@ -32,6 +32,42 @@ pub struct AppSizes {
     /// not part of `sizes.json`, so [`AppSizes::parse`] gives the default.
     pub text_steps: TextSizeSteps,
 }
+
+/// Base values that follow another's override when an app sets none of their own: a push button stands a control high
+/// in an app that changes the control's height alone, a menu row and a list's row too, a dialog's footer button a push button high, a
+/// list dialog and a table dialog as wide as the app's other dialogs, a
+/// dialog is padded as a panel is, a fader's least track a control high, an editor's plot as tall as the app's other
+/// plots, and a page keeps the rhythm of the gaps its own stand in for. Each size set gives
+/// the follower the value it follows.
+pub(crate) const FOLLOWS: [(&str, &str); 27] = [
+    ("size.button", "size.control.md"),
+    ("size.row.menu", "size.control.md"),
+    ("size.row.item", "size.control.md"),
+    ("size.row.tree", "size.row.item"),
+    ("size.dialog.button_height", "size.button"),
+    ("size.dialog.message_button", "size.dialog.button_height"),
+    ("size.dialog.list", "size.dialog.least"),
+    ("size.dialog.table", "size.dialog.least"),
+    ("space.pad.dialog", "space.pad.regular"),
+    ("size.page.button", "size.button"),
+    ("size.page.gap.title", "space.gap.tight"),
+    ("size.page.gap.lead", "space.gap.section"),
+    ("size.page.gap.actions", "space.gap.stack"),
+    ("size.page.gap.section", "space.gap.section"),
+    ("size.page.gap.heading", "space.gap.stack"),
+    ("size.page.gap.link", "space.gap.stack"),
+    ("size.pane.gap", "space.gap.tight"),
+    ("size.fader.least", "size.control.md"),
+    ("size.plot.editor", "size.plot.height"),
+    ("typography.page_title.size", "typography.heading.size"),
+    ("typography.page_title.line_height", "typography.heading.line_height"),
+    ("typography.message_title.size", "typography.heading.size"),
+    ("typography.message_title.line_height", "typography.heading.line_height"),
+    ("typography.message_body.size", "typography.body.size"),
+    ("typography.message_body.line_height", "typography.body.line_height"),
+    ("space.pad.message_x", "space.pad.roomy"),
+    ("space.pad.message_y", "space.pad.roomy"),
+];
 
 /// The base paths an app may override: sizes, spacing, corner radii, strokes and type sizes, not the
 /// edge or fonts.
@@ -80,6 +116,12 @@ impl AppSizes {
         self.all.is_empty() && self.compact.is_empty() && self.comfortable.is_empty()
     }
 
+    /// The override of base value `path` (with no `base.` prefix) in `merged`: its own, else the one of the value it
+    /// follows when it has none, through every step of `FOLLOWS`.
+    pub(crate) fn override_of<'m>(merged: &'m SizeMap, path: &str) -> Option<&'m SizeValue> {
+        merged.get(path).or_else(|| FOLLOWS.iter().find(|(own, _)| *own == path).and_then(|(_, of)| Self::override_of(merged, of)))
+    }
+
     /// The overrides for `size`: `all`, with the set's own map over it.
     pub(crate) fn merged(&self, size: Size) -> SizeMap {
         let own = match size {
@@ -98,7 +140,7 @@ impl AppSizes {
             return;
         }
         for Leaf { path, slot, .. } in leaves(base) {
-            let Some(value) = path.strip_prefix("base.").and_then(|p| merged.get(p)) else { continue };
+            let Some(value) = path.strip_prefix("base.").and_then(|p| Self::override_of(&merged, p)) else { continue };
             let SizeValue::Number(n) = value;
             if let Slot::Num(x) | Slot::Length(x) = slot {
                 *x = *n;

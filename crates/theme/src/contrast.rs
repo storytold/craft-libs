@@ -12,6 +12,15 @@ pub fn text_contrast_min(contrast: Contrast) -> f64 {
     }
 }
 
+/// The least contrast ratio non-text elements (controls, boundaries, icons) need against their background:
+/// WCAG non-text minimum, and the higher minimum under high contrast.
+pub fn non_text_contrast_min(contrast: Contrast) -> f64 {
+    match contrast {
+        Contrast::Standard => values::NON_TEXT_MIN.0,
+        Contrast::High => values::NON_TEXT_MIN.1,
+    }
+}
+
 /// WCAG relative luminance, 0 (black) to 1 (white). Alpha is ignored.
 pub fn relative_luminance(c: Rgba) -> f64 {
     let [r, g, b] = c.to_linear();
@@ -22,6 +31,15 @@ pub fn relative_luminance(c: Rgba) -> f64 {
 pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// White or black, whichever contrasts more with every colour of `bgs` (the better of the two worst ratios), white
+/// on a tie: the text a theme derives on a solid fill, and the ink on a colour the user or the data chose.
+pub fn extreme_ink(bgs: impl IntoIterator<Item = Rgba>) -> Rgba {
+    let (white, black) = bgs
+        .into_iter()
+        .fold((f64::INFINITY, f64::INFINITY), |(w, b), bg| (w.min(contrast_ratio(Rgba::WHITE, bg)), b.min(contrast_ratio(Rgba::BLACK, bg))));
+    if white >= black { Rgba::WHITE } else { Rgba::BLACK }
 }
 
 /// Returns `fg` unchanged if it already has at least `min` contrast on `bg`. Otherwise moves its

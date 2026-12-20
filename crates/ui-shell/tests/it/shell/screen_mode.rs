@@ -6,9 +6,10 @@ use craft_host::target::{Os, ShellInfo};
 use craft_ui::contract::{Bind, CommandSet, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::commands::CommandScope;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::take_output;
-use craft_ui::shell::{AppShell, ScreenMode, ScreenModeSet, Slot};
+use craft_ui::shell::{AppShell, PageKind, ScreenMode, ScreenModeSet, Slot};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Frames, trial};
@@ -96,6 +97,99 @@ fn on_windows_a_maximized_window_leaves_maximized_before_full_screen_and_returns
     settle(&windows, &mut mode);
     mode = ScreenMode::Standard;
     assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)]);
+}
+
+/// A presentation page uses the shell's real hold path; rerunning the frame must not repeat its window actions.
+fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rerun: bool) -> Out {
+    windows.frame(vec![], vec![], |ui| {
+        AppShell::new(WindowKey::main())
+            .screen_mode(Bind::bound(&mut *mode))
+            .body(|ui, _, _| {
+                Text::new("Document").show(ui);
+            })
+            .page(
+                shown,
+                CommandScope::APP,
+                |_| None,
+                |ui, _, _| {
+                    Text::new("Slides").show(ui);
+                },
+            )
+            .page_kind(PageKind::Presentation)
+            .show(ui, &mut ());
+        if rerun && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial reruns the presentation pass");
+        }
+    })
+}
+
+/// A page holds full screen without changing the user's mode, restores maximization when hidden, and respects an
+/// OS exit until the page is hidden and shown again.
+#[trial]
+fn a_presentation_page_holds_full_screen_and_hiding_it_restores_the_window() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    windows.root_info(root(false, true));
+    let mut mode = ScreenMode::Standard;
+    for _ in 0..SETTLED_FRAMES {
+        presentation_frame(&windows, &mut mode, false, false);
+    }
+    assert_eq!(
+        screen_commands(&presentation_frame(&windows, &mut mode, true, true)),
+        [ViewportCommand::Maximized(false), ViewportCommand::Fullscreen(true)],
+        "the hold enters full screen once, restoring the maximized window first"
+    );
+    assert_eq!(mode, ScreenMode::Standard, "the page's hold does not write the bound mode");
+    windows.root_info(root(true, false));
+    for _ in 0..SETTLED_FRAMES {
+        assert!(screen_commands(&presentation_frame(&windows, &mut mode, true, false)).is_empty());
+    }
+    assert_eq!(
+        screen_commands(&presentation_frame(&windows, &mut mode, false, true)),
+        [ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)],
+        "hiding the page leaves full screen before restoring maximization, once across both passes"
+    );
+    assert_eq!(mode, ScreenMode::Standard);
+
+    windows.root_info(root(false, true));
+    for _ in 0..SETTLED_FRAMES {
+        presentation_frame(&windows, &mut mode, false, false);
+    }
+    presentation_frame(&windows, &mut mode, true, false);
+    windows.root_info(root(true, false));
+    for _ in 0..SETTLED_FRAMES {
+        presentation_frame(&windows, &mut mode, true, false);
+    }
+    windows.root_info(root(false, false));
+    for _ in 0..SETTLED_FRAMES {
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, true, true));
+        assert!(!sent.contains(&ViewportCommand::Fullscreen(true)), "an OS exit releases the shown page's hold: {sent:?}");
+        assert_eq!(mode, ScreenMode::Standard, "an OS exit during the hold keeps the binding");
+    }
+    presentation_frame(&windows, &mut mode, false, false);
+    assert_eq!(
+        screen_commands(&presentation_frame(&windows, &mut mode, true, true)),
+        [ViewportCommand::Fullscreen(true)],
+        "hiding the page ends the release, so showing it can hold full screen again"
+    );
+    assert_eq!(mode, ScreenMode::Standard);
+
+    mode = ScreenMode::FullScreen;
+    windows.root_info(root(true, false));
+    for _ in 0..SETTLED_FRAMES {
+        presentation_frame(&windows, &mut mode, true, false);
+    }
+    windows.root_info(root(false, false));
+    for _ in 0..SETTLED_FRAMES {
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, true, true));
+        assert!(!sent.contains(&ViewportCommand::Fullscreen(true)), "a full-screen binding cannot override the released hold: {sent:?}");
+        assert_eq!(mode, ScreenMode::FullScreen, "releasing the hold preserves the full-screen binding");
+    }
+    assert_eq!(
+        screen_commands(&presentation_frame(&windows, &mut mode, false, true)),
+        [ViewportCommand::Fullscreen(true)],
+        "ending the released hold restores the bound full-screen mode"
+    );
+    assert_eq!(mode, ScreenMode::FullScreen);
 }
 
 /// An application command on F, and a momentary command whose held F12 makes the `trialHeld` scope's keys work.
@@ -203,12 +297,20 @@ fn focus_frame(frames: &mut Frames, mode: &mut ScreenMode, dropped: &mut bool, e
             .mode_set(ScreenModeSet::Document)
             .screen_mode(Bind::bound(&mut *mode))
             .dropped(Bind::bound(&mut *dropped))
-            .top(Slot::new("screen").screen_bar(), |ui, _, _: &mut ()| {
-                Text::new("Screen").show(ui);
-            })
-            .top(Slot::new("ribbon").drops(), |ui, _, _: &mut ()| {
-                Text::new("Ribbon").show(ui);
-            })
+            .top(
+                Slot::new("screen").screen_bar(),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    Text::new("Screen").show(ui);
+                },
+            )
+            .top(
+                Slot::new("ribbon").drops(),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    Text::new("Ribbon").show(ui);
+                },
+            )
             .body(|ui, _, _| {
                 Text::new("Document").show(ui);
             })

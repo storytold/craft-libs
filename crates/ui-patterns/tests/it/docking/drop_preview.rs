@@ -2,14 +2,14 @@
 
 use super::Numbered;
 use craft_behavior::Axis;
-use craft_behavior::dock::{Layout, Node, SplitSize, Workspace};
+use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, DragUnit, FloatSpace, GroupAt, float_drop};
+use craft_ui::docking::{DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, WindowColumn, float_drop};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Pos2, Rect, Shape, Ui, Vec2};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -93,6 +93,17 @@ fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
     mark
 }
 
+/// Presses the tab of `panel` and drags it to `to`, holding the button there.
+fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
+    let from = tab(bed, panel).center();
+    bed.fixture.frame(vec![moved(from)]);
+    bed.fixture.frame(vec![press(from)]);
+    for step in 1..=4 {
+        bed.fixture.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))]);
+    }
+    bed.fixture.frame(Vec::new());
+}
+
 /// The rect the area shows the group of `panel` in.
 fn group_rect(bed: &Bed, panel: usize) -> Rect {
     let layout = bed.workspace.borrow().layout().clone();
@@ -133,6 +144,51 @@ fn a_tab_joining_a_group_marks_the_group_and_its_tab_line_and_a_reorder_marks_th
     assert!(matches!(mark, DropMark::Line { .. }), "a reorder inside its own strip marks its line only: {mark:?}");
 }
 
+/// A tab that joins a group whose rect grows once its own group goes marks the group as it is under the pointer, as
+/// production did, not the larger rect the group takes after the drop.
+#[trial]
+fn a_tab_joining_a_group_marks_the_group_as_shown_now_not_the_rect_it_grows_to() {
+    let mut bed = bed();
+    let before = group_rect(&bed, 3);
+    let target = tab(&bed, 3);
+    let mark = drop_tab(&mut bed, 4, Pos2::new(target.right() + 20.0, target.center().y));
+    let DropMark::Region { area, line: Some(_), .. } = mark else { panic!("a tab join marks a region with its tab line: {mark:?}") };
+    let after = group_rect(&bed, 4);
+    assert_eq!(after, group_rect(&bed, 3), "the tab joined the right group");
+    assert!(after.height() > before.height() + SLACK, "the group grew once the top group went: {before:?} -> {after:?}");
+    assert!(same(area, before), "the mark {area:?} is the group as it was under the pointer: {before:?}");
+}
+
+/// A tab drag names its panel inside the region a drop takes, at the region's top, as group drags do; no badge with
+/// the name follows the pointer.
+#[trial]
+fn a_tab_drag_names_its_panel_inside_the_drop_region_and_not_by_the_pointer() {
+    let mut bed = bed();
+    let own = tab(&bed, 2);
+    let right = group_rect(&bed, 3);
+    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
+    hold_tab_at(&mut bed, 2, to);
+    let Some(DropMark::Region { area, .. }) = drag::mark(bed.fixture.ctx()) else { panic!("the dock marks the region below the right group") };
+    assert!(to.y > area.center().y, "the pointer {to:?} is in the region's lower half: {area:?}");
+    let names: Vec<Rect> = bed
+        .fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "Panel 2" => Some(shape.visual_bounding_rect()),
+            _ => None,
+        })
+        .filter(|rect| !own.intersects(*rect))
+        .collect();
+    assert!(!names.is_empty(), "the panel's name shows while it is dragged");
+    for name in &names {
+        // The pointer is in the region's lower half, so a badge beside it would be too.
+        assert!(area.contains_rect(*name) && name.bottom() < area.center().y, "the name {name:?} sits at the top of the region {area:?}");
+    }
+    bed.fixture.frame(vec![release(to)]);
+    bed.fixture.settle();
+}
+
 /// A strip along the layout's top edge takes tab joins: the band there, where a drop adds a full-width row, reaches
 /// into the strip only near the edge.
 #[trial]
@@ -150,6 +206,24 @@ fn a_tab_dropped_on_a_strip_at_the_layouts_top_edge_joins_its_group_and_the_edge
     assert!(group_rect(&bed, 1).width() >= area.width() - SLACK, "the panel went to a full-width row on top");
 }
 
+/// A tab dropped at the window edge beside a start dock makes a new outer column there: the band centred on the
+/// outermost column's start edge reaches the window edge, so the drop does not need room the dock lacks.
+#[trial]
+fn a_tab_dropped_at_the_window_edge_beside_a_start_dock_makes_a_new_outer_column() {
+    let start = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![1], 0)]).with_width(150.0)]);
+    let end = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec![3, 4], 0)]).with_width(150.0)]);
+    let rest = Node::split(Axis::X, SplitSize::Ratio(0.7), Node::tabs(vec![2], 0), end);
+    let mut bed = bed_on(Node::split(Axis::X, SplitSize::FixedFirst(150.0), start, rest));
+    // The dock area fills the room from its origin, so x = 3 is 3 pt from the window edge.
+    drop_tab(&mut bed, 4, Pos2::new(3.0, ROOM.y * 0.5));
+    let layout = bed.workspace.borrow().layout().clone();
+    let path = layout.dock_path(DockEdge::Start).expect("the start dock stays");
+    let Some(Node::Dock { columns, .. }) = craft_behavior::dock::node_at(layout.root.as_ref().unwrap(), &path) else { panic!("a start dock") };
+    let panels: Vec<Vec<usize>> = columns.iter().map(|column| column.groups.iter().flat_map(|group| group.panels.clone()).collect()).collect();
+    assert_eq!(panels, vec![vec![4], vec![1]], "the dropped panel is a new column on the window-edge side of the docked one");
+    assert!(tab(&bed, 4).right() <= tab(&bed, 1).left() + SLACK, "the new column shows outside the old one");
+}
+
 /// A drop that floats a panel in open room marks the region the window takes, as a docked drop marks its group's: one
 /// outline with a light fill around the pointer, where the window lands.
 #[trial]
@@ -159,4 +233,34 @@ fn a_float_drop_marks_the_region_its_window_takes_under_the_pointer() {
     let dropped = float_drop(&DragUnit::Panel(2_usize), &space, at, Some(Vec2::new(52.0, 400.0)), None, false);
     let DropMark::Region { area, line: None, .. } = dropped.mark else { panic!("a float marks a region: {:?}", dropped.mark) };
     assert!(area.contains(at), "the region {area:?} lies under the pointer {at:?}");
+}
+
+/// A float area shorter than a collapsed strip limits its position without shrinking the mark or the chip's clear area.
+#[trial]
+fn a_collapsed_strip_taller_than_the_float_area_marks_the_whole_landed_strip() {
+    let sizes = DockSizes::of(&egui::Context::default());
+    let strip = Vec2::new(sizes.iconic_least, sizes.strip * 4.0);
+    let space = FloatSpace::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(ROOM.x, strip.y / 2.0)), &sizes);
+    for rtl in [false, true] {
+        for share in [0.25, 0.75] {
+            let column = Column::new(vec![Group::new(vec![2_usize], 0)]).with_iconic(true);
+            let mut layout = Layout::new(Some(Node::dock(DockEdge::Start, vec![column])), Vec::new());
+            let at = Pos2::new(space.area.width() * share, space.area.center().y);
+            let dropped = float_drop(&DragUnit::Column(2), &space, at, None, Some(strip), rtl);
+            let DropMark::Region { area, .. } = dropped.mark else { panic!("the float marks its strip") };
+            let clear = dropped.beside.expect("the chip keeps off the strip").clear;
+            layout.apply(dropped.action).expect("the column floats");
+            let window = layout.floating.first().expect("the floated window exists");
+            let edge = window.edge.expect("the collapsed window keeps to an edge");
+            let landed = WindowColumn::collapsed(edge, strip, (strip.x, strip.x))
+                .shown(window.rect, space.chrome, rtl)
+                .expect("the collapsed window shows its strip");
+            assert!(landed.height() > space.area.height(), "the strip remains taller than the float area");
+            assert!(area.contains_rect(landed) && landed.contains_rect(area), "the mark {area:?} matches the landed strip {landed:?}");
+            assert!(
+                clear.contains_rect(landed) && landed.contains_rect(clear),
+                "the chip's clear area {clear:?} matches the landed strip {landed:?}"
+            );
+        }
+    }
 }

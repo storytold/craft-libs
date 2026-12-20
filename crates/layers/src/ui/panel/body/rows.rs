@@ -5,14 +5,16 @@ use craft_keymap::Mods;
 use craft_ui::contract::{BodyCx, MemoKey, MemoProps, OpenChange, Revision, SweepApply, Tracked};
 use craft_ui::list::{ThumbTarget, tree_steps};
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use super::super::context::PanelContext;
 use super::super::events::LayerColumn;
 use super::super::row::{EYE, LOCK};
-use super::super::{Groups, Session};
+use super::super::{EyeAlt, Groups, LayerRowLook, Session};
 use crate::ui::filter::LayerFilter;
-use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerTree, SubRowGroup};
+use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
 
 /// One displayed row.
 pub(in crate::ui::panel) struct DisplayRow<Id> {
@@ -21,18 +23,21 @@ pub(in crate::ui::panel) struct DisplayRow<Id> {
     /// The depth the row paints at: a filtered view lists rows at their shown depth and paints them at
     /// the true one.
     pub(in crate::ui::panel) paint_depth: usize,
-    /// For an effect or Smart Filter row, the indent steps of its eye: one past its layer's for the header, two
-    /// for an item, as Photoshop nests them under the layer's thumbnail.
+    /// For a sub-row, the indent steps of its eye: one past its layer's for the header, two for an item, as Photoshop
+    /// nests them under the layer's thumbnail; one for an item of a group with no header.
     sub_steps: Option<usize>,
     pub(super) has_children: bool,
     pub(super) open: bool,
 }
 
-/// What the display order derives from: the tree's tracked revision, the filter and the groups a reveal opens. A
-/// change of any of them builds the rows again; nothing else does.
+/// What the display order derives from: the tree's tracked source, its [order revision](LayerTree::order_revision),
+/// or its tracked revision when it has none or the filter is active, the filter and the groups a reveal opens. A change
+/// of any of them builds the rows again; nothing else does.
 #[derive(MemoProps)]
 pub(in crate::ui::panel) struct RowsKey<'a, Id> {
-    pub(in crate::ui::panel) tree: Revision,
+    pub(in crate::ui::panel) source: u64,
+    pub(in crate::ui::panel) order: Option<u64>,
+    pub(in crate::ui::panel) tree: Option<Revision>,
     pub(in crate::ui::panel) filter: &'a LayerFilter,
     #[memo_props(hash = "tree ids are plain model ids (LayerTree::Id: PlainData); Hash covers them")]
     pub(in crate::ui::panel) opened: &'a [Id],
@@ -43,26 +48,44 @@ pub(in crate::ui::panel) struct RowsModel<Id> {
     pub(in crate::ui::panel) rows: Vec<DisplayRow<Id>>,
     /// The row keys in display order.
     keys: Vec<LayerRowKey<Id>>,
-    /// The filter left a layer out: rows list at their shown depth, so a drop finds its place by its neighbours.
+    /// The first displayed position of a row key, for selection and keyboard lead lookups.
+    positions: HashMap<LayerRowKey<Id>, usize>,
+    /// The filter left a layer out.
     pub(in crate::ui::panel) filtered: bool,
+    /// The filter left a layer out and lists a layer it held at a shallower depth: the depths no longer tell which
+    /// layer holds a row, so a drop finds its place by its neighbors.
+    flattened: bool,
     /// The number the list keeps its display order by: it follows the key.
     revision: u64,
 }
 
-impl<Id: Clone + PartialEq> RowsModel<Id> {
+impl<Id: Clone + Eq + Hash> RowsModel<Id> {
     /// The rows of `tree` for `filter`, with the groups in `opened` shown open besides the tree's own.
     fn walk<T: LayerTree<Id = Id>>(tree: &T, filter: &LayerFilter, opened: &[Id], revision: u64) -> Self {
         let active = filter.active();
-        let mut walk = Walk { tree, filter, active, open_all: active && filter.lists_closed_contents(), opened, left_out: false };
+        let mut walk = Walk {
+            tree,
+            filter,
+            active,
+            open_all: active && filter.lists_closed_contents(),
+            holds: filter.keeps_holders(),
+            opened,
+            left_out: false,
+            promoted: false,
+        };
         let mut rows = Vec::new();
         push_level(&mut walk, tree.children(None), Level { shown: 0, true_depth: 0 }, &mut rows);
-        let keys = rows.iter().map(|row| row.key.clone()).collect();
-        RowsModel { rows, keys, filtered: walk.left_out, revision }
+        let mut keys = Vec::with_capacity(rows.len());
+        let mut positions = HashMap::with_capacity(rows.len());
+        for (at, row) in rows.iter().enumerate() {
+            keys.push(row.key.clone());
+            positions.entry(row.key.clone()).or_insert(at);
+        }
+        RowsModel { rows, keys, positions, filtered: walk.left_out, flattened: walk.promoted, revision }
     }
 }
 
-/// The rows of the tree as the list shows them: layers, and under each layer whose effects are open
-/// the Smart Filter and effect rows.
+/// The rows of the tree as the list shows them: layers, and under each layer the rows of its open sub-row groups.
 pub(in crate::ui::panel) struct LayerRows<'t, T: LayerTree> {
     tree: &'t T,
     model: Arc<RowsModel<T::Id>>,
@@ -71,7 +94,9 @@ pub(in crate::ui::panel) struct LayerRows<'t, T: LayerTree> {
 impl<'t, T: LayerTree> LayerRows<'t, T> {
     /// The rows for `filter` and `opened`, derived by the body `cx` from the tracked `tree`.
     pub(in crate::ui::panel) fn new(cx: &BodyCx<'_>, tree: &'t Tracked<T>, filter: &LayerFilter, opened: &[T::Id]) -> Self {
-        let key = RowsKey { tree: tree.revision(), filter, opened };
+        let order = tree.order_revision();
+        let tracked = (order.is_none() || filter.active()).then(|| tree.revision());
+        let key = RowsKey { source: tree.source(), order, tree: tracked, filter, opened };
         // The low half of the key's hash tells the list when the order changed.
         let revision = MemoKey::of(&key) as u64;
         let model = cx.derived(&key, || RowsModel::walk(&**tree, filter, opened, revision));
@@ -84,6 +109,11 @@ impl<'t, T: LayerTree> LayerRows<'t, T> {
 
     pub(in crate::ui::panel) fn filtered(&self) -> bool {
         self.model.filtered
+    }
+
+    /// Whether the rows' depths no longer tell which layer holds each ([`RowsModel`]).
+    pub(in crate::ui::panel) fn flattened(&self) -> bool {
+        self.model.flattened
     }
 
     pub(in crate::ui::panel) fn keys(&self) -> &[LayerRowKey<T::Id>] {
@@ -100,6 +130,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].key.clone()
     }
 
+    fn index_of(&self, key: &LayerRowKey<T::Id>) -> Option<usize> {
+        self.model.positions.get(key).copied()
+    }
+
     fn depth(&self, at: usize) -> usize {
         self.model.rows[at].depth
     }
@@ -108,15 +142,26 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].has_children
     }
 
+    /// A [`LayerKind::Layer`] or [`LayerKind::Group`] row holds other rows, so it takes a drop into itself when it is empty too.
+    fn allows_center_drop(&self, at: usize) -> bool {
+        let row = &self.model.rows[at];
+        // A group takes a drop on its middle band whether or not it holds anything yet; so does a layer, at any depth.
+        row.has_children || matches!(&row.key, LayerRowKey::Layer(id) if matches!(self.tree.info(id).kind, LayerKind::Group | LayerKind::Layer))
+    }
+
     fn open(&self, at: usize) -> bool {
         self.model.rows[at].open
+    }
+
+    /// Effects and Smart Filter rows are parts of the layer above them, not layers in it.
+    fn is_part(&self, at: usize) -> bool {
+        matches!(self.model.rows[at].key, LayerRowKey::Effects(..) | LayerRowKey::Filters(..))
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) | LayerRowKey::Mask(id, _) => Some(Cow::Owned(self.tree.info(id).name)),
-            LayerRowKey::Effects(id, index) => sub_label(self.tree, id, SubRowGroup::Effects, *index),
-            LayerRowKey::Filters(id, index) => sub_label(self.tree, id, SubRowGroup::SmartFilters, *index),
+            sub => sub_row_of(self.tree, sub).map(|row| Cow::Owned(row.label)),
         }
     }
 
@@ -126,35 +171,35 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 }
 
 impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
+    fn indexed_auto_rows(&self) -> bool {
+        self.model.positions.len() == self.model.rows.len()
+    }
+
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) if *column == EYE => self.tree.info(id).visible,
-            LayerRowKey::Layer(id) if *column == LOCK => self.tree.info(id).locks.any(),
-            LayerRowKey::Effects(id, index) if *column == EYE => sub_on(self.tree, id, SubRowGroup::Effects, *index),
-            LayerRowKey::Filters(id, index) if *column == EYE => sub_on(self.tree, id, SubRowGroup::SmartFilters, *index),
+            LayerRowKey::Layer(id) if *column == LOCK => {
+                let info = self.tree.info(id);
+                info.locks.any() || info.inherited_lock
+            }
+            LayerRowKey::Layer(_) => false,
+            sub if *column == EYE => sub_row_of(self.tree, sub).is_some_and(|row| row.on),
             _ => false,
+        }
+    }
+
+    fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
+        match &self.model.rows[at].key {
+            LayerRowKey::Layer(id) if *column == LOCK => {
+                let info = self.tree.info(id);
+                !info.inherited_lock || info.locks.any()
+            }
+            _ => true,
         }
     }
 
     fn sub_row(&self, at: usize) -> Option<usize> {
         self.model.rows[at].sub_steps
-    }
-}
-
-fn sub_label<T: LayerTree>(tree: &T, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> Option<Cow<'static, str>> {
-    let rows = tree.sub_rows(id, group)?;
-    let row = match index {
-        None => rows.header,
-        Some(at) => rows.items.into_iter().nth(at)?,
-    };
-    Some(Cow::Owned(row.label))
-}
-
-fn sub_on<T: LayerTree>(tree: &T, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> bool {
-    let Some(rows) = tree.sub_rows(id, group) else { return false };
-    match index {
-        None => rows.header.on,
-        Some(at) => rows.items.get(at).is_some_and(|row| row.on),
     }
 }
 
@@ -176,9 +221,13 @@ struct Walk<'a, T: LayerTree> {
     active: bool,
     /// The filter lists the contents of closed groups.
     open_all: bool,
+    /// A row that holds a listed row stays listed at its own depth ([`LayerFilter::keeps_holders`]).
+    holds: bool,
     opened: &'a [T::Id],
     /// A layer was not listed.
     left_out: bool,
+    /// A layer that was not listed held a listed one, which lists at a shallower depth than its own.
+    promoted: bool,
 }
 
 fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level: Level, out: &mut Vec<DisplayRow<T::Id>>) {
@@ -188,6 +237,21 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
         let shown = !walk.active || tree.listed(&id, walk.filter);
         walk.left_out |= !shown;
         let open = walk.open_all || (!below.is_empty() && (tree.is_open(&id) || walk.opened.contains(&id)));
+        if !shown && walk.holds {
+            // The holder comes before what it holds, so what it holds is walked into its own buffer first.
+            let mut held = Vec::new();
+            if open {
+                push_level(walk, below, Level { shown: level.shown + 1, true_depth: level.true_depth + 1 }, &mut held);
+            }
+            if !held.is_empty() {
+                let mut row = leaf(LayerRowKey::Layer(id), level);
+                row.has_children = true;
+                row.open = true;
+                out.push(row);
+                out.append(&mut held);
+            }
+            continue;
+        }
         let at = out.len();
         if shown {
             let mut row = leaf(LayerRowKey::Layer(id.clone()), level);
@@ -202,6 +266,7 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
         if open {
             let inner = Level { shown: level.shown + usize::from(shown), true_depth: level.true_depth + 1 };
             push_level(walk, below, inner, out);
+            walk.promoted |= !shown && out.len() > after_sub_rows;
         }
         if shown && walk.open_all {
             // A group with no match inside has nothing to open.
@@ -211,19 +276,21 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
     }
 }
 
+/// The open groups of `id`'s sub-rows, Smart Filters, effects, then the mask's effects: a group's header one indent
+/// step past its layer's eye and its items one further, or its items at the header's step when it has no header.
 fn push_sub_rows<T: LayerTree>(tree: &T, id: &T::Id, level: Level, steps: usize, out: &mut Vec<DisplayRow<T::Id>>) {
-    if !tree.effects_open(id) {
-        return;
-    }
-    let header = |key| DisplayRow { sub_steps: Some(steps + 1), ..leaf(key, level) };
-    let item = |key| DisplayRow { sub_steps: Some(steps + 2), ..leaf(key, level) };
-    if let Some(sub) = tree.sub_rows(id, SubRowGroup::SmartFilters) {
-        out.push(header(LayerRowKey::Filters(id.clone(), None)));
-        (0..sub.items.len()).for_each(|i| out.push(item(LayerRowKey::Filters(id.clone(), Some(i)))));
-    }
-    if let Some(sub) = tree.sub_rows(id, SubRowGroup::Effects) {
-        out.push(header(LayerRowKey::Effects(id.clone(), None)));
-        (0..sub.items.len()).for_each(|i| out.push(item(LayerRowKey::Effects(id.clone(), Some(i)))));
+    let row = |key, at: usize| DisplayRow { sub_steps: Some(steps + at), ..leaf(key, level) };
+    for group in [SubRowGroup::SmartFilters, SubRowGroup::Effects, SubRowGroup::MaskEffects] {
+        if !tree.sub_rows_open(id, group) {
+            continue;
+        }
+        let Some(sub) = tree.sub_rows(id, group) else { continue };
+        let headed = sub.header.is_some();
+        if headed {
+            out.push(row(LayerRowKey::of_sub_row(id.clone(), group, None), 1));
+        }
+        let items_at = 1 + usize::from(headed);
+        (0..sub.items.len()).for_each(|i| out.push(row(LayerRowKey::of_sub_row(id.clone(), group, Some(i)), items_at)));
     }
 }
 
@@ -286,11 +353,13 @@ pub(in crate::ui::panel) fn thumb_click_replaces_select(part: LayerPart, mods: M
     if on_mask { mods.shift || mods.alt } else { mods.alt && !mods.shift }
 }
 
-/// The part the thumbnail `which` of the row `key` shows: a Smart Filters row's is the filter mask.
-pub(super) fn thumb_part<Id>(key: &LayerRowKey<Id>, info: &LayerInfo, which: ThumbTarget) -> LayerPart {
-    match which {
-        ThumbTarget::First if matches!(key, LayerRowKey::Filters(_, None)) => LayerPart::FilterMask,
-        which => info.thumb_shows(which).unwrap_or(LayerPart::Pixels),
+/// The part of the layer the thumbnail `which` of the row `key` shows: a layer row's from its thumbnails, a Smart
+/// Filters header's the filter mask. A sub-row's picture shows no part of the layer (`None`).
+pub(super) fn thumb_part<Id>(key: &LayerRowKey<Id>, info: &LayerInfo, which: ThumbTarget) -> Option<LayerPart> {
+    match key {
+        LayerRowKey::Layer(_) => Some(info.thumb_shows(which).unwrap_or(LayerPart::Pixels)),
+        LayerRowKey::Filters(_, None) if which == ThumbTarget::First => Some(LayerPart::FilterMask),
+        _ => None,
     }
 }
 
@@ -301,14 +370,24 @@ pub(in crate::ui::panel) struct ToggleSweeps {
     lock: SweepApply,
 }
 
-impl Default for ToggleSweeps {
-    /// The eye shows only the pressed layer on Alt; the lock column ignores Alt.
-    fn default() -> Self {
-        ToggleSweeps { eye: SweepApply::show_only(), lock: SweepApply::new() }
-    }
-}
-
 impl ToggleSweeps {
+    /// The readers for `look` and `eye_alt`. The eye shows only the pressed layer on Alt; the lock column ignores Alt.
+    /// Under `ColorBar` the eye claims Cmd and Cmd+Alt and the lock claims Alt, for the host's Outline, Outline Others
+    /// and Lock Others. With [`EyeAlt::Host`] the eye claims Alt and Alt+Shift as well, for the host's own rule.
+    pub(in crate::ui::panel) fn for_look(look: LayerRowLook, eye_alt: EyeAlt) -> Self {
+        let mut sweeps = match look {
+            LayerRowLook::EyeLabel => ToggleSweeps { eye: SweepApply::show_only(), lock: SweepApply::new() },
+            LayerRowLook::ColorBar => ToggleSweeps {
+                eye: SweepApply::show_only().claims(Mods::CMD).claims(Mods { cmd: true, alt: true, ..Mods::NONE }),
+                lock: SweepApply::new().claims(Mods::ALT),
+            },
+        };
+        if eye_alt == EyeAlt::Host {
+            sweeps.eye = sweeps.eye.claims(Mods::ALT).claims(Mods { alt: true, shift: true, ..Mods::NONE });
+        }
+        sweeps
+    }
+
     /// The sweep reader of `column`.
     pub(super) fn of(&mut self, column: LayerColumn) -> &mut SweepApply {
         if column == LayerColumn::Visibility { &mut self.eye } else { &mut self.lock }

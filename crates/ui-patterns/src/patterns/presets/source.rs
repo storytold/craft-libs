@@ -145,6 +145,27 @@ impl<'a, K: Clone + PartialEq + Send + Sync + 'static> PresetSource<'a, K> {
     }
 }
 
+impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<'a, K> {
+    /// The prebuilt `rows`, for a host that builds them itself. Keyed by each row's own key (everything it shows or
+    /// is found by: its keywords, mark, tag, automation key and badges included), so a row that changes under the same
+    /// name shows the change.
+    pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
+        PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
+    }
+}
+
+/// The inputs of [`PresetSource::listed`].
+struct ListedRows<'a, K>(&'a [PresetRow<K>]);
+
+impl<K: MemoProps> MemoProps for ListedRows<'_, K> {
+    fn key(&self, key: &mut MemoKey) {
+        for row in self.0 {
+            MemoProps::key(row, key);
+        }
+        self.0.len().key(key);
+    }
+}
+
 /// By its inputs and its `fn`s.
 impl<K> MemoProps for PresetSource<'_, K> {
     fn key(&self, key: &mut MemoKey) {
