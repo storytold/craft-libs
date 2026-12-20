@@ -117,7 +117,7 @@ fn exact_candidates(lang: ProofLang, find: impl Fn(&[&str]) -> Vec<(PathBuf, Pat
 
 /// The names [`names`] gives that outrank the dialect's own embedded SCOWL dictionary: its own pair
 /// only, not Australian English's British fallback (a user's `en_GB` is for British text).
-fn own_names(lang: ProofLang) -> &'static [&'static str] {
+pub(crate) fn own_names(lang: ProofLang) -> &'static [&'static str] {
     match lang {
         ProofLang::EnAu => &["en_AU", "en-AU"],
         _ => names(lang),
@@ -231,7 +231,18 @@ fn key(lang: ProofLang) -> &'static str {
 /// [`crate::hunspell::user_candidates`]), with the first failure before it (the file `lang`
 /// would rather use), for [`note_error`].
 fn load(lang: ProofLang) -> (Loaded, Option<(PathBuf, String)>) {
-    let candidates = if crate::scowl::dict(lang).is_some() {
+    let preferred = crate::choice::spelling_preference(own_names(lang));
+    let preferred_pair = match &preferred {
+        Some(crate::choice::Preference::File(dic)) => {
+            Some((dic.with_extension("aff"), dic.clone())).filter(|(aff, dic)| aff.is_file() && dic.is_file())
+        }
+        _ => None,
+    };
+    let candidates = if let Some(pair) = preferred_pair {
+        vec![pair]
+    } else if preferred == Some(crate::choice::Preference::BuiltIn) {
+        Vec::new()
+    } else if crate::scowl::dict(lang).is_some() {
         crate::hunspell::user_candidates(own_names(lang))
     } else {
         exact_candidates(lang, crate::hunspell::candidates_exact)

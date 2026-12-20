@@ -147,7 +147,20 @@ pub(super) fn xdg_data_home(xdg: Option<std::ffi::OsString>, home: Option<&Path>
 
 /// The first `<name>.aff`/`<name>.dic` pair found for any of `names` (`pl_PL`, `pl`), in the
 /// order of [`candidates`].
+///
+/// A dictionary chosen for the language with [`crate::prefer_dictionary`] comes first; with the
+/// built-in data chosen, none is found.
 pub fn find(names: &[&str]) -> Option<(PathBuf, PathBuf)> {
+    match crate::choice::spelling_preference(names) {
+        Some(crate::choice::Preference::BuiltIn) => return None,
+        Some(crate::choice::Preference::File(dic)) => {
+            let aff = dic.with_extension("aff");
+            if aff.is_file() && dic.is_file() {
+                return Some((aff, dic));
+            }
+        }
+        _ => {}
+    }
     candidates(names).into_iter().next()
 }
 

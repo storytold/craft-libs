@@ -19,6 +19,7 @@ use std::path::Path;
 use crate::affix::AffixDict;
 
 pub use decode::decode;
+pub(crate) use decode::decode_text;
 pub(crate) use decode::dic_entry_end;
 #[cfg(test)]
 pub(crate) use search::ordered;

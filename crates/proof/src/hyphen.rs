@@ -23,10 +23,11 @@
 //! **German**: the TeX German patterns for the reformed spelling ([`Patterns::de`]), also for
 //! Swiss text, whose `ss` the patterns split like any double consonant (`Stras-se`).
 //!
-//! **Installed Language packs** ([`crate::packs`]): a pack's `hyphenation.pat` for the language
-//! comes first, for every language but English (embedded). The Polish, Portuguese, Italian and
-//! German patterns are embedded by default too until Language packs ship (CP4.4); a build with
-//! `CRAFT_PROOF_EMBED=en` leaves them to their packs.
+//! **Hyphenation dictionaries** in the dictionaries folders (`hyph_<locale>.dic`,
+//! [`installed_hyphenation`]) come first, for every language but English, then **installed
+//! Language packs** ([`crate::packs`]): a pack's `hyphenation.pat` for the language. The
+//! Polish, Portuguese, Italian and German patterns are embedded by default too until Language
+//! packs ship (CP4.4); a build with `CRAFT_PROOF_EMBED=en` leaves them to their packs.
 //!
 //! Then the paragraph's limits ([`Limits`]) are applied.
 
@@ -39,8 +40,18 @@ use std::sync::OnceLock;
 pub use crate::lang::ProofLang;
 pub use dict::Dictionary;
 pub use patterns::{Opportunity, Patterns};
+mod installed;
 mod nonstandard;
+pub use installed::{InstalledHyphenation, hyphenation_file, installed_hyphenation};
+pub(crate) use installed::{files_for as hyphenation_files_for, forget_choices as forget_hyphenation_choices, reload as reload_installed};
 pub use nonstandard::{hyphen_opportunities_in, hyphen_opportunities_including_all_caps};
+
+/// The installed patterns for `lang`: a hyphenation dictionary in the dictionaries folders
+/// ([`installed_hyphenation`]), else an installed or embedded Language pack's
+/// ([`crate::packs`]).
+fn installed_patterns(lang: ProofLang) -> Option<std::sync::Arc<Patterns>> {
+    installed::chosen(lang).map(|(_, p)| p).or_else(|| crate::packs::hyphenation(lang))
+}
 
 // The embedded Language data (`language-data/` of craft-i18n, see `build.rs`); each is empty when
 // it isn't embedded. The TeX files are hyph-utf8's `hyph-pl.tex`, `hyph-pt.tex`, `hyph-it.tex` and
@@ -172,10 +183,10 @@ fn core_breaks(core: &[char], lang: ProofLang) -> (Vec<usize>, Source) {
     if n < 2 {
         return (vec![], Source::None);
     }
-    // An installed Language pack's patterns come before the embedded ones and the rules, for a
-    // word in the language's script; any other word goes on as before (a Latin word in a Russian
-    // run is hyphenated as English).
-    if let Some(p) = crate::packs::hyphenation(lang)
+    // A hyphenation dictionary in the dictionaries folders or an installed Language pack's
+    // patterns come before the embedded ones and the rules, for a word in the language's script;
+    // any other word goes on as before (a Latin word in a Russian run is hyphenated as English).
+    if let Some(p) = installed_patterns(lang)
         && pack_patterns_fit(lang.built_in(), &p, core)
     {
         return if lang == ProofLang::Pl { core_breaks_pl_with(&p, core) } else { core_breaks_patterns(&p, core) };
@@ -332,7 +343,8 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
     (heuristic_points(core), Source::Heuristic)
 }
 
-/// Returns unrestricted breaks supplied by installed patterns for one alphabetic run.
+/// Returns unrestricted breaks supplied by installed patterns (a hyphenation dictionary in the
+/// dictionaries folders, else a Language pack's) for one alphabetic run.
 /// Indices count Unicode scalar values in the original run; callers apply their own
 /// margins and split punctuation. `None` lets the caller keep its existing fallback.
 /// `Some(vec![])` means the installed pack accepts the run but has no legal break points.
@@ -343,7 +355,7 @@ pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
     if !chars.next()?.is_alphabetic() || !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) {
         return None;
     }
-    let patterns = crate::packs::hyphenation(lang)?;
+    let patterns = installed_patterns(lang)?;
     let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
     let (core, starts) = composed_chars(&lowered);
     let spelling = core.iter().collect::<String>();

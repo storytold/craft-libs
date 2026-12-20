@@ -162,6 +162,24 @@ pub fn reload() {
     crate::reload_dictionaries();
 }
 
+/// Forget the pack patterns looked up so far (a hyphenation preference changed).
+pub(crate) fn forget_hyphenation() {
+    let mut s = write();
+    s.hyphenation.clear();
+    s.hyphenation_bytes = 0;
+    s.changes = s.changes.wrapping_add(1);
+}
+
+/// The folders of the installed packs with hyphenation patterns for `lang`, best first.
+pub(crate) fn hyphenation_dirs(lang: ProofLang) -> Vec<PathBuf> {
+    packs_for(&hyphenation_locales(lang), |h| h.hyphenation, true)
+}
+
+/// Is a pack with hyphenation patterns for `lang` embedded in the crate?
+pub(crate) fn has_embedded_hyphenation(lang: ProofLang) -> bool {
+    !embedded(&hyphenation_locales(lang), |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()).is_empty()
+}
+
 fn forget(s: &mut State) {
     s.scan = None;
     s.hyphenation.clear();
@@ -606,7 +624,18 @@ pub(crate) fn hyphenation(lang: ProofLang) -> Option<Arc<Patterns>> {
     };
     let mut errors = Vec::new();
     let mut found = None;
-    for dir in packs_for(&hyphenation_locales(lang), |h| h.hyphenation, true) {
+    let mut dirs = hyphenation_dirs(lang);
+    // A pack chosen for the language goes first; with the built-in data chosen, no installed
+    // pack is read.
+    match crate::choice::hyphenation_preference(lang) {
+        Some(crate::choice::Preference::Pack(dir)) if dirs.contains(&dir) => {
+            dirs.retain(|d| *d != dir);
+            dirs.insert(0, dir);
+        }
+        Some(crate::choice::Preference::BuiltIn) => dirs.clear(),
+        _ => {}
+    }
+    for dir in dirs {
         if let Some(p) = patterns_from_directory(&dir, &mut errors) {
             found = Some(Arc::new(p));
             break;

@@ -1,13 +1,157 @@
-//! The user dictionary and the Ignore All list: in-memory words, the custom-dictionary file.
+//! The user dictionaries and the Ignore All lists: in-memory word lists per language and file,
+//! the custom-dictionary files with their removed-words siblings, and dictionary locks.
+//!
+//! Every word list is a [`UserList`]: a language key (`*` for every language) and the file it is
+//! kept in. [`UserList::all_languages`] is the user dictionary [`add_word`], [`remove_word`],
+//! [`user_dictionary`], [`load_user_dictionary`] and [`save_user_dictionary`] work on. A list
+//! holds added words and removed words: a removed word is misspelled even where the language's
+//! dictionary knows it.
+//!
+//! Entries are kept as written, lower case and composed; tildes in them (hyphenation points,
+//! `ex~am~ple`) are left out when a word is looked up, and `\~` stands for a literal tilde. What
+//! the tildes mean for hyphenation is the app's.
 
-use super::{DICTIONARY_GENERATION, composed};
-use std::collections::HashSet;
+use super::{DICTIONARY_GENERATION, ProofLang, composed};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-fn user_words() -> &'static RwLock<HashSet<String>> {
-    static U: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
-    U.get_or_init(|| RwLock::new(HashSet::new()))
+/// The language key of the lists that apply to every language.
+pub const ALL_LANGUAGES: &str = "*";
+
+/// One user word list: a language key and the file it is kept in.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UserList {
+    language: String,
+    file: Option<PathBuf>,
+}
+
+impl UserList {
+    /// The list of `language` (a BCP 47 tag, compared in lower case with `_` read as `-`; `*` or
+    /// empty for every language) kept in `file`. `None` keeps it in memory only.
+    pub fn new(language: &str, file: Option<&Path>) -> Self {
+        UserList { language: language_key(language), file: file.map(Path::to_path_buf) }
+    }
+
+    /// The user dictionary of every language that has no file of its own: the one [`add_word`]
+    /// and [`load_user_dictionary`] use.
+    pub fn all_languages() -> Self {
+        UserList { language: ALL_LANGUAGES.to_string(), file: None }
+    }
+
+    /// The language key: a lower-case tag, or [`ALL_LANGUAGES`].
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// The file the list is kept in.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+}
+
+/// `language` as a key: lower case, `_` read as `-`, [`ALL_LANGUAGES`] when empty.
+fn language_key(language: &str) -> String {
+    let key = language.trim().to_ascii_lowercase().replace('_', "-");
+    if key.is_empty() { ALL_LANGUAGES.to_string() } else { key }
+}
+
+/// The words of one [`UserList`], each kept under its lookup key ([`lookup_key`]) as written.
+#[derive(Default)]
+struct Words {
+    added: BTreeMap<String, String>,
+    removed: BTreeMap<String, String>,
+    /// Keys taken out of each list since its file was last read or saved, so a merge with the
+    /// file doesn't bring them back.
+    dropped_added: HashSet<String>,
+    dropped_removed: HashSet<String>,
+}
+
+impl Words {
+    fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+
+    /// Put `entry` on the added list (`removed` false) or the removed list, taking it off the
+    /// other. Returns whether anything changed.
+    fn put(&mut self, entry: String, removed: bool) -> bool {
+        let key = lookup_key(&entry);
+        let (to, to_dropped, from, from_dropped) = if removed {
+            (&mut self.removed, &mut self.dropped_removed, &mut self.added, &mut self.dropped_added)
+        } else {
+            (&mut self.added, &mut self.dropped_added, &mut self.removed, &mut self.dropped_removed)
+        };
+        let moved = from.remove(&key).is_some();
+        if moved {
+            from_dropped.insert(key.clone());
+        }
+        to_dropped.remove(&key);
+        if to.get(&key) == Some(&entry) || (!to.contains_key(&key) && to.len() >= MAX_CUSTOM_WORDS) {
+            return moved;
+        }
+        to.insert(key, entry);
+        true
+    }
+
+    /// Take `key` off the added list, or with `removed` off the removed list.
+    fn take(&mut self, key: &str, removed: bool) -> bool {
+        let (list, dropped) = if removed { (&mut self.removed, &mut self.dropped_removed) } else { (&mut self.added, &mut self.dropped_added) };
+        let taken = list.remove(key).is_some();
+        if taken {
+            dropped.insert(key.to_string());
+        }
+        taken
+    }
+}
+
+/// Every word list, in the order they were first used ([`UserList::all_languages`] first), and
+/// the Ignore All lists by language key.
+struct Store {
+    order: Vec<UserList>,
+    words: HashMap<UserList, Words>,
+    ignored: HashMap<String, HashSet<String>>,
+}
+
+impl Store {
+    fn words_mut(&mut self, list: &UserList) -> &mut Words {
+        let order = &mut self.order;
+        self.words.entry(list.clone()).or_insert_with(|| {
+            order.push(list.clone());
+            Words::default()
+        })
+    }
+
+    fn all_languages_mut(&mut self) -> &mut Words {
+        self.words_mut(&UserList::all_languages())
+    }
+
+    /// The lists in order, with their words.
+    fn lists(&self) -> impl Iterator<Item = (&UserList, &Words)> {
+        self.order.iter().filter_map(|l| self.words.get(l).map(|w| (l, w)))
+    }
+}
+
+fn store() -> &'static RwLock<Store> {
+    static S: OnceLock<RwLock<Store>> = OnceLock::new();
+    S.get_or_init(|| {
+        let mut s = Store { order: Vec::new(), words: HashMap::new(), ignored: HashMap::new() };
+        s.all_languages_mut();
+        RwLock::new(s)
+    })
+}
+
+fn read() -> RwLockReadGuard<'static, Store> {
+    store().read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write() -> RwLockWriteGuard<'static, Store> {
+    store().write().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn changed() {
+    DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The key a word has in the user dictionary and the Ignore All list: lower case and composed
@@ -18,51 +162,248 @@ fn dictionary_key(w: &str) -> String {
     composed(&w.to_lowercase()).into_owned()
 }
 
+/// `entry` as it is looked up: without its tildes, a `\~` read as a literal tilde.
+fn lookup_key(entry: &str) -> String {
+    if !entry.contains('~') {
+        return entry.to_string();
+    }
+    let mut out = String::with_capacity(entry.len());
+    let mut chars = entry.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'~') => {
+                out.push('~');
+                chars.next();
+            }
+            '~' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Add a word to the user dictionary ("Add to Dictionary"). It applies to every language.
 pub fn add_word(w: &str) {
-    if user_words().write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dictionary_key(w)) {
-        DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
+    if write().all_languages_mut().put(dictionary_key(w), false) {
+        changed();
     }
 }
 
 /// Take a word out of the user dictionary (File › Options › Proofing). Returns whether it was there.
 pub fn remove_word(w: &str) -> bool {
-    let removed = user_words().write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&dictionary_key(w));
+    let removed = write().all_languages_mut().take(&lookup_key(&dictionary_key(w)), false);
     if removed {
-        DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
+        changed();
     }
     removed
 }
 
-fn ignored_words() -> &'static RwLock<HashSet<String>> {
-    static I: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
-    I.get_or_init(|| RwLock::new(HashSet::new()))
+/// Add `w` to the added words of `list`, taking it off its removed words. A word
+/// [`custom_word`] refuses isn't added. Returns whether the list changed.
+pub fn add_word_in(list: &UserList, w: &str) -> bool {
+    put_in(list, w, false)
+}
+
+/// Add `w` to the removed words of `list` (it is misspelled even where the dictionary knows it),
+/// taking it off its added words. A word [`custom_word`] refuses isn't added. Returns whether the
+/// list changed.
+pub fn remove_word_in(list: &UserList, w: &str) -> bool {
+    put_in(list, w, true)
+}
+
+fn put_in(list: &UserList, w: &str, removed: bool) -> bool {
+    let Some(entry) = custom_word(w) else { return false };
+    let done = write().words_mut(list).put(entry, removed);
+    if done {
+        changed();
+    }
+    done
+}
+
+/// Take `w` off both word lists of `list`. Returns whether it was on one.
+pub fn forget_word_in(list: &UserList, w: &str) -> bool {
+    let key = lookup_key(&dictionary_key(w.trim()));
+    let mut s = write();
+    let words = s.words_mut(list);
+    let taken = words.take(&key, false) | words.take(&key, true);
+    drop(s);
+    if taken {
+        changed();
+    }
+    taken
+}
+
+/// The added words of `list`, as written, sorted.
+pub fn added_words_in(list: &UserList) -> Vec<String> {
+    sorted(read().words.get(list).map(|w| &w.added))
+}
+
+/// The removed words of `list`, as written, sorted.
+pub fn removed_words_in(list: &UserList) -> Vec<String> {
+    sorted(read().words.get(list).map(|w| &w.removed))
+}
+
+fn sorted(words: Option<&BTreeMap<String, String>>) -> Vec<String> {
+    let mut v: Vec<String> = words.map(|w| w.values().cloned().collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Every word list in use: [`UserList::all_languages`], then the others in the order they were
+/// first used.
+pub fn user_lists() -> Vec<UserList> {
+    read().order.clone()
+}
+
+/// Forget `list` and its words; its files stay. [`UserList::all_languages`] is only emptied.
+/// Returns whether it was in use.
+pub fn drop_user_list(list: &UserList) -> bool {
+    let mut s = write();
+    if *list == UserList::all_languages() {
+        s.words.insert(list.clone(), Words::default());
+    } else if s.words.remove(list).is_some() {
+        s.order.retain(|l| l != list);
+    } else {
+        return false;
+    }
+    drop(s);
+    changed();
+    true
+}
+
+/// Words in the user dictionary.
+pub fn user_dictionary() -> Vec<String> {
+    added_words_in(&UserList::all_languages())
 }
 
 /// Ignore a word everywhere until the app closes ("Ignore All"). Unlike [`add_word`] it isn't
 /// part of the user dictionary: it is never listed, saved or loaded, as in Word.
 pub fn ignore_word(w: &str) {
-    if ignored_words().write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dictionary_key(w)) {
-        DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
+    ignore_word_in(ALL_LANGUAGES, w);
+}
+
+/// Ignore a word in `language` (a BCP 47 tag, or [`ALL_LANGUAGES`]) until the app closes, like
+/// [`ignore_word`].
+pub fn ignore_word_in(language: &str, w: &str) {
+    let key = lookup_key(&dictionary_key(w));
+    if write().ignored.entry(language_key(language)).or_default().insert(key) {
+        changed();
     }
 }
 
-/// Is `lower` (a lower-case word) in the user dictionary or ignored? It is looked up composed, as
-/// the entries are kept ([`dictionary_key`]).
-pub(crate) fn in_user_dictionary(lower: &str) -> bool {
-    let key = composed(lower);
-    user_words().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&*key)
-        || ignored_words().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&*key)
+/// Stop ignoring a word in `language` (a tag, or [`ALL_LANGUAGES`]). Returns whether it was
+/// ignored there.
+pub fn unignore_word(language: &str, w: &str) -> bool {
+    let key = lookup_key(&dictionary_key(w));
+    let removed = write().ignored.get_mut(&language_key(language)).is_some_and(|i| i.remove(&key));
+    if removed {
+        changed();
+    }
+    removed
 }
 
-/// Words in the user dictionary.
-pub fn user_dictionary() -> Vec<String> {
-    let mut v: Vec<String> = user_words().read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
+/// The words ignored in `language` (a tag, or [`ALL_LANGUAGES`]; that key's only, not a shorter
+/// tag's), sorted.
+pub fn ignored_words(language: &str) -> Vec<String> {
+    let mut v: Vec<String> = read().ignored.get(&language_key(language)).map(|i| i.iter().cloned().collect()).unwrap_or_default();
     v.sort();
     v
 }
 
+thread_local! {
+    static WITHOUT_USER_WORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every user word list and Ignore All list left out of spelling on this thread:
+/// [`crate::is_correct_in`], [`crate::suggest_in`], [`crate::check_text`] and the other checks
+/// answer from the dictionaries alone. An app that decides the order of its own word lists asks
+/// this way.
+pub fn without_user_words<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WITHOUT_USER_WORDS.with(|w| w.set(self.0));
+        }
+    }
+    let _restore = Restore(WITHOUT_USER_WORDS.with(|w| w.replace(true)));
+    f()
+}
+
+fn user_words_left_out() -> bool {
+    WITHOUT_USER_WORDS.with(std::cell::Cell::get)
+}
+
+/// Is `lower` (a lower-case word) an added word of an all-languages list, or ignored in every
+/// language? It is looked up composed, as the entries are kept ([`dictionary_key`]).
+pub(crate) fn in_user_dictionary(lower: &str) -> bool {
+    if user_words_left_out() {
+        return false;
+    }
+    let key = composed(lower);
+    let s = read();
+    s.lists().any(|(l, w)| l.language == ALL_LANGUAGES && w.added.contains_key(&*key))
+        || s.ignored.get(ALL_LANGUAGES).is_some_and(|i| i.contains(&*key))
+}
+
+/// What the user word lists say about `word` in `lang`: `Some(true)` added or ignored,
+/// `Some(false)` removed, `None` when no list names it. The lists of `lang`'s tag ([`list_tag`])
+/// are asked first, then those of each shorter tag (`fr-ca`, then `fr`), then the all-languages ones, each
+/// key's in the order they were first used; the first list naming the word decides. Ignored words
+/// come after every list.
+pub(crate) fn user_verdict(word: &str, lang: ProofLang) -> Option<bool> {
+    if user_words_left_out() {
+        return None;
+    }
+    let s = read();
+    if s.words.values().all(Words::is_empty) && s.ignored.values().all(HashSet::is_empty) {
+        return None;
+    }
+    let key = lookup_key(&dictionary_key(word));
+    let chain = language_chain(&list_tag(lang));
+    for k in &chain {
+        for (_, words) in s.lists().filter(|(l, _)| l.language == *k) {
+            if words.added.contains_key(&key) {
+                return Some(true);
+            }
+            if words.removed.contains_key(&key) {
+                return Some(false);
+            }
+        }
+    }
+    chain.iter().any(|k| s.ignored.get(k).is_some_and(|i| i.contains(&key))).then_some(true)
+}
+
+/// The tag whose lists `lang` asks first: its own region's for the Englishes and the Spanish
+/// varieties (English with no region is `en-us`), else [`ProofLang::tag`].
+pub(crate) fn list_tag(lang: ProofLang) -> std::borrow::Cow<'static, str> {
+    let regional = match lang {
+        ProofLang::En => "en-us",
+        ProofLang::EnGb => "en-gb",
+        ProofLang::EnAu => "en-au",
+        ProofLang::EnCa => "en-ca",
+        ProofLang::EsMx => "es-mx",
+        ProofLang::Es419 => "es-419",
+        ProofLang::EsUy => "es-uy",
+        _ => return lang.tag(),
+    };
+    std::borrow::Cow::Borrowed(regional)
+}
+
+/// The language keys asked for `tag`: the tag, each shorter tag, then [`ALL_LANGUAGES`].
+fn language_chain(tag: &str) -> Vec<String> {
+    let tag = language_key(tag);
+    let mut out = Vec::new();
+    let mut t = tag.as_str();
+    while !t.is_empty() && t != ALL_LANGUAGES {
+        out.push(t.to_string());
+        t = t.rfind('-').and_then(|i| t.get(..i)).unwrap_or("");
+    }
+    out.push(ALL_LANGUAGES.to_string());
+    out
+}
+
 /// Longest custom-dictionary word kept, in characters (mirrors `file.options` validation).
+/// Tildes in an entry don't count.
 pub const MAX_CUSTOM_WORD_CHARS: usize = 64;
 /// Most custom-dictionary words read from one file (caps a hostile file).
 const MAX_CUSTOM_WORDS: usize = 100_000;
@@ -70,15 +411,13 @@ const MAX_CUSTOM_WORDS: usize = 100_000;
 const MAX_CUSTOM_FILE_BYTES: u64 = 1_000_000;
 
 /// `w` as a custom-dictionary word: trimmed and lower-cased, or `None` when it isn't a single
-/// word of at most [`MAX_CUSTOM_WORD_CHARS`] characters (empty, spaces, control characters, or
-/// bytes that weren't UTF-8).
+/// word of at most [`MAX_CUSTOM_WORD_CHARS`] characters, tildes left out (empty, only tildes,
+/// spaces, control characters, or bytes that weren't UTF-8). Tildes stay in the entry.
 /// Adding and loading both use it, so a word that can be added is never dropped on the next load.
 pub fn custom_word(w: &str) -> Option<String> {
     let w = w.trim();
-    if w.is_empty()
-        || w.chars().count() > MAX_CUSTOM_WORD_CHARS
-        || w.chars().any(|c| c.is_whitespace() || c.is_control() || c == char::REPLACEMENT_CHARACTER)
-    {
+    let letters = w.chars().filter(|&c| c != '~').count();
+    if letters == 0 || letters > MAX_CUSTOM_WORD_CHARS || w.chars().any(|c| c.is_whitespace() || c.is_control() || c == char::REPLACEMENT_CHARACTER) {
         return None;
     }
     Some(dictionary_key(w))
@@ -87,8 +426,7 @@ pub fn custom_word(w: &str) -> Option<String> {
 /// The valid words of the custom-dictionary file at `path`, reading at most
 /// [`MAX_CUSTOM_FILE_BYTES`] of it and keeping at most [`MAX_CUSTOM_WORDS`]. A missing or
 /// unreadable file reads as no words.
-pub(super) fn read_dictionary_file(path: &std::path::Path) -> Vec<String> {
-    use std::io::Read;
+pub(super) fn read_dictionary_file(path: &Path) -> Vec<String> {
     let mut bytes = Vec::new();
     let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
     // `take` bounds the read itself, so a huge file is never read whole.
@@ -100,23 +438,49 @@ pub(super) fn read_dictionary_file(path: &std::path::Path) -> Vec<String> {
     String::from_utf8_lossy(&bytes).lines().filter_map(custom_word).take(MAX_CUSTOM_WORDS).collect()
 }
 
+/// The words of the file at `path`, or an error: the file's own (`NotFound` when it is missing),
+/// or `InvalidData` when it is over [`MAX_CUSTOM_FILE_BYTES`] or [`MAX_CUSTOM_WORDS`].
+fn read_words_whole(path: &Path) -> std::io::Result<Vec<String>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(MAX_CUSTOM_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    let too_large = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} has {what}", path.display()));
+    if bytes.len() as u64 > MAX_CUSTOM_FILE_BYTES {
+        return Err(too_large(format!("more than {MAX_CUSTOM_FILE_BYTES} bytes")));
+    }
+    let words: Vec<String> = String::from_utf8_lossy(&bytes).lines().filter_map(custom_word).collect();
+    if words.len() > MAX_CUSTOM_WORDS {
+        return Err(too_large(format!("more than {MAX_CUSTOM_WORDS} words")));
+    }
+    Ok(words)
+}
+
+/// [`read_words_whole`], with a missing file read as no words.
+fn read_words_or_none(path: &Path) -> std::io::Result<Vec<String>> {
+    match read_words_whole(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        other => other,
+    }
+}
+
 /// Read custom-dictionary words from a file into the user dictionary (one word per line;
 /// blank lines are skipped). A missing file reads as empty; a hostile file is capped,
 /// never a panic and never an error that stops startup. Returns the words added.
-pub fn load_user_dictionary(path: &std::path::Path) -> Vec<String> {
+pub fn load_user_dictionary(path: &Path) -> Vec<String> {
     let words = read_dictionary_file(path);
-    let mut set = user_words().write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = write();
+    let set = s.all_languages_mut();
     let mut added = Vec::new();
     for w in words {
-        if set.len() >= MAX_CUSTOM_WORDS {
-            break;
+        let key = lookup_key(&w);
+        if set.added.contains_key(&key) || set.added.len() >= MAX_CUSTOM_WORDS {
+            continue;
         }
-        if set.insert(w.clone()) {
-            added.push(w);
-        }
+        set.added.insert(key, w.clone());
+        added.push(w);
     }
+    drop(s);
     if !added.is_empty() {
-        DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
+        changed();
     }
     added
 }
@@ -127,36 +491,46 @@ pub fn load_user_dictionary(path: &std::path::Path) -> Vec<String> {
 /// are merged in first, so neither loses the other's words; `removed` (words just taken out) stay
 /// out. The file is replaced atomically: written beside it, then renamed over it. Errors (a
 /// read-only folder, a full disk) go back to the caller; the in-memory words are kept.
-pub fn save_user_dictionary(path: &std::path::Path, removed: &[String]) -> std::io::Result<()> {
+pub fn save_user_dictionary(path: &Path, removed: &[String]) -> std::io::Result<()> {
     save_user_dictionary_bounded(path, removed, MAX_CUSTOM_FILE_BYTES)
 }
 
 /// Never replace a readable dictionary with a merged file startup would truncate.
 /// The parameter permits a small fixture for the same persistence boundary.
-fn save_user_dictionary_bounded(path: &std::path::Path, removed: &[String], max_bytes: u64) -> std::io::Result<()> {
-    let removed: HashSet<String> = removed.iter().map(|w| dictionary_key(w)).collect();
+fn save_user_dictionary_bounded(path: &Path, removed: &[String], max_bytes: u64) -> std::io::Result<()> {
+    let removed: HashSet<String> = removed.iter().map(|w| lookup_key(&dictionary_key(w))).collect();
     let on_disk = read_dictionary_file(path);
-    {
-        let mut set = user_words().write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut changed = false;
-        for w in on_disk {
-            if set.len() >= MAX_CUSTOM_WORDS {
-                break;
-            }
-            if !removed.contains(&w) && set.insert(w) {
-                changed = true;
-            }
+    let mut s = write();
+    let set = s.all_languages_mut();
+    let mut merged = false;
+    for w in on_disk {
+        let key = lookup_key(&w);
+        if set.added.len() >= MAX_CUSTOM_WORDS {
+            break;
         }
-        for w in &removed {
-            changed |= set.remove(w);
-        }
-        if changed {
-            DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
+        if !removed.contains(&key) && !set.added.contains_key(&key) {
+            set.added.insert(key, w);
+            merged = true;
         }
     }
+    for w in &removed {
+        merged |= set.added.remove(w).is_some();
+    }
+    let words = sorted(Some(&set.added));
+    drop(s);
+    if merged {
+        changed();
+    }
+    write_words(path, &words, max_bytes)
+}
+
+/// Write `words` to `path`, one a line, creating its folder; refused with `InvalidData` when the
+/// file would be over `max_bytes`, which a load would cut short. The file is written beside
+/// `path`, then renamed over it.
+fn write_words(path: &Path, words: &[String], max_bytes: u64) -> std::io::Result<()> {
     let mut out = String::new();
-    for w in user_dictionary() {
-        out.push_str(&w);
+    for w in words {
+        out.push_str(w);
         out.push('\n');
         if out.len() as u64 > max_bytes {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the merged custom dictionary exceeds its readable file size"));
@@ -172,6 +546,222 @@ fn save_user_dictionary_bounded(path: &std::path::Path, removed: &[String], max_
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// The file the removed words of the dictionary at `path` are kept in: `<stem>.removed.txt`
+/// beside `<stem>.txt` (`<name>.removed` for a file with no extension). Readers of the main
+/// file alone never see removed words as added.
+pub fn removed_words_file(path: &Path) -> PathBuf {
+    let name = match (path.file_stem(), path.extension()) {
+        (Some(stem), Some(ext)) => format!("{}.removed.{}", stem.to_string_lossy(), ext.to_string_lossy()),
+        _ => format!("{}.removed", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+    };
+    path.with_file_name(name)
+}
+
+fn no_file() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "this user word list has no file")
+}
+
+/// Read the file of `list` and its removed-words file ([`removed_words_file`]) into `list`,
+/// replacing its words. A missing removed-words file means no removed words. Errors: the list
+/// has no file (`InvalidInput`), the main file is missing (`NotFound`), either file is over the
+/// caps (`InvalidData`) or can't be read; the list keeps its words then.
+pub fn load_user_list(list: &UserList) -> std::io::Result<()> {
+    let path = list.file().ok_or_else(no_file)?;
+    let added = read_words_whole(path)?;
+    let removed = read_words_or_none(&removed_words_file(path))?;
+    let mut words = Words::default();
+    for w in added {
+        words.added.insert(lookup_key(&w), w);
+    }
+    for w in removed {
+        let key = lookup_key(&w);
+        if !words.added.contains_key(&key) {
+            words.removed.insert(key, w);
+        }
+    }
+    let mut s = write();
+    let slot = s.words_mut(list);
+    let same = slot.added == words.added && slot.removed == words.removed;
+    *slot = words;
+    drop(s);
+    if !same {
+        changed();
+    }
+    Ok(())
+}
+
+/// Write `list` to its file and its removed words to [`removed_words_file`] (created only once
+/// there are removed words), creating the folder. Words another process saved to either file
+/// since this one read it are merged in first, unless this process took them off that list or
+/// has them on the other; words taken off stay off. Each file is replaced atomically, the main
+/// file first. A file over the caps is never overwritten: its error comes back, as does any
+/// write error, and the words in memory are kept.
+pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
+    let path = list.file().ok_or_else(no_file)?;
+    let sibling = removed_words_file(path);
+    let on_disk_added = read_words_or_none(path)?;
+    let on_disk_removed = read_words_or_none(&sibling)?;
+    let mut s = write();
+    let words = s.words_mut(list);
+    let mut merged = false;
+    for (on_disk, removed) in [(on_disk_added, false), (on_disk_removed, true)] {
+        for w in on_disk {
+            let key = lookup_key(&w);
+            let dropped = if removed { &words.dropped_removed } else { &words.dropped_added };
+            if dropped.contains(&key) || words.added.contains_key(&key) || words.removed.contains_key(&key) {
+                continue;
+            }
+            let to = if removed { &mut words.removed } else { &mut words.added };
+            if to.len() < MAX_CUSTOM_WORDS {
+                to.insert(key, w);
+                merged = true;
+            }
+        }
+    }
+    let (added, removed) = (sorted(Some(&words.added)), sorted(Some(&words.removed)));
+    let (dropped_added, dropped_removed) = (words.dropped_added.clone(), words.dropped_removed.clone());
+    drop(s);
+    if merged {
+        changed();
+    }
+    write_words(path, &added, MAX_CUSTOM_FILE_BYTES)?;
+    if !removed.is_empty() || sibling.exists() {
+        write_words(&sibling, &removed, MAX_CUSTOM_FILE_BYTES)?;
+    }
+    let mut s = write();
+    let words = s.words_mut(list);
+    words.dropped_added.retain(|k| !dropped_added.contains(k));
+    words.dropped_removed.retain(|k| !dropped_removed.contains(k));
+    Ok(())
+}
+
+/// The lock file of the dictionary at `path`: `<file>.lock` beside it.
+pub fn lock_file(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// Who holds a dictionary's lock, read from its lock file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DictionaryLock {
+    /// The lock file.
+    pub file: PathBuf,
+    /// The app that took it, as it named itself; the whole first line when it can't be read.
+    pub app: String,
+    /// Its process id.
+    pub pid: Option<u32>,
+    /// When it took the lock.
+    pub since: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+/// What [`lock_dictionary`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LockOutcome {
+    /// This process holds the lock (it took it now or earlier).
+    Locked,
+    /// Another process, or an earlier run, holds it; it is left alone.
+    HeldBy(DictionaryLock),
+}
+
+/// Lock files this process created, so [`unlock_dictionary`] removes only its own.
+fn own_locks() -> &'static std::sync::Mutex<HashSet<PathBuf>> {
+    static L: OnceLock<std::sync::Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// Lock the dictionary at `path` for this process: create [`lock_file`] exclusively, holding
+/// `<app> <pid> <RFC 3339 time>` (spaces in `app` become `-`). A lock that already exists is
+/// never broken, however old: it comes back as [`LockOutcome::HeldBy`]. Errors are the file
+/// system's (a read-only folder); on the web, `Unsupported`.
+pub fn lock_dictionary(path: &Path, app: &str) -> std::io::Result<LockOutcome> {
+    let lock = lock_file(path);
+    let mut own = own_locks().lock().unwrap_or_else(PoisonError::into_inner);
+    if own.contains(&lock) && lock.exists() {
+        return Ok(LockOutcome::Locked);
+    }
+    if cfg!(target_arch = "wasm32") {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "dictionary locks need a file system"));
+    }
+    let app: String = app.chars().map(|c| if c.is_whitespace() || c.is_control() { '-' } else { c }).collect();
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    match craft_atomic::write_new(&lock, format!("{app} {} {now}\n", std::process::id()).as_bytes()) {
+        Ok(()) => {
+            own.insert(lock);
+            Ok(LockOutcome::Locked)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(LockOutcome::HeldBy(dictionary_lock(path).unwrap_or(DictionaryLock { file: lock, app: String::new(), pid: None, since: None })))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove the lock this process holds on the dictionary at `path`. A lock another process holds
+/// is left alone. Returns whether a lock was removed.
+pub fn unlock_dictionary(path: &Path) -> std::io::Result<bool> {
+    let lock = lock_file(path);
+    let mut own = own_locks().lock().unwrap_or_else(PoisonError::into_inner);
+    if !own.remove(&lock) {
+        return Ok(false);
+    }
+    match std::fs::remove_file(&lock) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => {
+            own.insert(lock);
+            Err(e)
+        }
+    }
+}
+
+/// The lock on the dictionary at `path`, if its lock file exists.
+pub fn dictionary_lock(path: &Path) -> Option<DictionaryLock> {
+    let file = lock_file(path);
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().next().unwrap_or("").trim().to_string();
+    let mut parts = line.rsplitn(3, ' ');
+    let since = parts.next().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    let pid = parts.next().and_then(|p| p.parse().ok());
+    let app = parts.next().unwrap_or("").to_string();
+    Some(match (since, pid) {
+        (Some(since), Some(pid)) if !app.is_empty() => DictionaryLock { file, app, pid: Some(pid), since: Some(since) },
+        _ => DictionaryLock { file, app: line, pid: None, since: None },
+    })
+}
+
+/// Can't this process save the dictionary at `path`? True when the file exists and the system
+/// refuses opening it for writing, or its folder refuses a new file (a save writes beside it and
+/// renames). A missing file in a missing folder is not read-only: saving creates both.
+pub fn is_dictionary_read_only(path: &Path) -> bool {
+    if path.exists()
+        && let Err(e) = std::fs::OpenOptions::new().append(true).open(path)
+    {
+        return craft_atomic::read_only_location(&e);
+    }
+    let dir = match path.parent() {
+        Some(d) if d.as_os_str().is_empty() => Path::new("."),
+        Some(d) => d,
+        None => return false,
+    };
+    if !dir.is_dir() {
+        return false;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let probe = dir.join(format!(".{name}.{}.probe", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            false
+        }
+        Err(e) => craft_atomic::read_only_location(&e),
+    }
 }
 
 #[cfg(test)]

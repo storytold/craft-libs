@@ -43,6 +43,42 @@ impl Patterns {
         Self::read_huhyphn(text, |warning| log::warn!("hyphenation patterns: {warning}"))
     }
 
+    /// Read a hyphenation dictionary in the libhyphen format of LibreOffice and other office
+    /// suites (`hyph_de_CH.dic`). Its first line names the character set: UTF-8 and the
+    /// single-byte sets Hunspell dictionaries use (ISO 8859-1, -2, -7, -9 and -15, KOI8-R,
+    /// Windows-1251) are read; another is refused, naming it. Keyword lines (`LEFTHYPHENMIN 2`,
+    /// `NOHYPHEN`…) are skipped, only the first level of a two-level file (`NEXTLEVEL`) is read,
+    /// and nonstandard patterns (`ss1/=s,1,2`) are left out: the patterns give plain break points.
+    ///
+    /// # Errors
+    /// The unsupported character set, bytes that aren't text in it, a pattern this reader can't
+    /// hold, or a file without patterns.
+    pub fn from_libhyphen(bytes: &[u8]) -> Result<Self, String> {
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let (first, rest) = match bytes.iter().position(|&b| b == b'\n') {
+            Some(i) => (bytes.get(..i).unwrap_or_default(), bytes.get(i + 1..).unwrap_or_default()),
+            None => (bytes, &[][..]),
+        };
+        let text = crate::hunspell::decode_text(&String::from_utf8_lossy(first), rest)?;
+        let mut kept = String::with_capacity(text.len());
+        for line in text.lines().map(str::trim) {
+            if line == "NEXTLEVEL" {
+                break;
+            }
+            let keyword = line.split_whitespace().next().is_some_and(|w| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_uppercase()));
+            if keyword || line.contains('/') {
+                continue;
+            }
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        let p = Self::read_huhyphn(&kept, |warning| log::warn!("hyphenation dictionary: {warning}"))?;
+        if p.is_empty() {
+            return Err("no patterns".into());
+        }
+        Ok(p)
+    }
+
     /// Read records with bounded diagnostics; an unusable file retains its first error.
     fn read_huhyphn(text: &str, mut warn: impl FnMut(&str)) -> Result<Self, String> {
         let mut out = Self::default();

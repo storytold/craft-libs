@@ -4295,6 +4295,8 @@ dependencies = [
 name = "craft-proof"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "craft-atomic",
  "craft-testkit",
  "log",
  "miniz_oxide 0.9.1",

@@ -82,14 +82,35 @@ pub fn decode(aff: &[u8], dic: &[u8]) -> Result<(String, String), String> {
             }
             Ok((decode_utf8_aff(aff)?, decode_utf8_dic(dic)?))
         }
-        "ISO8859-1" | "ISO-8859-1" => Ok((decode_latin1(aff), decode_latin1(dic))),
-        "ISO8859-2" | "ISO-8859-2" => Ok((decode_iso(aff, ISO_8859_2_HIGH), decode_iso(dic, ISO_8859_2_HIGH))),
-        "ISO8859-7" | "ISO-8859-7" => Ok((decode_iso(aff, ISO_8859_7_HIGH), decode_iso(dic, ISO_8859_7_HIGH))),
-        "ISO8859-15" | "ISO-8859-15" => Ok((decode_iso(aff, ISO_8859_15_HIGH), decode_iso(dic, ISO_8859_15_HIGH))),
-        "ISO8859-9" | "ISO-8859-9" => Ok((decode_latin5(aff), decode_latin5(dic))),
-        "KOI8-R" | "KOI8R" => Ok((decode_high(aff, KOI8_R_HIGH), decode_high(dic, KOI8_R_HIGH))),
-        "CP1251" | "WINDOWS-1251" | "MICROSOFT-CP1251" => Ok((decode_high(aff, CP1251_HIGH), decode_high(dic, CP1251_HIGH))),
-        other => Err(format!("unsupported encoding {other}")),
+        other => match single_byte(other) {
+            Some(decode) => Ok((decode(aff), decode(dic))),
+            None => Err(format!("unsupported encoding {other}")),
+        },
+    }
+}
+
+/// The decoder of a single-byte character set named as in a `SET` line, in capitals.
+fn single_byte(set: &str) -> Option<fn(&[u8]) -> String> {
+    Some(match set {
+        "ISO8859-1" | "ISO-8859-1" => decode_latin1,
+        "ISO8859-2" | "ISO-8859-2" => |b| decode_iso(b, ISO_8859_2_HIGH),
+        "ISO8859-7" | "ISO-8859-7" => |b| decode_iso(b, ISO_8859_7_HIGH),
+        "ISO8859-15" | "ISO-8859-15" => |b| decode_iso(b, ISO_8859_15_HIGH),
+        "ISO8859-9" | "ISO-8859-9" => decode_latin5,
+        "KOI8-R" | "KOI8R" => |b| decode_high(b, KOI8_R_HIGH),
+        "CP1251" | "WINDOWS-1251" | "MICROSOFT-CP1251" => |b| decode_high(b, CP1251_HIGH),
+        _ => return None,
+    })
+}
+
+/// Decode `bytes` from the character set `charset` names (any case): UTF-8 or one of the
+/// single-byte sets [`decode`] reads. Another set, or bytes that aren't UTF-8 under UTF-8, is an
+/// error naming it.
+pub(crate) fn decode_text(charset: &str, bytes: &[u8]) -> Result<String, String> {
+    let set = charset.trim().to_ascii_uppercase();
+    match set.as_str() {
+        "UTF-8" | "UTF8" => String::from_utf8(bytes.to_vec()).map_err(|e| format!("not UTF-8: {e}")),
+        other => single_byte(other).map(|decode| decode(bytes)).ok_or_else(|| format!("unsupported character set {}", charset.trim())),
     }
 }
 
