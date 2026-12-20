@@ -1333,20 +1333,12 @@ fn own(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Remove `folder` and its contents. Its handle is closed first, as it keeps the folder itself from being deleted, and
-/// opened again when the folder remains, so it stays marked as used until a later try removes it.
+/// Remove `folder` and its contents, once no job can still write into it. Its handle is closed first, as it keeps the
+/// folder itself from being deleted, and stays closed when the folder remains: no scan uses it any more. Only a
+/// removal, or a lookup that finds the folder gone, counts as removed; a folder that cannot be looked up remains.
 fn remove_owned(folder: &Path) -> bool {
-    let released = {
-        let mut owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = owned.len();
-        owned.retain(|(path, _)| path != folder);
-        owned.len() != before
-    };
-    let removed = fs::remove_dir_all(folder).is_ok() || !folder.exists();
-    if !removed && released {
-        let _ = own(folder);
-    }
-    removed
+    OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(path, _)| path != folder);
+    fs::remove_dir_all(folder).is_ok() || fs::symlink_metadata(folder).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Whether a `craft-scan-` folder under the chosen directory may still be in use: a scan, in this process or another,
@@ -2235,9 +2227,11 @@ mod tests {
         let path = dir.path().to_owned();
         // The driver still holds a page open, without letting it be deleted, when Windows reports the job done.
         let held = fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(path.join("page.jpg")).unwrap();
+        own(&path).unwrap();
         let mut outstanding = Outstanding { folder: Some(dir), lease: Some((guard::lease(&key).unwrap(), None)) };
         outstanding.release();
         assert!(path.exists());
+        assert!(!scan_folder_in_use(&path), "a folder whose job had ended still counted as in use");
         let remembered = || LEFTOVER.lock().unwrap().contains(&path);
         assert!(remembered(), "the folder left behind is remembered for a later try");
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "the device was released all the same");
