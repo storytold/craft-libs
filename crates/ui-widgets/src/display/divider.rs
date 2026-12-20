@@ -27,6 +27,9 @@ pub struct DividerStyle {
 /// The room a separator in a card ([`PopupLook::Card`]) has over the theme's on each side, in points.
 const CARD_SEPARATOR_ROOM: f32 = 0.5;
 
+/// The room a separator in a list joined to its field ([`PopupLook::Joined`]) has on each side, in points.
+const JOINED_SEPARATOR_ROOM: f32 = 2.5;
+
 /// A line between groups of items, in a menu (a horizontal [`Divider`]) or a list (`ListRow::separator`): the divider
 /// rule with `space.gap.inline` of room above and below it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +42,7 @@ impl SeparatorRule {
     pub(crate) fn of(cx: &StyleCx<'_>) -> Self {
         let pad = match cx.env::<PopupLook>() {
             PopupLook::Card => cx.tokens.space.gap.inline + CARD_SEPARATOR_ROOM,
+            PopupLook::Joined => JOINED_SEPARATOR_ROOM,
             _ => cx.tokens.space.gap.inline,
         };
         SeparatorRule { width: cx.rule(RuleKind::Divider).width, pad }

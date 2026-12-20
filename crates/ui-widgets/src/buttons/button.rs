@@ -15,7 +15,7 @@ use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, Pres
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
-    Rgba, Stateful, Variant,
+    Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Color32, Rect, Response, Vec2};
@@ -34,6 +34,12 @@ const SIDE_MENU_HOVER_ALPHA: u8 = 26;
 const SIDE_MENU_SHOWN_ALPHA: u8 = 46;
 /// A disabled page's name and icon: the ink at a little under half.
 const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
+
+/// The room beside an outlined button's label, in points.
+const OUTLINED_SIDE: f32 = 11.0;
+
+/// The extra room over an outlined button's text, in points, which sets it level with the labels beside the button.
+const OUTLINED_DROP: f32 = 1.0;
 
 /// The style of a push button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -513,9 +519,19 @@ impl Component for Button<'_> {
             surface.inner = None;
             style.surface = surface;
             let (ink, off) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.disabled));
-            let look = Stateful::new(ink).off(craft_theme::States::new(ink, ink, ink, off));
+            let look = Stateful::new(ink).off(States::new(ink, ink, ink, off));
             style.text.color = look.clone();
             style.icon.color = look;
+        }
+        if key.frame == super::ButtonFrame::Outlined && cx.variant == neutral && key.arrangement == Arrangement::Inline {
+            let (colors, ink) = (&cx.tokens.color, cx.ink(Ink::OnPanel));
+            style.surface = cx.outlined();
+            let look = Stateful::new(ink).off(States::new(ink, ink, ink, cx.color(colors.text.disabled)));
+            (style.text.color, style.icon.color) = (look.clone(), look);
+            style.text.role = TypeRole::Body;
+            (style.metrics.padding.start, style.metrics.padding.end) = (OUTLINED_SIDE, OUTLINED_SIDE);
+            style.metrics.padding.top += OUTLINED_DROP;
+            style.metrics.min_size.y = style.metrics.min_size.y.max(cx.tokens.size.control.md + cx.tokens.stroke.thin);
         }
         // A set-aside item's label (and its icons, which read with it) in the shared text ink, in every enabled state;
         // disabled keeps the variant's disabled ink.
@@ -525,7 +541,7 @@ impl Component for Button<'_> {
         if key.ink != TextInk::Normal {
             let muted = if dropdown {
                 let muted = cx.color(cx.tokens.color.text.muted);
-                craft_theme::States::new(muted, muted, muted, muted)
+                States::new(muted, muted, muted, muted)
             } else {
                 cx.variant_look().muted.off
             };

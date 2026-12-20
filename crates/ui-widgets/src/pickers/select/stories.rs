@@ -179,8 +179,29 @@ fn select_chosen_tint(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         |overrides| {
             overrides.values.set(crate::list::ChosenOption::Tint);
         },
-        |ui| Select::new("Blend mode", data.bind("chosen", 1u8), &entries).menu_rows().show(ui).into(),
+        |ui| Select::new("Blend mode", data.bind("chosen", 1u8), &entries).look(SelectLook::Button).menu_rows().show(ui).into(),
     )
+}
+
+/// A field and its open list as one box (TextureCraft's Export window).
+#[story(Select<'static, u8>, covers = [], drive = Drive::Custom(open_listbox), group = "Looks", title = "Joined list")]
+fn select_joined(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::style::PopupLook::Joined);
+            overrides.values.set(crate::list::ChosenOption::Sunken);
+        },
+        |ui| Select::new("Blend mode", data.bind("chosen", 1u8), &entries).show(ui).into(),
+    )
+}
+
+/// The value of a list row as plain muted text with its arrow (TextureCraft's texture set size).
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never, group = "Looks", title = "Plain text")]
+fn select_plain_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    Select::new("Blend mode", data.bind("chosen", 1u8), &entries).look(SelectLook::PlainText).show(ui).into()
 }
 
 fn open_listbox(fixture: &mut Fixture) {

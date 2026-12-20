@@ -234,7 +234,13 @@ pub enum RowHeight {
     /// A row of a popup list that stands as high as a menu's rows: `size.row.menu` at the collection's medium size; a
     /// small collection's rows stand a small control high.
     Menu,
+    /// A row of a list joined to its field ([`PopupLook::Joined`](crate::style::PopupLook::Joined)): a little lower
+    /// than `Control`.
+    Compact,
 }
+
+/// How much lower than an item a [`RowHeight::Compact`] row is, in points.
+const COMPACT_LESS: f32 = 2.0;
 
 impl RowHeight {
     /// The height of one row under `cx`.
@@ -244,6 +250,7 @@ impl RowHeight {
             RowHeight::Text => cx.tokens.size.row.text,
             RowHeight::Tree => cx.tree_row_height(),
             RowHeight::Menu => cx.menu_row_height(),
+            RowHeight::Compact => cx.item_row_height() - COMPACT_LESS,
         }
     }
 }

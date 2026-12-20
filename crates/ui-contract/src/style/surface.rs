@@ -136,6 +136,17 @@ pub(crate) fn band_color(tokens: &UiTokens, fill: BandFill) -> Option<Color32> {
     }
 }
 
+/// How far the edge of an outlined box ([`StyleCx::outlined`](super::StyleCx::outlined)) goes from the theme's line to its text.
+pub(crate) const OUTLINED_EDGE_INK: f32 = 0.5;
+/// How much of the app's background an outlined box lays over the surface it stands on.
+pub(crate) const OUTLINED_FILL: f32 = 0.5;
+
+/// The opaque colour `share` of the way from `from` to `to`.
+fn between(from: Rgba, to: Rgba, share: f32) -> Rgba {
+    let mix = |at: usize| (f32::from(from.0[at]) + (f32::from(to.0[at]) - f32::from(from.0[at])) * share).round() as u8;
+    Rgba([mix(0), mix(1), mix(2), u8::MAX])
+}
+
 /// How much of `surface.background` a hard shadow keeps, the rest black.
 const HARD_SHADOW_SHARE: f32 = 0.45;
 
@@ -158,6 +169,11 @@ pub(crate) fn container_style(tokens: &UiTokens, kind: SurfaceKind, look: PopupL
         PopupLook::Theme => return style,
         PopupLook::Card => (style.fill, colors.line.divider, radius.surface + tokens.space.pad.chip, style.shadow),
         PopupLook::Tool => (color(colors.surface.background), colors.line.control_edge, radius.window, hard([3, 4])),
+        PopupLook::Joined => {
+            let fill = between(colors.surface.panel, colors.surface.background, OUTLINED_FILL);
+            let edge = between(colors.line.control_edge, colors.text.normal, OUTLINED_EDGE_INK);
+            (color(fill), edge, radius.control, style.shadow)
+        }
     };
     let edge = SurfaceEdge::Border(Stroke::new(StrokeStep::W1.width(1.0), color(edge)));
     let mut radius = UiTokens::corner(radius);

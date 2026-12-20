@@ -1,12 +1,13 @@
 //! `SelectFace`: the closed box of a dropdown picker, the text and a trailing chevron.
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupHandle, Props as _, Role, Styled as _};
+use crate::controls::disclosure::DropdownArrow;
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ThumbSize};
 use crate::primitives::{ContentPainterCx, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, IconLook, Ink, PopupLook, StyleCx, TextLook, TypeRole};
 use crate::text::{Adornment, FieldStyle, place, reserve};
-use craft_behavior::{Flow, Metrics, Proposal, Sense};
+use craft_behavior::{Flow, Insets, Metrics, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use egui::{Pos2, Rect, Response, Vec2};
 
@@ -55,6 +56,27 @@ pub enum FaceKind {
     /// A card: a thumbnail at `size.thumb.sm`, the name over a muted elided detail, and no chevron.
     Card,
 }
+
+/// How far the triangle of a filled button stands past the padding at its side, in points.
+const BUTTON_ARROW_OUT: f32 = 1.5;
+
+/// The room a filled button adds between its text and its triangle, in points.
+const BUTTON_ARROW_GAP: f32 = 5.5;
+
+/// How much closer a plain text value stands to its arrow, and to the value beside it, than a box's does, in points.
+const PLAIN_CLOSER: f32 = 2.5;
+
+/// From the start edge of a box joined to its list ([`PopupLook::Joined`]) to its text, in points.
+const JOINED_TEXT: f32 = 7.0;
+
+/// How far the text of a box joined to its list is set below the middle of its line, in points.
+const JOINED_TEXT_DROP: f32 = 0.5;
+
+/// From the end edge of a box joined to its list to the middle of its chevron, in points.
+const JOINED_ARROW: f32 = 11.0;
+
+/// How far a filled button's text is set above the middle of its line, in points, level with the triangle.
+const BUTTON_TEXT_LIFT: f32 = 0.5;
 
 /// The closed box of a picker: `text` elided to the room left of a trailing chevron. The box is as wide as the text
 /// and the chevron need, at least a field wide; a [fitted](SelectFace::fit) box is at most a field wide and has no
@@ -108,6 +130,17 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     role: TypeRole,
+    /// The text and the arrow read in the muted ink.
+    #[style_key]
+    #[prop]
+    quiet_ink: bool,
+    /// The arrow reads in the strong ink: the triangle of a filled button.
+    #[style_key]
+    strong_arrow: bool,
+    /// The arrow in place of the scope's.
+    arrow: Option<DropdownArrow>,
+    /// The list of the box is open: under [`PopupLook::Joined`] the chevron points up.
+    list_open: bool,
 }
 
 impl<'a> SelectFace<'a> {
@@ -126,6 +159,10 @@ impl<'a> SelectFace<'a> {
             detail: None,
             thumb_size: None,
             role: TypeRole::Body,
+            quiet_ink: false,
+            strong_arrow: false,
+            arrow: None,
+            list_open: false,
         }
         .label(text)
     }
@@ -135,6 +172,21 @@ impl<'a> SelectFace<'a> {
     #[must_use]
     pub fn thumb(mut self, aspect: ThumbAspect, paint: impl FnOnce(&ContentPainterCx, Rect) + 'a) -> Self {
         self.thumb = Some((aspect, Box::new(paint)));
+        self
+    }
+
+    /// Shows `arrow` in place of the scope's.
+    #[must_use]
+    pub(crate) fn arrow(mut self, arrow: Option<DropdownArrow>) -> Self {
+        self.arrow = arrow;
+        self.strong_arrow = arrow.is_some();
+        self
+    }
+
+    /// Says whether the box's list is open.
+    #[must_use]
+    pub(crate) fn list_open(mut self, open: bool) -> Self {
+        self.list_open = open;
         self
     }
 
@@ -184,11 +236,15 @@ impl<'a> SelectFace<'a> {
         if self.mark.is_some() { &style.marked } else { &style.field }
     }
 
-    /// The trailing glyph: the mark, else the chevron.
-    fn chevron(&self, arrow: crate::controls::disclosure::DropdownArrow) -> Adornment {
+    /// The trailing glyph: the mark, else the scope's `arrow`, or the joined chevron in a scope whose lists are joined
+    /// to their fields.
+    fn chevron(&self, arrow: DropdownArrow, popup: PopupLook) -> Adornment {
         match &self.mark {
             Some(mark) => Adornment::glyph(mark.clone()),
-            None => Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::dropdown_of(arrow)),
+            None if self.arrow.is_none() && !self.quiet_ink && popup == PopupLook::Joined => {
+                Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::joined(self.list_open))
+            }
+            None => Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::dropdown_of(self.arrow.unwrap_or(arrow))),
         }
     }
 }
@@ -221,15 +277,36 @@ impl Component for SelectFace<'_> {
         } else {
             metrics
         };
+        // The face of a filled button keeps a push button's room at its sides.
+        let (metrics, field) = if key.strong_arrow {
+            let side = cx.tokens.space.pad.regular;
+            (metrics.padding(Insets::new(side, side - BUTTON_ARROW_OUT, 0.0, 0.0)), field.more_gap(BUTTON_ARROW_GAP))
+        } else if key.quiet_ink {
+            // Plain text has no box to stand clear of: its arrow and its neighbours come closer.
+            let mut padding = metrics.padding;
+            (padding.start, padding.end) = ((padding.start - PLAIN_CLOSER / 2.0).max(0.0), (padding.end - PLAIN_CLOSER / 2.0).max(0.0));
+            (metrics.padding(padding), field.more_gap(-PLAIN_CLOSER))
+        } else if cx.env::<PopupLook>() == PopupLook::Joined && !chip {
+            let padding = Insets::new(JOINED_TEXT, JOINED_ARROW - field.glyph().side / 2.0, metrics.padding.top, metrics.padding.bottom);
+            let least = Vec2::new(metrics.min_size.x, metrics.min_size.y + cx.tokens.stroke.thin);
+            (metrics.padding(padding).min_size(least), field)
+        } else {
+            (metrics, field)
+        };
         let off = cx.color(cx.tokens.color.text.disabled);
         let (ink, muted) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.faint));
         let caption = cx.color(cx.tokens.color.text.muted);
+        let ink = if key.quiet_ink { muted } else { ink };
+        let strong = cx.color(cx.tokens.color.text.normal);
         let ink = Stateful::new(ink).off(States::new(ink, ink, ink, off));
         SelectFaceStyle {
             metrics,
             text: TextLook::new(key.role, cx.host_ink(ink.clone())),
             placeholder: TextLook::new(key.role, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
-            chevron: IconLook::new(field.glyph().side, cx.host_ink(ink)),
+            chevron: IconLook::new(
+                field.glyph().side,
+                if key.strong_arrow { Stateful::new(strong).off(States::new(strong, strong, strong, off)) } else { cx.host_ink(ink) },
+            ),
             thumb: match key.thumb_size.filter(|size| *size != ThumbSize::None) {
                 Some(size) => size.pick([cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg]),
                 None if chip => cx.tokens.size.icon.sm,
@@ -271,7 +348,7 @@ impl Component for SelectFace<'_> {
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-        let chevron = [self.chevron(cx.env.get())];
+        let chevron = [self.chevron(cx.env.get(), cx.env.get())];
         let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), self.trailing(&chevron));
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
@@ -284,7 +361,7 @@ impl Component for SelectFace<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let chevron = [self.chevron(cx.env.get())];
+        let chevron = [self.chevron(cx.env.get(), cx.env.get())];
         let rtl = cx.flow.is_rtl();
         let mut flow = Flow::new(cx.content_rect, rtl);
         let caption = self.caption_run(&cx.style.caption).map(|run| ui.draw().layout(&run.color(cx.resolve(&cx.style.caption.color)), f32::INFINITY));
@@ -323,7 +400,12 @@ impl Component for SelectFace<'_> {
                     ui.draw().text(detail_rect, &detail);
                 }
                 None => {
-                    ui.draw().text(placed.text, &run);
+                    let shift = match cx.env.get::<PopupLook>() {
+                        _ if self.strong_arrow => -BUTTON_TEXT_LIFT,
+                        PopupLook::Joined => JOINED_TEXT_DROP,
+                        _ => 0.0,
+                    };
+                    ui.draw().text(placed.text.translate(Vec2::new(0.0, shift)), &run);
                 }
             }
         }

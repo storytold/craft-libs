@@ -56,6 +56,8 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
     let pads = &tokens.tokens().space.pad;
     match pad {
         Pad::Tight => tokens.tokens().space.gap.tight,
+        Pad::Chip => pads.chip + CARD_EDGE,
+        Pad::Joined => pads.chip,
         Pad::Card => pads.control + CARD_EDGE,
         Pad::Control => pads.control,
         Pad::Regular => pads.regular,

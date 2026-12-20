@@ -109,6 +109,25 @@ pub fn layer(submenu: bool) -> Overlay {
     base.dismiss(Dismiss::new().outside(Outside::Absorb).on_activate(true)).focus(FocusPolicy::MENU.initial(Initial::Default))
 }
 
+/// The width of a popup's edge and of a tab's, in points.
+const TAB_EDGE: f32 = 1.0;
+
+/// How far a tab reaches into the menu under it, in points: past the menu's edge.
+const TAB_REACH: f32 = 1.5;
+
+/// Opens the edge of the menu shown as `menu` where it hangs from the button at `tab`, whose own edges run on into it.
+/// A menu that opened elsewhere, above its button or over it, keeps its edge.
+fn join_tab(ui: &Ui, tab: Rect, menu: &Response) {
+    if (menu.rect.top() - (tab.bottom() - TAB_EDGE)).abs() > TAB_EDGE / 2.0 || menu.layer_id == ui.layer_id() {
+        return;
+    }
+    let colors = &Env::of(ui).tokens.color;
+    let painter = ui.ctx().layer_painter(menu.layer_id);
+    let seam = Rect::from_min_max(pos2(tab.left(), menu.rect.top()), pos2(tab.right(), menu.rect.top() + TAB_REACH));
+    painter.rect_filled(seam, 0.0, crate::style::rgba_color(colors.line.control_edge));
+    painter.rect_filled(seam.shrink2(Vec2::new(TAB_EDGE, 0.0)), 0.0, crate::style::rgba_color(colors.surface.background));
+}
+
 /// A row of a menu that picks a caller's value: an entry, or a submenu of rows.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -265,6 +284,8 @@ pub struct Menu<'a> {
     step: Option<MenuStep>,
     /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
     lettered: Vec<(char, egui::Id, bool)>,
+    /// The button the menu hangs from as from a tab.
+    tab: Option<Rect>,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
@@ -306,6 +327,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            tab: None,
             companion: None,
             rows_key: None,
         }
@@ -368,6 +390,7 @@ impl<'a> Menu<'a> {
             back: false,
             step: None,
             lettered: Vec::new(),
+            tab: None,
             companion: None,
             rows_key: None,
         }
@@ -411,6 +434,18 @@ impl<'a> Menu<'a> {
     pub fn opened_by(mut self, opener: &Response, trigger: Trigger) -> Self {
         self.opener.get_or_insert(opener.id);
         self.with_layer(|overlay| overlay.opened_by(opener, trigger))
+    }
+
+    /// Hangs the menu from `opener`, a button under [`ActiveLook::Tab`](crate::buttons::ActiveLook::Tab), as from a
+    /// tab: the menu rises over the button's bottom edge and no line parts the two. Call it after
+    /// [`opened_by`](Menu::opened_by), and show the menu with [`pick`](Menu::pick) under
+    /// [`PopupLook::Tool`](crate::style::PopupLook::Tool).
+    #[must_use]
+    pub fn tab_of(mut self, opener: &Response) -> Self {
+        self.tab = Some(opener.rect);
+        self.props = self.props.pad(Pad::Chip);
+        let hang = Rect::from_min_max(opener.rect.min, pos2(opener.rect.right(), opener.rect.bottom() - TAB_EDGE));
+        self.anchor(Anchor::Rect(hang))
     }
 
     /// Where the menu hangs when the opener named last opened it, instead of that opener's rect. A rect or point is
@@ -551,7 +586,11 @@ impl<'a> Menu<'a> {
     /// Shows one row per entry (a rule for a separator) and reports the value of the entry that ran. In a value menu
     /// the checked entry carries the radio mark.
     pub fn pick<T: Value + 'static>(self, ui: &mut Ui, entries: &[Entry<T>]) -> MenuPick<T> {
+        let tab = self.tab;
         let shown = self.show(ui, |ui, _| entry_rows(ui, entries));
+        if let Some(tab) = tab {
+            join_tab(ui, tab, &shown.output.response);
+        }
         let picked = shown.inner.flatten().and_then(|at| entries.get(at)).and_then(Entry::value).cloned();
         MenuPick { response: shown.output.response, closed: shown.output.closed, picked }
     }

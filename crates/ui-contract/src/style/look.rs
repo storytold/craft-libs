@@ -539,6 +539,10 @@ pub enum PopupLook {
     /// The darker `surface.background` inside a `line.control_edge` hairline, with window corners: the menus of a
     /// panel's own tool row, over a hard shadow with no blur. TextureCraft's.
     Tool,
+    /// A list that stands under its field as one box with it: [`StyleCx::outlined`](super::StyleCx::outlined)'s fill,
+    /// light edge and corners, its rows lower than other lists'. The closed box of a
+    /// `Select` in the scope takes the same look, its chevron pointing up while the list is open. TextureCraft's Export window.
+    Joined,
 }
 
 /// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its

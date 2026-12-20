@@ -1023,13 +1023,14 @@ fn first_line_found(ctx: &Context, (header, body): (Id, Id), top: f32, moved: f3
 }
 
 /// The padding the app's popup look gives a popup with `props` in place of its own: a card's round its rows
-/// ([`Pad::Card`]).
+/// ([`Pad::Card`]), and a joined list's round its rows ([`Pad::Joined`]).
 fn look_pad(props: &ContainerProps, env: &Env) -> Option<Pad> {
     if props.surface != Some(SurfaceKind::Popup) {
         return None;
     }
     match env.get::<PopupLook>() {
         PopupLook::Card if props.pad == POPUP_PAD => Some(Pad::Card),
+        PopupLook::Joined if props.pad == POPUP_PAD => Some(Pad::Joined),
         _ => None,
     }
 }

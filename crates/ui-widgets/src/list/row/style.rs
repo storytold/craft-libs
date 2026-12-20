@@ -158,6 +158,9 @@ pub enum ChosenOption {
     /// A quiet tint of the accent over the popup in a `surface.control` hairline, with the strongest ink and no mark
     /// column: the tint marks the chosen row. The row under the pointer reads in that ink too. High contrast keeps the outline. TextureCraft's.
     Tint,
+    /// The app's background over a list joined to its field, with the list's own ink, no edge and no mark column: the
+    /// darker fill marks the chosen row. High contrast keeps the outline. TextureCraft's Export window.
+    Sunken,
 }
 
 /// How much of a [`ChosenOption::Tint`] fill is the accent, out of 255.
@@ -175,6 +178,7 @@ impl ChosenOption {
         match self {
             ChosenOption::Selected => (colors.state.selected, colors.text.on_selected),
             ChosenOption::Accent => (colors.accent.fill, colors.text.on_accent_fill),
+            ChosenOption::Sunken => (colors.surface.background, colors.text.normal),
             ChosenOption::Tint => {
                 let [red, green, blue, _] = colors.accent.indicator.0;
                 (over(Rgba([red, green, blue, CHOSEN_TINT]), colors.surface.panel), strong_ink(colors.text.normal))
@@ -359,6 +363,7 @@ fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) 
                 ChosenOption::Selected => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
                 ChosenOption::Accent => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Accent, ink: RuleInk::OnAccentFill },
                 ChosenOption::Tint => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Chosen, ink: RuleInk::Strong },
+                ChosenOption::Sunken => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Chosen, ink: RuleInk::Base },
             };
             return vec![chosen, FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: lit }];
         }

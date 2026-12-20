@@ -334,6 +334,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pointer read in the strongest ink.
 - `Select::snug_rows` (and `BlendPair::snug_rows`) starts the labels of a tinted list with menu rows close to the edge
   of their fills, with no hairline.
+- `ButtonFrame::Outlined` draws a push button as a box with the control's corners and a light edge.
+- `SelectLook::PlainText` and `SelectLook::Button`: a value in a list row as plain text, and a filled button with a
+  larger triangle in the text's ink. `ActiveLook::Tab` (and the roomier `ActiveLook::WideTab`) with `Menu::tab_of` joins a
+  panel button to its open menu as a tab.
+- `PopupLook::Joined` draws a `Select`'s field and its open list as one light-edged box with lower rows and a chevron that
+  turns up; `ChosenOption::Sunken` marks the chosen option with the app's background. `StyleCx::outlined` is the box, which
+  `ButtonFrame::Outlined` shares. Opt-in, at the root or around some selects.
 
 ### craft-text
 

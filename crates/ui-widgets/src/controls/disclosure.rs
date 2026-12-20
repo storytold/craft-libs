@@ -16,12 +16,17 @@ const QUARTER_TURN: f32 = std::f32::consts::FRAC_PI_2;
 /// The chevron's arms, as a share of the glyph rect's side: it spans two fifths of the side along the arrow and a
 /// fifth across.
 const ARM: f32 = 0.1;
+/// The arms of a joined field's chevron, a little longer.
+const JOINED_ARM: f32 = 0.12;
 /// The submenu arrow's base and depth, as shares of the glyph rect's side.
 const ARROW_BASE: f32 = 0.55;
 const ARROW_DEPTH: f32 = 0.35;
 /// The disclosure triangle's base and depth, as shares of the glyph rect's side.
 const TRIANGLE_BASE: f32 = 0.52;
 const TRIANGLE_DEPTH: f32 = 0.31;
+/// The base and depth of a filled button's triangle, as shares of the glyph rect's side.
+const BUTTON_BASE: f32 = 0.65;
+const BUTTON_DEPTH: f32 = 0.42;
 
 /// Which arrow a [`DisclosureGlyph`] draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
@@ -34,6 +39,10 @@ pub enum ArrowForm {
     Submenu,
     /// The stroked chevron after the text of a field, a picker or a button that opens a menu.
     Dropdown,
+    /// The large filled triangle of a button that shows a value and opens its list, in the button's own ink.
+    Button,
+    /// The stroked chevron of a field joined to its list, in the field's own ink: up while the list is open.
+    Joined,
 }
 
 /// Which arrow a field or a picker shows after its text ([`DisclosureGlyph::dropdown_of`]). An app sets it once at its
@@ -47,6 +56,8 @@ pub enum DropdownArrow {
     Chevron,
     /// The small filled triangle pointing down, the disclosure triangle opened: PdfCraft's fields and pickers.
     Triangle,
+    /// A larger filled triangle pointing down, as strong as the text beside it: a filled dropdown button's.
+    Strong,
 }
 
 /// The arrow every component shows for something that opens or unfolds. The disclosure is a filled triangle that
@@ -57,7 +68,7 @@ pub enum DropdownArrow {
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct DisclosureGlyph {
-    /// The turn, 0 closed to 1 open.
+    /// The turn, 0 closed to 1 open; a joined field's arrow turns to -1, up.
     pub open: f32,
     /// Which arrow it is.
     pub form: ArrowForm,
@@ -71,9 +82,14 @@ pub struct DisclosureGlyph {
 const DROPDOWN: DisclosureGlyph = DisclosureGlyph::dropdown_form();
 /// The arrow of a field or picker under [`DropdownArrow::Triangle`]: the small filled triangle pointing down.
 const DROPDOWN_TRIANGLE: DisclosureGlyph = DisclosureGlyph::new(1.0);
+/// The arrow of a field or picker under [`DropdownArrow::Strong`]: the large filled triangle pointing down.
+const DROPDOWN_STRONG: DisclosureGlyph = DisclosureGlyph { form: ArrowForm::Button, ..DisclosureGlyph::new(1.0) };
 /// The arrow of a button that opens a menu.
 const MENU_BUTTON: DisclosureGlyph =
     DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
+/// The arrow of a field joined to its list, closed and, turned the other way, open.
+const JOINED: DisclosureGlyph = DisclosureGlyph { form: ArrowForm::Joined, ..DisclosureGlyph::dropdown_form() };
+const JOINED_OPEN: DisclosureGlyph = DisclosureGlyph { open: -1.0, ..JOINED };
 /// The submenu arrow.
 const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
 
@@ -105,7 +121,7 @@ impl DisclosureGlyph {
 
     /// Whether the arrow is a filled shape rather than a stroked chevron.
     const fn filled(&self) -> bool {
-        !matches!(self.form, ArrowForm::Dropdown)
+        !matches!(self.form, ArrowForm::Dropdown | ArrowForm::Joined)
     }
 
     /// The icon of the arrow after the text of a picker's face or a field with a list: the chevron. A component reads
@@ -120,7 +136,13 @@ impl DisclosureGlyph {
         match arrow {
             DropdownArrow::Chevron => crate::primitives::IconSpec::glyph(&DROPDOWN),
             DropdownArrow::Triangle => crate::primitives::IconSpec::glyph(&DROPDOWN_TRIANGLE),
+            DropdownArrow::Strong => crate::primitives::IconSpec::glyph(&DROPDOWN_STRONG),
         }
+    }
+
+    /// The icon of the arrow of a field joined to its list: the chevron down, or up while the list is `open`.
+    pub(crate) fn joined(open: bool) -> crate::primitives::IconSpec<'static> {
+        crate::primitives::IconSpec::glyph(if open { &JOINED_OPEN } else { &JOINED })
     }
 
     /// The icon of the arrow after the text of a button that opens a menu: the dropdown arrow in the firmer line.
@@ -151,11 +173,15 @@ impl DisclosureGlyph {
         let flip = if rtl { -1.0 } else { 1.0 };
         let center = rect.center();
         let points: [Vec2; 3] = if self.filled() {
-            let (base, depth) = if self.form == ArrowForm::Submenu { (ARROW_BASE, ARROW_DEPTH) } else { (TRIANGLE_BASE, TRIANGLE_DEPTH) };
+            let (base, depth) = match self.form {
+                ArrowForm::Submenu => (ARROW_BASE, ARROW_DEPTH),
+                ArrowForm::Button => (BUTTON_BASE, BUTTON_DEPTH),
+                ArrowForm::Disclosure | ArrowForm::Dropdown | ArrowForm::Joined => (TRIANGLE_BASE, TRIANGLE_DEPTH),
+            };
             let (half, depth) = (side * base / 2.0, side * depth / 2.0);
             [Vec2::new(-depth, -half), Vec2::new(depth, 0.0), Vec2::new(-depth, half)]
         } else {
-            let arm = side * ARM;
+            let arm = side * if self.form == ArrowForm::Joined { JOINED_ARM } else { ARM };
             [Vec2::new(-arm, -arm * 2.0), Vec2::new(arm, 0.0), Vec2::new(-arm, arm * 2.0)]
         };
         points
@@ -176,10 +202,10 @@ impl DisclosureGlyph {
     }
 
     /// The glyph's colour: the muted text colour in the place of the normal one. A state that recolours the ink (a
-    /// disabled control, a selected row, text on a fill) keeps its colour. The submenu arrow reads in its row's text
-    /// colour.
+    /// disabled control, a selected row, text on a fill) keeps its colour. The submenu arrow and a filled button's read in
+    /// the text colour beside them.
     fn tone(&self, tokens: &UiTokens, ink: Color32) -> Color32 {
-        let quiet = self.form != ArrowForm::Submenu;
+        let quiet = !matches!(self.form, ArrowForm::Submenu | ArrowForm::Button | ArrowForm::Joined);
         if quiet && ink == ink_color(tokens, crate::style::Ink::OnPanel) { rgba_color(tokens.color.text.muted) } else { ink }
     }
 }

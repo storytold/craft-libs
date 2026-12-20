@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, ButtonFrame};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Id, Rect, Shape};
@@ -61,4 +61,35 @@ fn a_button_with_the_read_only_look_stays_disabled() {
     assert!(fixture.tree().is_disabled(id), "assistive technology reads it as disabled");
     fixture.click_at(rect.center());
     assert_eq!(clicks.get(), 0, "a press does nothing");
+}
+
+/// The corner and edge of the box a button with `frame` paints.
+fn boxed(frame: ButtonFrame) -> (u8, Color32) {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Button::new("RGB").frame(frame).show(ui);
+    });
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let found = boxes(&shapes).into_iter().find(|(_, edge)| *edge != Color32::TRANSPARENT);
+    found.expect("the button paints a box with an edge")
+}
+
+/// The corner and edge of every box in `shapes`.
+fn boxes(shapes: &[Shape]) -> Vec<(u8, Color32)> {
+    let mut out = Vec::new();
+    for shape in shapes {
+        match shape {
+            Shape::Vec(shapes) => out.extend(boxes(shapes)),
+            Shape::Rect(rect) => out.push((rect.corner_radius.nw, rect.stroke.color)),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[trial]
+fn an_outlined_button_is_a_box_with_an_edge_of_its_own() {
+    let (plain, outlined) = (boxed(ButtonFrame::Face), boxed(ButtonFrame::Outlined));
+    assert!(outlined.0 < plain.0, "its corners are a control's, not a pill's");
+    assert_ne!(outlined.1, plain.1, "its edge leans to the text");
 }
