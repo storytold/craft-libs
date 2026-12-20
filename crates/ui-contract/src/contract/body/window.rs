@@ -362,7 +362,7 @@ impl Pinned {
         if overlay.movable {
             return Pinned::NONE;
         }
-        let side = crate::runtime::overlay::placed_side(ctx, id).unwrap_or(*side);
+        let side = crate::runtime::overlay::placed_side(ctx, id).or_else(|| super::placement::dropped_side(ctx, id)).unwrap_or(*side);
         // Index 0 is the left or top edge, 1 the right or bottom one; reading order flips the horizontal ones.
         let (start, end) = if rtl { (1, 0) } else { (0, 1) };
         let edge = |at: usize| {
@@ -453,7 +453,11 @@ impl BodyHooks<'_> {
             if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) { rect } else { placement.rect_over(rect) }
         };
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
-        let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
+        // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do.
+        let unmovable = !overlay.movable && matches!(&overlay.place, Place::Anchored { .. });
+        let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref)
+            .map(|(command, _)| command)
+            .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)));
         let mut mode = self.mode.clone();
         if let Some(command) = started {
             let kind = match command {

@@ -248,6 +248,9 @@ impl Host for LayerHost {
             overlay = mapped;
         }
         let screen = overlay::screen_for(&ctx, env, &overlay);
+        if self.overlay.resize_from_start && !self.overlay.movable && crate::runtime::overlay::appears(&ctx, id, self.exiting) {
+            crate::contract::body::forget_drop(&ctx, id);
+        }
         let mut placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
         // An anchored resizable layer has no position to seed: its default size is held as its minimum until the
         // user resizes it.
@@ -263,13 +266,15 @@ impl Host for LayerHost {
             }
         }
         // A layer that resizes from its start edge stands where the user left it for the rest of the opening, which no
-        // longer fits it to the room its anchor leaves: it shows within the screen, so its end grips stay in reach, and
-        // keeps its saved size.
+        // longer fits it to the room its anchor leaves: it shows within the screen on every side, so its free grips stay
+        // in reach whichever edge the reading order frees, and keeps its saved size.
         if self.overlay.resize_from_start
             && let (Some(pos), Some(size)) = (placement.pos, placement.size)
         {
-            let room = (screen.max - Pos2::from(pos)).max(overlay.size_limits.min);
-            placement.size = Some(Vec2::from(size).min(room).into());
+            let min = Pos2::from(pos).max(screen.min);
+            let max = (Pos2::from(pos) + Vec2::from(size)).min(screen.max);
+            placement.pos = Some(min.into());
+            placement.size = Some((max - min).max(overlay.size_limits.min).into());
         }
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
