@@ -90,7 +90,7 @@ pub fn list_collection_faces(bytes: &[u8]) -> Result<Vec<FontCollectionFace>, Fo
         names_partial |= family.is_none() || style.is_none();
         let has = |tag| font.table_data(Tag::new(tag)).is_some_and(|table| !table.is_empty());
         let sfnt_format = match directory.sfnt_version() {
-            0x0001_0000 | 0x7472_7565 if has(b"glyf") && has(b"loca") => Some(FontBinaryFormat::TrueType),
+            0x0001_0000 | 0x7472_7565 if font.table_data(Tag::new(b"glyf")).is_some() && has(b"loca") => Some(FontBinaryFormat::TrueType),
             0x4f54_544f if has(b"CFF ") || has(b"CFF2") => Some(FontBinaryFormat::OpenTypeCff),
             _ => None,
         };
@@ -310,6 +310,28 @@ mod tests {
         let sources = vec![regular.as_slice(); MAX_COLLECTION_FACES as usize];
         let packed = encode_font_collection(&sources, 1 << 20)?;
         assert_eq!(list_collection_faces(&packed), Err(FontCollectionReadError::TooComplex));
+        Ok(())
+    }
+
+    #[test]
+    fn lists_truetype_faces_with_only_empty_glyphs() -> Result<(), Box<dyn std::error::Error>> {
+        let regular = face("Regular")?;
+        let original = FontRef::new(&regular)?;
+        let mut builder = FontBuilder::new();
+        for record in original.table_directory().table_records() {
+            let tag = record.tag();
+            let table = original.table_data(tag).ok_or("Missing fixture table")?;
+            let bytes = match tag.to_be_bytes() {
+                [b'g', b'l', b'y', b'f'] => Vec::new(),
+                [b'l', b'o', b'c', b'a'] => vec![0; table.len()],
+                _ => table.as_bytes().to_vec(),
+            };
+            builder.add_raw(tag, bytes);
+        }
+        let empty = builder.build();
+        let packed = encode_font_collection(&[&empty], 4096)?;
+        let listed = list_collection_faces(&packed)?;
+        assert_eq!(listed[0].sfnt_format, Some(FontBinaryFormat::TrueType));
         Ok(())
     }
 
