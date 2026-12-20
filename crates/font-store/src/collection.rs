@@ -22,7 +22,7 @@ pub struct FontCollectionFace {
     pub family: Option<String>,
     /// English or first readable typographic subfamily, falling back to the legacy subfamily name.
     pub style: Option<String>,
-    /// Whether the name table or one of the preferred names was missing or unreadable.
+    /// Whether the family or style could not be read completely.
     pub names_partial: bool,
     /// The supported outline format indicated by the tables, if present. This is a listing of
     /// available faces, rather than a structural preflight or a guarantee of importability.
@@ -300,7 +300,8 @@ mod tests {
             NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
         ])?;
         let font = FontRef::new(&regular)?;
-        let offset = font.table_directory().table_records().iter().find(|record| record.tag() == Tag::new(b"name")).ok_or("Missing name table")?.offset();
+        let offset =
+            font.table_directory().table_records().iter().find(|record| record.tag() == Tag::new(b"name")).ok_or("Missing name table")?.offset();
         // Two records claim long strings. Their actual storage is short, but scanning their
         // claimed lengths on all the collection faces must still count against the work limit.
         for record in 0..2 {
