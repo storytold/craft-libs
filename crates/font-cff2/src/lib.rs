@@ -187,11 +187,8 @@ fn encode_tables(
             .map(|&index| remap.get(index).map(u32::from).ok_or_else(|| "Missing HVAR metric delta".into()))
             .collect::<Result<DeltaSetIndexMap, String>>()
     };
-    let (left_bearing_map, right_bearing_map) = if include_side_bearings {
-        (Some(mapping(&left_bearings)?), Some(mapping(&right_bearings)?))
-    } else {
-        (None, None)
-    };
+    let (left_bearing_map, right_bearing_map) =
+        if include_side_bearings { (Some(mapping(&left_bearings)?), Some(mapping(&right_bearings)?)) } else { (None, None) };
     let hvar = Hvar::new(store, Some(mapping(&advances)?), left_bearing_map, right_bearing_map);
     let hvar = write_fonts::dump_table(&hvar).map_err(|error| error.to_string())?;
     if cff2.len().checked_add(hvar.len()).is_none_or(|size| size > byte_limit) {
