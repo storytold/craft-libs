@@ -782,6 +782,8 @@ fn name_order(path: &Path) -> Vec<NamePart> {
 // WinRT exposes only a completed-file count before GetResults. Keep the completed files: the first `count` in
 // creation order, files created at the same moment in name order. An unfinished file can already have bytes, so
 // when files created at one moment straddle the count, which of them are complete is unknown, and none is kept.
+// That a driver completes its files in the order it creates them is assumed, as a feeder scans one sheet after
+// another: Microsoft's page for `ScanFilesToFolderAsync` does not say so, and the README says what follows if not.
 fn completed_paths(folder: &Path, count: u32) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(first_completed(spool_listing(folder)?, count))
 }
@@ -1151,6 +1153,24 @@ impl WindowsScan {
         } else if self.failure.is_none() && matches!(self.source, Source::Feeder | Source::Duplex) {
             self.failure = Some(ErrorKind::FeederEmpty);
             self.warning.get_or_insert_with(|| "The feeder is empty. Load the pages and scan again.".into());
+        }
+    }
+
+    /// The final list named no file, though Windows counted `transferred` completed ones: those still in the spool at
+    /// `root` and not kept yet are read before the spool is removed, as when the list cannot be read. The warning
+    /// says where the pages came from, and a recovery that failed is said too.
+    fn keep_unreturned(&mut self, root: &Path, transferred: u32) {
+        let kept: Vec<std::ffi::OsString> = self.files.iter().map(|(name, _)| name.into()).collect();
+        if transferred as usize <= kept.len() {
+            return;
+        }
+        let recovery =
+            completed_after(|| spool_listing(root), &kept, &kept, transferred).map_err(ScanError::from).and_then(|more| read_each(more, root, self));
+        if self.files.len() > kept.len() {
+            self.warn("Windows' list of the scan's files was empty: completed pages were read from the scan folder.");
+        }
+        if let Err(detail) = recovery {
+            self.warn(detail.message());
         }
     }
 
@@ -1945,8 +1965,13 @@ impl OpenDevice {
                 if limited {
                     scan.fail(&stop_reason(true, false, false).0);
                 }
-                if count == 0 && status == AsyncStatus::Completed {
-                    scan.nothing_delivered(files.load(Ordering::Acquire));
+                if count == 0 {
+                    let transferred = files.load(Ordering::Acquire);
+                    if status == AsyncStatus::Completed {
+                        scan.nothing_delivered(transferred);
+                    }
+                    // An empty list is not the last word on files Windows counted as completed and left in the spool.
+                    scan.keep_unreturned(&root, transferred);
                 }
                 if count > 0 {
                     // Whether Windows could not give an entry of the list: its file may still be complete in the spool.
@@ -3542,6 +3567,33 @@ mod tests {
         assert!(read_files(failed, &root, &mut scan).is_err());
         // The list's order for the files it reached, each once, with the bytes saved first.
         assert_eq!(scan.files, [("front.png".to_owned(), vec![1]), ("back.png".to_owned(), vec![2])]);
+    }
+
+    #[test]
+    fn an_empty_final_list_does_not_cost_the_completed_files_still_in_the_scan_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let page = |number: u8| (format!("page-{number}.png"), vec![number]);
+        for number in [1, 2] {
+            fs::write(root.join(page(number).0), [number]).unwrap();
+        }
+        // Windows counted two completed files, then listed none.
+        let mut listed_none = feeder_scan();
+        listed_none.nothing_delivered(2);
+        listed_none.keep_unreturned(&root, 2);
+        let kept = listed_none.finish().expect("the completed pages are kept");
+        assert_eq!(kept.files, [page(1), page(2)]);
+        assert!(kept.warning.is_some(), "pages the list did not name were returned as a clean scan");
+        // A page saved before a stop, which the driver has since removed, is counted and not looked for again.
+        fs::remove_file(root.join(page(1).0)).unwrap();
+        let mut stopped = WindowsScan { files: vec![page(1)], ..feeder_scan() };
+        stopped.keep_unreturned(&root, 2);
+        assert_eq!(stopped.files, [page(1), page(2)]);
+        // Nothing counted, nothing read: an empty feeder stays one.
+        let mut empty = feeder_scan();
+        empty.nothing_delivered(0);
+        empty.keep_unreturned(&root, 0);
+        assert_eq!(empty.finish().err().map(|e| e.kind()), Some(ErrorKind::FeederEmpty));
     }
 
     #[test]

@@ -1410,7 +1410,11 @@ Breaking (migrate as shown):
   device on its own; a driver that fails after saying the feeder is out of documents still reports that failure with
   the pages it kept; a driver that had to be killed while it still ran, a scan ended by a panic included, leaves a
   check that the scanner is idle with the scan or its error (`SaneScan::check_before_retry`) and with the refusal of
-  the device's next job, as its job on the scanner may still be open; and a scan folder path past the system limit
+  the device's next job, as its job on the scanner may still be open; a job holds its driver's own device name as
+  well as a device ID given with `with_device_id`, so jobs prepared before and after that call exclude one another;
+  a completed page that cannot be read no longer costs the pages completed after it; a feeder's own duplex switch
+  is checked when the job is prepared, and leaves the scan's source unconfirmed; a PNG chunk length that would
+  overflow a 32-bit address gives an unknown resolution, not a panic; and a scan folder path past the system limit
   is refused before the driver starts.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
   scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
@@ -1419,8 +1423,9 @@ Breaking (migrate as shown):
   error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
   with it; a file the final list cannot name is read from the scan folder, and the list's failure keeps Windows'
   code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
-  out; the file limit, when it falls among complete files created at one moment, keeps those up to it; and a
-  settings change is refused with `CheckRequired` while a job that may still be running waits for its check.
+  out; the file limit, when it falls among complete files created at one moment, keeps those up to it; a final list
+  that names no file no longer costs the completed files still in the scan folder; and a settings change is refused
+  with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
   the route check, and checking an alternative leaves a verified address at least half of it; a cancel the scanner

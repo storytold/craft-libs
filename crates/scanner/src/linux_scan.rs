@@ -395,7 +395,8 @@ impl SaneScanner {
                             hardware: Hardware {
                                 dpi: if m.dpi_readback.iter().any(|key| !m.dpi_flags.contains(key)) { m.dpi_readback.clone() } else { Vec::new() },
                                 deskew: m.deskew.clone().filter(|_| deskew.is_none()),
-                                source: m.expected.iter().any(|(option, _)| *option == "--source"),
+                                // Its duplex switch included: that decides whether a feeder scans one side or two.
+                                source: m.expected.iter().any(|(option, _)| matches!(*option, "--source" | "--duplex" | "--adf-mode")),
                                 colour: m.expected.iter().any(|(option, _)| *option == "--mode"),
                                 size: sizes.iter().any(|&(_, index, ..)| index.is_none()),
                             },
@@ -472,10 +473,15 @@ fn add_colour_modes(
         };
         if let Some(mut profile) = Mode::with_scale(mode, colour, args, &Options(details), scale) {
             // What the device sets itself is never sent, so the job is prepared only while it still reads this way.
-            let fixed_source = opts.current("--source").filter(|_| !opts.writable("--source"));
+            let fixed = |option: &str| opts.current(option).filter(|_| !opts.writable(option));
             let fixed_colour = token.filter(|_| !opts.writable("--mode"));
+            // A feeder's sides are the device's own too where its duplex switch is: one-sided or two-sided as listed.
+            let sides = |option: &str| fixed(option).filter(|_| matches!(mode, Source::Feeder | Source::Duplex));
             profile.expected =
-                [("--source", fixed_source), ("--mode", fixed_colour)].into_iter().filter_map(|(o, v)| Some((o, v?.to_owned()))).collect();
+                [("--source", fixed("--source")), ("--mode", fixed_colour), ("--duplex", sides("--duplex")), ("--adf-mode", sides("--adf-mode"))]
+                    .into_iter()
+                    .filter_map(|(o, v)| Some((o, v?.to_owned())))
+                    .collect();
             modes.push(profile);
         }
     }
@@ -736,6 +742,28 @@ mod geometry_tests {
         for (source, mode) in [("ADF", "Gray"), ("Flatbed", "Color")] {
             let refused = prepare(source, mode).err().expect("a setting the device changed was taken as listed");
             assert_eq!(refused.kind(), ErrorKind::Unsupported, "{source} {mode}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_feeders_own_duplex_switch_is_checked_when_the_job_is_prepared_and_leaves_the_source_unconfirmed() {
+        for (switch, both, one) in [("--duplex[=(yes|no)]", "yes", "no"), ("--adf-mode Simplex|Duplex", "Duplex", "Simplex")] {
+            let listing =
+                move |now: &str| format!("--source ADF [ADF]\n{switch} [{now}] [hardware]\n--mode Gray [Gray]\n--resolution 300dpi [300]\n");
+            let (scanner, caps) = SaneScanner::open_with("test", "Test scanner", || false, |_, _| Ok(listing(both))).expect("a feeder");
+            assert!(caps.sources().contains(&Source::Duplex), "{switch}: {:?}", caps.sources());
+            // By the time the job is prepared, the device's switch reads `now`.
+            let prepare = |now: &'static str| {
+                let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                    assert!(!args.iter().any(|a| a.starts_with("--duplex") || a.starts_with("--adf-mode")), "a hardware setting was set: {args:?}");
+                    Ok(if args.iter().any(|a| a == "--all-options") { listing(now) } else { String::new() })
+                };
+                scanner.prepare_with(Settings::new(Source::Duplex, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
+            };
+            let job = prepare(both).expect("the switch still reads two-sided");
+            assert!(job.hardware.source, "{switch}: a switch that can change before the scan left the source confirmed");
+            let refused = prepare(one).err().expect("a feeder switched to one side was prepared as two-sided");
+            assert_eq!(refused.kind(), ErrorKind::Unsupported, "{switch}: {refused}");
         }
     }
 

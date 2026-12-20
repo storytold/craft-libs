@@ -115,6 +115,8 @@ fn devices() -> std::sync::MutexGuard<'static, Devices> {
 /// ended cleanly, so an early return or a panic still leaves the device its rest.
 pub(crate) struct Lease {
     key: String,
+    /// A second name the job holds for the same scanner ([`lease_with`]): checked and ended with `key`.
+    also: Option<String>,
     clean: bool,
     unused: bool,
 }
@@ -150,7 +152,7 @@ pub(crate) fn endpoint_lease(key: &str) -> Result<Lease, ScanError> {
         return Err(ScanError::new(kind, "A matching scan may still be running. Check the scanner using its original route before retrying."));
     }
     devices.begin(key, now)?;
-    Ok(Lease { key: key.to_owned(), clean: false, unused: true })
+    Ok(Lease { key: key.to_owned(), also: None, clean: false, unused: true })
 }
 
 /// Take the device named `key` for one job, or explain why it cannot take one now.
@@ -158,7 +160,25 @@ pub(crate) fn lease(key: &str) -> Result<Lease, ScanError> {
     #[cfg(windows)]
     crate::windows_scan::look_in_on_unwatched(key);
     devices().begin(key, Instant::now())?;
-    Ok(Lease { key: key.to_owned(), clean: false, unused: false })
+    Ok(Lease { key: key.to_owned(), also: None, clean: false, unused: false })
+}
+
+/// Take the device named `key` for one job and, when the job has a second name for the same scanner, `also`, such as
+/// its physical device's beside its driver's own: one lease holds both, and both are checked and ended with it. A
+/// refusal of either holds neither.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn lease_with(key: &str, also: Option<&str>) -> Result<Lease, ScanError> {
+    let mut held = lease(key)?;
+    if let Some(also) = also.filter(|also| *also != key) {
+        let taken = devices().begin(also, Instant::now());
+        if let Err(refused) = taken {
+            // The first name is given back as it was found: no job was sent.
+            held.unused();
+            return Err(refused);
+        }
+        held.also = Some(also.to_owned());
+    }
+    Ok(held)
 }
 
 /// The device held while its settings change, so a job cannot configure or submit in between; it is no job, so it
@@ -223,8 +243,11 @@ impl Lease {
     /// Mark the attempt before POST so cancellation or unwinding cannot lose an uncertain job.
     pub(crate) fn submitting(&mut self, check: &crate::DeviceCheck) {
         self.sent();
-        if let Some(device) = devices().0.get_mut(&self.key) {
-            device.check = Some(check.clone());
+        let mut devices = devices();
+        for key in std::iter::once(&self.key).chain(&self.also) {
+            if let Some(device) = devices.0.get_mut(key) {
+                device.check = Some(check.clone());
+            }
         }
     }
 
@@ -247,10 +270,13 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.unused {
-            devices().release(&self.key);
-        } else {
-            devices().end(&self.key, self.clean, Instant::now());
+        let mut devices = devices();
+        for key in std::iter::once(&self.key).chain(&self.also) {
+            if self.unused {
+                devices.release(key);
+            } else {
+                devices.end(key, self.clean, Instant::now());
+            }
         }
     }
 }
@@ -279,6 +305,36 @@ mod tests {
         devices.begin("b", now).expect("another device is not held by the first one's job");
         devices.end("a", true, now);
         devices.begin("a", now).expect("a clean finish frees the device at once");
+    }
+
+    #[test]
+    fn a_lease_under_two_names_holds_checks_and_ends_both() {
+        let name = |part: &str| format!("guard-test-{part}-{}", line!());
+        let (driver, device) = (name("driver"), name("device"));
+        // A refusal of the second name gives the first back as it was found.
+        let other = lease(&device).unwrap();
+        assert!(lease_with(&driver, Some(&device)).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        lease(&driver).expect("the first name stayed taken after the second was refused").unused();
+        other.unused();
+        // Held under both, neither takes another job, and a job that may still be running leaves its check with both.
+        let mut held = lease_with(&driver, Some(&device)).unwrap();
+        for key in [&driver, &device] {
+            assert!(lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy), "{key} took a second job");
+        }
+        let check = crate::DeviceCheck::pending();
+        held.submitting(&check);
+        drop(held);
+        for key in [&driver, &device] {
+            assert_eq!(lease(key).err().as_ref().and_then(ScanError::check_before_retry), Some(&check), "{key}");
+        }
+        // The same name twice is one name, and a lease that sent no job leaves both names free.
+        let once = name("once");
+        lease_with(&once, Some(&once)).unwrap().unused();
+        let (first, second) = (name("first"), name("second"));
+        lease_with(&first, Some(&second)).unwrap().unused();
+        for key in [&once, &first, &second] {
+            lease(key).unwrap_or_else(|e| panic!("{key} was left taken: {e}")).unused();
+        }
     }
 
     #[test]
