@@ -444,6 +444,7 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
         files: vec![("page-1.bmp".into(), vec![1, 2, 3])],
         warning: None,
         dpi: 200.0,
+        page_dpi: vec![(200.0, 200.0)],
         deskew: Deskew::NotAsked,
         source: Source::Glass,
         stop: None,
@@ -576,7 +577,7 @@ impl Driver for Script {
 }
 
 fn page() -> Result<Transfer, ScanError> {
-    Ok(Transfer::Page { dib: dib(4, 2, 24), dpi: 200.0 })
+    Ok(Transfer::Page { dib: dib(4, 2, 24), dpi_x: 200.0, dpi_y: 200.0 })
 }
 
 /// A scanner with a glass and a feeder: its capability table and its transfer script in one driver.
@@ -627,7 +628,7 @@ impl Driver for Desk {
 #[test]
 fn a_page_with_its_bmp_header_fits_both_the_page_limit_and_what_is_left_of_the_scan() {
     let page = dib(4, 2, 24);
-    let header = bmp(&page).unwrap().len() - page.len();
+    let header = bmp(&page, (0.0, 0.0)).unwrap().len() - page.len();
     for total in [0, MAX_SCAN_BYTES - MAX_PAGE_BYTES / 2, MAX_SCAN_BYTES - 100, MAX_SCAN_BYTES - 5, MAX_SCAN_BYTES] {
         let budget = page_budget(total);
         let file = budget + header;
@@ -642,7 +643,7 @@ fn no_transfer_is_asked_for_when_not_even_the_smallest_page_fits() {
     // The smallest page this reads is room's floor: one that fits is transferred, and with less left none is asked for.
     let smallest = dib(1, 1, 24);
     assert!(dib_len(&smallest, smallest.len()).is_ok(), "the smallest page is readable");
-    let header = bmp(&smallest).unwrap().len() - smallest.len();
+    let header = bmp(&smallest, (0.0, 0.0)).unwrap().len() - smallest.len();
     let just_fits = MAX_SCAN_BYTES - header - smallest.len();
     assert!(room(just_fits).is_some_and(|budget| budget >= smallest.len()));
     // Eight bytes left: the Source would feed a sheet whose page could not be kept.
@@ -859,7 +860,7 @@ fn only_a_failed_or_partial_scan_makes_the_device_rest_not_the_driver_window_not
     assert!(whole.as_ref().is_ok_and(|scan| scan.warning.as_deref().is_some_and(|w| w.contains("own window"))));
     assert!(clean(&whole), "the window notice alone is not a failed job");
     // A page lost, a cancel at the scanner, and a Source that will not disable all rest the device.
-    let unreadable = Ok(Transfer::Page { dib: vec![0; 8], dpi: 200.0 });
+    let unreadable = Ok(Transfer::Page { dib: vec![0; 8], dpi_x: 200.0, dpi_y: 200.0 });
     assert!(!clean(&run(&mut script(vec![page(), unreadable], vec![1, 0]), &|| false, &|_| {})));
     assert!(!clean(&run(&mut script(vec![page(), Ok(Transfer::Cancelled)], vec![1, 0]), &|| false, &|_| {})));
     let mut stuck = script(vec![page()], vec![0]);
@@ -965,13 +966,13 @@ fn a_feeder_that_cannot_detect_paper_is_tried_even_when_it_reports_none_loaded()
 #[test]
 fn every_page_of_a_feeder_arrives_in_order_and_the_source_is_disabled() {
     let (first, second) = (dib_filled(4, 2, 24, 0x11), dib_filled(4, 2, 24, 0x22));
-    let transfers = [&first, &second].map(|dib| Ok(Transfer::Page { dib: dib.clone(), dpi: 200.0 }));
+    let transfers = [&first, &second].map(|dib| Ok(Transfer::Page { dib: dib.clone(), dpi_x: 200.0, dpi_y: 200.0 }));
     let mut driver = Script { notices: [Notice::Ready].into(), transfers: transfers.into(), pending: [-1, 0].into(), ..Script::default() };
     let events = RefCell::new(Vec::new());
     let scan = run(&mut driver, &|| false, &|e| events.borrow_mut().push(e)).expect("two pages");
     assert_eq!(scan.files.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["page-0001.bmp", "page-0002.bmp"]);
     // Each file holds its own page's image, in the order the driver sent them.
-    assert!(scan.files[0].1.ends_with(&first) && scan.files[1].1.ends_with(&second), "the pages' images are out of order");
+    assert!(scan.files[0].1.ends_with(&first[40..]) && scan.files[1].1.ends_with(&second[40..]), "the pages' images are out of order");
     assert!(scan.warning.is_none());
     assert_eq!(events.into_inner(), [ScanEvent::ImagesScanned(1), ScanEvent::ImagesScanned(2)]);
     assert_eq!(driver.log.last(), Some(&"disable"));
@@ -1198,7 +1199,7 @@ fn a_v5_page_keeps_the_colour_profile_that_follows_its_pixels() {
     };
     let embedded = v5(b"MBED", 128, 16);
     assert_eq!(dib_len(&embedded, usize::MAX), Ok(144), "the profile after the pixels is part of the page");
-    let file = bmp(&embedded).expect("a BMP");
+    let file = bmp(&embedded, (0.0, 0.0)).expect("a BMP");
     assert_eq!(&file[file.len() - 16..], &[7; 16], "the file keeps the profile its header names");
     // A linked profile's data, the profile's file name, follows the pixels the same way and is kept the same way.
     assert_eq!(dib_len(&v5(b"LINK", 128, 16), usize::MAX), Ok(144), "the file name the header points to is part of the page");
@@ -1216,7 +1217,7 @@ fn a_v5_page_keeps_the_colour_profile_that_follows_its_pixels() {
 fn a_page_becomes_a_bmp_whose_pixels_start_after_its_palette() {
     let mono = dib(9, -3, 1);
     assert_eq!(dib_len(&mono, usize::MAX), Ok(mono.len()), "a top-down page is read too");
-    let file = bmp(&mono).expect("a BMP");
+    let file = bmp(&mono, (0.0, 0.0)).expect("a BMP");
     assert_eq!(&file[..2], b"BM");
     let offset = u32_at(&file, 10).expect("an offset") as usize;
     assert_eq!(offset, 14 + 40 + 2 * 4, "the two palette entries come before the pixels");
@@ -1275,6 +1276,7 @@ fn one_page() -> TwainScan {
         files: vec![("page-0001.bmp".into(), vec![1, 2, 3])],
         warning: None,
         dpi: 200.0,
+        page_dpi: vec![(200.0, 200.0)],
         deskew: Deskew::NotAsked,
         source: Source::Feeder,
         stop: None,
@@ -1356,4 +1358,65 @@ fn listing_returns_the_drivers_or_a_typed_error_without_panicking() {
         assert_ne!(e.kind(), ErrorKind::ConfirmReload, "{e}");
     }
     assert_eq!(marker.left_over().unwrap(), None, "a listing that ended left the marker");
+}
+
+#[test]
+fn non_square_dpi_is_kept_per_page_and_written_into_bmp_headers() {
+    let p1 = Ok(Transfer::Page { dib: dib_filled(4, 2, 24, 0x11), dpi_x: 300.0, dpi_y: 600.0 });
+    let p2 = Ok(Transfer::Page { dib: dib_filled(4, 2, 24, 0x22), dpi_x: 600.0, dpi_y: 300.0 });
+    let mut driver = Script { notices: [Notice::Ready].into(), transfers: [p1, p2].into(), pending: [-1, 0].into(), ..Script::default() };
+    let scan = run(&mut driver, &|| false, &|_| {}).expect("two pages");
+    assert_eq!(scan.page_dpi, [(300.0, 600.0), (600.0, 300.0)]);
+    let ppm_300 = (300.0 / 0.0254_f64).round() as i32;
+    let ppm_600 = (600.0 / 0.0254_f64).round() as i32;
+    let read_ppm = |file: &[u8]| (i32::from_le_bytes(file[38..42].try_into().unwrap()), i32::from_le_bytes(file[42..46].try_into().unwrap()));
+    assert_eq!(read_ppm(&scan.files[0].1), (ppm_300, ppm_600));
+    assert_eq!(read_ppm(&scan.files[1].1), (ppm_600, ppm_300));
+    // Zero DPI preserves an existing DIB header's pixels-per-metre values.
+    let mut existing = dib(4, 2, 24);
+    existing[24..28].copy_from_slice(&ppm_300.to_le_bytes());
+    existing[28..32].copy_from_slice(&ppm_600.to_le_bytes());
+    let preserved = bmp(&existing, (0.0, 0.0)).expect("a BMP");
+    assert_eq!(read_ppm(&preserved), (ppm_300, ppm_600));
+}
+
+#[test]
+fn bi_alphabitfields_dib_is_validated_and_offset_includes_four_masks() {
+    let mut raw = vec![0u8; 40];
+    raw[0..4].copy_from_slice(&40u32.to_le_bytes());
+    raw[4..8].copy_from_slice(&2i32.to_le_bytes());
+    raw[8..12].copy_from_slice(&1i32.to_le_bytes());
+    raw[12..14].copy_from_slice(&1u16.to_le_bytes());
+    raw[14..16].copy_from_slice(&32u16.to_le_bytes());
+    raw[16..20].copy_from_slice(&6u32.to_le_bytes());
+    // Four 32-bit colour masks (RGBA) followed by two 32-bit pixels.
+    raw.extend_from_slice(&[0xAA; 16]);
+    raw.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(dib_len(&raw, usize::MAX), Ok(64));
+    let file = bmp(&raw, (300.0, 300.0)).expect("a BMP");
+    assert_eq!(u32_at(&file, 10), Some(14 + 40 + 16), "pixel offset skips header and four masks");
+    assert_eq!(&file[70..], &[1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+#[test]
+fn checkstatus_that_keeps_requested_capability_value_is_accepted() {
+    // A driver that answers TWRC_CHECKSTATUS (Ok(false)) when settings already hold the requested value.
+    let mut matching = sheet_feeder();
+    matching.values.extend([
+        (ICAP_XFERMECH, Container::One(TWSX_NATIVE)),
+        (ICAP_UNITS, Container::One(TWUN_INCHES)),
+        (CAP_XFERCOUNT, Container::One(u32::from(u16::MAX))),
+        (ICAP_PIXELTYPE, Container::One(pixel_type(Colour::Gray))),
+    ]);
+    matching.accepts = |cap, value| match cap {
+        ICAP_XFERMECH | ICAP_UNITS | CAP_XFERCOUNT | ICAP_PIXELTYPE => Some(false),
+        CAP_FEEDERENABLED => Some(value == 1),
+        CAP_DUPLEXENABLED => None,
+        _ => Some(true),
+    };
+    assert!(probe(&mut matching).iter().any(|p| p.mode == Source::Feeder && p.colours.contains(&Colour::Gray)));
+    assert!(configure(&mut matching, feeder_scan()).is_ok(), "unchanged TWRC_CHECKSTATUS values should be accepted");
+    // When MSG_GETCURRENT reads back a different value than requested, configure still refuses it.
+    let refused = configure(&mut matching, Settings::new(Source::Feeder, 200, Colour::Colour, Paper::Letter));
+    assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "a changed TWRC_CHECKSTATUS value must be refused");
 }

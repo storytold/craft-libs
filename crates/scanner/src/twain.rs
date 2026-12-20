@@ -3,7 +3,7 @@
 //! (TWAIN Working Group, 2015). Chapter 3 gives the session states this walks, chapter 12 the Windows details.
 //!
 //! The manager (TWAINDSM.dll) and the driver it loads run inside this process and are not part of this crate:
-//! it loads the manager from the Windows system folder at run time and ships, links and reads none of it. The calls
+//! it loads the manager from the application or Windows system folder at run time and ships, links and reads none of it. The calls
 //! that cross into them are in the private `ffi` module; this file is safe code that negotiates a scan and runs it. A 64-bit app can
 //! use only 64-bit TWAIN drivers.
 //!
@@ -313,8 +313,10 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
         return Err(UNREADABLE.into());
     }
     let pixels = match compression {
-        // BI_RGB and BI_BITFIELDS rows are padded to four bytes.
-        0 | 3 => (width as u64).checked_mul(bits).and_then(|row| row.checked_add(31)).map(|row| row / 32 * 4).and_then(|row| row.checked_mul(height)),
+        // BI_RGB, BI_BITFIELDS and BI_ALPHABITFIELDS rows are padded to four bytes.
+        0 | 3 | 6 => {
+            (width as u64).checked_mul(bits).and_then(|row| row.checked_add(31)).map(|row| row / 32 * 4).and_then(|row| row.checked_mul(height))
+        }
         _ if stated > 0 => Some(stated),
         _ => None,
     }
@@ -330,7 +332,11 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
     if palette > table {
         return Err(UNREADABLE.into());
     }
-    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let masks = match (compression, header) {
+        (3, 40) => 12,
+        (6, 40) => 16,
+        _ => 0,
+    };
     let mut total = header + masks + palette * 4 + pixels;
     // A V5 header (BITMAPV5HEADER) may embed a colour profile or link to one by file name, and a packed DIB carries
     // either after its pixels: its type is PROFILE_EMBEDDED ('MBED') or PROFILE_LINKED ('LINK'), and its offset
@@ -353,8 +359,23 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
     }
 }
 
-/// A BMP file holding a packed DIB.
-fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
+/// Write the page's X and Y resolutions (in pixels per metre) into the BMP's BITMAPINFOHEADER when positive.
+fn patch_bmp_dpi(file: &mut [u8], (dpi_x, dpi_y): (f64, f64)) {
+    if file.len() < 46 {
+        return;
+    }
+    if dpi_x.is_finite() && dpi_x > 0.0 {
+        let ppm_x = (dpi_x / 0.0254).round().clamp(1.0, i32::MAX as f64) as i32;
+        file[38..42].copy_from_slice(&ppm_x.to_le_bytes());
+    }
+    if dpi_y.is_finite() && dpi_y > 0.0 {
+        let ppm_y = (dpi_y / 0.0254).round().clamp(1.0, i32::MAX as f64) as i32;
+        file[42..46].copy_from_slice(&ppm_y.to_le_bytes());
+    }
+}
+
+/// A BMP file holding a packed DIB, with `dpi` written into the header when positive.
+fn bmp(dib: &[u8], dpi: (f64, f64)) -> Option<Vec<u8>> {
     let header = u32_at(dib, 0)?;
     let bits = u16_at(dib, 14)?;
     let compression = u32_at(dib, 16)?;
@@ -366,7 +387,11 @@ fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
     } else {
         0
     };
-    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let masks = match (compression, header) {
+        (3, 40) => 12,
+        (6, 40) => 16,
+        _ => 0,
+    };
     let offset = 14 + header + masks + palette * 4;
     let size = u32::try_from(14 + dib.len()).ok()?;
     let mut file = Vec::with_capacity(14 + dib.len());
@@ -375,6 +400,7 @@ fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
     file.extend_from_slice(&[0; 4]);
     file.extend_from_slice(&offset.to_le_bytes());
     file.extend_from_slice(dib);
+    patch_bmp_dpi(&mut file, dpi);
     Some(file)
 }
 
@@ -432,7 +458,7 @@ pub(crate) enum Notice {
 
 /// One native transfer.
 pub(crate) enum Transfer {
-    Page { dib: Vec<u8>, dpi: f64 },
+    Page { dib: Vec<u8>, dpi_x: f64, dpi_y: f64 },
     Cancelled,
 }
 
@@ -523,19 +549,37 @@ fn glass_selected(d: &mut impl Negotiate) -> bool {
         }
 }
 
+/// Mask matching the low bytes that `parse_container` reads back for `item_type`.
+fn item_mask(item_type: u16) -> u32 {
+    match item_size(item_type) {
+        Some(1) => 0xFF,
+        Some(2) => 0xFFFF,
+        _ => u32::MAX,
+    }
+}
+
+/// Set a capability and confirm it took `value`: `TWRC_SUCCESS`, or `TWRC_CHECKSTATUS` whose current readback holds `value`.
+fn set_kept(d: &mut impl Negotiate, cap: u16, item_type: u16, value: u32) -> Result<bool, ScanError> {
+    if d.set(cap, item_type, value)? {
+        return Ok(true);
+    }
+    let mask = item_mask(item_type);
+    Ok(d.get(cap, true).ok().and_then(|c| c.current()).is_some_and(|got| (got & mask) == (value & mask)))
+}
+
 /// Select a source on the driver; whether it took it.
 fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
     if mode == Source::Glass {
         return glass_selected(d);
     }
     // A feeder that will not move its stack along cannot run a feeder scan here, so it is not offered either.
-    if !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) || !autofeeds(d).unwrap_or(false) {
+    if !has_feeder || set_kept(d, CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) || !autofeeds(d).unwrap_or(false) {
         return false;
     }
     if mode == Source::Feeder {
         return one_sided(d);
     }
-    d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_some_and(|kind| kind != 0) && d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 1) == Ok(true)
+    d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_some_and(|kind| kind != 0) && set_kept(d, CAP_DUPLEXENABLED, TWTY_BOOL, 1) == Ok(true)
 }
 
 /// Turn automatic feeding on, and whether the feeder can move its stack along between pages. A Source without that
@@ -600,7 +644,7 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
         }
         let Some(max) = area(d).map(nominal) else { continue };
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
-            if d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(colour)) != Ok(true) {
+            if set_kept(d, ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(colour)) != Ok(true) {
                 continue;
             }
             let Ok(x) = d.get(ICAP_XRESOLUTION, false) else { continue };
@@ -666,17 +710,17 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
             Err(ScanError::new(kind, format!("The TWAIN driver did not accept {what}: {e}")))
         }
     };
-    need(d.set(ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE), "a native transfer")?;
-    need(d.set(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES), "inches")?;
+    need(set_kept(d, ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE), "a native transfer")?;
+    need(set_kept(d, ICAP_UNITS, TWTY_UINT16, TWUN_INCHES), "inches")?;
     let feeder = s.source != Source::Glass;
     if feeder {
-        need(d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1), "the selected source")?;
+        need(set_kept(d, CAP_FEEDERENABLED, TWTY_BOOL, 1), "the selected source")?;
     } else if !glass_selected(d) {
         return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver did not confirm the glass."));
     }
     if feeder {
         if s.source == Source::Duplex {
-            need(d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 1), "two-sided scanning")?;
+            need(set_kept(d, CAP_DUPLEXENABLED, TWTY_BOOL, 1), "two-sided scanning")?;
         } else if !one_sided(d) {
             return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver kept two-sided scanning on for a one-sided scan."));
         }
@@ -697,8 +741,8 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
             "The TWAIN driver did not confirm automatic feeding, so it cannot move the feeder's stack along between pages.",
         ));
     }
-    need(d.set(CAP_XFERCOUNT, TWTY_INT16, if feeder { u32::MAX } else { 1 }), "the page count")?;
-    need(d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)), "the colour mode")?;
+    need(set_kept(d, CAP_XFERCOUNT, TWTY_INT16, if feeder { u32::MAX } else { 1 }), "the page count")?;
+    need(set_kept(d, ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)), "the colour mode")?;
     // Both axes are set before either is checked: a driver that ties them may move one while the other is set.
     for cap in [ICAP_XRESOLUTION, ICAP_YRESOLUTION] {
         let _ = d.set(cap, TWTY_FIX32, fix32(f64::from(s.dpi)));
@@ -752,6 +796,8 @@ pub struct TwainScan {
     /// it reported none (its settings were read back before the scan). 0 when the driver showed its own window and
     /// did not say.
     pub dpi: f64,
+    /// Each page's `(dpi_x, dpi_y)` in the same order as `files`, preserving non-square resolutions per page.
+    pub page_dpi: Vec<(f64, f64)>,
     /// Whether the driver agreed to straighten a feeder scan's pages.
     pub deskew: Deskew,
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
@@ -826,13 +872,14 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
             return scan.fail(&ScanError::new(ErrorKind::Limit, "The scan reached the page or data limit."));
         };
         match d.transfer(budget) {
-            Ok(Transfer::Page { dib, dpi }) => match bmp(&dib) {
+            Ok(Transfer::Page { dib, dpi_x, dpi_y }) => match bmp(&dib, (dpi_x, dpi_y)) {
                 Some(file) => {
                     // The page's whole file counts, its BMP file header included.
                     total += file.len();
                     if scan.dpi == 0.0 {
-                        scan.dpi = dpi;
+                        scan.dpi = dpi_x;
                     }
+                    scan.page_dpi.push((dpi_x, dpi_y));
                     scan.files.push((format!("page-{:04}.bmp", scan.files.len() + 1), file));
                     report(ScanEvent::ImagesScanned(scan.files.len() as u32));
                 }
@@ -889,6 +936,7 @@ fn run<D: Driver>(
         files: Vec::new(),
         warning: None,
         dpi: 0.0,
+        page_dpi: Vec::new(),
         deskew: Deskew::NotAsked,
         source,
         stop: None,
@@ -1246,7 +1294,12 @@ impl TwainJob {
         session.open_source(&self.scanner.name)?;
         let mut scan = scan_with(session, self.settings, cancelled, report)?;
         scan.dpi = page_dpi(scan.dpi, scan.own_window, self.settings.dpi);
-        if scan.dpi <= 0.0 {
+        for ((_, file), (dx, dy)) in scan.files.iter_mut().zip(&mut scan.page_dpi) {
+            *dx = page_dpi(*dx, scan.own_window, self.settings.dpi);
+            *dy = page_dpi(*dy, scan.own_window, self.settings.dpi);
+            patch_bmp_dpi(file, (*dx, *dy));
+        }
+        if scan.dpi <= 0.0 || scan.page_dpi.iter().any(|&(dx, dy)| dx <= 0.0 || dy <= 0.0) {
             scan.warn("The TWAIN driver did not say the pages' resolution.");
         }
         Ok(scan)

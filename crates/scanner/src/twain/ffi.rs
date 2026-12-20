@@ -8,12 +8,14 @@
 //! specification names for its triplet, which is what [`Session::entry`] relies on.
 
 use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Memory::GlobalSize;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage, WINDOW_EX_STYLE, WM_QUIT,
@@ -238,16 +240,63 @@ impl Fix32 {
     }
 }
 
+impl Identity {
+    fn zeroed() -> Self {
+        Self {
+            id: 0,
+            version: Version { major: 0, minor: 0, language: 0, country: 0, info: [0; 34] },
+            protocol_major: 0,
+            protocol_minor: 0,
+            supported_groups: 0,
+            manufacturer: [0; 34],
+            product_family: [0; 34],
+            product_name: [0; 34],
+        }
+    }
+}
+
+/// STA COM apartment guard for the TWAIN thread; many 64-bit Windows vendor drivers use COM internally.
+struct ComGuard {
+    uninit: bool,
+    _not_send: PhantomData<*mut ()>,
+}
+
+impl ComGuard {
+    #[allow(unsafe_code)]
+    fn enter() -> Self {
+        // SAFETY: Initializes STA COM on the current thread. S_OK and S_FALSE both succeed (`is_ok()`) and require a
+        // matching CoUninitialize; RPC_E_CHANGED_MODE (caller already chose MTA) fails (`!is_ok()`), leaving the
+        // caller's apartment untouched.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self { uninit: hr.is_ok(), _not_send: PhantomData }
+    }
+
+    #[cfg(test)]
+    const fn none() -> Self {
+        Self { uninit: false, _not_send: PhantomData }
+    }
+}
+
+impl Drop for ComGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.uninit {
+            // SAFETY: Balances the matching successful CoInitializeEx call on this thread after DS/DSM teardown.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// The loaded TWAINDSM.dll, freed on drop.
 struct Library(HMODULE);
 
 impl Library {
     #[allow(unsafe_code)]
     fn load() -> Result<(Self, DsmEntry), ScanError> {
-        const MISSING: &str = "TWAIN is not installed: the TWAIN manager (TWAINDSM.dll) is not in the Windows system folder.";
+        const MISSING: &str = "TWAIN is not installed: the TWAIN manager (TWAINDSM.dll) is not in the application or Windows system folder.";
         // SAFETY: the name is a valid NUL-terminated wide string and no file handle is passed. Searching only the
-        // system folder keeps a TWAINDSM.dll planted beside the app or in the working folder from loading.
-        let module = unsafe { LoadLibraryExW(w!("TWAINDSM.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        // application directory and System32 (never PATH or CWD) matches RFC-0137 §2.2.2 and prevents DLL hijacking.
+        let module = unsafe { LoadLibraryExW(w!("TWAINDSM.dll"), None, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) }
             .map_err(|_| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
         let library = Self(module);
         // SAFETY: `module` is the library just loaded and the name is a valid NUL-terminated string.
@@ -263,7 +312,8 @@ impl Drop for Library {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         // SAFETY: the handle came from LoadLibraryExW and is freed once. The session that used it has closed the
-        // DSM first: `Session` declares `_library` as its last field, so it drops after the rest.
+        // DSM first: `Session` declares `_library` after `window` (and before `_com`), so the library unloads after
+        // DS/DSM teardown and window destruction, while STA COM is still initialized.
         let _ = unsafe { FreeLibrary(self.0) };
     }
 }
@@ -507,15 +557,19 @@ fn heard(pumped: Pumped, notices: &[u16], at: &mut Pending) -> Option<Notice> {
     notices.contains(&MSG_XFERREADY).then_some(Notice::Ready)
 }
 
-/// The resolution of a delivered page: the Source's answer after the transfer (`after`, 0 when it gave none), else
-/// the resolution the page's DIB records (biXPelsPerMeter), else 0, unknown. The answer before the transfer is not
-/// used: the Source may describe another image there than the one it sends.
-fn delivered_dpi(after: f64, dib: &[u8]) -> f64 {
-    if after > 0.0 {
-        return after;
-    }
-    let per_metre = dib.get(24..28).and_then(|b| b.try_into().ok()).map_or(0, i32::from_le_bytes);
-    if per_metre > 0 { (f64::from(per_metre) * 0.0254 * 100.0).round() / 100.0 } else { 0.0 }
+/// The horizontal and vertical resolution of a delivered page: the Source's answer after the transfer (`after`, 0
+/// per axis when it gave none), else the resolution the page's DIB records (biXPelsPerMeter / biYPelsPerMeter), else
+/// 0 (unknown). The answer before the transfer is not used: the Source may describe another image there than the one
+/// it sends.
+fn delivered_dpi(after: (f64, f64), dib: &[u8]) -> (f64, f64) {
+    let axis = |reported: f64, range: std::ops::Range<usize>| {
+        if reported.is_finite() && reported > 0.0 {
+            return reported;
+        }
+        let per_metre = dib.get(range).and_then(|b| b.try_into().ok()).map_or(0, i32::from_le_bytes);
+        if per_metre > 0 { (f64::from(per_metre) * 0.0254 * 100.0).round() / 100.0 } else { 0.0 }
+    };
+    (axis(after.0, 24..28), axis(after.1, 28..32))
 }
 
 /// One TWAIN session, from loading the DSM (state 2) to an enabled Source (state 5 and above). Dropping it walks the
@@ -535,11 +589,14 @@ pub(super) struct Session {
     dsm_open: bool,
     window: Window,
     _library: Option<Library>,
+    /// Dropped last so STA COM stays initialized until DS/DSM close, window destroy, and library unload finish.
+    _com: ComGuard,
 }
 
 impl Session {
     /// Load the DSM and open it (states 1 to 3).
     pub(super) fn open() -> Result<Self, ScanError> {
+        let com = ComGuard::enter();
         let (library, entry) = Library::load()?;
         let window = Window::new()?;
         let app = Identity {
@@ -564,6 +621,7 @@ impl Session {
             dsm_open: false,
             window,
             _library: Some(library),
+            _com: com,
         };
         let mut parent = session.window.0.0;
         let rc = session.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
@@ -628,9 +686,9 @@ impl Session {
     fn each_source(&mut self, mut stop: impl FnMut(&Identity) -> bool) -> Result<(), ScanError> {
         let mut msg = MSG_GETFIRST;
         for _ in 0..256 {
-            // The manager keeps the list's position and fills the whole structure; the application sets nothing up
-            // (TWAIN 2.4, 7-64), so each call may start from a fresh identity.
-            let mut identity = Identity { id: 0, ..self.app };
+            // The manager keeps the list's position and fills the whole structure (TWAIN 2.4, 7-64); pass a zeroed
+            // TW_IDENTITY so no app identity fields leak into the output slot.
+            let mut identity = Identity::zeroed();
             match self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast()) {
                 TWRC_SUCCESS if stop(&identity) => break,
                 TWRC_SUCCESS => msg = MSG_GETNEXT,
@@ -777,11 +835,11 @@ impl Session {
 
     /// Transfer the next page as a native DIB (states 6 to 7).
     pub(super) fn transfer(&mut self, limit: usize) -> Result<Transfer, ScanError> {
-        // DAT_IMAGEINFO, asked in state 6 or 7; 0 when the Source does not answer.
+        // DAT_IMAGEINFO, asked in state 6 or 7; (0, 0) when the Source does not answer.
         let image_dpi = |session: &mut Self| {
             let mut info = ImageInfo::default();
             let rc = session.entry(true, DG_IMAGE, DAT_IMAGEINFO, MSG_GET, (&raw mut info).cast());
-            if rc == TWRC_SUCCESS { info.x_resolution.get() } else { 0.0 }
+            if rc == TWRC_SUCCESS { (info.x_resolution.get(), info.y_resolution.get()) } else { (0.0, 0.0) }
         };
         let mut handle: *mut c_void = null_mut();
         let rc = self.entry(true, DG_IMAGE, DAT_IMAGENATIVEXFER, MSG_GET, (&raw mut handle).cast());
@@ -797,7 +855,10 @@ impl Session {
                 let mut failure = None;
                 let dib = memory.read(handle, 40, |head| dib_len(head, limit).map_err(|e| failure = Some(e)).ok());
                 match dib {
-                    Some(dib) => Ok(Transfer::Page { dpi: delivered_dpi(after, &dib), dib }),
+                    Some(dib) => {
+                        let (dpi_x, dpi_y) = delivered_dpi(after, &dib);
+                        Ok(Transfer::Page { dpi_x, dpi_y, dib })
+                    }
                     None => Err(failure.unwrap_or_else(|| "The TWAIN driver sent a page this cannot read.".into())),
                 }
             }
@@ -904,7 +965,7 @@ impl Drop for Session {
             let mut parent = self.window.0.0;
             let _ = self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast());
         }
-        // `window` then `_library` drop after this, in declaration order.
+        // `window`, `_library`, and `_com` drop after this, in declaration order.
     }
 }
 
@@ -1247,6 +1308,7 @@ mod tests {
             dsm_open: true,
             window: Window::new().expect("a window"),
             _library: None,
+            _com: ComGuard::none(),
         }
     }
 
@@ -1452,7 +1514,7 @@ mod tests {
                 assert_eq!(session.enable().ok(), Some(false));
                 assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Ready);
                 match session.transfer(1 << 20) {
-                    Ok(Transfer::Page { dpi, .. }) => dpi,
+                    Ok(Transfer::Page { dpi_x, .. }) => dpi_x,
                     other => panic!("no page: {:?}", other.err()),
                 }
             })
