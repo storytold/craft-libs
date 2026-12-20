@@ -1404,7 +1404,8 @@ fn a_track_select_drag_snaps_to_targets_like_a_selection_move() {
     panel.set(|sequence| sequence.snap = false);
     panel.fixture.drag_at(on_v1, Vec2::new(-39.0, 0.0));
     let delta = committed_delta(&panel).expect("the drag commits a move");
-    assert_ne!(secs(8.0) + delta, secs(6.0), "Forward without snapping: the same drag stops where the pointer does");
+    // The pointer travelled 39 points at twenty points a second: 1.95 s, fifty-eight frames at this rate.
+    assert_eq!(delta, -(RATE.frame_duration() * 58), "Forward without snapping: the group stops where the pointer does");
 
     panel.clear();
     panel.set(|sequence| {
