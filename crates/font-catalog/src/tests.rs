@@ -2103,3 +2103,94 @@ fn scoped_changes_move_the_views_generation_and_not_the_catalogs() {
     assert_ne!(view.generation(), empty, "a removed scope's generation doesn't go back");
     assert_eq!(cat.generation(), global);
 }
+
+/// A name with a format suffix whose family has no face of that technology finds another technology's face, which only
+/// stands in for the font: not an exact match, whichever kind of name carries the suffix.
+#[test]
+fn a_suffix_the_family_has_no_face_of_is_not_an_exact_match() {
+    let cat = Catalog::new(linux_env(&temp("suffix-missing"))).with_font_service(false);
+    cat.add_bytes(font(&Spec { outlines: false, tables: vec![*b"CFF "], ..spec("Mono Sans", "Regular", 400) }), Source::User, &Limits::default())
+        .unwrap();
+    for name in ["Mono Sans (TT)", "Mono Sans Regular (TT)", "MonoSans-Regular (TT)"] {
+        let found = cat.resolve(name, "Regular");
+        assert!(found.is_some(), "{name} finds the family");
+        assert_ne!(found.map(|(_, m)| m), Some(Match::Exact), "{name}");
+    }
+    assert_eq!(cat.resolve("Mono Sans (OTF)", "Regular").map(|(_, m)| m), Some(Match::Exact));
+}
+
+/// A colour table whose directory record points past the end of the file marks no colour face, whether the face was
+/// scanned from the file or added as bytes.
+#[test]
+fn a_colour_table_past_the_end_of_the_file_is_read_alike_from_files_and_bytes() {
+    let mut data = font(&Spec { tables: vec![*b"COLR"], ..spec("Broken Colour", "Regular", 400) });
+    let tables = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let at = (0..tables).map(|t| 12 + 16 * t).find(|at| &data[*at..*at + 4] == b"COLR").unwrap();
+    let past = (data.len() as u32 + 64).to_be_bytes();
+    data[at + 8..at + 12].copy_from_slice(&past);
+    let root = temp("colour-past-end");
+    write(&root.join("usr/share/fonts/broken/Broken.ttf"), &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let added = cat.add_bytes(data, Source::User, &Limits::default()).unwrap();
+    let scanned = cat.scanned_faces();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned.iter().map(|f| f.color).collect::<Vec<_>>(), added.iter().map(|f| f.color).collect::<Vec<_>>());
+}
+
+/// A view built once sees a font added to the catalog afterwards.
+#[test]
+fn a_view_sees_a_font_added_to_the_catalog_after_it_was_read() {
+    let cat = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let scope = cat.new_scope();
+    cat.add_scoped_bytes(scope, font(&spec("Doc Serif", "Regular", 400)), Source::Document, &Limits::default()).unwrap();
+    let view = cat.view(scope);
+    assert!(view.family("Later Sans").is_none());
+    cat.add_bytes(font(&spec("Later Sans", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    assert!(view.family("Later Sans").is_some());
+    assert!(view.family("Doc Serif").is_some(), "the scope keeps its own faces");
+}
+
+/// [`Limits::max_added_faces`] holds each scope to its own count, apart from other scopes and the catalog's added faces.
+#[test]
+fn each_scope_is_held_to_the_added_face_limit_on_its_own() {
+    let cat = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let (one, two) = (cat.new_scope(), cat.new_scope());
+    cat.add_scoped_bytes(one, font(&spec("Doc Serif", "Regular", 400)), Source::Document, &limits).unwrap();
+    let over = cat.add_scoped_bytes(one, font(&spec("Doc Serif", "Bold", 700)), Source::Document, &limits);
+    assert!(matches!(over, Err(FontFileError::TooManyFaces { .. })));
+    assert!(cat.view(one).styles("Doc Serif").len() == 1, "the refused face isn't added");
+    assert!(cat.add_scoped_bytes(two, font(&spec("Doc Serif", "Bold", 700)), Source::Document, &limits).is_ok());
+    assert!(cat.add_bytes(font(&spec("Doc Serif", "Bold", 700)), Source::User, &limits).is_ok());
+}
+
+/// A scoped face with no PostScript name supersedes the catalog's face of its family and style.
+#[test]
+fn a_scoped_face_without_a_postscript_name_supersedes_by_family_and_style() {
+    let cat = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    cat.add_bytes(font(&spec("Bare Sans", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let scope = cat.new_scope();
+    let bare = raw_name_font(&[(3, 1, 0x409, 1, utf16("Bare Sans")), (3, 1, 0x409, 2, utf16("Regular"))]);
+    let scoped = cat.add_scoped_bytes(scope, bare, Source::Document, &Limits::default()).unwrap();
+    assert!(scoped.iter().all(|f| f.postscript_name.is_none()));
+    let styles = cat.view(scope).styles("Bare Sans");
+    assert_eq!(styles.len(), 1, "one face of the family and style");
+    assert!(styles.iter().all(|f| f.scope() == Some(scope)), "the scope's face is the one kept");
+    assert!(cat.styles("Bare Sans").iter().all(|f| f.scope().is_none()), "the catalog keeps its own face");
+}
+
+/// A view loads its scope's faces of a family, though the catalog has loaded its own faces of that family already.
+#[test]
+fn a_view_loads_the_scopes_faces_of_a_family_the_catalog_loaded() {
+    let cat = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    cat.add_bytes(font(&spec("Test Sans", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    cat.add_bytes(font(&spec("Plain Serif", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let scope = cat.new_scope();
+    cat.add_scoped_bytes(scope, font(&spec("Test Sans", "Regular", 500)), Source::Document, &Limits::default()).unwrap();
+    let view = cat.view(scope);
+    assert!(cat.load_family("Test Sans").iter().all(|f| f.info.scope().is_none()));
+    let loaded = view.load_family("Test Sans");
+    assert!(!loaded.is_empty());
+    assert!(loaded.iter().all(|f| f.info.scope() == Some(scope)));
+    assert_eq!(view.load_family("Plain Serif").len(), cat.load_family("Plain Serif").len());
+}

@@ -848,7 +848,14 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             let records = read_at(u64::from(start) + 12, tables * 16)?;
             let records: Vec<&[u8]> = records.as_chunks::<16>().0.iter().map(|r| r.as_slice()).collect();
             let outlines = Outlines::of(|t| records.iter().any(|r| r.starts_with(t)))?;
-            let color = has_color_tables(|t| records.iter().any(|r| r.starts_with(t)));
+            // As `FontRef::table_data` reads a table: the first record of the tag, at a non-zero offset, inside the file.
+            let color = has_color_tables(|t| {
+                records
+                    .iter()
+                    .find(|r| r.starts_with(t))
+                    .and_then(|r| Some((be32(r, 8)?, be32(r, 12)?)))
+                    .is_some_and(|(offset, len)| offset != 0 && u64::from(offset) + u64::from(len) <= file_len)
+            });
             let mut table = |tag: &[u8; 4]| -> Option<Vec<u8>> {
                 let rec = records.iter().find(|r| r.starts_with(tag))?;
                 let (offset, len) = (be32(rec, 8)?, be32(rec, 12)?);
