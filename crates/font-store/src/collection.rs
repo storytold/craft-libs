@@ -1,7 +1,103 @@
 use std::collections::BTreeMap;
 
 use skrifa::raw::tables::compute_checksum;
+use skrifa::raw::{CollectionRef, TableProvider};
 use skrifa::{FontRef, Tag};
+
+use crate::preflight::inspection_name;
+use crate::{FontBinaryFormat, MAX_FILE_BYTES};
+
+const MAX_COLLECTION_FACES: u32 = 256;
+// Shared table offsets may cause each face to scan the same records. Count them each time.
+const MAX_COLLECTION_RECORDS: usize = 1 << 18;
+const MAX_COLLECTION_NAME_BYTES: usize = 16 << 20;
+
+/// A physical face in a TTC or OTC file, in collection directory order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FontCollectionFace {
+    /// The zero-based index used when reading this face's tables and outlines.
+    pub index: u32,
+    /// English or first readable typographic family, falling back to the legacy family name.
+    pub family: Option<String>,
+    /// English or first readable typographic subfamily, falling back to the legacy subfamily name.
+    pub style: Option<String>,
+    /// Whether the name table or one of the preferred names was missing or unreadable.
+    pub names_partial: bool,
+    /// The supported outline format indicated by the tables, if present. This is a listing of
+    /// available faces, rather than a structural preflight or a guarantee of importability.
+    pub sfnt_format: Option<FontBinaryFormat>,
+}
+
+/// Why a collection's physical faces could not be listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FontCollectionReadError {
+    /// The collection header or a face's table directory cannot be read.
+    #[error("Choose a TTC or OTC file with readable face directories.")]
+    InvalidCollection,
+    /// The collection exceeds the shared font-file size limit.
+    #[error("The font collection exceeds the size limit.")]
+    TooLarge,
+    /// The collection exceeds the face or record work limit.
+    #[error("The font collection has too many faces or too much name data to list.")]
+    TooComplex,
+}
+
+/// List the physical faces of a TTC or OTC directly from its bytes without installing fonts,
+/// expanding named variation instances or reading glyph outlines. Reject a malformed directory
+/// or a collection that exceeds the listing's limits rather than silently dropping face indices.
+pub fn list_collection_faces(bytes: &[u8]) -> Result<Vec<FontCollectionFace>, FontCollectionReadError> {
+    use FontCollectionReadError::{InvalidCollection, TooComplex, TooLarge};
+
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(TooLarge);
+    }
+    if !matches!(bytes.get(4..8), Some(b"\0\x01\0\0" | b"\0\x02\0\0")) {
+        return Err(InvalidCollection);
+    }
+    let collection = CollectionRef::new(bytes).map_err(|_| InvalidCollection)?;
+    if collection.is_empty() {
+        return Err(InvalidCollection);
+    }
+    if collection.len() > MAX_COLLECTION_FACES {
+        return Err(TooComplex);
+    }
+    let mut remaining = MAX_COLLECTION_RECORDS;
+    let mut name_bytes = MAX_COLLECTION_NAME_BYTES;
+    let mut faces = Vec::with_capacity(collection.len() as usize);
+    for index in 0..collection.len() {
+        let font = collection.get(index).map_err(|_| InvalidCollection)?;
+        let directory = font.table_directory();
+        let records = directory.table_records();
+        if usize::from(directory.num_tables()) != records.len() {
+            return Err(InvalidCollection);
+        }
+        let names = font.name().ok();
+        remaining = remaining.checked_sub(records.len()).ok_or(TooComplex)?;
+        remaining = remaining.checked_sub(names.as_ref().map_or(0, |table| table.name_record().len())).ok_or(TooComplex)?;
+        if let Some(table) = &names {
+            // A font can repeat long strings across records and multiple faces. Account for
+            // each reference the shared name reader may decode, including legacy fallbacks.
+            for record in table.name_record().iter().filter(|record| matches!(record.name_id().to_u16(), 1 | 2 | 16 | 17)) {
+                name_bytes = name_bytes.checked_sub(usize::from(record.length())).ok_or(TooComplex)?;
+            }
+        }
+        let mut names_partial = names.is_none();
+        let mut name = |id| inspection_name(&font, id, &mut names_partial);
+        let family = name(16).or_else(|| name(1));
+        let style = name(17).or_else(|| name(2));
+        names_partial |= family.is_none() || style.is_none();
+        let has = |tag| font.table_data(Tag::new(tag)).is_some_and(|table| !table.is_empty());
+        let sfnt_format = match directory.sfnt_version() {
+            0x0001_0000 | 0x7472_7565 if has(b"glyf") && has(b"loca") => Some(FontBinaryFormat::TrueType),
+            0x4f54_544f if has(b"CFF ") || has(b"CFF2") => Some(FontBinaryFormat::OpenTypeCff),
+            _ => None,
+        };
+        faces.push(FontCollectionFace { index, family, style, names_partial, sfnt_format });
+    }
+    Ok(faces)
+}
 
 const HEADER_BYTES: usize = 12;
 const RECORD_BYTES: usize = 16;
@@ -138,13 +234,12 @@ pub fn encode_font_collection(faces: &[&[u8]], max_bytes: usize) -> Result<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrifa::raw::CollectionRef;
     use write_fonts::FontBuilder;
     use write_fonts::tables::head::Head;
     use write_fonts::tables::name::{Name, NameRecord};
     use write_fonts::types::NameId;
 
-    fn face(style: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    fn named_face(records: Vec<NameRecord>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let fixture = include_bytes!("../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
         let original = FontRef::new(fixture)?;
         let mut builder = FontBuilder::new();
@@ -154,8 +249,68 @@ mod tests {
                 builder.add_raw(tag, original.table_data(tag).ok_or("Missing fixture table")?.as_bytes().to_vec());
             }
         }
-        builder.add_table(&Name::new(vec![NameRecord::new(3, 1, 0x409, NameId::SUBFAMILY_NAME, style.to_owned().into())]))?;
+        builder.add_table(&Name::new(records))?;
         Ok(builder.build())
+    }
+
+    fn face(style: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        named_face(vec![NameRecord::new(3, 1, 0x409, NameId::SUBFAMILY_NAME, style.to_owned().into())])
+    }
+
+    #[test]
+    fn lists_physical_faces_in_directory_order_with_bounded_names() -> Result<(), Box<dyn std::error::Error>> {
+        let regular = named_face(vec![
+            NameRecord::new(3, 1, 0x409, NameId::new(1), "Legacy Family".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(2), "Legacy Style".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(16), "Typographic Family".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(17), "Regular".to_owned().into()),
+        ])?;
+        let bold = face("Bold")?;
+        let long = face(&"x".repeat(257))?;
+        let packed = encode_font_collection(&[&regular, &bold, &long], 8192)?;
+        let faces = list_collection_faces(&packed)?;
+        assert_eq!(
+            faces.iter().map(|face| (face.index, face.style.as_deref())).collect::<Vec<_>>(),
+            [(0, Some("Regular")), (1, Some("Bold")), (2, None)]
+        );
+        assert_eq!(faces[0].family.as_deref(), Some("Typographic Family"));
+        assert!(!faces[0].names_partial);
+        assert!(faces[1..].iter().all(|face| face.family.is_none() && face.names_partial));
+        assert!(faces.iter().all(|face| face.sfnt_format == Some(FontBinaryFormat::TrueType)));
+
+        assert_eq!(list_collection_faces(&regular), Err(FontCollectionReadError::InvalidCollection));
+        let mut malformed = packed.clone();
+        malformed[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(list_collection_faces(&malformed), Err(FontCollectionReadError::InvalidCollection));
+        let mut unsupported_version = packed;
+        unsupported_version[4..8].copy_from_slice(&0x0003_0000_u32.to_be_bytes());
+        assert_eq!(list_collection_faces(&unsupported_version), Err(FontCollectionReadError::InvalidCollection));
+
+        let mut too_many = Vec::from(&b"ttcf\0\x01\0\0"[..]);
+        too_many.extend_from_slice(&(MAX_COLLECTION_FACES + 1).to_be_bytes());
+        too_many.resize(12 + (MAX_COLLECTION_FACES as usize + 1) * 4, 0);
+        assert_eq!(list_collection_faces(&too_many), Err(FontCollectionReadError::TooComplex));
+        Ok(())
+    }
+
+    #[test]
+    fn a_collection_charges_repeated_name_data_to_its_work_limit() -> Result<(), Box<dyn std::error::Error>> {
+        let mut regular = named_face(vec![
+            NameRecord::new(3, 1, 0x409, NameId::new(1), "Family".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+        ])?;
+        let font = FontRef::new(&regular)?;
+        let offset = font.table_directory().table_records().iter().find(|record| record.tag() == Tag::new(b"name")).ok_or("Missing name table")?.offset();
+        // Two records claim long strings. Their actual storage is short, but scanning their
+        // claimed lengths on all the collection faces must still count against the work limit.
+        for record in 0..2 {
+            let length = offset as usize + 6 + 12 * record + 8;
+            regular[length..length + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        }
+        let sources = vec![regular.as_slice(); MAX_COLLECTION_FACES as usize];
+        let packed = encode_font_collection(&sources, 1 << 20)?;
+        assert_eq!(list_collection_faces(&packed), Err(FontCollectionReadError::TooComplex));
+        Ok(())
     }
 
     #[test]

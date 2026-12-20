@@ -250,7 +250,7 @@ fn has_unlisted_mappings(cmap: &Cmap<'_>, charmap: &Charmap<'_>) -> bool {
 /// Name `id` in the language order of skrifa's `english_or_first`: en-US, then en, then a string with no language,
 /// then the first one. Damaged records and those in an encoding the reader cannot decode are passed over. `partial` is
 /// set when that leaves no name or one in another language, or when the name is too long to report.
-fn inspection_name(font: &FontRef<'_>, id: u16, partial: &mut bool) -> Option<String> {
+pub(super) fn inspection_name(font: &FontRef<'_>, id: u16, partial: &mut bool) -> Option<String> {
     let table = font.name().ok()?;
     // The record the language order picks, and the one it picks among the readable ones.
     let mut preferred: Option<(u8, LocalizedString<'_>)> = None;

@@ -42,7 +42,7 @@ pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
-pub use collection::{FontCollectionError, encode_font_collection};
+pub use collection::{FontCollectionError, FontCollectionFace, FontCollectionReadError, encode_font_collection, list_collection_faces};
 pub use index::{
     ArchiveMember, Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile,
     MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, Sample, Script, SourceProblem, Unavailable, parse_style,
