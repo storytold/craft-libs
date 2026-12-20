@@ -830,13 +830,17 @@ pub fn try_normalize(path: &PathData, rule: FillRule) -> Result<PathData, PathOp
 }
 
 pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
+    normalize_bez_budgeted(bp, rule, crate::budget::MAX_SEGMENT_PAIRS)
+}
+
+fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     NORMALIZE_SWEEPS.with(|n| n.set(n.get() + 1));
     let eps = eps_for([bp])?;
     let mut bp = bp.clone();
     snap_horizontals(&mut [&mut bp], eps);
     // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
-    if !crate::budget::sweep_fits([&bp]) {
+    if !crate::budget::sweep_fits_within([&bp], cap) {
         return Err(PathOpsError::TooComplex);
     }
     // As in `Sweep::new`, a panic in the sweep on near-degenerate input becomes an error.
@@ -1018,26 +1022,36 @@ pub fn try_unite_all(paths: &[(&PathData, FillRule)]) -> Result<PathData, PathOp
 
 /// [`try_unite_all`] refit to `precision`, dropping slivers thinner than it.
 pub fn try_unite_all_with(paths: &[(&PathData, FillRule)], precision: f64) -> Result<PathData, PathOpsError> {
+    try_unite_all_budgeted(paths, precision, crate::budget::MAX_SEGMENT_PAIRS)
+}
+
+/// Union whose individual normalizations and final sweep use the caller's segment-pair limit.
+pub(crate) fn try_unite_all_budgeted(paths: &[(&PathData, FillRule)], precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
     match crate::sweep_axis::turned_fills(paths) {
         Some(turned) => {
             let refs: Vec<(&PathData, FillRule)> = turned.iter().map(|(p, r)| (p, *r)).collect();
-            try_unite_all_upright(&refs, precision).map(crate::sweep_axis::unturn)
+            try_unite_all_upright_budgeted(&refs, precision, cap).map(crate::sweep_axis::unturn)
         }
-        None => try_unite_all_upright(paths, precision),
+        None => try_unite_all_upright_budgeted(paths, precision, cap),
     }
 }
 
-/// [`try_unite_all_with`] with the sweeps run on `paths` as they are.
+/// [`try_unite_all_with`] with the sweeps run on `paths` as they are, for comparison in tests.
+#[cfg(test)]
 pub(crate) fn try_unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64) -> Result<PathData, PathOpsError> {
+    try_unite_all_upright_budgeted(paths, precision, crate::budget::MAX_SEGMENT_PAIRS)
+}
+
+fn try_unite_all_upright_budgeted(paths: &[(&PathData, FillRule)], precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
     let bps: Vec<BezPath> = paths.iter().map(|(p, _)| fill_bezpath(p)).collect();
     let mut parts = Vec::new();
     for (bp, (_, r)) in bps.iter().zip(paths) {
         if bp.elements().is_empty() {
             continue;
         }
-        parts.push((normalize_bez(bp, *r)?, bp.segments().count()));
+        parts.push((normalize_bez_budgeted(bp, *r, cap)?, bp.segments().count()));
     }
-    unite_parts(parts, bps, precision)
+    unite_parts(parts, bps, precision, cap)
 }
 
 /// Union of many filled paths. Each input is first normalised on its own, then all are swept
@@ -1070,7 +1084,7 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
         let Ok(c) = normalize_bez(bp, *r) else { continue };
         parts.push((c, bp.segments().count()));
     }
-    unite_parts(parts, bps, precision).unwrap_or_default()
+    unite_parts(parts, bps, precision, crate::budget::MAX_SEGMENT_PAIRS).unwrap_or_default()
 }
 
 /// The union of `parts`, each the contours [`normalize_bez`] made of one input with that input's
@@ -1081,7 +1095,7 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
 /// are. Otherwise all the contours are swept again together under NonZero, which also merges the
 /// short pieces the first sweeps leave where a path crosses itself, and contours that lie within
 /// that distance of each other.
-fn unite_parts(parts: Vec<(Contours, usize)>, inputs: Vec<BezPath>, precision: f64) -> Result<PathData, PathOpsError> {
+fn unite_parts(parts: Vec<(Contours, usize)>, inputs: Vec<BezPath>, precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
     if parts.is_empty() {
         return Ok(PathData::default());
     }
@@ -1102,7 +1116,7 @@ fn unite_parts(parts: Vec<(Contours, usize)>, inputs: Vec<BezPath>, precision: f
     if all.elements().is_empty() {
         return Ok(PathData::default());
     }
-    Ok(all_contours_to_path(&normalize_bez(&all, FillRule::NonZero)?, &tidy))
+    Ok(all_contours_to_path(&normalize_bez_budgeted(&all, FillRule::NonZero, cap)?, &tidy))
 }
 
 /// Are the contours `c` the input's own segments: as many as `input_segments`, each starting at an

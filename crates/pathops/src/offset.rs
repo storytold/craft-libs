@@ -156,7 +156,11 @@ fn offset_with_check<W: Fn(kurbo::Point, f64) -> bool>(
         if inset.is_empty() {
             return Ok(outline);
         }
-        return crate::boolean::try_unite_all(&[(&inset, FillRule::NonZero), (&outline, FillRule::NonZero)]);
+        return crate::boolean::try_unite_all_budgeted(
+            &[(&inset, FillRule::NonZero), (&outline, FillRule::NonZero)],
+            DEFAULT_PRECISION,
+            MAX_OFFSET_SEGMENT_PAIRS,
+        );
     }
     offset_region(path, delta, join, miter_limit, within_of(path))
 }
