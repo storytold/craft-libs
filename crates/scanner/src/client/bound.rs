@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, RustlsConnector, ShutdownHandle, Transport};
@@ -76,6 +76,29 @@ fn limit(timeout: NextTimeout) -> Result<Option<Duration>, ureq::Error> {
     }
 }
 
+/// One read (`read`, given its time limit) within `wait`. Linux does not restart a timed socket read that a handled
+/// signal interrupts, so it is tried again with the time `elapsed` leaves of `wait`: signals cannot lengthen the wait,
+/// and none left is a timeout. A read without a limit keeps its interruption, as ureq's own TCP transport does.
+fn read_within(
+    wait: Option<Duration>,
+    mut elapsed: impl FnMut() -> Duration,
+    mut read: impl FnMut(Option<Duration>) -> io::Result<usize>,
+) -> io::Result<usize> {
+    let mut left = wait;
+    loop {
+        match (read(left), wait) {
+            (Err(error), Some(wait)) if error.kind() == io::ErrorKind::Interrupted => {
+                let rest = wait.saturating_sub(elapsed());
+                if rest.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                left = Some(rest);
+            }
+            (result, _) => return result,
+        }
+    }
+}
+
 impl Transport for BoundTransport {
     fn buffers(&mut self) -> &mut dyn Buffers {
         &mut self.buffers
@@ -90,9 +113,19 @@ impl Transport for BoundTransport {
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let timeout = timeout.for_read();
-        self.stream.0.set_read_timeout(limit(timeout)?)?;
-        let count = (&self.stream.0).read(self.buffers.input_append_buf()).map_err(|error| failure(error, timeout))?;
-        self.buffers.input_appended(count);
+        let wait = limit(timeout)?;
+        let started = Instant::now();
+        let Self { stream, buffers } = self;
+        let read = read_within(
+            wait,
+            || started.elapsed(),
+            |left| {
+                stream.0.set_read_timeout(left)?;
+                (&stream.0).read(buffers.input_append_buf())
+            },
+        );
+        let count = read.map_err(|error| failure(error, timeout))?;
+        buffers.input_appended(count);
         Ok(count != 0)
     }
 
@@ -154,6 +187,32 @@ mod tests {
                 assert_eq!(reply.unwrap().body_mut().read_to_string().unwrap(), "OK");
             }
         }
+    }
+
+    #[test]
+    fn a_timed_read_a_signal_interrupts_is_tried_again_within_the_time_that_is_left() {
+        let interrupted = || Err(io::ErrorKind::Interrupted.into());
+        let limit = Some(Duration::from_secs(5));
+        // Two interruptions, then the scanner's bytes: they are read, and each new wait is shorter than the last.
+        let mut spent = [Duration::from_secs(1), Duration::from_secs(3)].into_iter();
+        let mut replies = vec![Ok(4), interrupted(), interrupted()];
+        let mut waits = Vec::new();
+        let read = read_within(
+            limit,
+            || spent.next().unwrap(),
+            |left| {
+                waits.push(left);
+                replies.pop().unwrap()
+            },
+        );
+        assert_eq!(read.unwrap(), 4);
+        assert!(waits.len() == 3 && waits.windows(2).all(|pair| pair[1] < pair[0]), "{waits:?}");
+        // Interrupted until the time is up: a timeout, not one more wait.
+        let late = read_within(limit, || Duration::from_secs(5), |_| interrupted());
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // A read without a limit keeps its interruption.
+        let unlimited = read_within(None, || Duration::ZERO, |_| interrupted());
+        assert_eq!(unlimited.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
 
     #[test]

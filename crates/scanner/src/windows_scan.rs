@@ -803,14 +803,15 @@ fn spool_listing(folder: &Path) -> Result<Listing, String> {
 }
 
 /// The first `count` files of `listing`, at most 512: the ones the driver completed. A file created at the same moment
-/// as the first one not counted may be that one, so neither is taken.
+/// as the first one not counted may be that one, so neither is taken. The limit is applied after that: it cuts files
+/// that are all complete, so the ones created at the moment it falls in are kept up to it.
 fn first_completed(listing: Listing, count: u32) -> Vec<std::path::PathBuf> {
-    let mut keep = (count.min(MOST_FILES as u32) as usize).min(listing.len());
+    let mut keep = (count as usize).min(listing.len());
     if keep > 0 && keep < listing.len() && listing[keep - 1].0 == listing[keep].0 {
         let moment = listing[keep].0;
         keep = listing.iter().position(|(created, _)| *created == moment).unwrap_or(0);
     }
-    listing.into_iter().take(keep).map(|(_, path)| path).collect()
+    listing.into_iter().take(keep.min(MOST_FILES)).map(|(_, path)| path).collect()
 }
 
 /// The most files a scan returns.
@@ -1049,6 +1050,19 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
             Ok(())
         })();
         result = result.and(read);
+    }
+    if result.is_ok() && !saved.is_empty() {
+        // A list read in full that leaves out a page saved before the stop does not take the page away: each goes
+        // back after the last kept page the snapshot had before it, or first. The list is then not the whole scan,
+        // which the caller is told, so it clears no stop on the list's word.
+        for (index, name) in order.iter().enumerate() {
+            if let Some(data) = saved.remove(name) {
+                let earlier = &order[..index];
+                let at = scan.files.iter().rposition(|(other, _)| earlier.contains(other)).map_or(0, |last| last + 1);
+                scan.files.insert(at, (name.clone(), data));
+            }
+        }
+        return Err("Windows' list of the scan's files left out a page saved before the scan stopped.".into());
     }
     if result.is_err() {
         // A partially readable list keeps everything already safe. The files it reached were each read in full within
@@ -3529,6 +3543,28 @@ mod tests {
     }
 
     #[test]
+    fn a_final_list_that_leaves_out_a_saved_page_keeps_the_page_in_its_place_and_is_not_the_whole_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let page = |number: u8| (format!("page-{number}.png"), vec![number]);
+        let saved = || WindowsScan { files: vec![page(1), page(2), page(3)], ..feeder_scan() };
+        let listed = |numbers: &[u8]| numbers.iter().map(|number| Ok(root.join(page(*number).0))).collect::<Vec<_>>();
+        fs::write(root.join("page-4.png"), [4]).unwrap();
+        // The driver removed the first two saved pages once stopped, and lists the third with one finished since.
+        let mut removed = saved();
+        read_files(listed(&[3, 4]), &root, &mut removed).expect_err("a list without two saved pages was taken as the whole scan");
+        assert_eq!(removed.files, [page(1), page(2), page(3), page(4)]);
+        // A saved page the list leaves out between two it names goes back between them.
+        let mut between = saved();
+        assert!(read_files(listed(&[1, 3]), &root, &mut between).is_err());
+        assert_eq!(between.files, [page(1), page(2), page(3)]);
+        // A list that names every saved page is the whole scan, in the list's order.
+        let mut whole = saved();
+        read_files(listed(&[3, 1, 2]), &root, &mut whole).expect("every saved page is listed");
+        assert_eq!(whole.files, [page(3), page(1), page(2)]);
+    }
+
+    #[test]
     fn a_file_the_final_list_cannot_name_is_read_from_the_spool_and_the_failure_keeps_its_code() {
         use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
         let dir = tempfile::tempdir().unwrap();
@@ -3765,5 +3801,15 @@ mod tests {
         assert_eq!(kept, ["Scan (2).jpg", "Scan (3).jpg", "Scan (10).jpg"]);
         // Two of three complete, all from one moment: which two is unknown, so none is kept.
         assert!(completed_paths(dir.path(), 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_file_limit_cuts_files_created_at_one_moment_when_all_of_them_are_complete() {
+        let listing = |files: usize| -> Listing { (0..files).map(|n| (std::time::UNIX_EPOCH, format!("page-{n:04}.png").into())).collect() };
+        let over = MOST_FILES as u32 + 1;
+        // One more complete file than the limit, all from one moment: the limit cuts files known to be complete.
+        assert_eq!(first_completed(listing(MOST_FILES + 1), over).len(), MOST_FILES);
+        // The same count with one more file, unfinished, from that moment: which is unknown, so none is kept.
+        assert!(first_completed(listing(MOST_FILES + 2), over).is_empty());
     }
 }

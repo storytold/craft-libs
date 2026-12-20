@@ -1385,15 +1385,17 @@ Breaking (migrate as shown):
   are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
   error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
   with it; a file the final list cannot name is read from the scan folder, and the list's failure keeps Windows'
-  code; and a settings change is refused with `CheckRequired` while a job that may still be running waits for its
-  check.
+  code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
+  out; the file limit, when it falls among complete files created at one moment, keeps those up to it; and a
+  settings change is refused with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
   the route check, and checking an alternative leaves a verified address at least half of it; a cancel the scanner
   reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
   has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
   nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
-  routes, and reports `Unsupported` where the system cannot bind a socket to an interface.
+  routes, and reports `Unsupported` where the system cannot bind a socket to an interface; and a timed read from a
+  discovered scanner that a signal interrupts is tried again within the time left, not reported as unreachable.
 
 ## v0.1.0 — 2026-10-12
 

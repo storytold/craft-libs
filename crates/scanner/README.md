@@ -88,6 +88,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   failure and that the document is scanned again. Such a scan can return its error with no page.
   Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
+  A page saved before a stop stays in the scan when Windows' final list of files leaves it out, in
+  its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
   the paper has stopped moving. Check the actual source before giving device guidance.
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
@@ -133,7 +135,8 @@ milestone and admission exception await maintainer confirmation. No exception to
   IPv4 and IPv6 must use that interface exclusively. Linux and Android query the kernel routing table.
   macOS uses the system `/sbin/route` utility. A rejected route leaves other eligible addresses
   available within the original deadline. The TCP socket is bound to the checked interface before
-  connecting. No discovered connection can proceed without that binding.
+  connecting. No discovered connection can proceed without that binding. A timed read on it that a
+  signal interrupts is tried again within the time left.
 - An mDNS target whose name is not plain ASCII letters, digits and inner hyphens, such as a non-ASCII
   name or one with an underscore, can supply screened numeric routes. Discovery omits its hostname URL
   because a URL parser can change the name. HTTPS then requires a certificate for the address.
