@@ -2090,6 +2090,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-agent"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-jsonrpc",
+ "craft-mcp",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "getrandom 0.4.3",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-ai"
 version = "0.1.0"
 dependencies = [

@@ -45,6 +45,7 @@ craft-gpu-yuv = { path = "crates/gpu-yuv" }
 craft-platform = { path = "crates/platform" }
 craft-png = { path = "crates/png" }
 craft-aep = { path = "crates/aep" }
+craft-agent = { path = "crates/agent" }
 craft-affinity = { path = "crates/affinity" }
 craft-win32 = { path = "crates/win32" }
 craft-appkit = { path = "crates/appkit" }
