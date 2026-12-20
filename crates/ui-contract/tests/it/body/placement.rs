@@ -765,28 +765,47 @@ fn a_fitted_saved_float_rests_at_a_minimum_raised_past_its_saved_size() {
 /// An inward keyboard resize cannot expand a saved float past the room when its minimum is larger.
 #[trial]
 fn keyboard_size_at_a_room_fitted_minimum_preserves_the_saved_float() {
-    check_room_fitted_minimum_resize(None);
+    check_room_fitted_minimum_resize(None, false);
 }
 
 /// An inward low-edge grip drag at the same fitted floor keeps the remembered placement.
 #[trial]
 fn grip_resize_at_a_room_fitted_minimum_preserves_the_saved_float() {
-    check_room_fitted_minimum_resize(Some(ResizeEdge::Left));
+    check_room_fitted_minimum_resize(Some(ResizeEdge::Left), false);
 }
 
 /// An inward horizontal and outward vertical corner drag can grow the float along the unconstrained axis.
 #[trial]
 fn corner_resize_at_a_room_fitted_minimum_saves_the_changed_size() {
-    check_room_fitted_minimum_resize(Some(ResizeEdge::BottomLeft));
+    check_room_fitted_minimum_resize(Some(ResizeEdge::BottomLeft), false);
 }
 
-fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
+/// Reconstructing the fractional left endpoint at the fitted minimum must not replace the saved placement.
+#[trial]
+fn fractional_left_grip_at_a_room_fitted_minimum_preserves_the_saved_float() {
+    check_room_fitted_minimum_resize(Some(ResizeEdge::Left), true);
+}
+
+/// Keyboard Size can also move the fractional left endpoint when only the left grip stands.
+#[trial]
+fn fractional_left_keyboard_size_at_a_room_fitted_minimum_preserves_the_saved_float() {
+    check_room_fitted_minimum_resize(None, true);
+}
+
+fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>, fractional: bool) {
     let (shown, log, seen, focus_press) =
         (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), RefCell::new(Vec::new()));
     let (limits, grip) = (Cell::new(SizeLimits::default()), Cell::new(None));
+    let resize_edges = Cell::new(ResizeEdges::ALL);
+    let place = if fractional { FloatPlace::at(Pos2::new(8.1, 20.1)) } else { FloatPlace::centred() };
     let mut show = |ui: &mut Ui| {
-        let overlay =
-            Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true).size_limits(limits.get());
+        let overlay = Overlay::floating()
+            .place(Place::Float(place))
+            .movable(true)
+            .resize_edges(resize_edges.get())
+            .fit(OverlayFit::Resizable)
+            .fit_saved_layer_size_to_room(true)
+            .size_limits(limits.get());
         let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
         let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press, grip: edge.map(|edge| (edge, &grip)) }
             .id_salt("room-fitted-minimum")
@@ -797,12 +816,19 @@ fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
     };
     let mut frames = Frames::new();
     frames.window(Vec2::new(1200.0, 900.0));
+    if fractional {
+        frames.pixels_per_point(10.0);
+    }
     frames.idle(4, &mut show);
     let opened = shown.get();
     pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(200.0, 0.0), &mut show);
     frames.idle(3, &mut show);
     let remembered = shown.get();
     assert!(remembered.width() > opened.width() + 100.0, "the user saved an explicit size: {opened:?} -> {remembered:?}");
+
+    if fractional && edge.is_none() {
+        resize_edges.set(ResizeEdges::LEFT);
+    }
 
     let room = craft_ui::contract::overlay::layer_room(&frames.ctx);
     let minimum = room.width() * 2.0;
@@ -812,6 +838,9 @@ fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
     assert!(minimum > fitted.width() + SLACK, "the minimum exceeds the displayed width: {minimum} vs {fitted:?}");
     assert!(fitted.width() > remembered.width() + SLACK, "the fitted width differs from the remembered width: {remembered:?} -> {fitted:?}");
     assert!(room.contains_rect(fitted.shrink(SLACK)), "the starting float fits the room: {fitted:?} in {room:?}");
+    if fractional {
+        assert_ne!(fitted.right() - fitted.width(), fitted.left(), "the displayed endpoints have a lossy extent round trip: {fitted:?}");
+    }
     log.borrow_mut().clear();
 
     let grow = if edge == Some(ResizeEdge::BottomLeft) { 60.0 } else { 0.0 };
@@ -841,7 +870,8 @@ fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
         let dispatched = *focus_press.borrow().last().expect("the command-consumption pass reports focus and pointer state");
         assert_keyboard_size_focus_and_press(dispatched, probe, "after Menu command consumption");
         assert_keyboard_size_began(&log.borrow(), fitted);
-        frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
+        let inward = if fractional { Key::ArrowRight } else { Key::ArrowLeft };
+        frames.frame(vec![key_press(inward, Modifiers::NONE)], &mut show);
         frames.idle(1, &mut show);
         frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
         frames.idle(2, &mut show);
@@ -853,6 +883,9 @@ fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
         assert_eq!(began.kind, kind);
         assert_eq!(began.phase, GesturePhase::Begin);
         assert!(near(began.rect, fitted), "the resize begins at the visible fitted rect: {:?}", began.rect);
+        if fractional {
+            assert_eq!(began.rect, fitted, "the resize uses the same fractional endpoints as the displayed float");
+        }
         assert!(changes.iter().any(|change| change.phase == GesturePhase::Update), "the inward resize reports Update: {changes:?}");
         let committed = changes.last().expect("the resize reports Commit");
         assert_eq!(committed.phase, GesturePhase::Commit);
@@ -884,6 +917,9 @@ fn check_room_fitted_minimum_resize(edge: Option<ResizeEdge>) {
     limits.set(SizeLimits::default());
     frames.idle(3, &mut show);
     assert!(near(shown.get(), expected), "the resize preserves the expected saved placement: {expected:?} -> {:?}", shown.get());
+    if fractional {
+        assert_eq!(shown.get(), remembered, "the original displayed placement returns after the minimum is removed");
+    }
 }
 
 /// The rect the layers of the bounds trial are kept inside, and an anchor at its bottom end corner.
