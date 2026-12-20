@@ -33,7 +33,7 @@ pub use key::{EnvKey, Ink, StyleKey, TextInk};
 pub(crate) use look::StyleView;
 pub use look::{
     ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
-    ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
+    PopupLook, ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
 };
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
@@ -55,4 +55,4 @@ pub use paint::color as rgba_color;
 #[doc(hidden)]
 pub use paint::ink_color;
 pub(crate) use paint::{rule_look, scrim_color, state_layer_look};
-pub(crate) use surface::{band_color, ring_width, surface_style};
+pub(crate) use surface::{band_color, container_style, ring_width, surface_style};

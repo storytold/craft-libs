@@ -1,7 +1,7 @@
 //! The item step's `ShapeHooks`: the pipeline's calls into a collection's rows.
 
 use super::drag::Drags;
-use super::geometry::bar_track;
+use super::geometry::{bar_track, bar_view};
 use super::header::HeaderMemory;
 use super::members::Member;
 use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, Renaming, Rows, SCROLL, SCROLL_X, Scrolled, Source, section_part};
@@ -22,7 +22,9 @@ use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
-use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_look_at, surface_style};
+use crate::style::{
+    ComponentStyle as _, PopupLook, StyleCx, SurfaceKind, UiTokens, container_style, scroll_bar_look, scroll_bar_look_at, surface_style,
+};
 use crate::style::{ScrollBarKind, ScrollBarLook, ScrollBarRest, ScrollBarSize, ZoomEnds};
 use craft_behavior::{
     Axis, Buttons, CancelReason, EditEvent, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton, PressPhase,
@@ -317,7 +319,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         let view = self.below_header(pcx.content_rect);
         let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
-        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
+        let track = bar_track(bar_view(view, pcx.env.get::<ScrollBarRest>()), look.thickness, pcx.flow.is_rtl());
         if self.horizontal_bar > 0.0 {
             let look = bar_look(pcx.tokens, pcx.env, true);
             let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
@@ -505,7 +507,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // The surface the props name lies under the header and the rows, as a container's lies under its regions.
         let surface = comp.props(Internal::new()).surface;
         if let Some(kind) = surface {
-            SurfaceSlot::reserve(ui, false).paint(&env.tokens, kind, cx.core.rect, env.direction);
+            SurfaceSlot::reserve(ui, false).paint(&container_style(&env.tokens, kind, env.get::<PopupLook>()), cx.core.rect, env.direction);
         }
         let rtl = env.direction.is_rtl();
         let node = matches!(C::ROLE, Role::Node(_));
@@ -1449,11 +1451,23 @@ fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame
         let state = core.scroll_bar_state(SCROLL_X);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::X, rtl, &span, &state));
     }
-    if frame.bar {
-        let track = bar_track(rect, look.thickness, rtl);
+    let rest = env.get::<ScrollBarRest>();
+    let pointed = || {
+        // Marked even while the pointer is away, so that rows kept from an earlier run show the bar as it comes.
+        let view = bar_view(rect, rest);
+        crate::runtime::pointer::follows_pointer(ui.ctx(), view);
+        crate::runtime::pointer::hover_point_in(ui.ctx(), view).is_some()
+    };
+    if frame.bar && (rest != ScrollBarRest::Pointed || pointed()) {
+        let track = bar_track(bar_view(rect, rest), look.thickness, rtl);
         let span = ScrollSpan::new(least..most + f64::from(rect.height()), offset.y..offset.y + f64::from(rect.height()));
         let state = core.scroll_bar_state(SCROLL);
-        ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(span, frame.zooms), &state));
+        let mut painter = ui.painter().clone();
+        if rest == ScrollBarRest::Pointed {
+            // The bar stands past the rows' clip, which `Painter::with_clip_rect` only ever narrows.
+            painter.set_clip_rect(ui.clip_rect().union(track));
+        }
+        painter.extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(span, frame.zooms), &state));
     }
     let id = core.id;
     middle_mark(ui, env, core.memory.session::<MiddleScroll>(sub(id, "middle")), rect);

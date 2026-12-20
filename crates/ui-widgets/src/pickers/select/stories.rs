@@ -169,6 +169,20 @@ fn select_chosen_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     output
 }
 
+/// The open list of an app that sets `ChosenOption::Tint` at its root, its options a menu row high (TextureCraft's view
+/// mode): a quiet accent tint and the check mark the chosen entry.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Custom(open_listbox), group = "Looks", title = "Tinted option, menu rows")]
+fn select_chosen_tint(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::list::ChosenOption::Tint);
+        },
+        |ui| Select::new("Blend mode", data.bind("chosen", 1u8), &entries).menu_rows().show(ui).into(),
+    )
+}
+
 fn open_listbox(fixture: &mut Fixture) {
     if let Some(field) = fixture.by_role(Role::COMBO_BOX).first().copied() {
         fixture.click(&field);

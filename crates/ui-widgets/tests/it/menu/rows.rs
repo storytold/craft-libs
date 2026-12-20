@@ -8,8 +8,8 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{
-    ContextMenuShortcuts, GroupItem, Menu, MenuHeadingLook, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu,
-    PanelRow, ValueMark, menu_rows,
+    ContextMenuShortcuts, GroupItem, Menu, MenuGutters, MenuHeadingLook, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuRowLook,
+    MenuShortcutType, PanelMenu, PanelRow, ValueMark, menu_rows,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
@@ -837,6 +837,37 @@ fn a_menu_row_stands_a_menu_row_high() {
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
 }
 
+/// The height of the row "Save" under the root value `rows`, in an app whose menu rows are higher than its items and
+/// whose large body type is larger, and the width of its text.
+fn save_row(rows: craft_ui::menu::MenuRows) -> (f32, f32) {
+    let mut sizes = craft_theme::AppSizes::default();
+    for (path, value) in [("size.row.menu", 44.0), ("typography.body_large.size", 24.0), ("typography.body_large.line_height", 28.0)] {
+        sizes.all.insert(path.to_owned(), craft_theme::SizeValue::Number(value));
+    }
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("File").show(ui, |ui, _| {
+            MenuItem::new("Save").show(ui);
+        });
+    });
+    fixture.root(root);
+    fixture.root_value(rows);
+    fixture.settle();
+    let row = fixture.by_label("Save").expect("the row is shown").rect;
+    (row.height(), run(&fixture, "Save").expect("the row's label").width())
+}
+
+/// `MenuRows::Item` lowers a menu's rows to a list item's height and `MenuRows::Large` sets them in the larger type at the
+/// menu row's height.
+#[trial]
+fn menu_rows_take_an_item_row_or_the_large_type() {
+    use craft_ui::menu::MenuRows;
+    let (theme, item, large) = (save_row(MenuRows::Theme), save_row(MenuRows::Item), save_row(MenuRows::Large));
+    assert!(item.0 < theme.0 && (item.1 - theme.1).abs() < 0.5, "an item row is lower, its text the same: {item:?} against {theme:?}");
+    assert!((large.0 - theme.0).abs() < 0.5 && large.1 > theme.1, "a large row is as high, its text larger: {large:?} against {theme:?}");
+}
+
 /// The pointer resting on a disabled row closes the submenu another row opened, as it does on an enabled row (#4136).
 #[trial]
 fn resting_on_a_disabled_row_closes_another_rows_open_submenu() {
@@ -1267,4 +1298,36 @@ fn both_menu_gutters_keep_even_edges_and_put_the_arrow_past_the_shortcuts() {
     let (fit_row, fit_label, fit_shortcut, fit_arrow) = gutter_parts(craft_ui::menu::MenuGutters::Fit);
     assert!(label.left() - row.left() > fit_label.left() - fit_row.left(), "a menu with no mark still keeps a start slot");
     assert!(fit_arrow.left() < fit_shortcut.right(), "by default the arrow ends where the shortcuts end: {fit_arrow:?} against {fit_shortcut:?}");
+}
+
+/// A plate menu's heading stands over the icons, left of the labels, where a band menu's lines up with them; and a level
+/// that keeps its start slot indents labels that have no icon beside them.
+#[trial]
+fn a_plate_heading_starts_left_of_the_labels_and_a_kept_slot_indents_them() {
+    let starts = |look: MenuRowLook, gutters: MenuGutters| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                    overrides.values.set(gutters);
+                },
+                |ui| {
+                    Menu::inline("Add").show(ui, |ui, _| {
+                        MenuItem::heading("Kinds").show(ui);
+                        MenuItem::new("Fill").show(ui);
+                    })
+                },
+            );
+        });
+        fixture.settle();
+        let left = |text| run(&fixture, text).expect("the row's text is painted").left();
+        (left("Kinds"), left("Fill"))
+    };
+    let band = starts(MenuRowLook::Band, MenuGutters::Start);
+    let plate = starts(MenuRowLook::Plate, MenuGutters::Start);
+    let fit = starts(MenuRowLook::Plate, MenuGutters::Fit);
+    assert!((band.0 - band.1).abs() < 1.0, "a band menu's heading lines up with the labels: {band:?}");
+    assert!(plate.0 + 8.0 < plate.1, "a plate menu's heading stands over the icons: {plate:?}");
+    assert!(plate.1 > fit.1, "a kept start slot moves the labels in: {plate:?}, {fit:?}");
 }

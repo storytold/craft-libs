@@ -405,7 +405,7 @@ impl ListRow<'_> {
                             }
                         }
                     } else {
-                        let shown = draw.text(room, &run);
+                        let shown = draw.text(room.translate(Vec2::new(0.0, sizes.label_drop)), &run);
                         let x = draw.text_x(room, &run, &shown);
                         name = Rect::from_x_y_ranges(x..=x + shown.size().x, room.y_range());
                     }

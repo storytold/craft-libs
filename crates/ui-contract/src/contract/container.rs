@@ -135,6 +135,10 @@ pub enum Pad {
     None,
     /// `space.gap.tight`: a hairline frame around a compact group, as a small floating action bar's.
     Tight,
+    /// Around the rows of a popup card ([`PopupLook::Card`](crate::style::PopupLook::Card)): `space.pad.control` and the
+    /// edge beside them, less above and under them, where rows drawn as plates bring room of their own. A container asks
+    /// for [`POPUP_PAD`]; the look turns it into this.
+    Card,
     /// `space.pad.control`.
     Control,
     /// `space.pad.regular`.

@@ -22,7 +22,9 @@ use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
-use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
+use crate::contract::{
+    Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, POPUP_PAD, Pad, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf,
+};
 use crate::layout::{self};
 use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
@@ -36,7 +38,7 @@ use crate::runtime::motion::{Driver, Presence, spec};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::pass_state;
 use crate::runtime::{keys, layout_memory, pointer, wheel, windows};
-use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_thickness, surface_style};
+use crate::style::{PopupLook, StyleCx, SurfaceKind, band_color, container_style, scroll_bar_thickness, surface_style};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
@@ -359,6 +361,7 @@ impl BodyHooks<'_> {
     }
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
+        self.look_pad = look_pad(props, env);
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
@@ -1019,6 +1022,18 @@ fn first_line_found(ctx: &Context, (header, body): (Id, Id), top: f32, moved: f3
     }
 }
 
+/// The padding the app's popup look gives a popup with `props` in place of its own: a card's round its rows
+/// ([`Pad::Card`]).
+fn look_pad(props: &ContainerProps, env: &Env) -> Option<Pad> {
+    if props.surface != Some(SurfaceKind::Popup) {
+        return None;
+    }
+    match env.get::<PopupLook>() {
+        PopupLook::Card if props.pad == POPUP_PAD => Some(Pad::Card),
+        _ => None,
+    }
+}
+
 impl BodyHooks<'_> {
     /// The read step up to the container's open state, which needs the component: the same for every container type.
     /// Whether the stage only peeks (a peek or a measuring pass), which the rest of the step needs too.
@@ -1034,6 +1049,7 @@ impl BodyHooks<'_> {
         }
         let props = Arc::clone(&self.props);
         let props = &*props;
+        self.look_pad = look_pad(props, env);
         self.save = props.save.clone();
         // The overlay host decides a layer's Escape; so does a full-window mount's.
         self.layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
@@ -2605,7 +2621,7 @@ impl BodyHooks<'_> {
         }
         // The surface at the final rect, then the rules.
         if let Some(kind) = props.surface {
-            plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction);
+            plan.surface_slot.paint(&container_style(&env.tokens, kind, env.get::<PopupLook>()), plan.rect, env.direction);
         }
         if let Some(fill) = props.header.and_then(|header| header.fill).and_then(|fill| band_color(&env.tokens, fill)) {
             let style = surface_style(&env.tokens, props.surface.unwrap_or(SurfaceKind::Panel));
@@ -2666,6 +2682,7 @@ impl BodyHooks<'_> {
     /// `measure_room` once the body knows whether it is open; `weight` is the body's fill weight (`weight_of`).
     fn measure_open_room(&mut self, at: &Measuring<'_, '_>, id: Id, open: bool, flows: bool, weight: f32) -> Result<bool, Vec2> {
         let props = Arc::clone(&self.props);
+        self.look_pad = look_pad(&props, at.env);
         self.open = open || self.shown_closed;
         self.open_at_read = self.open;
         // An animated collapse shows a share of the full body height, so the body is measured while any of it shows.

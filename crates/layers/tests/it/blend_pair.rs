@@ -229,3 +229,28 @@ fn a_pair_that_lists_every_option_shows_more_modes_than_the_standard_list() {
     let every = shown_modes(true);
     assert!(every > capped, "listing every option shows more modes: {every}, the standard list {capped}");
 }
+
+/// A pair given a list width opens its mode list at least that wide, past a narrow field's own width.
+#[trial]
+fn a_pair_with_a_list_width_opens_a_list_wider_than_its_field() {
+    use craft_ui::contract::Role;
+    let width = |asked: Option<f32>| {
+        let modes = many_modes();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(CELL);
+            let pair = BlendPair::new(modes.clone(), "mode0", START).name(OWNER);
+            let pair = match asked {
+                Some(width) => pair.list_width(width),
+                None => pair,
+            };
+            let _ = pair.show(ui);
+        });
+        fixture.room(vec2(480.0, 900.0)).settle();
+        let words = BlendPairWords::default();
+        let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select is named after its owner");
+        fixture.click(&mode).settle();
+        fixture.by_role(Role::LIST_BOX).first().expect("the open list").rect.width()
+    };
+    let (own, asked) = (width(None), width(Some(300.0)));
+    assert!(asked > own, "the list takes the width asked for: {asked}, its own {own}");
+}

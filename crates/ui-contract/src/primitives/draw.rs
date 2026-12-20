@@ -1296,6 +1296,7 @@ pub(crate) fn surface_look_shapes(
     direction: Direction,
     ppp: f32,
 ) -> Vec<egui::Shape> {
+    let rect = rect.shrink2(Vec2::new(0.0, look.inset_y));
     let fill = state.resolve(&look.fill);
     let (style, ring, border_width) = look.edges(tokens, state, ppp);
     // A kind's surface lies on the pixel grid, so the lines over it do too and a state line covers a bevel ring exactly.

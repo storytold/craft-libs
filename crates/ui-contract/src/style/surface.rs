@@ -1,6 +1,6 @@
 //! What each surface kind looks like in a token set: fill, corners, edge and shadow.
 
-use super::look::SurfaceKind;
+use super::look::{PopupLook, SurfaceKind};
 use super::tokens::UiTokens;
 use craft_theme::variant::Tone;
 use craft_theme::{Edge, Elevation, Rgba, Stroke as StrokeStep};
@@ -134,6 +134,38 @@ pub(crate) fn band_color(tokens: &UiTokens, fill: BandFill) -> Option<Color32> {
         BandFill::Tone(tone) => Some(color(tone.soft_fill(tokens))),
         BandFill::Clear => None,
     }
+}
+
+/// How much of `surface.background` a hard shadow keeps, the rest black.
+const HARD_SHADOW_SHARE: f32 = 0.45;
+
+/// The colour of a popup's hard shadow: the background, darkened.
+fn hard_shadow(tokens: &UiTokens) -> Color32 {
+    let [red, green, blue, _] = tokens.color.surface.background.0.map(|value| (f32::from(value) * HARD_SHADOW_SHARE).round() as u8);
+    Color32::from_rgb(red, green, blue)
+}
+
+/// The surface of a container of `kind` in `tokens`: a popup's under the app's `look`, every other kind's as the theme
+/// draws it. A bevelled theme keeps its own popups.
+pub(crate) fn container_style(tokens: &UiTokens, kind: SurfaceKind, look: PopupLook) -> SurfaceStyle {
+    let style = surface_style(tokens, kind);
+    if kind != SurfaceKind::Popup || !matches!(tokens.shape.edge, Edge::Flat) {
+        return style;
+    }
+    let (colors, radius) = (&tokens.color, &tokens.shape.radius);
+    let hard = |offset| Some(Shadow { offset, blur: 0, spread: 0, color: hard_shadow(tokens) });
+    let (fill, edge, radius, shadow) = match look {
+        PopupLook::Theme => return style,
+        PopupLook::Card => (style.fill, colors.line.divider, radius.surface + tokens.space.pad.chip, style.shadow),
+        PopupLook::Tool => (color(colors.surface.background), colors.line.control_edge, radius.window, hard([3, 4])),
+    };
+    let edge = SurfaceEdge::Border(Stroke::new(StrokeStep::W1.width(1.0), color(edge)));
+    let mut radius = UiTokens::corner(radius);
+    if look == PopupLook::Tool {
+        // The menu hangs from its button as from a tab, so the corner under the button is square.
+        radius.nw = 0;
+    }
+    SurfaceStyle { fill, edge, radius, shadow }
 }
 
 /// The look of `kind` in `tokens`.
