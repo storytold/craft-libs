@@ -1052,6 +1052,15 @@ fn footnote_syntax_that_makes_no_note_stays_text() {
         keeps(&format!("a[^n]\n\n[^n]: {last}\nAfter\n"), &["a", "After"], &[if last.starts_with('|') { "<table>|H | x" } else { text }]);
     }
     keeps("a[^n]\n\n[^n]: - text\nafter\n", &["a"], &["text after"]);
+    // Only 1 starts a numbered list inside a paragraph, and any number goes on with one.
+    keeps("a[^n]\n\n[^n]: text\n    2. # H\nAfter\n", &["a"], &["text 2. # H After"]);
+    keeps("a[^n]\n\n[^n]: > text\n    > 2. # H\nAfter\n", &["a"], &["text 2. # H After"]);
+    keeps("a[^n]\n\n[^n]: text\n    1. # H\nAfter\n", &["a", "After"], &["text|H"]);
+    keeps("a[^n]\n\n[^n]: 1. text\n    2. # H\nAfter\n", &["a", "After"], &["text|H"]);
+    // Code in a quote or a list item ends there, and a line that looks like its end elsewhere is code.
+    keeps("a[^n]\n\n[^n]: > ```\n    > code\n    > ```\n    > text\nafter\n", &["a"], &["code|text after"]);
+    keeps("a[^n]\n\n[^n]: > ```\n    > - ```\n    > code\nafter\n", &["a", "after"], &["- ```|code"]);
+    keeps("a[^n]\n\n[^n]: - ```\n      > ```\n      ```\n      text\nafter\n", &["a"], &["> ```|text after"]);
     let heading = "a[^n]\n\n[^n]: | A |\n    |---|\n    # H | title\n    prose | x\nAfter\n";
     keeps(heading, &["a"], &["<table>|H | title|prose | x After"]);
     keeps("a[^n]\n\n[^n]: B\n\n    <!--\n    hidden\n    -->\nAfter\n", &["a", "After"], &["B"]);
@@ -1175,6 +1184,13 @@ fn hostile_footnotes_stay_bounded() {
     for part in ["[^", "^[", "^[a]", "^[a", "^[a]("] {
         let (_, work) = with_work(|| import(&part.repeat(100_000)));
         assert!(work < 100 * 100_000 * part.len(), "{part}: {work}");
+    }
+    // A note's line is read to the deepest nesting, not once for each of its markers.
+    for marker in ["- ", "> ", "1. "] {
+        let md = format!("a[^n]\n\n[^n]: {}text\nAfter\n", marker.repeat(20_000));
+        let (doc, work) = with_work(|| import(&md));
+        assert_eq!(note_texts(&doc).len(), 1, "{marker}");
+        assert!(work < 100 * md.len(), "{marker}: {work}");
     }
     // Deepest nesting on both sides of a reference.
     let deep = format!("{0} a[^1]\n\n[^1]: {0} b\n", ">".repeat(30));

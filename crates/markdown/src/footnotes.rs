@@ -5,9 +5,10 @@
 //! reference and a second definition of a label all stay in the document as text.
 
 use super::blocks::{
-    Refs, atx_heading, fence, indent, interrupts, is_blank, item_start, list_marker, parse_blocks, ref_label, strip_indent, table_starts,
+    MAX_NEST, Refs, atx_heading, fence, indent, interrupts, is_blank, item_start, list_marker, parse_blocks, ref_label, strip_indent, table_starts,
     thematic_break,
 };
+use super::inlines::work;
 use super::{Arc, FBlock, HashMap};
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
@@ -239,20 +240,121 @@ fn closes(open: Option<(char, usize)>, marker: Option<(char, usize)>, t: &str) -
     open.zip(marker).is_some_and(|((c, n), (with, len))| with == c && len >= n && t.trim_start_matches(c).trim().is_empty())
 }
 
-/// `line` without the list markers and quote marks it starts with.
-fn inner_text(line: &str) -> &str {
-    let mut text = line;
-    while indent(text) < 4 && !thematic_break(text.trim_start_matches(' ')) {
-        let t = text.trim_start_matches(' ');
-        let len = match list_marker(t) {
-            Some(m) => m.len,
-            None if t.starts_with('>') => 1,
-            None => break,
-        };
-        let after = t.get(len..).unwrap_or("");
-        text = after.strip_prefix(' ').unwrap_or(after);
+/// What a line of a note can be inside: a quote, or a list item whose text starts at this indent.
+enum Container {
+    Quote,
+    Item(usize),
+}
+
+/// The block the last line read is in, if the next one can go on with it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Leaf {
+    #[default]
+    None,
+    Paragraph,
+    Fence(char, usize),
+    Comment,
+    Table,
+}
+
+/// Where a note's text has got to, read line by line as `parse_blocks` reads it: the quotes and
+/// list items the last line is in, and the block there.
+#[derive(Default)]
+struct Tail {
+    containers: Vec<Container>,
+    leaf: Leaf,
+    /// The last line without its containers: a table's header row, if its delimiter row follows.
+    head: String,
+}
+
+/// `text` after a quote mark, if it starts with one.
+fn quoted(text: &str) -> Option<&str> {
+    let after = text.trim_start_matches(' ').strip_prefix('>').filter(|_| indent(text) < 4)?;
+    Some(after.strip_prefix(' ').unwrap_or(after))
+}
+
+impl Tail {
+    /// Read a line of the note, without the note's own indent.
+    fn read(&mut self, line: &str) {
+        let mut text = line;
+        let mut inside = 0;
+        for container in &self.containers {
+            text = match container {
+                Container::Quote => match quoted(text) {
+                    Some(after) => after,
+                    None => break,
+                },
+                Container::Item(_) if is_blank(text) => text,
+                Container::Item(start) if indent(text) >= *start => strip_indent(text, *start),
+                Container::Item(_) => break,
+            };
+            inside += 1;
+        }
+        if let Some(left) = self.containers.get(inside) {
+            let starts =
+                is_blank(text) || interrupts(text) || matches!(left, Container::Item(_)) && list_marker(text.trim_start_matches(' ')).is_some();
+            if self.leaf == Leaf::Paragraph && !starts {
+                self.go_on(text);
+                return;
+            }
+            self.containers.truncate(inside);
+            self.leaf = Leaf::None;
+        }
+        self.leaf = self.block(text);
     }
-    text
+
+    /// Read a line that goes on with the paragraph from outside its containers.
+    fn go_on(&mut self, line: &str) {
+        self.head = line.to_string();
+    }
+
+    /// The block `text`, a line without the containers it is in, belongs to or starts.
+    fn block(&mut self, text: &str) -> Leaf {
+        let t = text.trim_start_matches(' ');
+        match self.leaf {
+            Leaf::Comment if text.contains("-->") => return Leaf::None,
+            Leaf::Fence(c, n) if closes(Some((c, n)), fence(t).filter(|_| indent(text) < 4), t) => return Leaf::None,
+            Leaf::Comment | Leaf::Fence(..) => return self.leaf,
+            Leaf::Table if text.contains('|') && !interrupts(text) => return Leaf::Table,
+            Leaf::Paragraph if table_starts(&self.head, text) => return Leaf::Table,
+            _ => {}
+        }
+        let mut paragraph = self.leaf == Leaf::Paragraph;
+        let mut text = text.to_string();
+        // Past the deepest nesting `parse_blocks` reads, the rest is text.
+        while self.containers.len() < MAX_NEST {
+            work(text.len());
+            if is_blank(&text) {
+                return Leaf::None;
+            }
+            if indent(&text) >= 4 {
+                // A paragraph's further line, or indented code.
+                return if paragraph { Leaf::Paragraph } else { Leaf::None };
+            }
+            let t = text.trim_start_matches(' ');
+            if atx_heading(t).is_some() || thematic_break(t) {
+                return Leaf::None;
+            }
+            if let Some((c, n)) = fence(t) {
+                return Leaf::Fence(c, n);
+            }
+            if t.starts_with("<!--") {
+                return if t.contains("-->") { Leaf::None } else { Leaf::Comment };
+            }
+            if let Some(after) = quoted(&text) {
+                self.containers.push(Container::Quote);
+                text = after.to_string();
+            } else if let Some((_, start, first)) = item_start(&text).filter(|_| !paragraph || interrupts(&text)) {
+                self.containers.push(Container::Item(start));
+                text = first;
+            } else {
+                break;
+            }
+            paragraph = false;
+        }
+        self.head = text;
+        Leaf::Paragraph
+    }
 }
 
 /// Make the label a line starts with plain text.
@@ -265,51 +367,28 @@ fn escape_label(lines: &mut [String]) {
 /// Take the lines from `i` that go on with the note `content` starts: those indented by four, and
 /// the rest of a paragraph. Returns the index after them.
 fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> usize {
-    let mut open: Option<(char, usize)> = None;
-    // Whether the content ends in a paragraph, which a line without the indent goes on with.
-    let mut paragraph = false;
-    let (mut comment, mut table) = (false, false);
-    // Whether the last line came without the indent, which starts no table.
-    let mut lazy = false;
-    let mut read = 0;
+    let mut tail = Tail::default();
+    for line in content.iter() {
+        tail.read(line);
+    }
     while let Some(line) = lines.get(i) {
-        for (k, l) in content.iter().enumerate().skip(read) {
-            // In a list item or a quote, what its text is.
-            let inner = if comment || open.is_some() { l } else { inner_text(l) };
-            let t = inner.trim_start_matches(' ');
-            let marker = (indent(inner) < 4).then(|| fence(t)).flatten();
-            table = !is_blank(l)
-                && (table && l.contains('|') && !interrupts(l)
-                    || !lazy && paragraph && k.checked_sub(1).and_then(|k| content.get(k)).is_some_and(|head| table_starts(head, l)));
-            if comment {
-                comment = !l.contains("-->");
-            } else if open.is_some() {
-                paragraph = false;
-                if closes(open, marker, t) {
-                    open = None;
-                }
-            } else {
-                open = marker;
-                comment = indent(inner) < 4 && t.starts_with("<!--") && !l.contains("-->");
-                let block = table || marker.is_some() || atx_heading(t).is_some() || thematic_break(t) || t.starts_with("<!--");
-                paragraph = !is_blank(inner) && !block && (paragraph || indent(inner) < 4);
-            }
-        }
-        read = content.len();
         if is_blank(line) {
             // Blank lines are the note's only when more of it follows them.
             let next = lines.iter().skip(i).position(|l| !is_blank(l)).map(|n| i + n);
             let Some(next) = next.filter(|&n| lines.get(n).is_some_and(|l| indent(l) >= 4)) else { break };
             content.resize(content.len() + (next - i), String::new());
+            tail.read("");
             i = next;
             continue;
         }
+        let t = line.trim_start_matches(' ');
         if indent(line) >= 4 {
-            content.push(strip_indent(line, 4).to_string());
-            lazy = false;
-        } else if paragraph && !interrupts(line) && list_marker(line.trim_start_matches(' ')).is_none() && definition(line).is_none() {
-            content.push(line.trim_start_matches(' ').to_string());
-            lazy = true;
+            let own = strip_indent(line, 4);
+            tail.read(own);
+            content.push(own.to_string());
+        } else if tail.leaf == Leaf::Paragraph && !interrupts(line) && list_marker(t).is_none() && definition(line).is_none() {
+            tail.go_on(t);
+            content.push(t.to_string());
         } else {
             break;
         }

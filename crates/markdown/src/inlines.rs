@@ -12,7 +12,7 @@ std::thread_local! {
 }
 
 /// Counts `n` units of inline parsing work (tests check that it stays linear in the text).
-fn work(n: usize) {
+pub(super) fn work(n: usize) {
     #[cfg(test)]
     INLINE_WORK.with(|w| w.set(w.get().saturating_add(n)));
     #[cfg(not(test))]
