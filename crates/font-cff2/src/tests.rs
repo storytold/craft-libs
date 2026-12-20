@@ -49,7 +49,8 @@ fn glyph() -> Glyph {
 
 fn font(tables: Tables, glyph_count: u16) -> Vec<u8> {
     use write_fonts::FontBuilder;
-    use write_fonts::types::Tag;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::types::{GlyphId as WriteGlyphId, Tag};
 
     let mut head = vec![0; 54];
     head[..4].copy_from_slice(&[0, 1, 0, 0]);
@@ -74,15 +75,10 @@ fn font(tables: Tables, glyph_count: u16) -> Vec<u8> {
     }
     fvar.extend([0, 0, 1, 0]);
     let mut builder = FontBuilder::new();
-    for (tag, data) in [
-        (b"head", head),
-        (b"hhea", hhea),
-        (b"hmtx", hmtx),
-        (b"maxp", maxp),
-        (b"fvar", fvar),
-        (b"CFF2", tables.cff2),
-        (b"HVAR", tables.hvar),
-    ] {
+    builder.add_table(&Cmap::from_mappings([('A', WriteGlyphId::new(1))]).unwrap()).unwrap();
+    for (tag, data) in
+        [(b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"maxp", maxp), (b"fvar", fvar), (b"CFF2", tables.cff2), (b"HVAR", tables.hvar)]
+    {
         builder.add_raw(Tag::new(tag), data);
     }
     builder.build()
@@ -102,28 +98,26 @@ fn variable_cubic_and_metrics_interpolate_at_default_middle_and_peak() -> Result
         assert_eq!(outline.0[1], [x, 0.]);
         assert_eq!(face.glyph_hor_advance(GlyphId(1)), Some(advance));
         assert_eq!(face.glyph_hor_side_bearing(GlyphId(1)), Some(bearing));
+        let mut shaper = rustybuzz::Face::from_slice(&bytes, 0).ok_or("The shaping engine could not read CFF2.")?;
+        shaper.set_variations(&[rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"), value: weight }]);
+        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        buffer.push_str("A");
+        let shaped = rustybuzz::shape(&shaper, &[], buffer);
+        assert_eq!(shaped.glyph_infos()[0].glyph_id, 1);
+        assert_eq!(shaped.glyph_positions()[0].x_advance, i32::from(advance));
     }
     Ok(())
 }
 
 #[test]
 fn glyph_specific_regions_and_empty_metric_only_glyphs() -> Result<(), String> {
-    let regions = [
-        vec![AxisRegion { start: 0, peak: 8192, end: 16384 }],
-        vec![AxisRegion { start: 8192, peak: 16384, end: 16384 }],
-    ];
+    let regions = [vec![AxisRegion { start: 0, peak: 8192, end: 16384 }], vec![AxisRegion { start: 8192, peak: 16384, end: 16384 }]];
     let first = glyph();
     let mut second = glyph();
     second.variations[0].region = 1;
     let space = Glyph {
         outline: Vec::new(),
-        variations: vec![GlyphVariation {
-            region: 1,
-            outline_deltas: Vec::new(),
-            advance_delta: 50,
-            left_bearing_delta: 0,
-            right_bearing_delta: 50,
-        }],
+        variations: vec![GlyphVariation { region: 1, outline_deltas: Vec::new(), advance_delta: 50, left_bearing_delta: 0, right_bearing_delta: 50 }],
     };
     let bytes = font(encode(1, &regions, &[Glyph::default(), first, second, space], 1_000_000)?, 4);
     let mut face = Face::parse(&bytes, 0).map_err(|error| error.to_string())?;
@@ -156,4 +150,28 @@ fn invalid_topology_regions_and_coordinate_ranges_are_rejected() {
     let overflow = Glyph { outline: vec![CubicCommand::Move([i16::MIN, 0]), CubicCommand::Line([i16::MAX, 0])], variations: Vec::new() };
     assert!(encode(1, &[region()], &[overflow], 1_000_000).is_err());
     assert!(encode(1, &[region()], &[glyph()], 10).is_err());
+}
+
+#[test]
+fn multiple_region_operands_interpolate_together() -> Result<(), String> {
+    let regions = [
+        vec![AxisRegion { start: 0, peak: 8192, end: 16384 }],
+        vec![AxisRegion { start: 8192, peak: 16384, end: 16384 }],
+    ];
+    let mut variable = glyph();
+    let mut second = variable.variations[0].clone();
+    second.region = 1;
+    second.outline_deltas[1] = CubicCommand::Line([40, 0]);
+    second.advance_delta = 60;
+    variable.variations.push(second);
+    let bytes = font(encode(1, &regions, &[Glyph::default(), variable], 1_000_000)?, 2);
+    let mut face = Face::parse(&bytes, 0).map_err(|error| error.to_string())?;
+    for (weight, x, advance) in [(650., 280., 500), (775., 260., 480), (900., 240., 460)] {
+        assert!(face.set_variation(Tag::from_bytes(b"wght"), weight).is_some());
+        let mut outline = Outline::default();
+        assert!(face.outline_glyph(GlyphId(1), &mut outline).is_some());
+        assert_eq!(outline.0[1], [x, 0.]);
+        assert_eq!(face.glyph_hor_advance(GlyphId(1)), Some(advance));
+    }
+    Ok(())
 }

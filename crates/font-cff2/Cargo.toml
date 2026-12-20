@@ -11,6 +11,7 @@ repository.workspace = true
 write-fonts = "0.55"
 
 [dev-dependencies]
+rustybuzz = "0.20.1"
 ttf-parser = "0.25.1"
 
 [lints]

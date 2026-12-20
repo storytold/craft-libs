@@ -12,11 +12,10 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use write_fonts::tables::hvar::Hvar;
-use write_fonts::tables::variations::{
-    DeltaSetIndexMap, ItemVariationData, ItemVariationStore, RegionAxisCoordinates, VariationRegion,
-    VariationRegionList,
-};
 use write_fonts::tables::variations::ivs_builder::VariationStoreBuilder;
+use write_fonts::tables::variations::{
+    DeltaSetIndexMap, ItemVariationData, ItemVariationStore, RegionAxisCoordinates, VariationRegion, VariationRegionList,
+};
 use write_fonts::types::F2Dot14;
 
 const MAX_CHARSTRING_BYTES: usize = 65_535;
@@ -79,12 +78,7 @@ pub struct Tables {
 /// Encode a font with 1000 units per em. Region axes must match fvar's axis order.
 /// Glyphs must be in glyph ID order, starting with .notdef.
 /// The byte limit bounds the combined size of the returned tables.
-pub fn encode(
-    axis_count: u16,
-    regions: &[Vec<AxisRegion>],
-    glyphs: &[Glyph],
-    byte_limit: usize,
-) -> Result<Tables, String> {
+pub fn encode(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], byte_limit: usize) -> Result<Tables, String> {
     if axis_count == 0 || regions.len() > usize::from(u16::MAX) || glyphs.is_empty() || glyphs.len() > usize::from(u16::MAX) {
         return Err("Invalid CFF2 axis, region or glyph count.".into());
     }
@@ -179,22 +173,31 @@ pub fn encode(
 
 fn checked_regions(axis_count: u16, regions: &[Vec<AxisRegion>]) -> Result<Vec<VariationRegion>, String> {
     let mut seen = BTreeSet::new();
-    regions.iter().map(|axes| {
-        if axes.len() != usize::from(axis_count) || !seen.insert(axes) || axes.iter().all(|axis| axis.peak == 0) {
-            return Err("Invalid or duplicate CFF2 variation region.".into());
-        }
-        let axes = axes.iter().map(|axis| {
-            let AxisRegion { start, peak, end } = *axis;
-            if !(-16384..=16384).contains(&start) || !(-16384..=16384).contains(&end)
-                || start > peak || peak > end || (start < 0 && end > 0)
-                || (peak == 0 && (start != 0 || end != 0))
-            {
-                return Err("Invalid CFF2 variation axis coordinates.".into());
+    regions
+        .iter()
+        .map(|axes| {
+            if axes.len() != usize::from(axis_count) || !seen.insert(axes) || axes.iter().all(|axis| axis.peak == 0) {
+                return Err("Invalid or duplicate CFF2 variation region.".into());
             }
-            Ok(RegionAxisCoordinates::new(F2Dot14::from_bits(start), F2Dot14::from_bits(peak), F2Dot14::from_bits(end)))
-        }).collect::<Result<Vec<_>, String>>()?;
-        Ok(VariationRegion::new(axes))
-    }).collect()
+            let axes = axes
+                .iter()
+                .map(|axis| {
+                    let AxisRegion { start, peak, end } = *axis;
+                    if !(-16384..=16384).contains(&start)
+                        || !(-16384..=16384).contains(&end)
+                        || start > peak
+                        || peak > end
+                        || (start < 0 && end > 0)
+                        || (peak == 0 && (start != 0 || end != 0))
+                    {
+                        return Err("Invalid CFF2 variation axis coordinates.".into());
+                    }
+                    Ok(RegionAxisCoordinates::new(F2Dot14::from_bits(start), F2Dot14::from_bits(peak), F2Dot14::from_bits(end)))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(VariationRegion::new(axes))
+        })
+        .collect()
 }
 
 fn relative(points: &[i16], previous: &mut [i16; 2]) -> [i32; 6] {
@@ -294,7 +297,10 @@ fn cff2_table(programs: Vec<Vec<u8>>, store: Vec<u8>, byte_limit: usize) -> Resu
     let strings_offset = 5 + top_length + 4;
     let dict_offset = strings_offset + strings.len();
     let store_offset = dict_offset + dictionaries.len();
-    let total = store_offset.checked_add(store.len()).filter(|&size| size <= byte_limit && size <= i32::MAX as usize).ok_or("CFF2 exceeds the font byte limit.")?;
+    let total = store_offset
+        .checked_add(store.len())
+        .filter(|&size| size <= byte_limit && size <= i32::MAX as usize)
+        .ok_or("CFF2 exceeds the font byte limit.")?;
     let mut output = Vec::with_capacity(total);
     output.extend([2, 0, 5]);
     output.extend((top_length as u16).to_be_bytes());
