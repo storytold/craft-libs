@@ -2396,6 +2396,9 @@ fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option
 /// The decimals a range row with an [`arrow_step`](Param::arrow_step) keeps typed values at: its own `places`, else its
 /// `step`'s. Rows without an arrow step use the controls' existing typing rules.
 fn typed_places(option: &RowOptions, places: Option<u32>, step: Option<f64>) -> Option<usize> {
+    if let Some(typed) = option.range_typed_decimals {
+        return Some(typed);
+    }
     if !option.arrow_step {
         return None;
     }

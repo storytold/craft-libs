@@ -3160,3 +3160,67 @@ fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
         assert!((wheeled - typed - 72.0).abs() < 1e-9, "one wheel notch adds 72 points: {wheeled}");
     }
 }
+
+
+// Original synthetic range rows. The opt-in changes typing only; the ordinary native row is the pointer control.
+fn independent_precision_row(fields: Rc<RefCell<DialogFields>>, typed: bool, popup: bool, max: f64) -> Fixture {
+    use craft_ui::value_drag::SliderScale;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut row = Param::new("amount", "Amount", ParamKind::range(0.0, max, max / 2.0, SliderScale::Linear));
+        if typed {
+            row = row.typed_decimals(12);
+        }
+        if popup {
+            row = row.popup_slider_under_thumb();
+        }
+        let mut held = fields.borrow_mut();
+        ParamDialog::new("independent-precision", "Precision", vec![row]).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0));
+    fixture.settle();
+    fixture
+}
+
+#[trial]
+fn range_typed_precision_keeps_fractions_and_bounds_without_a_step() {
+    for popup in [false, true] {
+        for (max, fraction) in [(100.0, 12.345), (1.0, 0.125)] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = independent_precision_row(fields.clone(), true, popup, max);
+            type_into(&mut fixture, "Amount", &fraction.to_string());
+            assert_eq!(fields.borrow().number("amount"), Some(fraction), "popup={popup}, max={max}: typed fraction");
+            type_into(&mut fixture, "Amount", "-1");
+            assert_eq!(fields.borrow().number("amount"), Some(0.0), "the lower bound still applies");
+            type_into(&mut fixture, "Amount", &(max + 1.0).to_string());
+            assert_eq!(fields.borrow().number("amount"), Some(max), "the upper bound still applies");
+        }
+    }
+}
+
+#[trial]
+fn range_typed_precision_keeps_the_native_field_arrow_steps() {
+    for popup in [false, true] {
+        for (max, expected) in [(100.0, 51.0), (1.0, 0.51)] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = independent_precision_row(fields.clone(), true, popup, max);
+            press_in(&mut fixture, "Amount", Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(fields.borrow().number("amount"), Some(expected), "popup={popup}, max={max}: native field step");
+        }
+    }
+}
+
+#[trial]
+fn range_typed_precision_does_not_add_pointer_track_stops() {
+    let pick = |typed| {
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = independent_precision_row(fields.clone(), typed, false, 100.0);
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the ordinary range slider");
+        fixture.click_at(egui::pos2(slider.rect.left() + slider.rect.width() * 0.373, slider.center().y)).settle();
+        let value = fields.borrow().number("amount").expect("the clicked value");
+        value
+    };
+    let ordinary = pick(false);
+    assert!(ordinary.fract().abs() > 1e-6, "positive control: the native track has no whole-number grid: {ordinary}");
+    let configured = pick(true);
+    assert!((ordinary - configured).abs() < 1e-9, "the opt-in leaves pointer placement unchanged: {ordinary} vs {configured}");
+}
