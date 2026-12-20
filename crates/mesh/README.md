@@ -8,7 +8,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 | `stl` | STL, binary and ASCII | yes | binary and ASCII | none |
 | `obj` | Wavefront OBJ with MTL | yes | OBJ and MTL | `rayon` on native targets (large files are read on several threads) |
 | `ply` | PLY, ASCII and both binary byte orders | yes | no (no app writes PLY) | none |
-| `gltf` | glTF 2.0 (`.gltf`) and GLB | yes | GLB | `serde_json` (a dependency with every feature) |
+| `gltf` | glTF 2.0 (`.gltf`) and GLB | yes | separate glTF and GLB | `serde_json` (a dependency with every feature) |
 | `threemf` | 3MF, core and materials extension | yes | no | `craft-opc`, `craft-xml` |
 | `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | no | `zlib-rs`, `craft-zip`, `rayon` (not on wasm32) |
 | `dae` | COLLADA (`.dae`), scenes, transforms, cameras | yes | no | `craft-xml` |
@@ -108,6 +108,8 @@ without triangles and images without bytes or a URI are left out, and later mesh
 then move up; so do the textures after one the reader leaves out for want of an image, which it
 names in a warning. Accessor and buffer view indices in kept extension data are not rewritten. The
 other formats' writers do not write texture transforms.
+`gltf::write_gltf` returns the JSON document and named binary and image sidecars. The app owns
+writing the files next to each other. The separate-file writer shares scene encoding with GLB.
 
 **3MF.** The package is opened with `craft-opc` and the model part found through its `3dmodel`
 relationship; `threemf::read_model_part` reads a model part's XML on its own. Mesh objects,
