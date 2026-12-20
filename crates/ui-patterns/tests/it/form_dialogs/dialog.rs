@@ -3405,10 +3405,13 @@ fn typing_precision_whole_popup_endpoint_still_rounds_to_whole() {
 fn typing_precision_inline_range_preserves_its_documented_fractional_endpoint() {
     for negative in [false, true] {
         let expected = if negative { -100.4 } else { 100.4 };
-        assert_eq!(typing_precision_endpoint_value(true, false, negative, false), expected, "whole-only deliberately does not apply to an inline range");
+        assert_eq!(
+            typing_precision_endpoint_value(true, false, negative, false),
+            expected,
+            "whole-only deliberately does not apply to an inline range"
+        );
     }
 }
-
 
 #[trial]
 fn typing_precision_whole_popup_with_arrow_offsets_keeps_its_endpoint_whole() {
@@ -3418,7 +3421,6 @@ fn typing_precision_whole_popup_with_arrow_offsets_keeps_its_endpoint_whole() {
         assert_eq!(actual, expected, "typed precision preserves whole-only policy with arrow-step offsets too");
     }
 }
-
 
 #[trial]
 fn typing_precision_inline_slider_value_text_matches_its_number_field() {

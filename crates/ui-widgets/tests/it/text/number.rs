@@ -6301,7 +6301,11 @@ fn typing_precision_popup_readout(under_thumb: bool) {
         let arrow = *fixture.by_role(Role::BUTTON).first().expect("the popup arrow");
         fixture.click(&arrow).settle();
         let slider = *fixture.by_role(Role::SLIDER).first().expect("positive control: the native popup opened");
-        assert_eq!(fixture.tree().value_of(slider.node), Some(expected), "popup value text matches the field: under_thumb={under_thumb}, explicit={explicit:?}");
+        assert_eq!(
+            fixture.tree().value_of(slider.node),
+            Some(expected),
+            "popup value text matches the field: under_thumb={under_thumb}, explicit={explicit:?}"
+        );
         assert_eq!(*value.borrow(), Some(12.345), "opening the readout does not change the stored value");
     }
 }
