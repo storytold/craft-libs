@@ -1308,8 +1308,19 @@ fn run_pass(
             ask(page, size.width.max(size.height) as f32, Priority::NEAR);
         }
 
-        let frames: Vec<PageFrame> =
-            rows.iter().map(|&p| PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p))).fill(paper)).collect();
+        let frames: Vec<PageFrame> = rows
+            .iter()
+            .zip(&pages)
+            .map(|(&p, placed)| {
+                let frame = PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p)));
+                // The picture paints the paper under itself, and its placeholder paints it while
+                // loading or failed, in the same pass and transform as the picture. A fill on the
+                // frame paints through the canvas space instead, which can lag the pictures by a
+                // pass while the view moves, showing as a white strip along the trailing edge.
+                // Only a picture that paints nothing (`Empty`) needs the frame's paper.
+                if matches!(placed.picture, TextureState::Empty) { frame.fill(paper) } else { frame }
+            })
+            .collect();
         let border = if state.page_gaps { border } else { PageBorder::None };
         let pasteboard = Pasteboard::new(words.pasteboard.clone(), &frames).border(border).show_at(ui, cx.rect);
         // The scroll bars read their drag before the pictures show, so a drag holds the part in view in its own pass; they
