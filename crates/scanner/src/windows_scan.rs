@@ -193,30 +193,44 @@ fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, 
             resolutions: resolutions.clone(),
             ranges: Arc::default(),
             escl: None,
+            native_route: 0,
             wia_area: Some(area),
         });
     }
     profiles
 }
 
+/// The page sizes a feeder is asked about for its scan areas: the fixed papers this crate offers, then larger sizes a
+/// wide feeder can take, so its whole area is found whichever size is selected when it is opened.
+const FEEDER_SIZES: [PrintMediaSize; 7] = [
+    PrintMediaSize::NorthAmericaLetter,
+    PrintMediaSize::NorthAmericaLegal,
+    PrintMediaSize::IsoA4,
+    PrintMediaSize::IsoB4,
+    PrintMediaSize::JisB4,
+    PrintMediaSize::IsoA3,
+    PrintMediaSize::NorthAmericaTabloid,
+];
+
 /// The largest scan area a feeder offers. With page-size detection off, a feeder reports the area of the page size
-/// selected, so each size the driver says it `supported` is selected in turn (`select`) and its area read (`area`),
-/// after the area of the size selected now (`current`). A size the driver cannot answer for or take is passed over.
+/// selected, so each size and orientation the driver says it `supported` is selected in turn (`select`) and its area
+/// read (`area`), after the area of the size selected now (`current`). A size the driver cannot answer for or take is
+/// passed over.
 fn largest_area<E>(
     current: Size,
-    supported: impl Fn(PrintMediaSize) -> Result<bool, E>,
-    select: impl Fn(PrintMediaSize) -> Result<(), E>,
+    supported: impl Fn(PrintMediaSize, PrintOrientation) -> Result<bool, E>,
+    select: impl Fn(PrintMediaSize, PrintOrientation) -> Result<(), E>,
     area: impl Fn() -> Result<Size, E>,
-) -> (Size, Option<PrintMediaSize>, Vec<Size>) {
-    [crate::Paper::Letter, crate::Paper::Legal, crate::Paper::A4].into_iter().filter_map(page_size_for).fold(
+) -> (Size, Option<(PrintMediaSize, PrintOrientation)>, Vec<Size>) {
+    FEEDER_SIZES.into_iter().flat_map(|size| [(size, PrintOrientation::Portrait), (size, PrintOrientation::Landscape)]).fold(
         (current, None, vec![current]),
-        |mut largest, size| {
-            if supported(size).unwrap_or(false)
-                && let Ok(other) = select(size).and_then(|()| area())
+        |mut largest, (size, orientation)| {
+            if supported(size, orientation).unwrap_or(false)
+                && let Ok(other) = select(size, orientation).and_then(|()| area())
             {
                 if other.Width * other.Height > largest.0.Width * largest.0.Height {
                     largest.0 = other;
-                    largest.1 = Some(size);
+                    largest.1 = Some((size, orientation));
                 }
                 if !largest.2.contains(&other) {
                     largest.2.push(other);
@@ -323,6 +337,22 @@ pub struct WindowsScan {
     failure: Option<ErrorKind>,
 }
 
+/// Every profile the probes of a scanner's sources gave. With none, the first probe's fault, if one failed, is the
+/// answer (`Some`), so a fault is not taken for a scanner that supports nothing (`None`).
+fn surviving<T, E>(probes: impl IntoIterator<Item = Result<Vec<T>, E>>) -> Result<Vec<T>, Option<E>> {
+    let mut profiles = Vec::new();
+    let mut fault = None;
+    for probe in probes {
+        match probe {
+            Ok(found) => profiles.extend(found),
+            Err(error) => {
+                fault.get_or_insert(error);
+            }
+        }
+    }
+    if profiles.is_empty() { Err(fault) } else { Ok(profiles) }
+}
+
 /// Why waiting for Windows to open a scanner stops, if it does: the caller's cancel, or the deadline passing.
 fn opening_stop(cancelled: bool, now: Instant, deadline: Instant) -> Option<ScanError> {
     if cancelled {
@@ -343,22 +373,22 @@ impl WindowsScanner {
         let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}") };
         let _hold = settings_hold(&scanner.key, &scanner.handle)?;
         let device = OpenDevice::open(id, &cancelled)?;
-        let mut caps = Capabilities { model: name.to_owned(), profiles: Vec::new() };
+        let mut probes = Vec::new();
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
             if cancelled() {
                 break;
             }
-            if let Ok(profiles) = device.profiles(mode, &cancelled) {
-                caps.profiles.extend(profiles);
-            }
+            probes.push(device.profiles(mode, &cancelled));
         }
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        if caps.profiles.is_empty() {
-            return Err(ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."));
-        }
-        Ok((scanner, caps))
+        let profiles = surviving(probes).map_err(|fault| match fault {
+            // A driver fault, such as the device being busy with another program's job, is no proof it supports nothing.
+            Some(fault) => describe(&fault),
+            None => ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."),
+        })?;
+        Ok((scanner, Capabilities { model: name.to_owned(), profiles }))
     }
 }
 
@@ -429,10 +459,17 @@ impl OpenDevice {
 
         let original_format = cfg.Format()?;
         let original_colour = cfg.ColorMode()?;
+        // The first driver fault setting a colour, the answer if no colour is offered.
+        let mut fault = None;
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
             // A colour the driver cannot set, for either reason, is not offered.
-            if !matches!(set_format_and_colour(&cfg, colour), Ok(Some(_))) {
-                continue;
+            match set_format_and_colour(&cfg, colour) {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                Err(error) => {
+                    fault.get_or_insert(error);
+                    continue;
+                }
             }
             let mut restore_error = None;
             let resolutions = confirmed_resolutions(candidates.iter().copied().take_while(|_| !cancelled()), |dpi| {
@@ -466,7 +503,10 @@ impl OpenDevice {
         cfg.SetFormat(original_format)?;
         cfg.SetColorMode(original_colour)?;
         cfg.SetDesiredResolution(desired)?;
-        Ok(profiles)
+        match fault {
+            Some(fault) if profiles.is_empty() => Err(fault),
+            _ => Ok(profiles),
+        }
     }
 
     /// The feeder's scan areas across supported page sizes ([`largest_area`]), with the page size and
@@ -478,13 +518,13 @@ impl OpenDevice {
         let Ok((size, orientation)) = feeder.PageSize().and_then(|size| Ok((size, feeder.PageOrientation()?))) else { return Ok(vec![current]) };
         let largest = largest_area(
             current,
-            |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
-            |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
+            |size, orientation| feeder.IsPageSizeSupported(size, orientation),
+            |size, orientation| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(orientation)),
             || cfg.MaxScanArea(),
         );
-        if apply && let Some(best) = largest.1 {
+        if apply && let Some((best, orientation)) = largest.1 {
             feeder.SetPageSize(best)?;
-            feeder.SetPageOrientation(PrintOrientation::Portrait)?;
+            feeder.SetPageOrientation(orientation)?;
         } else {
             feeder.SetPageSize(size)?;
             feeder.SetPageOrientation(orientation)?;
@@ -1053,6 +1093,28 @@ impl WindowsScan {
             Ok(()) => error.to_string(),
             Err(detail) => crate::error::joined(error.message(), detail.message()),
         });
+    }
+
+    /// Windows could not give the job's final file list (`error`). A scan nothing has explained yet keeps the completed
+    /// pages still in the spool (`keep`), with that error as its reason. One a stop already explains keeps that; if the
+    /// job ended in Windows' own error (`status`), its reason and code are kept too, so a jam during a stop is still
+    /// reported as a jam. A stop Windows confirmed as cancelled stays a cancel.
+    fn results_unavailable(&mut self, status: AsyncStatus, error: &ScanError, keep: impl FnOnce(&mut Self, &ScanError)) {
+        if self.warning.is_none() {
+            keep(self, error);
+            return;
+        }
+        if status != AsyncStatus::Error {
+            return;
+        }
+        if self.windows_code.is_none() {
+            self.windows_code = error.windows_code();
+        }
+        // The stop's failure stands in for a cancel Windows did not confirm: its own reason is the better answer.
+        if self.stop == Some(StopOutcome::Failed) && self.failure == Some(ErrorKind::Other) {
+            self.failure = Some(error.kind());
+        }
+        self.warn(error.message());
     }
 
     fn record_stop(&mut self, status: Option<AsyncStatus>) {
@@ -1760,8 +1822,9 @@ impl OpenDevice {
                     }
                 }
             }
-            Err(error) if scan.warning.is_none() => scan.keep_completed(&root, files.load(Ordering::Acquire), &describe(&error)),
-            Err(_) => {}
+            Err(error) => scan.results_unavailable(status, &describe(&error), |scan, error| {
+                scan.keep_completed(&root, files.load(Ordering::Acquire), error);
+            }),
         }
         scan.finish()
     }
@@ -1794,6 +1857,18 @@ mod tests {
         assert!(!undoable, "an inactivity stop was cleared by the final list");
         let (limit, undoable) = stop_reason(true, false, true);
         assert!(limit.kind() == ErrorKind::Limit && !undoable);
+    }
+
+    #[test]
+    fn a_probe_fault_is_the_answer_when_no_source_offers_a_profile() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        let busy = || windows::core::Error::from(WIA_ERROR_BUSY);
+        // The glass has nothing to offer, and the feeder's probe finds the device busy with another program's job.
+        let fault = surviving::<u32, _>([Ok(Vec::new()), Err(busy()), Ok(Vec::new())]).err().flatten().expect("the fault was dropped");
+        assert_eq!(describe(&fault).kind(), ErrorKind::Busy);
+        // A source that did offer profiles is the answer, whatever another's probe met.
+        assert_eq!(surviving([Err(busy()), Ok(vec![1u32])]).ok(), Some(vec![1]));
+        assert!(surviving::<u32, windows::core::Error>([Ok(Vec::new())]).is_err_and(|fault| fault.is_none()));
     }
 
     #[test]
@@ -2453,6 +2528,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_that_ends_in_a_jam_keeps_the_jam_with_the_stop() {
+        let jam = describe(&windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_PAPER_JAM));
+        for pages in [0, 1] {
+            let mut scan = feeder_scan();
+            scan.files.extend((0..pages).map(|n| (format!("page-{n}.png"), vec![42])));
+            scan.fail(&stop_reason(false, false, true).0);
+            scan.record_stop(Some(AsyncStatus::Error));
+            scan.results_unavailable(AsyncStatus::Error, &jam, |_, _| panic!("a stopped scan was explained again"));
+            let (code, warning, kind, stop) = match scan.finish() {
+                Ok(kept) => (kept.windows_code, kept.warning.unwrap_or_default(), None, kept.stop),
+                Err(error) => (error.windows_code(), error.message().to_owned(), Some(error.kind()), error.stop_outcome().map(|(_, s)| s)),
+            };
+            assert_eq!(code, jam.windows_code(), "the jam's code was dropped ({pages} pages)");
+            assert!(warning.contains(jam.message()), "the jam went unsaid ({pages} pages): {warning}");
+            assert_eq!(stop, Some(StopOutcome::Failed));
+            assert!(kind.is_none_or(|kind| kind == ErrorKind::PaperJam), "{kind:?}");
+        }
+        // A cancel Windows confirmed stays a cancel, whatever the final list query met.
+        let mut scan = feeder_scan();
+        scan.fail(&stop_reason(false, false, true).0);
+        scan.record_stop(Some(AsyncStatus::Canceled));
+        scan.results_unavailable(AsyncStatus::Canceled, &jam, |_, _| panic!("a stopped scan was explained again"));
+        assert_eq!(scan.finish().err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
     fn a_terminal_job_only_confirms_cancellation_when_windows_says_cancelled() {
         for (status, outcome) in [
             (AsyncStatus::Completed, StopOutcome::Completed),
@@ -3082,20 +3183,28 @@ mod tests {
     #[test]
     fn a_feeder_offers_the_largest_page_size_it_takes_not_the_one_selected() {
         let (letter, legal) = (Size { Width: 8.5, Height: 11.0 }, Size { Width: 8.5, Height: 14.0 });
-        // Letter is selected and page-size detection is off, so the feeder reports Letter's area until Legal is chosen.
-        // It takes Legal, and cannot say whether it takes A4.
+        let a3 = Size { Width: 297.0 / 25.4, Height: 420.0 / 25.4 };
+        // Letter is selected and page-size detection is off, so the feeder reports Letter's area until another size is
+        // chosen. It takes Legal and A3, a size no fixed paper names, and cannot say whether it takes A4.
         let selected = std::cell::Cell::new(PrintMediaSize::NorthAmericaLetter);
-        let largest = largest_area(
+        let (full, best, areas) = largest_area(
             letter,
-            |size| if size == PrintMediaSize::IsoA4 { Err("busy") } else { Ok(true) },
-            |size| {
+            |size, _| if size == PrintMediaSize::IsoA4 { Err("busy") } else { Ok(true) },
+            |size, _| {
                 selected.set(size);
                 Ok(())
             },
-            || Ok(if selected.get() == PrintMediaSize::NorthAmericaLegal { legal } else { letter }),
+            || {
+                Ok(match selected.get() {
+                    PrintMediaSize::NorthAmericaLegal => legal,
+                    PrintMediaSize::IsoA3 => a3,
+                    _ => letter,
+                })
+            },
         );
-        assert_eq!(largest.1, Some(PrintMediaSize::NorthAmericaLegal));
-        assert!(largest.0.Height >= legal.Height, "the feeder's Legal area was left out: {largest:?}");
+        assert_eq!(best.map(|(size, _)| size), Some(PrintMediaSize::IsoA3));
+        assert!(full.Height >= a3.Height && full.Width >= a3.Width, "the feeder's A3 area was left out: {full:?}");
+        assert!(areas.contains(&legal), "the feeder's Legal area was left out: {areas:?}");
     }
 
     #[test]
@@ -3117,8 +3226,8 @@ mod tests {
         let selected = std::cell::Cell::new(letter);
         let (full, _, areas) = largest_area(
             letter,
-            |size| Ok::<_, ()>(size != PrintMediaSize::NorthAmericaLegal),
-            |size| {
+            |size, _| Ok::<_, ()>(size != PrintMediaSize::NorthAmericaLegal),
+            |size, _| {
                 selected.set(if size == PrintMediaSize::IsoA4 { a4 } else { letter });
                 Ok(())
             },

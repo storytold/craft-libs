@@ -119,7 +119,7 @@ impl ScanError {
         self
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn append_detail(&mut self, note: &str) {
         self.message = joined(&self.message, note);
     }

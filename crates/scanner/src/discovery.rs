@@ -544,8 +544,11 @@ impl Catalog {
                 }
                 for ip in self.offered_ips(&ip_links, *link, host) {
                     // A certificate can name only the host. Keep a restricted HTTPS route
-                    // for each address, even if DNS currently returns only the last one.
-                    let pinned_tls = secure && host.is_ascii() && local_ips.is_some_and(|ips| ips.keys().all(usable));
+                    // for each screened address, even if DNS currently returns only the last one,
+                    // and even if the host also has addresses that are not offered (link-local IPv6,
+                    // say). Only a loopback address withholds the hostname: DNS could return it.
+                    let pinned_tls =
+                        secure && host.is_ascii() && local_ips.is_some_and(|ips| !ips.keys().any(|other| other.to_canonical().is_loopback()));
                     if pinned_tls || (hostname_usable && hostnames.is_empty()) {
                         hostnames.push((host.clone(), Some(format!("mdns-link={link}&mdns-ip={ip}"))));
                     }
@@ -773,10 +776,13 @@ pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) ->
     if cancelled() {
         return Ok(());
     }
-    browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, stopped, routes, receive| {
-        transport::exchange(packets, &stopped, routes, receive)
-    })
-    .map_err(crate::ScanError::from)
+    let links = transport::subnets_by_link();
+    // A route backend is not enough: every discovered connection is also bound to its interface, which an older
+    // kernel, or one that keeps the option for privileged processes, refuses. Such a system cannot connect to anything
+    // it finds, so it does not browse.
+    on_link_checked(links.iter().find(|s| !s.address.is_loopback()).is_none_or(|s| crate::client::holds_link(s.link)))?;
+    browse_with(links, &cancelled, changed, |packets, stopped, routes, receive| transport::exchange(packets, &stopped, routes, receive))
+        .map_err(crate::ScanError::from)
 }
 
 /// The most follow-up questions one browse round sends.
@@ -881,7 +887,10 @@ fn browse_with(
         if cancelled() {
             return Ok(());
         }
+        // Subnets an exchange gave without any reply after them still decide its endpoints: a change is published.
+        let mut routes_changed = false;
         if let Some(subnets) = snapshot.into_inner() {
+            routes_changed = catalog.routes != subnets;
             catalog.routes = subnets;
         }
         let sent = match exchanged {
@@ -913,7 +922,7 @@ fn browse_with(
         let ask_services = eligible.iter().any(|link| SERVICES.iter().any(|name| !covered.contains(&(*link, (*name).to_owned()))));
         catalog.txt_queried(&queried);
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
-        if catalog.expire(Instant::now()) {
+        if catalog.expire(Instant::now()) | routes_changed {
             let current = catalog.devices();
             if current != last && !cancelled() {
                 last = current.clone();

@@ -299,7 +299,14 @@ impl SaneScanner {
                         }
                         continue;
                     }
-                    let Some(got) = options::effective_mm(&listing, flag) else { continue };
+                    // A size the listing does not give as a number (one a later setting made inactive, say) does not
+                    // show that the paper is covered, as with the resolution.
+                    let Some(got) = options::effective_mm(&listing, flag) else {
+                        return Ok(Err(ScanError::new(
+                            ErrorKind::Unsupported,
+                            "The Linux scanner driver did not say how much of the selected paper it would scan.",
+                        )));
+                    };
                     if got + SIZE_TOLERANCE_MM >= wanted {
                         continue;
                     }
@@ -517,7 +524,12 @@ mod geometry_tests {
                     let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
                     value("-x").parse::<u32>().map_err(|_| "width requires an integer".to_owned())?;
                     assert_eq!(value("-y"), "279.4");
-                    Ok(String::new())
+                    // The driver reads back the sizes it took.
+                    Ok(if args.iter().any(|a| a == "--all-options") {
+                        format!("-x 0..216mm [{}]\n-y 0..350.5mm [{}]\n", value("-x"), value("-y"))
+                    } else {
+                        String::new()
+                    })
                 },
             )
             .unwrap();

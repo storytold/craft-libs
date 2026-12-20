@@ -4294,6 +4294,7 @@ name = "craft-scanner"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "craft-testkit",
  "nix 0.32.0",
  "roxmltree 0.21.2",
  "rustix 1.1.6",

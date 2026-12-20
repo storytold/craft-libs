@@ -96,6 +96,20 @@ fn cap_at(mut timeout: NextTimeout, edge: Option<Instant>, now: Instant) -> Resu
     Ok(timeout)
 }
 
+/// Whether a discovered connection could be held to the interface `link`: this system must let a socket be bound to
+/// it. Where discovered connections are not supported at all, never.
+pub(crate) fn holds_link(link: u32) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    {
+        bound::holds_link(link)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = link;
+        false
+    }
+}
+
 /// ureq's own connector, with its connect budget cut to the open [`Edge`].
 #[derive(Debug)]
 struct EdgeConnector {
@@ -182,24 +196,31 @@ fn connect_before<T>(
 ) -> Result<T, ureq::Error> {
     use std::io::ErrorKind as Io;
     let end = if timeout.after.is_not_happening() { edge } else { now().checked_add(*timeout.after).unwrap_or(edge).min(edge) };
-    let mut last = ureq::Error::ConnectionFailed;
-    for (index, &address) in addresses.iter().enumerate() {
+    // Leave the shortest usable TCP attempt inside the same deadline.
+    let verify_by = end.checked_sub(LEAST_CONNECT).unwrap_or(end);
+    // The addresses are screened first, so only the ones that qualify share the connection time: a rejected one
+    // reserves none of it.
+    let mut screened = Vec::new();
+    for &address in addresses {
         cap_connect_at(timeout, Some(end), now())?;
-        // Leave the shortest usable TCP attempt inside the same deadline.
-        let verify_by = end.checked_sub(LEAST_CONNECT).unwrap_or(end);
-        if !eligible(address, verify_by) {
-            // Expiring the verification window leaves only the reserved TCP time.
-            // Report a timeout even if this was the last candidate.
-            if now() >= verify_by {
+        if eligible(address, verify_by) {
+            screened.push(address);
+        } else if now() >= verify_by {
+            // Expiring the verification window leaves only the reserved TCP time: the addresses already screened
+            // still get it, and with none, a timeout is reported even if this was the last candidate.
+            if screened.is_empty() {
                 return Err(ureq::Error::Timeout(timeout.reason));
             }
-            continue;
+            break;
         }
+    }
+    let mut last = ureq::Error::ConnectionFailed;
+    for (index, &address) in screened.iter().enumerate() {
         // Verification consumes the original deadline. TCP and TLS start their
         // remaining budget at the same instant after that check.
         let start = now();
         let mut budget = cap_connect_at(timeout, Some(end), start)?;
-        if index + 1 < addresses.len() {
+        if index + 1 < screened.len() {
             budget.after = ureq::unversioned::transport::time::Duration::Exact((*budget.after / 2).max(LEAST_CONNECT));
         }
         match connect(address, start, budget) {
@@ -536,7 +557,13 @@ impl Scanner {
         }
         // ureq refuses a body that reaches its limit, so read one byte past ours and refuse only beyond it.
         let too_large = || ScanError::new(ErrorKind::Limit, format!("The scanner's reply for {path} exceeds {XML_LIMIT} bytes."));
-        let bytes = response.body_mut().with_config().limit(XML_LIMIT + 1).read_to_vec().map_err(|e| match e {
+        // ureq's limit counts the bytes received, before any decompression: the decoded reply is capped too.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(response.body_mut().with_config().limit(XML_LIMIT + 1).reader(), XML_LIMIT + 1),
+            &mut bytes,
+        )
+        .map_err(|e| match ureq::Error::from(e) {
             // ureq's own limit, reached once a reply is one byte longer than ours.
             ureq::Error::BodyExceedsLimit(_) => too_large(),
             e => {
@@ -1866,6 +1893,32 @@ mod transfer_tests {
             connect_before(&peers, NextTimeout::default(), start + Duration::from_secs(1), || start, |_, _| false, |_, _, _| Ok(())),
             Err(ureq::Error::ConnectionFailed)
         ));
+    }
+
+    #[test]
+    fn a_rejected_alternative_reserves_none_of_the_connection_time() {
+        let peers = ["192.168.1.8:443".parse().unwrap(), "192.168.1.9:443".parse().unwrap()];
+        let start = Instant::now();
+        let end = start + Duration::from_secs(1);
+        let budget = |eligible: fn(std::net::SocketAddr) -> bool| {
+            let mut given = None;
+            let _ = connect_before(
+                &peers,
+                NextTimeout::default(),
+                end,
+                || start,
+                |peer, _| eligible(peer),
+                |_, _, timeout| {
+                    given = Some(*timeout.after);
+                    Ok(())
+                },
+            );
+            given.expect("the first address was tried")
+        };
+        // Only the first address qualifies, as when a more specific route takes the second through another interface.
+        let alone = budget(|peer| peer.ip() == std::net::IpAddr::from([192, 168, 1, 8]));
+        let shared = budget(|_| true);
+        assert!(alone > shared, "the first address got {alone:?} with no eligible alternative, as when it shared {shared:?}");
     }
 
     #[test]

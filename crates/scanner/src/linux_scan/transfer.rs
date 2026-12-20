@@ -269,7 +269,8 @@ impl SaneJob {
     /// Create a unique scan folder under an existing directory chosen by the caller.
     /// `scanimage` writes its pages directly into it. The returned data limits do not
     /// enforce a disk quota. The folder is removed when the scan ends, and the warning or
-    /// error names it if that fails. One left that way, or by a process that ended first,
+    /// error names it if that fails; a driver still stopping keeps it until it stops, and
+    /// the warning or error says so. One left that way, or by a process that ended first,
     /// may contain document files, and the app deletes it.
     pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
         self.acquire_with_in(spool_root, command, cancelled, report)
@@ -300,6 +301,7 @@ impl SaneJob {
         // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
         // starts no rest. Once one starts, the feeder's included, it ends as a job does.
         let mut lease = Some(guard::lease(&self.device)?.before_sending());
+        let mut notes = Vec::new();
         let SaneJob { args, glass, feeder, source, deskew, dpi, hardware, device } = self;
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
@@ -314,9 +316,11 @@ impl SaneJob {
                 return Err(ScanError::cancelled());
             }
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
-            let scan = attempt.run_started(spool_root, command(), &cancelled, &report, &mut lease)?;
+            let scan = attempt.run_started(spool_root, command(), &cancelled, &report, &mut lease, &mut notes)?;
             Ok(confirmed(scan, &hardware, dpi, cancelled()))
         });
+        // A feeder attempt's folder note stays when the glass scan follows it.
+        let result = with_notes(result, notes);
         if let Some(lease) = lease {
             lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
         }
@@ -326,10 +330,13 @@ impl SaneJob {
     /// [`Self::run_started`] for a test that needs no word of the driver starting.
     #[cfg(test)]
     fn run(self, cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
-        self.run_started(&std::env::temp_dir(), cmd, cancelled, report, &mut None)
+        let mut notes = Vec::new();
+        let result = self.run_started(&std::env::temp_dir(), cmd, cancelled, report, &mut None, &mut notes);
+        with_notes(result, notes)
     }
 
-    /// Run one attempt in a new folder under `spool_root`, marking the lease sent as soon as the driver starts.
+    /// Run one attempt in a new folder under `spool_root`, marking the lease sent as soon as the driver starts. What
+    /// the app must know of the folder once the attempt ends goes in `notes`, so it reaches the scan's final result.
     fn run_started(
         self,
         spool_root: &Path,
@@ -337,22 +344,36 @@ impl SaneJob {
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
         lease: &mut Option<guard::Lease>,
+        notes: &mut Vec<String>,
     ) -> Result<SaneScan, ScanError> {
         // Every attempt, the glass after an empty feeder included, starts only if the scan is not cancelled by then.
         if cancelled() {
             return Err(ScanError::cancelled());
         }
         let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(spool_root).map_err(|e| e.to_string())?;
+        let spool = folder.path().to_path_buf();
+        let name = spool.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
+        // The driver runs in the scan folder, where a relative SANE configuration directory that inspection and
+        // preparation found would not be found: it is given to this driver alone against the app's own directory.
+        let configured = match cmd.get_envs().find(|(key, _)| *key == "SANE_CONFIG_DIR") {
+            Some((_, value)) => value.map(std::ffi::OsStr::to_os_string),
+            None => std::env::var_os("SANE_CONFIG_DIR"),
+        };
+        if let Some(dirs) = configured.zip(std::env::current_dir().ok()).and_then(|(value, base)| absolute_config_dirs(&value, &base)) {
+            cmd.env("SANE_CONFIG_DIR", dirs);
+        }
         // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
         let mut driver = Driver::spawn(
-            cmd.current_dir(folder.path())
+            cmd.current_dir(spool.as_path())
                 .args(&self.args)
                 .args(["--format=png", "--progress", "--batch=page-%06d.png"])
                 .arg(format!("--batch-count={limit}"))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
         )?;
+        // The driver keeps its folder, so a driver still stopping when the attempt ends keeps it too.
+        driver.hold_folder(folder);
         if let Some(active) = lease.as_mut() {
             active.sent();
         }
@@ -376,7 +397,7 @@ impl SaneJob {
                 if let Some(n) = n {
                     progress_bytes(&mut log, &mut line, &buf[..n], &report);
                 }
-                count_published(folder.path(), &mut counted, limit, &report);
+                count_published(spool.as_path(), &mut counted, limit, &report);
                 let now = Instant::now();
                 if exited.is_none()
                     && let Some(status) = driver.exited()?
@@ -404,7 +425,7 @@ impl SaneJob {
                         kind = Some(ErrorKind::Cancelled);
                     } else if now >= next_check {
                         next_check = now + Duration::from_millis(200);
-                        if too_large(folder.path()) {
+                        if too_large(spool.as_path()) {
                             warning = Some("The scan reached the data limit.".into());
                             kind = Some(ErrorKind::Limit);
                         }
@@ -420,7 +441,7 @@ impl SaneJob {
             }
         })();
         log.line(&String::from_utf8_lossy(&line), &report);
-        count_published(folder.path(), &mut counted, limit, &report);
+        count_published(spool.as_path(), &mut counted, limit, &report);
         let recover_spool = supervision.is_err();
         let (success, empty) = match supervision {
             Ok(status) => {
@@ -453,7 +474,7 @@ impl SaneJob {
                         driver.reap();
                         result
                     },
-                    folder.path(),
+                    spool.as_path(),
                     &mut counted,
                     limit,
                     &report,
@@ -471,23 +492,26 @@ impl SaneJob {
         // A page whose file is in place is complete, whether or not its completion line was read before a cancel.
         let secured = log.completed.max(counted);
         let last = if !recover_spool && (result.warning.is_some() || !success) { secured.min(limit) } else { limit };
-        collect(folder.path(), last, secured, &cancelled, &mut result, &mut kind);
+        collect(spool.as_path(), last, secured, &cancelled, &mut result, &mut kind);
         if result.files.len() == PAGE_LIMIT {
             result.warn("The scan reached the page limit.".into());
         }
         // The pipe reached its end after the driver exited. Only a clean success, with nothing stopped, cancelled or
         // warned of by the time its pages are collected, the page limit included, leaves the group alone: otherwise a
         // helper may have closed its pipes and run on, so the driver's drop kills the group before it reaps the
-        // leader, the pages kept.
-        if success && kind.is_none() && result.warning.is_none() {
+        // leader, the pages kept. A success with no page is no clean end either.
+        if success && kind.is_none() && result.warning.is_none() && !result.files.is_empty() {
             driver.drained();
         }
-        // The driver's group is stopped and reaped, or handed to the cleanup worker, before its folder is removed.
+        // The driver's group is stopped and reaped before its folder is removed. A group still stopping went to the
+        // cleanup worker with its folder, which it removes once the group has ended.
         drop(pipe);
-        drop(driver);
-        if let Some(note) = remove_folder(folder) {
-            result.warn(note);
-        }
+        notes.extend(match driver.finish() {
+            Some(folder) => remove_folder(folder),
+            None => Some(format!(
+                "The Linux scanner driver is still stopping. Its scan folder {name} is removed once it stops; if it remains after that, delete it from the temporary directory, or the one the app chose: it may contain scanned documents."
+            )),
+        });
         if result.files.is_empty() {
             let message = result
                 .warning
@@ -498,16 +522,48 @@ impl SaneJob {
     }
 }
 
+/// A `SANE_CONFIG_DIR` value (directories separated by `:`; an empty entry stands for SANE's own) with each relative
+/// directory made absolute against `base`; `None` when none is relative, or when `base` holds a `:` and cannot be
+/// written into the list.
+fn absolute_config_dirs(value: &std::ffi::OsStr, base: &Path) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let relative = |entry: &[u8]| !entry.is_empty() && !entry.starts_with(b"/");
+    let entries: Vec<&[u8]> = value.as_bytes().split(|&b| b == b':').collect();
+    if !entries.iter().any(|entry| relative(entry)) || base.as_os_str().as_bytes().contains(&b':') {
+        return None;
+    }
+    let resolved: Vec<Vec<u8>> = entries
+        .into_iter()
+        .map(|entry| if relative(entry) { base.join(std::ffi::OsStr::from_bytes(entry)).into_os_string().into_vec() } else { entry.to_vec() })
+        .collect();
+    Some(std::ffi::OsString::from_vec(resolved.join(&b':')))
+}
+
+/// Add each attempt's notes to the scan's warning, or to its error when no page arrived.
+fn with_notes(result: Result<SaneScan, ScanError>, notes: Vec<String>) -> Result<SaneScan, ScanError> {
+    notes.into_iter().fold(result, |result, note| match result {
+        Ok(mut scan) => {
+            scan.warn(note);
+            Ok(scan)
+        }
+        Err(mut error) => {
+            error.append_detail(&note);
+            Err(error)
+        }
+    })
+}
+
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
 /// may contain scanned documents.
 fn remove_folder(folder: tempfile::TempDir) -> Option<String> {
     let name = folder.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     folder.close().err().map(|error| {
-        format!("Could not remove the scan folder {name} ({error}). Delete it from the chosen directory: it may contain scanned documents.")
+        format!("Could not remove the scan folder {name} ({error}). Delete it from the temporary directory, or the one the app chose: it may contain scanned documents.")
     })
 }
 
-/// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis.
+/// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis. A zero
+/// on either axis says nothing: a driver that did not know the resolution can write it.
 fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
     let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     while rest.len() >= 12 {
@@ -516,7 +572,13 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
         let data = rest.get(8..8 + length)?;
         match kind {
             b"pHYs" if data.len() == 9 && data[8] == 1 => {
-                let axis = |at: usize| data.get(at..at + 4).and_then(|b| b.try_into().ok()).map(|b| f64::from(u32::from_be_bytes(b)) * 0.0254);
+                let axis = |at: usize| {
+                    data.get(at..at + 4)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u32::from_be_bytes)
+                        .filter(|&ppm| ppm > 0)
+                        .map(|ppm| f64::from(ppm) * 0.0254)
+                };
                 return axis(0).zip(axis(4));
             }
             // The density comes before the image data, if at all.
@@ -1041,6 +1103,17 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_sane_configuration_directory_still_names_the_apps_directory_from_the_scan_folder() {
+        let base = Path::new("/srv/app");
+        let dirs = absolute_config_dirs(std::ffi::OsStr::new("./sane:/etc/sane.d:"), base).expect("a relative entry is resolved");
+        let entries: Vec<_> = dirs.to_str().unwrap().split(':').collect();
+        assert!(Path::new(entries[0]).starts_with(base), "the relative directory was left relative: {dirs:?}");
+        // Absolute entries and the empty one that stands for SANE's own directories are kept as they are.
+        assert_eq!(entries[1..], ["/etc/sane.d", ""]);
+        assert!(absolute_config_dirs(std::ffi::OsStr::new("/etc/sane.d:"), base).is_none());
+    }
+
+    #[test]
     fn png_density_cannot_confirm_a_separate_y_axis() {
         let hardware = Hardware { dpi: vec!["--resolution", "--y-resolution"], ..Hardware::default() };
         let scan = confirmed(scanned(Some(11811)), &hardware, 300, false);
@@ -1401,9 +1474,10 @@ mod tests {
 
     #[test]
     fn a_scan_folder_that_cannot_be_removed_is_named_in_the_result() {
-        // Root may remove a read-only folder's files, so only another user sees the removal fail.
-        if rustix::process::geteuid().is_root() {
-            eprintln!("skipped: running as root, removal cannot be made to fail");
+        // Root may remove a read-only folder's files, so only another user can make the removal fail.
+        if rustix::process::geteuid().is_root()
+            && !craft_testkit::skip::skip("running as root, which can remove the read-only folder", craft_testkit::skip::REQUIRED_VAR)
+        {
             return;
         }
         let chosen = tempfile::tempdir().unwrap();
@@ -1431,6 +1505,50 @@ mod tests {
         }
         assert_eq!(scan.files.len(), 1, "the page is kept");
         let [folder] = left.as_slice() else { panic!("one scan folder should remain, found {left:?}") };
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(scan.warning.as_deref().is_some_and(|warning| warning.contains(&name)), "the warning names {name}: {:?}", scan.warning);
+    }
+
+    #[test]
+    fn an_empty_feeders_unremovable_folder_is_named_after_the_glass_scan() {
+        // Root may remove a read-only folder's files, so only another user can make the removal fail.
+        if rustix::process::geteuid().is_root()
+            && !craft_testkit::skip::skip("running as root, which can remove the read-only folder", craft_testkit::skip::REQUIRED_VAR)
+        {
+            return;
+        }
+        let chosen = tempfile::tempdir().unwrap();
+        // The feeder leaves a folder it cannot have removed and finds no documents; the glass then scans a page.
+        let script = r#"if [ "$1" = --source=ADF ]; then
+                mkdir kept && touch kept/file && chmod 500 kept
+                echo 'scanimage: sane_start: Document feeder out of documents' >&2
+                exit 7
+            fi
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#;
+        let job = SaneJob {
+            args: vec!["--source=ADF".into()],
+            glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),
+            feeder: true,
+            source: Source::Auto,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let command = || {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg(script).arg("scanimage");
+            cmd
+        };
+        let result = job.acquire_with_in(chosen.path(), command, || false, |_| {});
+        let left: Vec<_> = fs::read_dir(chosen.path()).unwrap().map(|entry| entry.unwrap().path()).collect();
+        for folder in &left {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.join("kept"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let scan = result.expect("the glass scan follows the empty feeder");
+        assert_eq!((scan.source, scan.files.len()), (Source::Glass, 1));
+        let [folder] = left.as_slice() else { panic!("the feeder's folder alone should remain, found {left:?}") };
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
         assert!(scan.warning.as_deref().is_some_and(|warning| warning.contains(&name)), "the warning names {name}: {:?}", scan.warning);
     }

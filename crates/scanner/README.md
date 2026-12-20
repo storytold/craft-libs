@@ -11,9 +11,12 @@ only after the group is ready. Neither program ships with this crate. `SaneJob::
 `SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
 independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
 write past them between checks. The crate removes the folder when the scan ends, and the warning or
-error names it if that fails. A `craft-scan-` folder left that way, or by a process that ended
-first, remains under the chosen directory and may contain document files: the app deletes it, for
-example when it next starts.
+error names it if that fails. A driver still stopping then keeps its folder until it stops; the
+warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
+first, remains under the chosen directory and may contain document files: the app deletes it once
+no driver it started still runs. The driver runs in its own process group and does not end with the
+app, so a restarted app first checks that no `scanimage` from its earlier run remains, and never
+deletes a folder another running instance of the app is using.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the
@@ -24,15 +27,19 @@ example when it next starts.
   [Wi-Fi MulticastLock](https://developer.android.com/reference/android/net/wifi/WifiManager.MulticastLock)
   for the entire browse, releasing it afterward. Otherwise Wi-Fi can silently discard replies.
   It is available on Linux, Android and macOS. On other platforms, including iOS, BSD and Windows,
-  `browse` reports `ErrorKind::Unsupported`. Use an installed scanner where available or pass
+  `browse` reports `ErrorKind::Unsupported`, as it does where the system refuses to bind a socket to an
+  interface (a Linux or Android kernel without the option, or one that keeps it for privileged
+  processes). Use an installed scanner where available or pass
   a known local eSCL address to `Scanner::new`.
 - `Scanner`: an eSCL client. `capabilities` reads the scanner's sources, colour modes, resolutions and scan areas
   without starting a job; `acquire` and `acquire_with_progress` run one job with the caller's `Settings` and
   return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address, and what a
   model's finished-job image count counts (`ImageCount`), when the app knows it. The capabilities
   retain the supplying peer through confirmation and acquisition, including when an app reconstructs
-  the client. If peers conflict, refresh capabilities and confirm the settings again. To select a
-  replacement scanner, start with a new client. The hostname remains available for TLS.
+  the client. If peers conflict, refresh capabilities and confirm the settings again. A client keeps
+  the peer it first reached, so it does not follow a scanner to a new address. When the same scanner
+  moves to a new address, or to select a replacement scanner, start with a new client, read fresh
+  capabilities and confirm the settings again. The hostname remains available for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
   Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
@@ -61,7 +68,8 @@ example when it next starts.
 ## Testing discovery
 
 The default tests use synthetic routing replies and loopback sockets. On Linux or macOS with a
-connected non-loopback IPv4 subnet of prefix length 1 through 30, run
+connected non-loopback IPv4 subnet of prefix length 1 through 30 that has a host address no local
+interface uses, run
 `cargo test -p craft-scanner --features route-tests real_route_backend` to exercise the system
 lookup. The route query does not require a scanner or send it a packet.
 

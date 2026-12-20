@@ -15,6 +15,8 @@ struct Cleanup {
     reaped: bool,
     pipe: Option<std::process::ChildStdin>,
     lease: Option<Lease>,
+    /// The scan folder the driver writes into, removed once its whole group has ended.
+    folder: Option<tempfile::TempDir>,
 }
 
 /// Only the cleanup thread blocks these signals. Its child inherits the mask across exec,
@@ -53,6 +55,7 @@ fn waiter() -> io::Result<Supervisor> {
             }
             drop(job.pipe);
             wait(job.group);
+            drop(job.folder);
             drop(job.lease);
         }
     })?;
@@ -144,8 +147,14 @@ impl DriverChild {
             if let Some(dir) = batch
                 && arg == OsStr::new("--batch=page-%06d.png")
             {
+                let dir = std::path::absolute(dir)?;
+                // A page path the system cannot open is refused here, before the driver is given it: the file names it
+                // makes (the folder, then `/page-000001.png`) must stay under PATH_MAX, 4096 bytes on Linux with the NUL.
+                if dir.as_os_str().len() + "/page-000001.png".len() >= 4096 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "The scan folder's path is too long for the Linux scanner driver."));
+                }
                 let mut pattern = b"--batch=".to_vec();
-                for &byte in std::path::absolute(dir)?.as_os_str().as_bytes() {
+                for &byte in dir.as_os_str().as_bytes() {
                     if byte == b'%' {
                         pattern.push(byte);
                     }
@@ -185,8 +194,9 @@ impl DriverChild {
 }
 
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
-/// caller's callback panics, stop its process group. If cleanup is still pending after the grace period,
-/// the reserved worker keeps the lease until exit. Neither driver exit nor pipe closure ends the group: a
+/// caller's callback panics, stop its process group. If the driver is still stopping after the grace period, the
+/// reserved worker keeps the lease and the scan folder until the group ends; if only the anchor is, the worker reaps it
+/// and the lease and folder stay with the caller. Neither driver exit nor pipe closure ends the group: a
 /// helper it started may still hold them, or may have closed them and run on. So the group is killed unless the
 /// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
 /// killed too.
@@ -209,6 +219,9 @@ pub(super) struct Driver<'a> {
     reaped: bool,
     /// The anchor was killed or released: the group's number is no longer held, and no signal goes to it.
     ended: bool,
+    /// The folder the driver writes into. It goes with the driver to the reserved worker, so it is removed only once
+    /// the group has ended.
+    folder: Option<tempfile::TempDir>,
 }
 
 impl Driver<'_> {
@@ -229,7 +242,29 @@ impl Driver<'_> {
             }
         };
         let pid = child.pid;
-        Ok(Self { child, pid, group, anchor, cleanup, lease: None, drained: false, reaped: false, ended: false })
+        Ok(Self { child, pid, group, anchor, cleanup, lease: None, drained: false, reaped: false, ended: false, folder: None })
+    }
+
+    /// Keep `folder`, the one the driver writes into, until the driver's group has ended.
+    pub(super) fn hold_folder(&mut self, folder: tempfile::TempDir) {
+        self.folder = Some(folder);
+    }
+
+    /// Stop and reap the driver, as dropping it does. The folder comes back when the driver was reaped here, even if
+    /// its anchor went on to the reserved worker; `None` means the worker took the driver still stopping, and removes
+    /// the folder once the group has ended.
+    pub(super) fn finish(mut self) -> Option<tempfile::TempDir> {
+        self.stop_and_reap();
+        self.folder.take()
+    }
+
+    fn stop_and_reap(&mut self) {
+        let running = matches!(self.exited(), Ok(None));
+        // While a pipe is still open, a helper of the group may hold it.
+        if running || !self.drained {
+            let _ = self.signal(Signal::KILL);
+        }
+        self.reap();
     }
 
     /// The operation finished cleanly: every output pipe was read to its end and the driver succeeded, with no stop
@@ -277,7 +312,7 @@ impl Driver<'_> {
         }
         self.ended = true;
         if sent.is_err() {
-            self.hand_off()?;
+            self.hand_off(!self.reaped)?;
             return sent;
         }
         // Delivery does not guarantee exit: a driver in kernel I/O may still own the device.
@@ -292,7 +327,7 @@ impl Driver<'_> {
                 _ => {}
             }
             if Instant::now() >= deadline {
-                self.hand_off()?;
+                self.hand_off(true)?;
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "The driver is still stopping in the background."));
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -300,13 +335,17 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn hand_off(&mut self) -> io::Result<()> {
+    /// Give the group to the reserved worker. While the driver itself may still run (`driver_pending`), the lease and
+    /// the folder go too; once it has been reaped, only its anchor is left, so they stay with the caller, which can still
+    /// end the lease cleanly and remove the folder.
+    fn hand_off(&mut self, driver_pending: bool) -> io::Result<()> {
         let job = Cleanup {
             pid: self.pid,
             group: self.group,
             reaped: self.reaped,
             pipe: self.anchor.stdin.take(),
-            lease: self.lease.as_deref_mut().and_then(Option::take),
+            lease: if driver_pending { self.lease.as_deref_mut().and_then(Option::take) } else { None },
+            folder: if driver_pending { self.folder.take() } else { None },
         };
         // The reserved receiver waits for this one message for the lifetime of the sender.
         if let Err(failed) = self.cleanup.send(job) {
@@ -314,6 +353,7 @@ impl Driver<'_> {
             if let Some(slot) = self.lease.as_deref_mut() {
                 *slot = failed.0.lease;
             }
+            self.folder = failed.0.folder;
             return Err(io::Error::other("The scanner cleanup worker stopped."));
         }
         self.reaped = true;
@@ -334,7 +374,7 @@ impl Driver<'_> {
         let deadline = Instant::now() + CLEANUP_GRACE;
         while matches!(self.anchor.try_wait(), Ok(None)) {
             if Instant::now() >= deadline {
-                let _ = self.hand_off();
+                let _ = self.hand_off(false);
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -344,12 +384,7 @@ impl Driver<'_> {
 
 impl Drop for Driver<'_> {
     fn drop(&mut self) {
-        let running = matches!(self.exited(), Ok(None));
-        // While a pipe is still open, a helper of the group may hold it.
-        if running || !self.drained {
-            let _ = self.signal(Signal::KILL);
-        }
-        self.reap();
+        self.stop_and_reap();
     }
 }
 
@@ -647,6 +682,64 @@ pub(super) mod tests {
         assert!(crate::guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
         drop(input);
         assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+    }
+
+    #[test]
+    fn a_pending_driver_keeps_its_folder_until_its_group_ends() {
+        let mut driver = Driver::spawn(Command::new("/bin/cat").stdin(Stdio::piped())).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        driver.hold_folder(folder);
+        let input = driver.child.stdin.take();
+        let group = driver.group;
+        // Delivery succeeds, but the stand-in cannot exit until the test releases the input.
+        let _ = driver.send(Signal::KILL, |_, _| Ok(()));
+        let kept = driver.finish();
+        // The worker has the driver now: while the driver still waits for its input, the folder must stay.
+        let watch_until = Instant::now() + Duration::from_secs(1);
+        let mut pending = path.exists();
+        while pending && Instant::now() < watch_until {
+            std::thread::sleep(Duration::from_millis(20));
+            pending = path.exists();
+        }
+        drop(input);
+        assert!(kept.is_none(), "the caller got the folder of a driver still stopping");
+        assert!(pending, "the folder was removed while its driver was still stopping");
+        assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+        // The worker removes the folder once the group has ended.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!path.exists(), "the worker left the folder after the group ended");
+    }
+
+    #[test]
+    fn a_slow_anchor_after_a_clean_driver_leaves_the_lease_and_folder_with_the_caller() {
+        let key = format!("slow-anchor-{}", line!());
+        let mut lease = Some(crate::guard::lease(&key).unwrap());
+        let (send, receive) = std::sync::mpsc::channel::<Cleanup>();
+        // An anchor that outlasts the grace period after its pipe closes, so only it goes to the worker. The test takes
+        // that period (CLEANUP_GRACE) by design; the anchor is killed as soon as the worker has it.
+        let reserve = move || {
+            let anchor = Command::new("/bin/sleep").arg("30").process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+            Ok((anchor, send))
+        };
+        let mut driver = Driver::spawn_with(&mut Command::new("/bin/true"), reserve).unwrap();
+        driver.lease = Some(&mut lease);
+        driver.hold_folder(tempfile::tempdir().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(driver.exited(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        driver.drained();
+        let kept = driver.finish();
+        let job = receive.recv_timeout(Duration::from_secs(5)).expect("the slow anchor went to the worker");
+        let _ = kill_process_group(job.group, Signal::KILL);
+        let _ = waitid(WaitId::Pid(job.group), WaitIdOptions::EXITED);
+        assert!(job.lease.is_none() && job.folder.is_none(), "the worker took what a reaped driver no longer needs");
+        assert!(lease.is_some(), "the caller lost the lease of a driver it reaped");
+        assert!(kept.is_some(), "the caller lost the folder of a driver it reaped");
     }
 
     #[test]

@@ -127,6 +127,9 @@ pub(crate) struct Profile {
     /// The eSCL service that advertised this profile; `None` for a native driver's. A merged set
     /// (`Capabilities::include`) keeps each profile's own, so a ticket never mixes transports or services.
     pub(crate) escl: Option<Arc<Escl>>,
+    /// Which native driver a native profile came from: 0 for a set's own, and a different number for each driver a
+    /// merged set (`Capabilities::include`) took in, so an automatic scan pairs only one driver's glass and feeder.
+    pub(crate) native_route: u32,
     /// Retain the unrounded driver limit for the same fixed-paper check as preparation.
     #[cfg(windows)]
     pub(crate) wia_area: Option<windows::Foundation::Size>,
@@ -235,7 +238,7 @@ impl Profile {
 
 #[derive(Eq, PartialEq, Hash)]
 enum Route<'a> {
-    Native,
+    Native(u32),
     Service(&'a str, Option<std::net::SocketAddr>),
     Reply(*const Escl),
 }
@@ -243,7 +246,7 @@ enum Route<'a> {
 impl Profile {
     fn route(&self) -> Route<'_> {
         match &self.escl {
-            None => Route::Native,
+            None => Route::Native(self.native_route),
             Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
         }
     }
@@ -429,7 +432,16 @@ impl Capabilities {
 
     /// Add settings available through another transport for this same device.
     pub fn include(&mut self, other: &Self) {
-        self.profiles.extend_from_slice(&other.profiles);
+        // Another driver's profiles keep a route of their own, apart from every driver this set already has, so an
+        // automatic scan never pairs one driver's glass with another's feeder.
+        let next = self.profiles.iter().filter(|p| p.escl.is_none()).map(|p| p.native_route.saturating_add(1)).max().unwrap_or(0);
+        self.profiles.extend(other.profiles.iter().map(|p| {
+            let mut p = p.clone();
+            if p.escl.is_none() {
+                p.native_route = p.native_route.saturating_add(next);
+            }
+            p
+        }));
     }
 
     /// Mark every eSCL profile as advertised by the service at `service`, so a ticket for that service uses only them.
@@ -520,6 +532,7 @@ impl Capabilities {
                             resolutions: dpi.clone(),
                             ranges: ranges.clone(),
                             escl: Some(escl.clone()),
+                            native_route: 0,
                             #[cfg(windows)]
                             wia_area: None,
                         });
