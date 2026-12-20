@@ -1207,7 +1207,9 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
-            if let Some(revision) = history_target(ui) {
+            if let Some(target) = option.range_edit_target() {
+                slider = slider.edit_target(target.with(history_target(ui).unwrap_or_default()));
+            } else if let Some(revision) = history_target(ui) {
                 slider = slider.edit_target(revision);
             }
             if short {
@@ -1375,7 +1377,11 @@ impl<'p> Pass<'p> {
                     Some(typed) => field.typing_decimals(typed).commit_typed(true).snap_typed(false),
                     None => field,
                 };
-                let shown = number_after_undo(ui, field).show(ui);
+                let field = match option.range_edit_target() {
+                    Some(target) => field.edit_target(target.with(history_target(ui).unwrap_or_default())),
+                    None => number_after_undo(ui, field),
+                };
+                let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
