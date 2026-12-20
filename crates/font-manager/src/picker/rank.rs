@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines};
+use craft_font_catalog::{Catalog, FaceInfo, LocalizedName, Outlines};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -18,6 +18,8 @@ use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, Tag};
+
+use crate::classify::{classify, face_data, read_scripts, regular_face};
 
 use super::{
     FamilyRow, FamilySet, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerSettings, FontProperties, FontScript,
@@ -240,6 +242,17 @@ pub(super) struct RankedRows {
     pub(super) families: Vec<FamilyRow>,
     /// Present for a style search, even when only a host-provided family without faces matched.
     pub(super) styles: Option<Arc<StyleMatches>>,
+    /// The group "Similar to <family>" at the end of `families` (`Listing::similar_in_search`).
+    pub(super) similar: Option<SimilarGroup>,
+}
+
+/// The families similar to a family the query names, at the end of a list.
+#[derive(Clone)]
+pub(super) struct SimilarGroup {
+    /// The named family's name as the list shows it.
+    pub(super) shown: String,
+    /// Where the group starts in the list's families.
+    pub(super) from: usize,
 }
 
 /// What the ranked candidates depend on: the catalog, the query, the name language and the stars and served families.
@@ -387,7 +400,7 @@ impl FamilyInfos {
             let (a_name, b_name) = if browse { (&a.family, &b.family) } else { (&a.shown, &b.shown) };
             a_rank.cmp(b_rank).then_with(|| language.collator.compare(a_name, b_name))
         });
-        let rows = RankedRows { families: ranked.into_iter().map(|(_, row)| row).collect(), styles: styles.map(Arc::new) };
+        let rows = RankedRows { families: ranked.into_iter().map(|(_, row)| row).collect(), styles: styles.map(Arc::new), similar: None };
         if cache.len() >= RANKINGS_HELD {
             cache.remove(0);
         }
@@ -654,11 +667,6 @@ fn inked<'a>(font: &FontRef<'a>) -> impl Fn(GlyphId) -> bool + 'a {
     }
 }
 
-/// The upright face nearest weight 400.
-pub(super) fn regular_face(faces: &[FaceInfo]) -> Option<&FaceInfo> {
-    faces.iter().min_by_key(|f| (f.italic, (f.weight - 400.0).abs() as u32))
-}
-
 /// The name shown for a family: its record in the interface language, else the family name.
 pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: bool) -> String {
     let primary = |tag: &str| tag.split(['-', '_']).next().unwrap_or(tag).to_ascii_lowercase();
@@ -670,88 +678,10 @@ pub(super) fn shown_name(info: &Info, family: &str, language: &str, english: boo
     info.localized.iter().find(exact).or_else(|| info.localized.iter().find(same_language)).map_or_else(|| family.to_owned(), |n| n.name.clone())
 }
 
-/// Whether a family name of the face is in Japanese.
-/// Whether a family name of the face is in any of `languages` (primary subtags, case-insensitive).
-fn has_localized_language(face: &FaceInfo, languages: &[&str]) -> bool {
-    face.localized_families.iter().any(|n| {
-        n.language.as_deref().and_then(|l| l.split(['-', '_']).next()).is_some_and(|l| languages.iter().any(|wanted| l.eq_ignore_ascii_case(wanted)))
-    })
-}
-
-/// Whether a family name of the face is in Japanese.
-fn japanese_name(face: &FaceInfo) -> bool {
-    has_localized_language(face, &["ja"])
-}
-
-/// Whether a family name of the face is in an East Asian language (`ja`, `zh`, or `ko`).
-fn east_asian_name(face: &FaceInfo) -> bool {
-    has_localized_language(face, &["ja", "zh", "ko"])
-}
-
 /// A face's class, PANOSE and weight from its `OS/2` and `post` tables, as the catalog's scan recorded them.
 fn read_traits(face: &FaceInfo) -> Traits {
     let weight = face.weight_class.unwrap_or(400).clamp(1, 1000);
     Traits { class: classify(&face.family, face.family_class, face.panose, face.fixed_pitch), panose: face.panose, weight }
-}
-
-/// The JIS/Japan bit of `ulCodePageRange1`.
-const JIS_CODE_PAGE: u32 = 1 << 17;
-/// The five East Asian Windows code pages of `ulCodePageRange1`: JIS/Japan (17),
-/// Simplified Chinese (18), Korean Wansung (19), Traditional Chinese (20), Korean Johab (21).
-const EAST_ASIAN_CODE_PAGES: u32 = 0b1_1111 << 17;
-/// The Hiragana (49), Katakana (50) and CJK Unified Ideographs (59) bits of `ulUnicodeRange2`, which holds bits 32 to 63.
-const JAPANESE_RANGES: u32 = (1 << (49 - 32)) | (1 << (50 - 32)) | (1 << (59 - 32));
-/// Hangul Syllables (56) plus [`JAPANESE_RANGES`].
-const EAST_ASIAN_RANGES: u32 = JAPANESE_RANGES | (1 << (56 - 32));
-
-/// The Indic scripts and the first code point of their Unicode block. Every block has its letter KA and vowel sign AA
-/// at the same offsets.
-const INDIC_BLOCKS: [(FontScript, u32); 9] = [
-    (FontScript::Devanagari, 0x0900),
-    (FontScript::Bengali, 0x0980),
-    (FontScript::Gurmukhi, 0x0A00),
-    (FontScript::Gujarati, 0x0A80),
-    (FontScript::Odia, 0x0B00),
-    (FontScript::Tamil, 0x0B80),
-    (FontScript::Telugu, 0x0C00),
-    (FontScript::Kannada, 0x0C80),
-    (FontScript::Malayalam, 0x0D00),
-];
-const INDIC_KA: u32 = 0x15;
-const INDIC_AA: u32 = 0x3E;
-
-/// The data of `face` for reading its tables: a face the app carries in its binary is read in place, without a copy.
-/// `seen` gets the bytes the read uses.
-fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<FaceData> {
-    let data = catalog.face_data(face).ok()?;
-    seen(data.bytes());
-    Some(data)
-}
-
-/// The scripts a face covers: Latin, the basic Latin letters in its `cmap`; East Asian, its East Asian Windows code
-/// pages, CJK/kana/Hangul Unicode ranges, CJK ideographs in `cmap`, or a CJK localized name; Japanese, the JIS code
-/// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Thai, ก and า in its `cmap`;
-/// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts). `seen` gets the
-/// bytes the read uses.
-fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Vec<FontScript>> {
-    let data = face_data(catalog, face, seen)?;
-    let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
-    let map = font.charmap();
-    let mapped = |c: char| map.map(c).is_some();
-    let latin = ('A'..='Z').chain('a'..='z').all(&mapped);
-    let os2 = font.os2().ok();
-    let ranges = os2.as_ref().map_or(0, |t| t.ul_unicode_range_2());
-    let code_page_1 = os2.as_ref().and_then(|t| t.ul_code_page_range_1()).filter(|&p| p != 0).unwrap_or(face.code_pages[0]);
-    let cjk_glyphs = ['中', '国', '日'].into_iter().all(&mapped);
-    let east_asian = code_page_1 & EAST_ASIAN_CODE_PAGES != 0 || ranges & EAST_ASIAN_RANGES != 0 || cjk_glyphs || east_asian_name(face);
-    let japanese = face.code_pages[0] & JIS_CODE_PAGE != 0 || ranges & JAPANESE_RANGES != 0 || japanese_name(face);
-    let thai = ['\u{0E01}', '\u{0E32}'].into_iter().all(&mapped);
-    let scripts = [(FontScript::Latin, latin), (FontScript::EastAsian, east_asian), (FontScript::Japanese, japanese), (FontScript::Thai, thai)];
-    let indic = INDIC_BLOCKS.into_iter().map(|(script, block)| {
-        let at = |offset: u32| char::from_u32(block + offset).is_some_and(&mapped);
-        (script, at(INDIC_KA) && at(INDIC_AA))
-    });
-    Some(scripts.into_iter().chain(indic).filter_map(|(script, covered)| covered.then_some(script)).collect())
 }
 
 /// A box in font units: left, bottom, right, top.
@@ -946,73 +876,6 @@ fn read_case(id: &impl Fn(char) -> Option<GlyphId>, glyph: &impl Fn(char) -> Opt
     if unavailable { None } else { Some(FontCase::CapsOnly) }
 }
 
-/// The class of a family from its regular face, `None` when the catalog lacks it.
-pub(super) fn class_of(catalog: &Catalog, family: &str) -> Option<FontClass> {
-    let faces = catalog.styles(family);
-    read_traits(regular_face(&faces)?).class
-}
-
-/// Name fragments (lowercase) that mark a blackletter face; the tables have no class for it.
-const BLACKLETTER: [&str; 7] = ["fraktur", "blackletter", "black letter", "textura", "old english", "schwabacher", "rotunda"];
-
-/// Classify from the OS/2 `sFamilyClass` (high byte: the IBM class), the PANOSE digits, the
-/// `post` fixed-pitch flag and, last, the family name.
-pub(super) fn classify(family: &str, family_class: i16, panose: [u8; 10], fixed_pitch: bool) -> Option<FontClass> {
-    let name = family.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
-    // Whole words of the name, so "Encode Sans" isn't read as a "code" font.
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    // PANOSE Latin Text proportion 9 is monospaced.
-    if fixed_pitch || (panose[0] == 2 && panose[3] == 9) {
-        return Some(FontClass::Monospace);
-    }
-    if has(&BLACKLETTER) {
-        return Some(FontClass::Blackletter);
-    }
-    // PANOSE family kind: 3 Latin Hand Written, 4 Latin Decoratives, 5 Latin Symbol.
-    match panose[0] {
-        3 => return Some(if family_class >> 8 == 10 { FontClass::Script } else { FontClass::Handwritten }),
-        4 | 5 => return Some(FontClass::Decorative),
-        _ => {}
-    }
-    match family_class >> 8 {
-        // 4 is Clarendon: bracketed serifs (Georgia), not slabs.
-        1..=4 | 7 => return Some(FontClass::Serif),
-        5 => return Some(FontClass::SlabSerif),
-        8 => return Some(FontClass::SansSerif),
-        9 | 12 => return Some(FontClass::Decorative),
-        10 => return Some(if has(&["hand", "marker", "brush", "pen", "chalk"]) { FontClass::Handwritten } else { FontClass::Script }),
-        _ => {}
-    }
-    // PANOSE Latin Text serif style: 11-15 are sans (normal, obtuse, perpendicular, flared,
-    // rounded); square (6) is a slab; the rest, the square coves (bracketed serifs, as Georgia's)
-    // included, are serifs.
-    if panose[0] == 2 {
-        match panose[1] {
-            11..=15 => return Some(FontClass::SansSerif),
-            6 => return Some(FontClass::SlabSerif),
-            2..=10 => return Some(FontClass::Serif),
-            _ => {}
-        }
-    }
-    // Last, the name.
-    if words.iter().any(|w| matches!(*w, "mono" | "monospace" | "monospaced" | "code" | "courier") || w.starts_with("consol")) {
-        Some(FontClass::Monospace)
-    } else if has(&["slab"]) {
-        Some(FontClass::SlabSerif)
-    } else if has(&["sans", "grotesk", "grotesque", "gothic"]) {
-        Some(FontClass::SansSerif)
-    } else if has(&["serif", "roman", "garamond", "times", "bodoni", "baskerville", "caslon"]) {
-        Some(FontClass::Serif)
-    } else if has(&["hand", "marker", "brush", "chalk"]) {
-        Some(FontClass::Handwritten)
-    } else if has(&["script"]) {
-        Some(FontClass::Script)
-    } else {
-        None
-    }
-}
-
 /// What a list is made for.
 pub(super) struct Listing<'a> {
     /// The typed text that narrows the list.
@@ -1030,6 +893,9 @@ pub(super) struct Listing<'a> {
     pub(super) sets: &'a [FamilySet<'a>],
     /// The installed emoji families form a section after the recents while nothing is typed and no filter is on.
     pub(super) emoji: bool,
+    /// A query that is one family's whole name lists that family first and the families most like it after the
+    /// matches ([`similar_in_search`]).
+    pub(super) similar_in_search: bool,
 }
 
 /// Whether `family` is an emoji family: its name holds "emoji", ignoring ASCII case (Noto Color Emoji, Segoe UI Emoji,
@@ -1160,7 +1026,7 @@ fn list_with_read(
     let settings = listing.settings;
     let english = settings.is_some_and(|s| s.names_in_english);
     let matcher = Matcher::new(language.folder, listing.query);
-    let (RankedRows { families: mut rows, styles }, ranked_now) = infos.ranked(catalog, listing, language, english);
+    let (RankedRows { families: mut rows, styles, .. }, ranked_now) = infos.ranked(catalog, listing, language, english);
     if filters.favorites {
         rows.retain(|r| r.starred);
     }
@@ -1249,7 +1115,62 @@ fn list_with_read(
         }
         rows.splice(0..0, first);
     }
-    (RankedRows { families: rows, styles }, comparable, ranked_now)
+    let similar = if listing.similar_in_search && narrowed && filters.similar.is_none() {
+        similar_in_search(catalog, infos, listing, language, &mut rows, (read, group_read))
+    } else {
+        None
+    };
+    (RankedRows { families: rows, styles, similar }, comparable, ranked_now)
+}
+
+/// For a query that is one listed family's whole name (ignoring case, as the catalog names it or as the list shows it):
+/// moves that family, when the filters keep it, to the top of `rows`, and adds the group "Similar to <family>" after
+/// them: up to [`SIMILAR_COUNT`] other families that pass the filters and are not already in `rows`, nearest first by
+/// the distance Show Similar Fonts uses ([`Traits::difference`]), ties in the browse list's order. `None`, with `rows`
+/// unchanged, for a query that names no family, a family whose tables say nothing of how it looks, or an empty group.
+fn similar_in_search(
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    rows: &mut Vec<FamilyRow>,
+    (read, group_read): (&impl Fn(&str, ReadKind) -> Option<FontRead>, &impl Fn(&str) -> Option<FontRead>),
+) -> Option<SimilarGroup> {
+    let typed = language.folder.key(listing.query.trim());
+    if typed.is_empty() {
+        return None;
+    }
+    let english = listing.settings.is_some_and(|s| s.names_in_english);
+    let shown =
+        |family: &str| infos.families.get(family).map_or_else(|| family.to_owned(), |info| shown_name(info, family, listing.language, english));
+    let listed = catalog.listed_families();
+    let reference = listed.iter().find(|family| {
+        infos.families.contains_key(*family) && (language.folder.key(family) == typed || language.folder.key(&shown(family.as_str())) == typed)
+    })?;
+    let traits = infos.traits(reference).filter(|t| t.class.is_some() || t.panose.iter().any(|d| *d > 1))?;
+    // The candidates are the browse list under the same filters, without the language's group, which would read
+    // every family's scripts.
+    let settings = listing.settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
+    let browse = Listing { query: "", search_styles: false, settings: settings.as_ref(), emoji: false, similar_in_search: false, ..*listing };
+    let (candidates, _, _) = list_with_read(catalog, infos, &browse, language, true, read, group_read);
+    let shown_already: HashSet<&str> = rows.iter().map(|r| r.family.as_str()).collect();
+    let mut scored: Vec<(f32, FamilyRow)> = candidates
+        .families
+        .into_iter()
+        .filter(|r| !r.recent && !r.language_group && r.family != *reference && !shown_already.contains(r.family.as_str()))
+        .filter_map(|r| Some((traits.difference(&infos.traits(&r.family)?), r)))
+        .collect();
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some(at) = rows.iter().position(|r| r.family == *reference) {
+        let row = rows.remove(at);
+        rows.insert(0, row);
+    }
+    let from = rows.len();
+    rows.extend(scored.into_iter().take(SIMILAR_COUNT).map(|(_, r)| r));
+    Some(SimilarGroup { shown: shown(reference), from })
 }
 
 /// The rows of `rows` whose family covers the script `language` is written in, in their order and marked as the

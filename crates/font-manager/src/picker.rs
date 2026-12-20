@@ -38,6 +38,7 @@ use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
 use serde::{Deserialize, Serialize};
 
+pub use crate::classify::{FontClass, FontScript};
 use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
@@ -174,49 +175,13 @@ craft_ui::words! {
         show_similar: template "fontPicker.showSimilar" = "Show fonts similar to {row}";
         /// The field's text while the installed fonts are still being read.
         loading: "fontPicker.loading" = "Loading fonts…";
-    }
-}
-
-/// Photoshop's font classes, in its filter menu order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum FontClass {
-    /// Serif faces.
-    Serif,
-    /// Slab serif faces.
-    SlabSerif,
-    /// Sans serif faces.
-    SansSerif,
-    /// Script faces.
-    Script,
-    /// Monospaced faces.
-    Monospace,
-    /// Handwritten faces.
-    Handwritten,
-    /// Blackletter faces.
-    Blackletter,
-    /// Decorative faces.
-    Decorative,
-}
-
-impl FontClass {
-    /// Every class, in menu order.
-    pub const ALL: [FontClass; 8] = [
-        FontClass::Serif,
-        FontClass::SlabSerif,
-        FontClass::SansSerif,
-        FontClass::Script,
-        FontClass::Monospace,
-        FontClass::Handwritten,
-        FontClass::Blackletter,
-        FontClass::Decorative,
-    ];
-
-    /// The class of a family from its PANOSE and OS/2 data, else from its name; `None` when the
-    /// face can't be read.
-    pub fn of(catalog: &Catalog, family: &str) -> Option<FontClass> {
-        rank::class_of(catalog, family)
+        /// The heading over the families most like the one a search names (`similar_in_search`), with `{family}` for it.
+        similar_group: template "fontPicker.similarGroup" = "Similar to {family}";
+        /// How many families a search or the filters leave of all of them (`chips_summary`).
+        count: template "fontPicker.count" = "{shown} of {total}";
+        /// The `Chips` summary line with both the active filters and the count, with `{filtering}` for the "Filtering
+        /// …" summary and `{count}` for the count.
+        filtering_count: template "fontPicker.filteringCount" = "{filtering} ({count})";
     }
 }
 
@@ -275,101 +240,6 @@ impl<'a> SampleText<'a> {
 fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPickerSettings>) -> Option<&'s SampleText<'a>> {
     let key = settings.and_then(|s| s.sample_text.as_deref());
     texts.iter().find(|text| Some(text.key) == key).or_else(|| texts.first())
-}
-
-/// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
-/// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
-/// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
-/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum FontScript {
-    /// The basic Latin letters.
-    Latin,
-    /// Chinese, Japanese or Korean fonts.
-    EastAsian,
-    /// Japanese kana and CJK.
-    Japanese,
-    /// Thai.
-    Thai,
-    /// Devanagari.
-    Devanagari,
-    /// Bengali.
-    Bengali,
-    /// Gurmukhi.
-    Gurmukhi,
-    /// Gujarati.
-    Gujarati,
-    /// Odia.
-    Odia,
-    /// Tamil.
-    Tamil,
-    /// Telugu.
-    Telugu,
-    /// Kannada.
-    Kannada,
-    /// Malayalam.
-    Malayalam,
-}
-
-impl FontScript {
-    /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 13] = [
-        FontScript::Latin,
-        FontScript::EastAsian,
-        FontScript::Japanese,
-        FontScript::Thai,
-        FontScript::Devanagari,
-        FontScript::Bengali,
-        FontScript::Gurmukhi,
-        FontScript::Gujarati,
-        FontScript::Odia,
-        FontScript::Tamil,
-        FontScript::Telugu,
-        FontScript::Kannada,
-        FontScript::Malayalam,
-    ];
-
-    /// The script other than Latin that the picker reads and `language` (a code such as `ja`, `zh-Hant` or `pa-Arab`)
-    /// is written in: its script subtag when it has one, else its language's usual script. `None` for a language
-    /// written in Latin or in a script the picker does not read.
-    pub fn of_language(language: &str) -> Option<FontScript> {
-        // A single-character subtag starts an extension or private use, whose subtags name no script.
-        let mut subtags = language.split(['-', '_']).take_while(|tag| tag.len() != 1);
-        let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
-        if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
-            return match script.to_ascii_lowercase().as_str() {
-                "hans" | "hant" | "hani" | "hanb" | "hang" | "kore" => Some(FontScript::EastAsian),
-                "jpan" | "hrkt" | "hira" | "kana" => Some(FontScript::Japanese),
-                "thai" => Some(FontScript::Thai),
-                "deva" => Some(FontScript::Devanagari),
-                "beng" => Some(FontScript::Bengali),
-                "guru" => Some(FontScript::Gurmukhi),
-                "gujr" => Some(FontScript::Gujarati),
-                "orya" => Some(FontScript::Odia),
-                "taml" => Some(FontScript::Tamil),
-                "telu" => Some(FontScript::Telugu),
-                "knda" => Some(FontScript::Kannada),
-                "mlym" => Some(FontScript::Malayalam),
-                _ => None,
-            };
-        }
-        match primary.as_str() {
-            "zh" | "ko" | "yue" => Some(FontScript::EastAsian),
-            "ja" => Some(FontScript::Japanese),
-            "th" => Some(FontScript::Thai),
-            "hi" | "mr" | "ne" | "sa" | "kok" | "mai" => Some(FontScript::Devanagari),
-            "bn" | "as" => Some(FontScript::Bengali),
-            "pa" => Some(FontScript::Gurmukhi),
-            "gu" => Some(FontScript::Gujarati),
-            "or" => Some(FontScript::Odia),
-            "ta" => Some(FontScript::Tamil),
-            "te" => Some(FontScript::Telugu),
-            "kn" => Some(FontScript::Kannada),
-            "ml" => Some(FontScript::Malayalam),
-            _ => None,
-        }
-    }
 }
 
 /// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
@@ -738,7 +608,8 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, search_styles: false, settings, filters, language, served: &[], sets, emoji: false };
+    let listing =
+        rank::Listing { query, search_styles: false, settings, filters, language, served: &[], sets, emoji: false, similar_in_search: false };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -868,6 +739,10 @@ pub struct FontPickerOutput {
     pub action: Option<usize>,
     /// The key of the host face or action row run in this pass; a host pick does not write the `family` binding.
     pub host_picked: Option<String>,
+    /// The pick in this pass was a style row (a face under an open family, or a face a style search lists), so
+    /// `picked_style` is the style the user chose rather than the family's first style a family row reports. False
+    /// for every other pick and for a pass without one.
+    pub style_row_picked: bool,
 }
 
 impl Outcome for FontPickerOutput {
@@ -916,6 +791,8 @@ struct FamilyCodec {
     free: bool,
     /// The name of the host row shown as the field's value, which stands in for the family's name.
     host: Option<String>,
+    /// The missing family shown in brackets (`missing_brackets`).
+    bracketed: Option<String>,
 }
 
 impl FamilyCodec {
@@ -931,12 +808,20 @@ impl Codec for FamilyCodec {
         if let Some(name) = &self.host {
             return name.clone();
         }
+        if self.bracketed.as_ref() == Some(family) {
+            return format!("[{family}]");
+        }
         self.infos.families.get(family).map_or_else(|| family.clone(), |info| self.shown(family, info))
     }
 
     /// A family whose name, shown or in the catalog, is the text apart from case; for a `free` codec, else the
     /// trimmed text when it is not empty.
     fn parse(&self, text: &str, _: &String) -> Result<String, NotAValue> {
+        if let Some(family) = &self.bracketed
+            && text.trim().strip_prefix('[').and_then(|t| t.strip_suffix(']')) == Some(family.as_str())
+        {
+            return Ok(family.clone());
+        }
         let wanted = text.trim().to_lowercase();
         let named = |(family, info): (&String, &Info)| {
             (family.to_lowercase() == wanted || self.shown(family, info).to_lowercase() == wanted).then(|| family.clone())
@@ -1014,6 +899,12 @@ struct Typing {
     loading: bool,
     /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
     unavailable: Option<String>,
+    /// The count the `Chips` summary line shows (`chips_summary`), and when it last changed.
+    summary_count: Option<(usize, usize)>,
+    summary_at: f64,
+    /// The summary line of the open list's last pass, so each change is announced once; `None` before the first pass
+    /// of an opening.
+    summary_said: Option<Option<String>>,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
@@ -1240,6 +1131,24 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
+    /// The library list, for a query that is one family's whole name (ignoring case), lists that family first, the
+    /// other matches next and then a group "Similar to <family>" of up to [`SIMILAR_COUNT`] other families that pass
+    /// the filters, nearest first by Show Similar Fonts' distance. A query that names no family, or a family whose
+    /// tables say nothing of how it looks, adds no group; Show Similar Fonts itself is unchanged. Off by default.
+    #[prop]
+    similar_in_search: bool,
+    /// The `Chips` layout draws the summary line the `Toolbar` layout draws, under the chips: the active filters, and
+    /// while a search or a filter narrows the list, how many families it lists of all of them ("41 of 812"). A change
+    /// of the line is announced once (polite); while font information still loads the count changes at most every
+    /// quarter second. The line keeps its room while it is empty. Off by default: no line.
+    #[prop]
+    chips_summary: bool,
+    /// A family the ready catalog lacks shows in the field as its name in brackets (`[Zeta Condensed]`); the bound
+    /// value never holds the brackets, and the bracketed text reads back as the family. The warning mark and the
+    /// note (`shown_as`) also stay while a host row (`current_host`) is the shown value. Off by default.
+    #[prop]
+    missing_brackets: bool,
+    style_row_picked: bool,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1296,6 +1205,10 @@ impl<'a> FontPicker<'a> {
             host_picked: None,
             compact: false,
             width_chars: None,
+            similar_in_search: false,
+            chips_summary: false,
+            missing_brackets: false,
+            style_row_picked: false,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1352,15 +1265,21 @@ impl<'a> FontPicker<'a> {
         all
     }
 
-    /// The replacement face when `family` is missing from the ready catalog and no host row is shown.
+    /// The replacement face when `family` is missing from the ready catalog and no host row is shown, or a host row
+    /// is shown under `missing_brackets`.
     fn missing_face(&self, family: &str) -> Option<&'a str> {
-        let face = self.shown_as.filter(|_| !family.is_empty() && self.catalog.is_ready() && self.host_name().is_none())?;
-        self.catalog.resolve(family, "").is_none().then_some(face)
+        let face = self.shown_as.filter(|_| self.missing_brackets || self.host_name().is_none())?;
+        self.is_missing(family).then_some(face)
+    }
+
+    /// Whether the ready catalog lacks `family`.
+    fn is_missing(&self, family: &str) -> bool {
+        !family.is_empty() && self.catalog.is_ready() && self.catalog.resolve(family, "").is_none()
     }
 
     /// The note for `family` when it is shown in another face because the catalog lacks it, by the rule the Missing
     /// Fonts dialog uses: the missing-font sentence, then the advice the host chose. A host row shown as the value
-    /// has none.
+    /// has none, except under `missing_brackets`.
     fn missing_note(&self, family: &str, words: &MissingFontsWords) -> Option<Label> {
         let face = self.missing_face(family)?;
         let mut note = words.shown_as.fill(&[("family", family), ("face", face)]);
@@ -1371,8 +1290,9 @@ impl<'a> FontPicker<'a> {
         Some(Label::from(note))
     }
 
-    fn codec(&self, infos: Arc<FamilyInfos>, env: &EnvView<'_>) -> FamilyCodec {
-        FamilyCodec { infos, language: ui_language(env), free: self.kind == FontPickerKind::Plain, host: self.host_name() }
+    fn codec(&self, infos: Arc<FamilyInfos>, env: &EnvView<'_>, family: &str) -> FamilyCodec {
+        let bracketed = (self.missing_brackets && self.is_missing(family)).then(|| family.to_owned());
+        FamilyCodec { infos, language: ui_language(env), free: self.kind == FontPickerKind::Plain, host: self.host_name(), bracketed }
     }
 
     /// The name of the host row `current_host` names, which the field shows in place of the family.
@@ -1578,6 +1498,7 @@ impl<'a> FontPicker<'a> {
             served: &[],
             sets: self.sets,
             emoji: false,
+            similar_in_search: false,
         };
         let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         let mut rows = found.families;
@@ -1721,6 +1642,8 @@ impl Component for FontPicker<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
+        let bracketed = (self.missing_brackets && host.is_none() && self.is_missing(current)).then(|| format!("[{current}]"));
+        let shown = bracketed.as_deref().unwrap_or(current);
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
         // At its least (a row or a value column too narrow for the whole name), the field is as a text field and a combo
         // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
@@ -1730,11 +1653,11 @@ impl Component for FontPicker<'_> {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
-            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+            let widest = [NAME_SAMPLE, shown].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
             if least { Vec2::new(0.0, widest.y) } else { widest }
         };
         let name = cx.words::<FontPickerWords>().list.clone();
-        let has_note = self.missing_face(current).is_some();
+        let has_note = self.missing_face(cx.value().map_or("", String::as_str)).is_some();
         let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
         let text_width = if self.width_chars.is_some() {
             // The held width includes the adornments and padding that the layout adds.
@@ -1804,7 +1727,7 @@ impl Component for FontPicker<'_> {
             cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
             return;
         }
-        let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env);
+        let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env, &family);
         cx.text(text_key(), placed.text, &codec, &family, &options);
         cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
     }
@@ -2016,6 +1939,7 @@ impl Component for FontPicker<'_> {
             rested: self.rested,
             action: self.action,
             host_picked,
+            style_row_picked: self.style_row_picked,
         }
     }
 }
