@@ -1175,6 +1175,10 @@ fn run_pass(
         // As the canvas places a given view: in its own rect (inside the rulers), about the same centre.
         view.rect = target.rect;
         let view = if shown == target { view } else { pixel_aligned(view, ui.ctx().pixels_per_point()) };
+        // The space the pasteboard paints through must show this view too: left unset, its page
+        // frames keep the previous zoom while the pictures already use the new one, and the
+        // paper shows as a white strip along the trailing edges until the zoom settles.
+        space.set_view(view);
         (Arc::clone(&geo), frame, view)
     } else {
         (drawn, drawn_frame, shown)
