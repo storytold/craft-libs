@@ -15,6 +15,7 @@ mod imp {
 
     use fontique::{Collection, CollectionOptions, GenericFamily, SourceKind};
 
+    use crate::catalog::STORE_STAGING_DIR;
     use crate::{FontEnv, font_store_dir};
 
     struct Shared {
@@ -88,6 +89,9 @@ mod imp {
                 self.entries += 1;
                 if self.entries > MAX_STORE_ENTRIES || self.files.len() >= MAX_STORE_FILES {
                     return;
+                }
+                if depth == 0 && entry.file_name() == STORE_STAGING_DIR {
+                    continue;
                 }
                 let path = entry.path();
                 let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -256,6 +260,20 @@ mod imp {
             assert_eq!(files, expected);
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::remove_dir_all(dir.with_extension("elsewhere"));
+        }
+
+        #[test]
+        fn platform_font_collection_leaves_staged_downloads_out() {
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-store-staging-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let staging = dir.join(".staging/download");
+            std::fs::create_dir_all(&staging).unwrap();
+            let installed = dir.join("Installed.ttf");
+            std::fs::write(&installed, b"font").unwrap();
+            std::fs::write(staging.join("NotInstalled.ttf"), b"font").unwrap();
+            let files = store_files(&dir);
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(files, [installed]);
         }
 
         #[test]
