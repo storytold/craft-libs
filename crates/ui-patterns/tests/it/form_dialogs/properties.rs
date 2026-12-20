@@ -1,9 +1,11 @@
 //! `PropertiesDialog` and `HostedPropertiesDialog`: Reset Panel next to the form's own Reset, and the shown tab and the
 //! values as the fields automation reads and sets.
 
-use craft_ui::contract::Bind;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId};
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
+use craft_ui::runtime::sampler;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, Vec2};
 use serde_json::{Value, json};
@@ -113,4 +115,93 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     let preview = fixture.by_label("Preview").expect("the dialog has the Preview check box");
     fixture.click(&preview).idle(4);
     assert_eq!(listed(&host, id).get("preview"), Some(&json!(true)), "the check box writes the field the host lists");
+}
+
+#[trial]
+fn a_measuring_run_keeps_the_hosted_dialogs_tab() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::measured_fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog =
+        HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values));
+    let id = host.borrow_mut().open(dialog);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "tab", json!("paragraph")), Ok(()), "the dialog opens on its second tab");
+    fixture.frame(Vec::new());
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "the first frame keeps the opening tab");
+    fixture.idle(4);
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "later frames keep it too");
+    assert!(fixture.by_label("Indent").is_some(), "the dialog shows the second tab's rows");
+}
+
+#[trial]
+fn a_closed_dialog_leaves_its_bound_tab_alone() {
+    let tab = Rc::new(Cell::new(1_usize));
+    let (held, values) = (Rc::clone(&tab), Rc::new(RefCell::new(DialogFields::new())));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut at = held.get();
+        let mut open = false;
+        let _ = PropertiesDialog::new("properties", "Properties", tabs(), Bind::bound(&mut *values.borrow_mut()))
+            .opened(Bind::bound(&mut open))
+            .tab(Bind::bound(&mut at))
+            .show(ui);
+        held.set(at);
+    });
+    fixture.room(Vec2::new(900.0, 700.0));
+    fixture.idle(4);
+    assert_eq!(tab.get(), 1, "a dialog that shows no body writes no tab");
+}
+
+/// The presses that reach a canvas under the hosted dialog `dialog` makes over that canvas's id. The canvas's host
+/// passes its running tool's primary press in every pass, as `ToolHost::run` does; it passes the modal layer only
+/// while the dialog keeps the canvas.
+fn presses_under(dialog: impl FnOnce(egui::Id) -> HostedPropertiesDialog) -> u32 {
+    let (host, canvas, presses) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let (shown, seen, counted) = (Rc::clone(&host), Rc::clone(&canvas), Rc::clone(&presses));
+    let mut fixture = Fixture::new(move |ui| {
+        let surface = Button::new("Canvas").show(ui);
+        let id = surface.response().id;
+        seen.set(Some((id, surface.response().rect.center())));
+        sampler::pass_tool_gesture(ui.ctx(), id, CanvasGesture::PRIMARY);
+        if clicked(&surface) {
+            counted.set(counted.get() + 1);
+        }
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 900.0));
+    fixture.settle();
+    let (id, at) = canvas.get().expect("the canvas showed");
+    host.borrow_mut().open(dialog(id));
+    fixture.idle(4);
+    assert!(fixture.by_label("Size").is_some(), "the dialog shows");
+    fixture.click_at(at).settle();
+    presses.get()
+}
+
+/// The two-tab dialog over `canvas`.
+fn over(canvas: egui::Id) -> HostedPropertiesDialog {
+    HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+        PropertiesDialog::new("properties", "Properties", tabs(), values).canvas(canvas)
+    })
+}
+
+/// A dialog over `canvas` with one tab that does not reset, which shows as a tabbed parameter dialog.
+fn plain_over(canvas: egui::Id) -> HostedPropertiesDialog {
+    let tabs = vec![PropertiesTab::new("Character", vec![PropertyRow::field(Param::number("size", "Size", 12.0, 1.0, 0))])];
+    HostedPropertiesDialog::new("properties", DialogFields::new(), move |values| {
+        PropertiesDialog::new("properties", "Properties", tabs.clone(), values).canvas(canvas)
+    })
+}
+
+// A dialog over a document canvas keeps that canvas's view usable under its modal layer, both as a form (Preview
+// check box, Reset Panel) and as a tabbed parameter dialog. Without a canvas the press stays blocked.
+#[trial]
+fn a_dialog_over_a_canvas_keeps_it_open_as_a_form_and_as_a_parameter_dialog() {
+    assert_eq!(presses_under(|canvas| over(canvas).previews()), 1, "the press reaches the canvas under the previewing dialog");
+    assert_eq!(presses_under(over), 1, "the press reaches the canvas under the dialog with Reset Panel");
+    assert_eq!(presses_under(plain_over), 1, "the press reaches the canvas under the tabbed parameter dialog");
+    let covering = |_| {
+        HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values))
+            .previews()
+    };
+    assert_eq!(presses_under(covering), 0, "a dialog without a canvas leaves the canvas blocked");
 }

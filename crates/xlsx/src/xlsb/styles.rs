@@ -464,7 +464,10 @@ pub(crate) fn styles(bytes: &[u8], limits: &Limits, budget: &Budget, warnings: &
             566 => palette = false,
             475 if palette => {
                 let [r, g, bl, _] = <[u8; 4]>::try_from(b.take(4)?).map_err(|_| invalid("truncated colour"))?;
-                s.indexed_colors.push(u32::from_be_bytes([0, r, g, bl]));
+                // As the XML side: only the 64 indexed slots a colour can name are kept.
+                if s.indexed_colors.len() < craft_sheet::DEFAULT_PALETTE.len() {
+                    s.indexed_colors.push(u32::from_be_bytes([0, r, g, bl]));
+                }
             }
             // BrtBeginTableStyles: the count of custom table styles, which are not read.
             508 => {

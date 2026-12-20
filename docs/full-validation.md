@@ -10,7 +10,8 @@ A workflow dispatch validates the selected repository ref; it is not evidence fo
 
 Before treating a candidate as fully validated, verify on its current head/merge ref:
 
-- All three `Full native / gate` checks actually ran and succeeded (Linux, Windows, macOS).
+- All three `Full native default / gate` checks and all three `Full native all-features / gate`
+  checks actually ran and succeeded (Linux, Windows, macOS).
 - Both workspace test configurations ran with `cargo test`: default and all features, including
   their doctests and Cargo's ordinary example compilation/linking. Both clippy configurations
   and formatting checks also pass. No hostile divisor or proptest case override is set.

@@ -21,16 +21,22 @@ pub enum Anchor {
     Corner(Rect, Align2),
     /// The placed panel rect of the parent layer the overlay opened from.
     Parent,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, else the opener's rect.
+    Panel,
 }
 
 /// Where a floating layer sits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FloatPlace {
-    /// Where the layer's `corner` sits, in the layer's parent space; `None` centres it in the viewport.
+    /// Where the layer's `corner` sits, in the layer's parent space; `None` centers it in the viewport as it opens
+    /// (unless `top` sets its top share).
     pub pos: Option<Pos2>,
     /// The corner of the layer that sits at `pos`.
     pub corner: Align2,
+    /// Without `pos`, the share of the viewport's height above the layer's top: the layer is centered across and its
+    /// top stays put as its height changes. `None` centers it on both axes.
+    pub top: Option<f32>,
 }
 
 impl Default for FloatPlace {
@@ -40,24 +46,68 @@ impl Default for FloatPlace {
 }
 
 impl FloatPlace {
-    /// Centred in the viewport.
+    /// Centered in the viewport as it opens. While it shows, a layer whose content grows or shrinks keeps its top edge
+    /// where it opened and stays centered across; it moves up only as far as its bottom edge needs to stay inside. It
+    /// is centered again when its available region changes.
     pub const fn centred() -> Self {
-        FloatPlace { pos: None, corner: Align2::LEFT_TOP }
+        FloatPlace { pos: None, corner: Align2::LEFT_TOP, top: None }
+    }
+
+    /// Centered across the viewport, with its top `share` of the viewport's height down from the viewport's top, so a
+    /// layer whose content grows or shrinks keeps its top edge where it is. The layer grows no taller than leaves the
+    /// same share below it. `share` is clamped to 0 to 0.5; a share that is not a number centers the layer.
+    pub const fn top_centered(share: f32) -> Self {
+        let top = if share.is_nan() { None } else { Some(share.clamp(0.0, 0.5)) };
+        FloatPlace { pos: None, corner: Align2::LEFT_TOP, top }
     }
 
     /// With its left-top at `pos`.
     pub const fn at(pos: Pos2) -> Self {
-        FloatPlace { pos: Some(pos), corner: Align2::LEFT_TOP }
+        FloatPlace { pos: Some(pos), corner: Align2::LEFT_TOP, top: None }
     }
 
     /// With its `corner` at `pos`.
     pub const fn corner_at(pos: Pos2, corner: Align2) -> Self {
-        FloatPlace { pos: Some(pos), corner }
+        FloatPlace { pos: Some(pos), corner, top: None }
+    }
+
+    /// Whether the layer is centered on both axes: it has no position and no top share.
+    pub(crate) fn is_centered(&self) -> bool {
+        self.pos.is_none() && self.top.is_none()
     }
 
     /// The top left of a layer `size` large whose `corner` sits at `pos`; `None` for a centred layer.
     pub(crate) fn top_left(&self, size: Vec2) -> Option<Pos2> {
         self.pos.map(|pos| pos - self.corner.pos_in_rect(&Rect::from_min_size(Pos2::ZERO, size)).to_vec2())
+    }
+
+    /// The top left of a layer `size` large placed in `region`: at its position, else centered across with its top at
+    /// its share of the region's height, else centered.
+    pub(crate) fn top_left_in(&self, region: Rect, size: Vec2) -> Pos2 {
+        self.top_left(size).unwrap_or_else(|| {
+            let centered = region.center() - size / 2.0;
+            self.top.map_or(centered, |share| Pos2::new(centered.x, region.min.y + region.height() * share))
+        })
+    }
+
+    /// `room` no taller than a layer placed by its top share may grow while the same share of `region` stays below it,
+    /// which holds the layer's frame: a layer as tall as it may grow keeps its top where the share puts it. `room`
+    /// unchanged for every other float.
+    pub(crate) fn room_in(&self, region: Rect, room: Vec2) -> Vec2 {
+        match (self.pos, self.top) {
+            (None, Some(share)) => Vec2::new(room.x, room.y.min(region.height() * (1.0 - 2.0 * share).max(0.0))),
+            _ => room,
+        }
+    }
+}
+
+impl Place {
+    /// `room` within what `region` leaves a layer at this place ([`FloatPlace::room_in`]); unchanged when anchored.
+    pub(crate) fn room_in(&self, region: Rect, room: Vec2) -> Vec2 {
+        match self {
+            Place::Float(float) => float.room_in(region, room),
+            Place::Anchored { .. } => room,
+        }
     }
 }
 
@@ -110,8 +160,11 @@ pub enum Place {
         /// Beside the anchor, it lines up with the anchor's other end when that fits and the aligned end does not,
         /// instead of sliding inside the bounds: a submenu of a low row opens upward.
         flips_across: bool,
-        /// Where the layer sits from the place it would take: shifts it by this much.
-        offset: egui::Vec2,
+        /// Where the caller keeps the layer from the place it would take: shifts it by this much. Set, the caller owns
+        /// where the user moves the layer: it learns of a move from `PlacementChange` reports and gives the new
+        /// offset, so the layer keeps no dropped position of its own. Unset, a movable layer stays where the user
+        /// dropped it until it closes.
+        offset: Option<egui::Vec2>,
         /// A rect the layer keeps clear of, in the layer's own space.
         clear: Option<egui::Rect>,
         /// Below or above the anchor, a layer that fits on neither side keeps its size and slides over the anchor,
@@ -126,7 +179,7 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: egui::Vec2::ZERO, clear: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, covers: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
@@ -139,10 +192,11 @@ impl Place {
         }
     }
 
-    /// The place shifted by `by` from where it would sit; no change off `Anchored`.
+    /// The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero
+    /// `by` too): it gives the offset a move leaves it at. No change off `Anchored`.
     pub fn offset(mut self, by: egui::Vec2) -> Self {
         if let Place::Anchored { offset, .. } = &mut self {
-            *offset = by;
+            *offset = Some(by);
         }
         self
     }
@@ -205,17 +259,21 @@ pub struct Resize {
     /// OS window the app runs the grips' drag, reports each step, and the OS offers no resize of its own; the window
     /// takes the size the caller places. A layer resizes as any other and reports the same steps.
     pub by_caller: bool,
+    /// Only the corner grips stand, never the grips along the edges: a layer with `RIGHT` and `BOTTOM` resizes by its
+    /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
+    /// OS resizes keeps the OS's own edges.
+    pub corners_only: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false }
+        Resize { edges, by_caller: false, corners_only: false }
     }
 }
 
