@@ -21,10 +21,11 @@ answers yes while any process of that group runs, while that process runs if it 
 another instance does until it has collected its pages, or when it cannot tell, as for a folder
 written from another process namespace, such as another container sharing the directory, from another
 system sharing it, or before this system last started. `linux_scan::scan_folder_from_another_boot`
-tells a folder whose marker names another boot than the current one: no process of an earlier boot
-still runs, so where the app knows the directory is this system's own, not shared with another system,
-it may delete such a folder. Containers on one system share its boot, so a folder another container
-uses is never from another boot; a folder from this boot stays protected. It asks the
+says whether a folder's marker names another boot ID than the one the app sees now. That is no proof
+of a restart: another system sharing the directory has its own boot ID, and so may a container, as
+systemd-nspawn gives each container start a random one, while its scan still runs. Only an app that
+knows neither uses the directory may take a yes to mean the folder was left before a restart and
+delete it; any other folder stays protected. It asks the
 system with an empty signal, which reaches another user's processes even where `/proc` hides them;
 only "no such process" counts as ended. Within one
 process, check only folders no scan of its own is still running in. A finished scan or query, a

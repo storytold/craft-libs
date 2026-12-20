@@ -582,17 +582,17 @@ fn process_namespace() -> Option<String> {
     Some(format!("{space}@{}", boot_id()?)).filter(|name| !name.contains(char::is_whitespace))
 }
 
-/// This boot of this system, as the system names it. Containers on one system share it.
+/// The boot ID this process sees. A container may have its own: systemd-nspawn gives each container start a random one.
 fn boot_id() -> Option<String> {
     Some(fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?.trim().to_owned())
 }
 
-/// Whether a `craft-scan-` folder was written on another boot than the current one: its marker names a boot ID other
-/// than this system's now, so it was written before this system last started, or on another system sharing the
-/// directory. Containers on this system share its boot ID, so a folder one of them uses never says yes. No process of
-/// an earlier boot still runs, so an app that knows the directory is this system's own, not shared with another
-/// system, may delete such a folder, though [`scan_folder_in_use`] says it is in use. A folder whose marker is missing
-/// or unreadable, or whose boot cannot be compared, says no.
+/// Whether a `craft-scan-` folder's marker names another boot ID than the one this process sees now. That folder was
+/// written before this system last started, on another system sharing the directory, or in a container with a boot
+/// ID of its own, such as one systemd-nspawn runs, whose scan may still be running: this alone does not show that the
+/// folder is free. Only an app that knows no other system and no container with its own boot ID uses the directory
+/// can take a yes to mean the folder was left before a restart, and delete it though [`scan_folder_in_use`] says it
+/// is in use. A folder whose marker is missing or unreadable, or whose boot cannot be compared, says no.
 pub fn scan_folder_from_another_boot(folder: &Path) -> bool {
     let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
     let written = named.as_deref().and_then(|named| named.split_ascii_whitespace().nth(3)).and_then(|space| space.rsplit_once('@'));
@@ -607,8 +607,8 @@ pub fn scan_folder_from_another_boot(folder: &Path) -> bool {
 /// use is left in place. The scan's own process is not counted, so within one process, check only folders that no scan
 /// of its own is still running in. Process numbers belong to a process namespace on one boot of one system, so a folder
 /// a scan wrote into from another namespace, such as another container sharing the directory, from another system, or
-/// before this system last started, is always in use: [`scan_folder_from_another_boot`] tells one written before the
-/// restart, which an app that knows the directory is this system's own may delete.
+/// before this system last started, is always in use: see [`scan_folder_from_another_boot`] for when an app may
+/// delete one written before a restart.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
     let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
     let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
@@ -1230,10 +1230,10 @@ mod tests {
         assert!(collecting, "the folder counted as free while the instance that ran its scan still ran");
         assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its owner and driver group ended");
         // The same numbers from another process namespace, as another container sharing the directory, say nothing here.
-        assert!(!scan_folder_from_another_boot(folder.path()), "a folder written on this boot counted as an earlier boot's");
+        assert!(!scan_folder_from_another_boot(folder.path()), "a folder written on this boot counted as another boot's");
         name_in(ended_group, std::process::id(), "pid:[1]");
         assert!(scan_folder_in_use(folder.path()), "a folder named from another process namespace counted as free");
-        assert!(!scan_folder_from_another_boot(folder.path()), "a folder whose boot is unknown counted as an earlier boot's");
+        assert!(!scan_folder_from_another_boot(folder.path()), "a folder whose boot is unknown counted as another boot's");
         // The same namespace's name on another system, or before this one last started, says nothing here either, but
         // the folder is known to come from another boot.
         let (space, _) = here.split_once('@').unwrap();
