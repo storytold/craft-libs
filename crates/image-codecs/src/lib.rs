@@ -37,6 +37,8 @@ pub mod jpeg_sef;
 mod lab;
 mod options;
 pub mod orientation;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod petdraw64;
 pub mod png_probe;
 pub mod raw_metadata;
 pub mod resolution;
