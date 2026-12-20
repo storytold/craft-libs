@@ -1505,7 +1505,8 @@ fn cut_out_splits_the_segments_of_a_nearly_level_line_into_few_pieces() {
         let rest = cut_out(&path, &poly(&line[1..100], false), false, 1e-3).expect("on the line");
         assert_eq!(rest.subpaths.len(), 2);
         let work = work_done() - started;
-        assert!(work < 100 * 200, "{height} high: {work} for 100 segments");
+        // 64 pieces for each of the path and the piece, the cells those are filed under, and lookups.
+        assert!(work < 100 * 400, "{height} high: {work} for 100 segments");
     }
 }
 
@@ -1524,6 +1525,47 @@ fn cut_out_work_is_bounded_when_the_outline_retraces_itself() {
     };
     let (small, large) = (work(401), work(1601));
     assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// Every segment of a piece that runs back and forth over one level line crosses the whole lookup
+/// grid. Neither filing them nor comparing the path with them takes each with every other.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_piece_that_retraces_itself() {
+    let work = |n: usize| {
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let line = poly(&points, false);
+        let started = work_done();
+        assert!(cut_out(&PathData::single(line.clone()), &line, false, 1e-3).expect("the whole line").is_empty());
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 8, "{small} then {large} for four times the segments");
+}
+
+#[test]
+fn rect_index_tests_an_item_once_and_stops_at_the_first_that_passes() {
+    use std::cell::RefCell;
+    // Three lines along the same 10 cells, and one past the end of what a lookup reaches.
+    let line = |x0: f64, x1: f64| PathSeg::Line(kurbo::Line::new((x0, 0.0), (x1, 0.0)));
+    let items: Vec<_> = [line(0.0, 1000.0), line(0.0, 1000.0), line(0.0, 1000.0), line(1000.0, 1010.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| (s.bounding_box(), (s, k)))
+        .collect();
+    let index = RectIndex::with_footprint(items, |r, (s, _), cell| segment_footprint(r, s, cell));
+    let tested = |pass: &[usize]| {
+        let seen = RefCell::new(Vec::new());
+        let found = index.any_at(Point::new(500.0, 0.0), 300.0, |(_, k)| {
+            seen.borrow_mut().push(*k);
+            pass.contains(k)
+        });
+        (found, seen.into_inner())
+    };
+    assert_eq!(tested(&[]), (false, vec![0, 1, 2]));
+    assert_eq!(tested(&[1]), (true, vec![0, 1]));
+    assert_eq!(tested(&[3]), (false, vec![0, 1, 2]), "the line out of reach is not tested");
 }
 
 #[test]

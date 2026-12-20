@@ -303,7 +303,7 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     let piece_index = index(piece);
     let follows = |sp: &SubPath, other: &RectIndex<PathSeg>| {
         use kurbo::ParamCurveNearest;
-        let near = |p: Point| other.at(p, 2.0 * tol).any(|seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
+        let near = |p: Point| other.any_at(p, 2.0 * tol, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
         (0..sp.segment_count()).all(|k| [0.25, 0.5, 0.75].into_iter().all(|t| near(sp.segment(k).eval(t))))
     };
     let fits = |(from, on): (f64, f64)| {
@@ -432,6 +432,10 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
         if let Some(u) = found {
             let distance = seg.eval(u - k as f64).distance(p);
             if distance >= best_distance {
+                // Two anchors at one place: the pass goes on after the segment between them.
+                if kurbo::ParamCurveArclen::arclen(&seg, 1e-3) <= 1e-9 {
+                    continue;
+                }
                 break;
             }
             best = Some(u);

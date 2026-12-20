@@ -1913,6 +1913,19 @@ mod tests {
         }
     }
 
+    /// Two anchors at one place close to the line's end don't stop a cut that runs to that end.
+    #[test]
+    fn cut_out_runs_on_past_two_anchors_at_one_place() {
+        let [a, b, c] = [(0.0, 0.0), (0.015625, 0.0), (100.0, 0.0)].map(Point::from);
+        for points in [[a, b, b, c], [c, b, b, a]] {
+            let path = PathData::single(SubPath::polyline(&points, false));
+            for ends in [[a, c], [c, a]] {
+                let rest = crate::cut_out(&path, &SubPath::polyline(&ends, false), false, 0.03).unwrap();
+                assert!(rest.subpaths.is_empty(), "{rest:?}");
+            }
+        }
+    }
+
     #[test]
     fn cut_out_stops_at_the_first_pass_near_the_end() {
         let [a, b, c] = [(0.0, 0.0), (110.0, 0.0), (100.0, 0.01)].map(Point::from);
