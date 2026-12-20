@@ -493,10 +493,12 @@ fn a_power_of_two_zoom_endpoint_round_trips_from_its_range_message() {
         let places = invalid.low.to_string().split_once('.').unwrap().1.len();
         let codec = env.units().zoom_codec();
         let range = invalid.low..=invalid.high;
-        let accepted = (places..=places + 4).find(|&places| {
-            let number = env.format().number_ungrouped(invalid.low, places);
-            codec.parse(&number, &None).is_ok_and(|v| v.is_some_and(|n| range.contains(&n)))
-        }).expect("the actual endpoint has an accepted decimal spelling");
+        let accepted = (places..=places + 4)
+            .find(|&places| {
+                let number = env.format().number_ungrouped(invalid.low, places);
+                codec.parse(&number, &None).is_ok_and(|v| v.is_some_and(|n| range.contains(&n)))
+            })
+            .expect("the actual endpoint has an accepted decimal spelling");
         let expected = env.format().percent_value(invalid.low, accepted);
         let shown = invalid.message(&env);
         assert!(shown.contains(&expected), "{shown}");
