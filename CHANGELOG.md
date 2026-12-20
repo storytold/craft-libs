@@ -841,8 +841,9 @@ Breaking (migrate as shown):
 - On Linux, name a scan folder the crate could not remove in the scan's warning or error, also when an automatic
   scan goes on to the glass. A driver still stopping, or a group member that outlives a kill, keeps the folder and the
   lease until no process of the group is left, and the warning says so; the folder stays until the scan has collected
-  its pages. Add `linux_scan::scan_folder_in_use`, so an app, also after a restart, deletes a left folder only once no
-  process of the driver group that wrote it runs.
+  its pages. A clean scan stops any group member that outlives its driver. Add `linux_scan::scan_folder_in_use`, so an
+  app, also after a restart, deletes a left folder only once neither the instance that ran the scan nor any process of
+  its driver group runs; where the system does not show its processes, the answer is yes.
 - On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
   resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, and one

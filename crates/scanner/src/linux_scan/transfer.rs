@@ -375,9 +375,13 @@ impl SaneJob {
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
         )?;
-        // The folder names its driver's group, so an app that restarts can tell whether any of it still runs
-        // (`scan_folder_in_use`). One that could not be named counts as in use.
-        let _ = fs::write(spool.join(GROUP_FILE), driver.group().as_raw_nonzero().get().to_string());
+        // The folder names its driver's group, and this process with its start time, so another instance, or this app
+        // once restarted, can tell whether either still runs (`scan_folder_in_use`). One that could not be named counts
+        // as in use.
+        if let Ok(Some(started)) = super::process::started_at(std::process::id()) {
+            let owner = format!("{} {} {started}", driver.group().as_raw_nonzero().get(), std::process::id());
+            let _ = fs::write(spool.join(GROUP_FILE), owner);
+        }
         // The driver keeps its folder, so a driver still stopping when the attempt ends keeps it too.
         driver.hold_folder(folder);
         if let Some(active) = lease.as_mut() {
@@ -566,16 +570,28 @@ fn with_notes(result: Result<SaneScan, ScanError>, notes: Vec<String>) -> Result
     })
 }
 
-/// The file in a scan folder that names the process group of the driver writing into it.
+/// The file in a scan folder that names the process group of the driver writing into it, then the process that ran
+/// the scan and when it started (`group owner start`).
 const GROUP_FILE: &str = ".craft-scan-group";
 
-/// Whether a `craft-scan-` folder, such as one an earlier run of the app left, may still be written to: a process of
-/// the driver group that wrote into it still runs, or the folder does not say which group that was, or the system
-/// does not show its processes. Delete a left folder only once this says no; one in use is left in place.
+/// Whether a `craft-scan-` folder, such as one another instance of the app, or an earlier run of it, left, may still be
+/// in use: the process that ran its scan still runs, as it does until it has collected the pages, or a process of the
+/// driver group that wrote into it does, or the folder does not say which they were, or the system does not show its
+/// processes. Delete a left folder only once this says no; one in use is left in place. The scan's own process is not
+/// counted, so within one process, check only folders that no scan of its own is still running in.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
-    let group =
-        fs::read_to_string(folder.join(GROUP_FILE)).ok().and_then(|text| text.trim().parse::<i32>().ok()).and_then(rustix::process::Pid::from_raw);
-    group.is_none_or(|group| super::process::group_lives(group, true))
+    let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
+    let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
+    let (Some(group), Some(owner), Some(started)) = (
+        fields.next().and_then(|field| field.parse::<i32>().ok()).and_then(rustix::process::Pid::from_raw),
+        fields.next().and_then(|field| field.parse::<u32>().ok()),
+        fields.next().and_then(|field| field.parse::<u64>().ok()),
+    ) else {
+        return true;
+    };
+    // The owner is the same process only while it started at the same time: a number can be reused once it has ended.
+    let owner_runs = || !super::process::started_at(owner).is_ok_and(|now| now != Some(started));
+    (owner != std::process::id() && owner_runs()) || super::process::group_lives(group, true)
 }
 
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
@@ -1141,18 +1157,36 @@ mod tests {
     }
 
     #[test]
-    fn a_left_folder_is_in_use_while_its_driver_group_runs_or_cannot_be_told() {
+    fn a_left_folder_is_in_use_while_its_owner_or_driver_group_runs_or_cannot_be_told() {
         use std::os::unix::process::CommandExt;
         let folder = tempfile::tempdir().unwrap();
         assert!(scan_folder_in_use(folder.path()), "a folder that names no group counted as free");
-        // A stand-in for an earlier run's driver group, its own leader, which ends when the test closes its input.
-        let mut group = std::process::Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
-        fs::write(folder.path().join(GROUP_FILE), group.id().to_string()).unwrap();
+        // Stand-ins that end when the test closes their input: a driver group, its own leader, and another instance of
+        // the app that ran a scan.
+        let stand_in = || std::process::Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
+        let end = |mut process: std::process::Child| {
+            drop(process.stdin.take());
+            let _ = process.wait();
+        };
+        let name = |group: u32, owner: u32| {
+            let started = super::super::process::started_at(owner).unwrap().unwrap();
+            fs::write(folder.path().join(GROUP_FILE), format!("{group} {owner} {started}")).unwrap();
+        };
+        // This process ran the scan, so only the driver group counts.
+        let group = stand_in();
+        name(group.id(), std::process::id());
         let running = scan_folder_in_use(folder.path());
-        drop(group.stdin.take());
-        let _ = group.wait();
+        let ended_group = group.id();
+        end(group);
         assert!(running, "the folder counted as free while its driver group ran");
         assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its driver group ended");
+        // Another instance ran it, and has not collected its pages, though its driver group has ended.
+        let owner = stand_in();
+        name(ended_group, owner.id());
+        let collecting = scan_folder_in_use(folder.path());
+        end(owner);
+        assert!(collecting, "the folder counted as free while the instance that ran its scan still ran");
+        assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its owner and driver group ended");
     }
 
     #[test]

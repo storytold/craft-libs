@@ -16,10 +16,13 @@ group is left; the warning or error says so. A `craft-scan-` folder left that wa
 first, remains under the chosen directory and may contain document files. The driver runs in its own
 process group, which can include helpers that outlive `scanimage`, and does not end with the app. So
 the app, a restarted one included, deletes such a folder only once `linux_scan::scan_folder_in_use`
-says no: the folder names its driver's group, and the function answers yes while any process of that
-group runs, the leader of another instance's active scan included, or when it cannot tell. If the system
-does not show its processes in `/proc`, a stopped scan's folder and device reservation are kept for the
-life of the process.
+says no: the folder names its driver's group and the process that ran the scan, and the function
+answers yes while any process of that group runs, while that process runs if it is another one, as
+another instance does until it has collected its pages, or when it cannot tell. Within one process,
+check only folders no scan of its own is still running in. A finished scan, a clean one included,
+stops any member of its driver's group that outlives the driver. If the system does not show its
+processes in `/proc`, a stopped scan's folder and device reservation are kept for the life of the
+process.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the

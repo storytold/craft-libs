@@ -77,15 +77,60 @@ fn group_has_members(group: Pid) -> bool {
 }
 
 /// Whether a live process is still in `group`, its leader counted only if `leader_counts`, from each process's stat
-/// line in /proc. The group's number is not given to another process while one of its members lives. Where /proc
-/// cannot be read, whether one lives is unknown, and it counts as living: what waits on the group is kept, not let go.
+/// line in /proc. The group's number is not given to another process while one of its members lives. See
+/// [`group_lives_in`] for when the answer is unknown, which counts as living.
 pub(super) fn group_lives(group: Pid, leader_counts: bool) -> bool {
+    group_lives_in(std::path::Path::new("/proc"), group, leader_counts)
+}
+
+/// [`group_lives`] read from `proc`. Only a listing that shows this process itself shows the others, so one that does
+/// not, such as an empty directory where no process filesystem is mounted, leaves the answer unknown, as does a
+/// listing or a stat line that cannot be read for any reason but its process having ended. What waits on the group is
+/// kept while the answer is unknown, not let go.
+fn group_lives_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> bool {
     let leader = group.as_raw_nonzero().get();
-    let Ok(entries) = std::fs::read_dir("/proc") else { return true };
-    entries.filter_map(Result::ok).any(|entry| {
-        entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()).is_some_and(|pid| leader_counts || pid != leader)
-            && std::fs::read(entry.path().join("stat")).is_ok_and(|stat| live_group(&stat) == Some(leader))
-    })
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir(proc) else { return true };
+    let mut seen_self = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+        seen_self |= pid == me;
+        if !leader_counts && i64::from(pid) == i64::from(leader) {
+            continue;
+        }
+        match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) if live_group(&stat) == Some(leader) => return true,
+            Ok(_) => {}
+            Err(e) if ended(&e) => {}
+            Err(_) => return true,
+        }
+    }
+    !seen_self
+}
+
+/// Whether reading a process's /proc entry failed because the process has ended.
+fn ended(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+}
+
+/// When process `pid` started, in clock ticks since boot, from its stat line: `Ok(None)` once it has ended, an error
+/// when that cannot be told, as where no process filesystem shows this process itself.
+pub(super) fn started_at(pid: u32) -> io::Result<Option<u64>> {
+    std::fs::metadata(format!("/proc/{}/stat", std::process::id()))?;
+    let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(e) if ended(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Unreadable process status.");
+    let rest = std::str::from_utf8(&stat[stat.iter().rposition(|&b| b == b')').ok_or_else(invalid)? + 1..]).map_err(|_| invalid())?;
+    let mut fields = rest.split_ascii_whitespace();
+    // The fields after the name: state first, the start time twentieth.
+    if fields.next() == Some("Z") {
+        return Ok(None);
+    }
+    fields.nth(18).and_then(|start| start.parse().ok()).map(Some).ok_or_else(invalid)
 }
 
 /// The process group of a stat line's process, unless it has ended and waits to be reaped (state `Z`). The command
@@ -305,15 +350,17 @@ impl Driver<'_> {
 
     fn stop_and_reap(&mut self) {
         let running = matches!(self.exited(), Ok(None));
-        // While a pipe is still open, a helper of the group may hold it.
-        if running || !self.drained {
+        // While a pipe is still open, a helper of the group may hold it; one that closed them may run on. Either way a
+        // clean end is no reason to leave the group alone while a member other than the leader lives.
+        if running || !self.drained || group_has_members(self.group) {
             let _ = self.signal(Signal::KILL);
         }
         self.reap();
     }
 
     /// The operation finished cleanly: every output pipe was read to its end and the driver succeeded, with no stop
-    /// asked of it, so its group is left alone. A failed or stopped operation is never marked so.
+    /// asked of it, so its group is left alone once no member but its leader is left. A failed or stopped operation is
+    /// never marked so.
     pub(super) fn drained(&mut self) {
         self.drained = true;
     }
@@ -418,8 +465,18 @@ impl Driver<'_> {
         self.ended = true;
         // After a kill, a member still in kernel I/O, or one the system did not let this see, may outlive the driver:
         // the lease and a share of the folder then wait for it with the worker, as for a driver still stopping.
-        if self.killed && self.anchor.stdin.is_some() && group_has_members(self.group) && self.hand_off(true).is_ok() {
-            return;
+        if self.killed && self.anchor.stdin.is_some() {
+            // Each member the kill reached ends within moments, and none of them signals it, so they are looked for
+            // until the grace period ends.
+            let deadline = Instant::now() + CLEANUP_GRACE;
+            let mut members = group_has_members(self.group);
+            while members && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+                members = group_has_members(self.group);
+            }
+            if members && self.hand_off(true).is_ok() {
+                return;
+            }
         }
         drop(self.anchor.stdin.take());
         let deadline = Instant::now() + CLEANUP_GRACE;
@@ -844,6 +901,38 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!busy() && !path.exists(), "the worker kept the lease or folder after the group ended");
+    }
+
+    #[test]
+    fn a_clean_end_stops_a_helper_that_closed_its_pipes() {
+        use std::io::BufRead;
+        let mut cmd = Command::new("/bin/sh");
+        // The driver starts a helper in its group with its output closed, names it, and succeeds. The helper reads the
+        // test's input, so only a stop ends it before the test does.
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).args(["-c", "exec 3<&0; cat <&3 >/dev/null 2>&1 & echo $!"]);
+        let mut driver = Driver::spawn(&mut cmd).unwrap();
+        let input = driver.child.stdin.take();
+        let mut helper = String::new();
+        std::io::BufReader::new(driver.child.stdout.take().unwrap()).read_line(&mut helper).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(driver.exited(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        driver.drained();
+        drop(driver.finish());
+        let stopped = !still_runs(helper.trim());
+        drop(input);
+        assert!(stopped, "a clean end left helper {} of the group running", helper.trim());
+    }
+
+    #[test]
+    fn a_process_listing_that_does_not_show_this_process_leaves_the_group_unknown() {
+        // No process can have this number (the system's highest is lower), so a real listing shows the group ended.
+        let none = Pid::from_raw(i32::MAX).unwrap();
+        assert!(!group_lives_in(std::path::Path::new("/proc"), none, true));
+        // An empty directory, as where no process filesystem is mounted, cannot show that it ended.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(group_lives_in(empty.path(), none, true), "an empty process listing counted the group as ended");
     }
 
     /// A driver that starts a helper in its group and waits; both read the returned input, so they live until the
