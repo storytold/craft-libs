@@ -40,6 +40,12 @@ pub(crate) fn map(shapes: &[Shape], cover: bool) -> Option<Map> {
     map_with(shapes, cover, DEFAULT_PRECISION)
 }
 
+/// [`map`] with the inputs that cover each sliver, of only the edges that can bound a region one of
+/// `shapes` (all closed) fills: the map the regions of [`filled_faces`] are faces of.
+pub(crate) fn filled_map(shapes: &[Shape]) -> Option<Map> {
+    map_capped(shapes, true, DEFAULT_PRECISION, usize::MAX, true, &mut false)
+}
+
 /// [`map`] whose faces and pieces are refit to `precision`, and whose slivers thinner than it are dropped.
 pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<Map> {
     map_within(shapes, cover, precision, usize::MAX).ok().flatten()

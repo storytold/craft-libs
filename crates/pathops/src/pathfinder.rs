@@ -663,6 +663,8 @@ pub struct FaceMerger {
     divided: bool,
     /// The shapes, and their planar map once a merge has needed it (open paths, or a gap).
     lines: Option<(Vec<Shape>, std::cell::OnceCell<Option<crate::planar::Map>>)>,
+    /// With `divided`, the map of the edges that bound filled regions, once a merge has needed it.
+    filled: std::cell::OnceCell<Option<crate::planar::Map>>,
     /// Whether every merge moves the points of the faces' contours together first: the first
     /// merge that unites contours decides it (`unite_faces`).
     snap: std::cell::OnceCell<bool>,
@@ -675,7 +677,14 @@ impl FaceMerger {
         let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
         let lines = (segments <= crate::SHAPE_BUILDER_MAX_SEGMENTS).then(|| (shapes.to_vec(), std::cell::OnceCell::new()));
         let arr = if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) };
-        Self { divided: arr.as_ref().is_some_and(own_edges_inside), arr, shapes: shapes.len(), lines, snap: std::cell::OnceCell::new() }
+        Self {
+            divided: arr.as_ref().is_some_and(own_edges_inside),
+            arr,
+            shapes: shapes.len(),
+            lines,
+            filled: std::cell::OnceCell::new(),
+            snap: std::cell::OnceCell::new(),
+        }
     }
 
     /// Merge faces found with Gap Detection using the same temporary bridges as Live Paint.
@@ -722,7 +731,13 @@ impl FaceMerger {
     /// it, and the result checked to cover what they cover.
     fn planar(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
         let (shapes, map) = self.lines.as_ref()?;
-        let map = map.get_or_init(|| crate::planar::map(shapes, true)).as_ref()?;
+        // The filled regions `shape_builder` gives are faces of their own map; a gap is in the full one.
+        let gap = faces.iter().chain(rest.iter().flat_map(|(_, merged)| merged.iter())).any(|r| r.sources.is_empty());
+        let map = if self.divided && !gap {
+            self.filled.get_or_init(|| crate::planar::filled_map(shapes)).as_ref()?
+        } else {
+            map.get_or_init(|| crate::planar::map(shapes, true)).as_ref()?
+        };
         let inside: Vec<Point> = faces.iter().map(|r| crate::planar::interior_point(&r.path)).collect::<Option<_>>()?;
         let rest = rest.map(|(shape, merged)| crate::planar::Rest {
             shape,
@@ -1841,6 +1856,23 @@ mod tests {
         }
     }
 
+    /// A loop of one curve, closed by a segment with no length, goes whole: that segment is not left.
+    #[test]
+    fn cut_out_takes_a_whole_loop_of_one_curve() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.curve_to((120.0, 100.0), (-120.0, 100.0), (0.0, 0.0));
+        let open = PathData::from_bezpath(&bp).subpaths[0].clone();
+        assert_eq!(open.anchors.len(), 2);
+        let path = PathData::single(SubPath { closed: true, ..open.clone() });
+        let edges = crate::shape_builder(&[Shape::new(path.clone(), FillRule::NonZero, 0)], true).edges;
+        assert_eq!(edges.len(), 1);
+        for piece in [&open, &edges[0].path.subpaths[0]] {
+            let rest = crate::cut_out(&path, piece, false, 0.03).expect("the loop");
+            assert!(rest.subpaths.is_empty(), "{rest:?}");
+        }
+    }
+
     /// An outline that starts part of the way along a curve takes the whole subpath, leaving no
     /// speck where its two ends meet.
     #[test]
@@ -1886,6 +1918,25 @@ mod tests {
         parts.sort_by(f64::total_cmp);
         assert_eq!(parts.len(), 2, "{parts:?}");
         assert!((parts[0] - 1.0).abs() < 1e-3 && (parts[1] - (1e6 - 1.0)).abs() < 1e-3, "{parts:?}");
+    }
+
+    /// The region around a small subpath merges without it, also where another path's two subpaths on
+    /// top of each other lie across the region and bound nothing.
+    #[test]
+    fn a_region_under_coincident_subpaths_merges_without_the_small_subpath_in_it() {
+        let square = |at: f64, side: f64| shapes::rectangle(Rect::new(at, at, at + side, at + side));
+        let join = |parts: [PathData; 2]| PathData::new(parts.into_iter().flat_map(|p| p.subpaths).collect());
+        let shapes = [
+            Shape::new(join([square(0.0, 1000.0), square(100.0, 1.0)]), FillRule::NonZero, 0),
+            Shape::new(join([square(500.0, 200.0), square(500.0, 200.0)]), FillRule::EvenOdd, 1),
+        ];
+        let regions: Vec<Region> = crate::shape_builder(&shapes, false).regions.into_iter().filter(|r| !r.sources.is_empty()).collect();
+        assert_eq!(regions.len(), 2, "the small subpath and the area around it");
+        let around = regions.iter().find(|r| r.contains(Point::new(300.0, 300.0))).expect("the area around it");
+        let merged = FaceMerger::new(&shapes).merge(&[around]);
+        assert_eq!(merged.subpaths.len(), 2, "the outline and the hole");
+        let area = crate::area(&merged, FillRule::NonZero);
+        assert!((area - (1e6 - 1.0)).abs() < 1e-3, "{area}");
     }
 
     /// With the even-odd rule the pentagon is a pocket that nothing fills, and no edge runs inside

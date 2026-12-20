@@ -359,7 +359,9 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
         [(0.0, before), (before + on, len)].into_iter().filter(|(x, y)| y - x > 1e-9).collect()
     };
     let mut subpaths: Vec<SubPath> = path.subpaths.iter().take(si).cloned().collect();
-    subpaths.extend(keep.into_iter().filter_map(|(u0, u1)| span(&geom, u0, u1)).map(|sp| snap_ends(sp, [a, b], tol)));
+    // A closing segment with no length is nothing to keep.
+    let has_length = |sp: &SubPath| (0..sp.segment_count()).any(|k| kurbo::ParamCurveArclen::arclen(&sp.segment(k), 1e-3) > 1e-9);
+    subpaths.extend(keep.into_iter().filter_map(|(u0, u1)| span(&geom, u0, u1)).filter(has_length).map(|sp| snap_ends(sp, [a, b], tol)));
     subpaths.extend(path.subpaths.iter().skip(si + 1).cloned());
     Some(PathData::new(subpaths))
 }
