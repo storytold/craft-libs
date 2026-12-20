@@ -68,6 +68,14 @@ fn groups_labels_and_positions_resolve_by_precedence() {
     assert_eq!(named.first(), Some(&4));
     assert_eq!(named.len(), 10, "{named:?}");
     assert!(!named.contains(&1), "{named:?}");
+    // Without case, a final sigma matches a sigma.
+    let greek = ["ΟΔΟΣ".to_string()];
+    let greek = PageNames { labels: &greek, groups: &[] };
+    assert_eq!(select_pages_with(1, Some("οδοσ"), greek, &layout_rules(), Subset::All, false).unwrap(), [0]);
+    // `,` and `;` separate parts, so as a group separator they name no group page, in either entry point.
+    let comma = PageResolver::new(12, names, RangeRules { group_separator: ',', ..layout_rules() });
+    assert!(comma.reference("Front,ii").is_err());
+    assert_eq!(comma.select(Some("Front,ii"), Subset::All, false).unwrap(), [0, 1, 2]);
     // The default rules keep `(n)` as the marker, exact case and repeats.
     let exact = PageResolver::new(12, names, RangeRules::default());
     assert_eq!(exact.select(Some("(4), 4, 4"), Subset::All, false).unwrap(), [3, 6, 6]);
@@ -186,6 +194,10 @@ fn hostile_ranges_stay_bounded() {
         format!("{}G-3:1", "-:".repeat(100_000)),
         format!("{}{})", "-(1".repeat(50_000), " ".repeat(50_000)),
         format!("{}{}", "-+1".repeat(50_000), "1".repeat(50_000)),
+        // A digit run before many dashes is read once, not at every split.
+        format!("({}{}!", "1".repeat(50_000), "-x)".repeat(50_000)),
+        format!("{}{}", "1".repeat(50_000), "-x".repeat(50_000)),
+        format!("+{}{}", "1".repeat(50_000), "-x".repeat(50_000)),
     ];
     for t in &long {
         let _ = select_pages_with(many_labels.len(), Some(t), crowded, &rules, Subset::All, false);

@@ -25,14 +25,19 @@ pub enum AbsoluteMarker {
 /// How a [`PageResolver`] reads a range and lists its pages. Build one with
 /// `..RangeRules::default()` so later fields keep their defaults. The default reads `(n)` as a
 /// position, matches names exactly, lists pages in print order with repeats and lists a backwards
-/// range in reverse, as [`select_pages`](super::select_pages) does.
+/// range in reverse, as [`select_pages`](super::select_pages) does. One difference holds under every
+/// rule set: the absolute marker comes before labels, so where page 2 is labelled `(1)`, `(1)` names
+/// page 1 here and page 2 in `select_pages`. That keeps the marker [`PageResolver::format`] writes
+/// for a page whose label names another page unambiguous.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeRules {
     /// How a page is named by its position.
     pub absolute: AbsoluteMarker,
-    /// Between a group's name and a page number inside it: `Body:3` with `:`.
+    /// Between a group's name and a page number inside it: `Body:3` with `:`. `,` and `;` separate
+    /// the parts of a range, so with either one a group can only be named whole.
     pub group_separator: char,
-    /// Labels, group names and group page numbers match without case.
+    /// Labels, group names and group page numbers match without case: both sides in lower case,
+    /// with a final sigma read as sigma (`ΟΔΟΣ` lowers to `οδος` and matches `οδοσ`).
     pub ignore_case: bool,
     /// A label several pages share names, as a range's end, its first page at or after the range's
     /// start (`Index:1-2` ends on the index's page 2, not the body's). Otherwise, and for any other
@@ -147,7 +152,7 @@ impl<'a, V> Keyed<'a, V> {
 
     /// The key's entry; the first insert of a key keeps it.
     fn entry(&mut self, name: &'a str, fold: bool) -> std::collections::hash_map::Entry<'_, Cow<'a, str>, V> {
-        let key = if fold { Cow::Owned(name.to_lowercase()) } else { Cow::Borrowed(name) };
+        let key = if fold { Cow::Owned(fold_case(name)) } else { Cow::Borrowed(name) };
         // Folding never makes text shorter in characters, and a character is at most 4 bytes, so
         // text that folds to the key has at most 4 bytes for each of the key's characters.
         let limit = if fold { key.chars().count().saturating_mul(4) } else { key.len() };
@@ -159,7 +164,7 @@ impl<'a, V> Keyed<'a, V> {
         if text.len() > self.limit || self.map.is_empty() {
             None
         } else if fold {
-            self.map.get(text.to_lowercase().as_str())
+            self.map.get(fold_case(text).as_str())
         } else {
             self.map.get(text)
         }
@@ -217,6 +222,8 @@ pub struct PageResolver<'a> {
     /// Each group name's index in `groups`.
     group_names: Keyed<'a, usize>,
     groups: Vec<GroupPages<'a>>,
+    /// The group separator, unless it is one of the delimiters between parts.
+    sep: Option<char>,
     /// The longest text that can be a page in a group, in bytes.
     group_page_limit: usize,
     /// Pages where a run in [`Self::format`] breaks: each group's first page and the page after it.
@@ -232,7 +239,7 @@ impl<'a> PageResolver<'a> {
         for (p, label) in names.labels.iter().take(count).enumerate().filter(|(_, l)| !l.is_empty()) {
             labels.entry(label, fold).or_default().push(p);
         }
-        let sep = rules.group_separator;
+        let sep = Some(rules.group_separator).filter(|c| !matches!(c, ',' | ';'));
         let (mut group_names, mut groups, mut breaks) = (Keyed::new(), Vec::new(), HashSet::new());
         let mut number_limit = 0;
         for g in names.groups {
@@ -247,14 +254,14 @@ impl<'a> PageResolver<'a> {
             number_limit = number_limit.max(numbers.limit);
             let last = g.first + pages - 1;
             breaks.extend([g.first, last + 1]);
-            let name = g.name.trim_end_matches(sep);
+            let name = sep.map_or(g.name.as_str(), |sep| g.name.trim_end_matches(sep));
             if !name.is_empty() {
                 group_names.entry(name, fold).or_insert(groups.len());
             }
             groups.push(GroupPages { first: g.first, last, numbers });
         }
-        let group_page_limit = group_names.limit.saturating_add(sep.len_utf8()).saturating_add(number_limit);
-        PageResolver { count, rules, page_labels: names.labels, labels, group_names, groups, group_page_limit, breaks }
+        let group_page_limit = group_names.limit.saturating_add(sep.map_or(0, char::len_utf8)).saturating_add(number_limit);
+        PageResolver { count, rules, page_labels: names.labels, labels, group_names, groups, sep, group_page_limit, breaks }
     }
 
     /// The pages a range names (0-based). `range` is `None` or blank for every page; otherwise it
@@ -287,7 +294,7 @@ impl<'a> PageResolver<'a> {
             return Err(RangeError::NoPages);
         }
         let text = text.trim();
-        self.span(text, None).map(|s| s.first..=s.last).map_err(|m| self.error(m, text))
+        self.span(text, None, !text.contains('-')).map(|s| s.first..=s.last).map_err(|m| self.error(m, text))
     }
 
     /// The range naming `pages` (0-based, any order, repeats allowed): sorted runs of consecutive
@@ -361,14 +368,20 @@ impl<'a> PageResolver<'a> {
 
     /// The first and last page of one part: a reference, or two joined by `-`.
     fn part(&self, part: &str) -> Result<(usize, usize), RangeError> {
-        let whole = self.span(part, None);
-        if whole.is_ok() || !part.contains('-') {
-            return whole.map(|s| (s.first, s.last)).map_err(|m| self.error(m, part));
+        let Some(first_dash) = part.find('-') else {
+            return self.span(part, None, true).map(|s| (s.first, s.last)).map_err(|m| self.error(m, part));
+        };
+        if let Ok(s) = self.span(part, None, false) {
+            return Ok((s.first, s.last));
         }
+        // Only the side before the first dash and the side after the last can be numbers, so a
+        // digit run is read once, not again at every later dash.
+        let last_dash = part.rfind('-').unwrap_or(first_dash);
         let mut leftmost = None;
         for (i, _) in part.match_indices('-') {
             let (a, b) = part.split_at(i);
-            match self.split(a.trim(), b.get(1..).unwrap_or_default().trim()) {
+            let (a, b) = ((a.trim(), i == first_dash), (b.get(1..).unwrap_or_default().trim(), i == last_dash));
+            match self.split(a, b) {
                 Ok(pages) => return Ok(pages),
                 Err(e) => {
                     leftmost.get_or_insert(e);
@@ -380,25 +393,27 @@ impl<'a> PageResolver<'a> {
         Err(self.error(miss, text))
     }
 
-    /// The range from `a` to `b`, either of which may be empty (open).
-    fn split<'t>(&self, a: &'t str, b: &'t str) -> Result<(usize, usize), (Miss, &'t str)> {
+    /// The range from `a` to `b`, either of which may be empty (open), each with whether it may be
+    /// a number.
+    fn split<'t>(&self, (a, a_number): (&'t str, bool), (b, b_number): (&'t str, bool)) -> Result<(usize, usize), (Miss, &'t str)> {
         let (from, open_end) = if a.is_empty() {
             (0, None)
         } else {
-            let s = self.span(a, None).map_err(|m| (m, a))?;
+            let s = self.span(a, None, a_number).map_err(|m| (m, a))?;
             (s.first, s.open_end)
         };
         let to = if b.is_empty() {
             open_end.unwrap_or(self.count.saturating_sub(1))
         } else {
-            self.span(b, self.rules.end_after_start.then_some(from)).map_err(|m| (m, b))?.last
+            self.span(b, self.rules.end_after_start.then_some(from), b_number).map_err(|m| (m, b))?.last
         };
         Ok((from, to))
     }
 
-    /// One reference. `after`: a shared label names its first page at or after this one.
-    fn span(&self, t: &str, after: Option<usize>) -> Result<Span, Miss> {
-        if let Some(n) = self.absolute(t) {
+    /// One reference. `after`: a shared label names its first page at or after this one. `number`:
+    /// `t` may be a position (it has no `-`).
+    fn span(&self, t: &str, after: Option<usize>, number: bool) -> Result<Span, Miss> {
+        if number && let Some(n) = self.absolute(t) {
             return self.position(n).map(Span::page);
         }
         if let Some(span) = self.group_page(t) {
@@ -407,13 +422,13 @@ impl<'a> PageResolver<'a> {
         if let Some(p) = self.label(t, after) {
             return Ok(Span::page(p));
         }
-        let sep = self.rules.group_separator;
-        if let Some(&g) = self.group_names.get(t.strip_suffix(sep).unwrap_or(t), self.rules.ignore_case)
+        let name = self.sep.and_then(|sep| t.strip_suffix(sep)).unwrap_or(t);
+        if let Some(&g) = self.group_names.get(name, self.rules.ignore_case)
             && let Some(g) = self.groups.get(g)
         {
             return Ok(Span { first: g.first, last: g.last, open_end: None });
         }
-        if is_number(t) {
+        if number && is_number(t) {
             return self.position(t).map(Span::page);
         }
         Err(Miss::NotAPage)
@@ -424,7 +439,7 @@ impl<'a> PageResolver<'a> {
         let n = match self.rules.absolute {
             AbsoluteMarker::Plus => t.strip_prefix('+')?,
             AbsoluteMarker::Parentheses => {
-                // "( 3 )" holds "3". Checked digit by digit, so a long part costs no full trim.
+                // "( 3 )" holds "3".
                 let inner = t.strip_prefix('(')?.strip_suffix(')')?.trim_start();
                 let digits = inner.find(|c: char| !c.is_ascii_digit()).unwrap_or(inner.len());
                 let (n, rest) = inner.split_at(digits);
@@ -451,7 +466,7 @@ impl<'a> PageResolver<'a> {
         if self.groups.is_empty() || t.len() > self.group_page_limit {
             return None;
         }
-        let (sep, fold) = (self.rules.group_separator, self.rules.ignore_case);
+        let (sep, fold) = (self.sep?, self.rules.ignore_case);
         t.match_indices(sep).find_map(|(i, _)| {
             let (name, number) = t.split_at(i);
             let g = self.groups.get(*self.group_names.get(name, fold)?)?;
@@ -472,6 +487,14 @@ impl<'a> PageResolver<'a> {
             Miss::BadNumber => RangeError::BadNumber(text.to_string()),
         }
     }
+}
+
+/// Lower case, with a final sigma as sigma: Rust's lowering writes `ς` at the end of a word and `σ`
+/// elsewhere, so a name typed in lower case would otherwise miss one written in capitals. Neither
+/// step changes the number of characters, which the length limit relies on.
+fn fold_case(s: &str) -> String {
+    let lower = s.to_lowercase();
+    if lower.contains('ς') { lower.replace('ς', "σ") } else { lower }
 }
 
 fn is_number(t: &str) -> bool {
