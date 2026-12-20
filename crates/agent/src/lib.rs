@@ -92,9 +92,12 @@ impl CliKind {
     /// How to install it: on Windows when `windows`, else on macOS or Linux.
     pub fn install_command(self, windows: bool) -> &'static str {
         match self {
+            CliKind::ClaudeCode if windows => r#"powershell -ExecutionPolicy ByPass -c "irm https://claude.ai/install.ps1 | iex""#,
             CliKind::ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
             CliKind::Codex if windows => r#"powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex""#,
             CliKind::Codex => "brew install codex",
+            // npm's launcher (`opencode.cmd`) is one the agent can run.
+            CliKind::OpenCode if windows => "npm install -g opencode-ai",
             CliKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
         }
     }

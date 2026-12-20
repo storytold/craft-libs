@@ -81,6 +81,7 @@ craft_ui::words! {
         empty: template "agent.empty" = "Ask the agent to work on the open document. It runs {program} with your own sign-in.";
         read_only: "agent.readOnly" = "The agent only reads now: it does not change the document.";
         try_again: "agent.tryAgain" = "Try again";
+        clear_failed: template "agent.clearFailed" = "The chat could not be cleared: {error}";
         thread_ended: "agent.threadEnded" = "The agent stopped unexpectedly. Start a new chat to go on.";
         usage: template "agent.usage" = "{input} tokens in, {output} out";
     }
@@ -301,16 +302,16 @@ impl AgentPanelState {
 
     /// Save the transcript, when the conversation has a folder.
     pub fn save(&self) {
-        let Some(path) = self.transcript_path() else { return };
-        let file = TranscriptFile { version: 1, entries: self.entries.clone(), connection: self.connection.clone() };
-        match serde_json::to_vec(&file) {
-            Ok(bytes) => {
-                if let Err(e) = crate::write_private(&path, &bytes) {
-                    log::warn!("{e}");
-                }
-            }
-            Err(e) => log::warn!("can't encode the chat: {e}"),
+        if let Err(e) = self.write_transcript() {
+            log::warn!("{e}");
         }
+    }
+
+    fn write_transcript(&self) -> Result<(), String> {
+        let Some(path) = self.transcript_path() else { return Ok(()) };
+        let file = TranscriptFile { version: 1, entries: self.entries.clone(), connection: self.connection.clone() };
+        let bytes = serde_json::to_vec(&file).map_err(|e| format!("can't encode the chat: {e}"))?;
+        crate::write_private(&path, &bytes)
     }
 
     /// Look for the programs again (off the UI thread); the panel shows what it finds.
@@ -529,8 +530,15 @@ impl AgentPanelState {
         worker.set_permission(self.permission);
         worker.set_read_only(self.read_only);
         let _ = worker.set_history(self.session_path());
+        // An empty chat resumes nothing, even if an older program session was left on disk (a new
+        // chat made before the worker ran).
+        if self.entries.is_empty() {
+            let _ = worker.clear();
+        }
         self.bridge = Some(bridge);
         self.worker = Some(worker);
+        // A new event stream: nothing of the turns left on the old worker comes through it.
+        self.discarding = 0;
     }
 
     /// Stop the running turn (the program is ended) and deny what waits for an Allow.
@@ -550,15 +558,21 @@ impl AgentPanelState {
         }
     }
 
-    /// Start a new conversation: the transcript and the program's conversation are forgotten.
+    /// Start a new conversation: the transcript and the program's conversation are forgotten. When
+    /// the saved transcript can't be cleared, the old one stays on screen with the error under it.
     pub fn new_chat(&mut self) {
         self.leave_turn();
-        self.entries.clear();
         self.usage = Usage::default();
         if let Some(w) = &self.worker {
             let _ = w.clear();
         }
-        self.save();
+        let old = std::mem::take(&mut self.entries);
+        if let Err(e) = self.write_transcript() {
+            self.entries = old;
+            let words = self.words.clone();
+            self.say.push((words.clear_failed.fill(&[("error", &e)]), Politeness::Assertive));
+            self.entries.push(Entry::Error(e));
+        }
     }
 
     /// Answer the call waiting at `index`: run it (`allow`) or refuse it.
@@ -966,6 +980,21 @@ mod tests {
         s.running = true;
         s.take(ChatEvent::Text("new answer".into()));
         assert_eq!(s.entries().last(), Some(&Entry::Assistant("new answer".into())), "the next turn's events count again");
+    }
+
+    #[test]
+    fn a_new_chat_that_cant_clear_the_saved_one_keeps_it_on_screen() {
+        let mut s = state();
+        // A folder path that is a file: nothing can be written in it.
+        let blocked = std::env::temp_dir().join(format!("craft-agent-blocked-{}", std::process::id()));
+        std::fs::write(&blocked, b"").expect("file");
+        s.folder = Some(blocked.clone());
+        s.entries.push(Entry::User("old request".into()));
+        s.new_chat();
+        assert_eq!(s.entries().first(), Some(&Entry::User("old request".into())), "{:?}", s.entries());
+        assert!(matches!(s.entries().last(), Some(Entry::Error(_))), "the failure is shown");
+        s.folder = None;
+        let _ = std::fs::remove_file(&blocked);
     }
 
     #[test]

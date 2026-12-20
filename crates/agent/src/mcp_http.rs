@@ -31,6 +31,9 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_HEADERS: usize = 64 * 1024;
 /// How long a call waits for the person's Allow before it is refused.
 const ALLOW_WAIT: Duration = Duration::from_secs(600);
+
+/// How often a wait for an Allow looks whether its turn is still on.
+const ALLOW_POLL: Duration = Duration::from_millis(100);
 /// The most connections served at once; more are closed unread. The program opens a few.
 const MAX_CONNECTIONS: usize = 32;
 
@@ -274,14 +277,29 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_i
     {
         let (tx, rx) = channel();
         (gate.sink)(ChatEvent::Permission { id: call_id.to_string(), name: name.to_string(), args: args.clone(), reason: reason.clone(), reply: tx });
-        match rx.recv_timeout(ALLOW_WAIT) {
-            Ok(true) => {}
-            Ok(false) => {
+        // The wait ends with the turn too: this thread serves every request, the next turn's included.
+        let asked = std::time::Instant::now();
+        let answer = loop {
+            match rx.recv_timeout(ALLOW_POLL) {
+                Ok(allow) => break Some(allow),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if live(&gate.turn, stamp) && asked.elapsed() < ALLOW_WAIT => {}
+                Err(e) => {
+                    log::debug!("no answer to the permission request: {e}");
+                    break None;
+                }
+            }
+        };
+        match answer {
+            Some(true) => {}
+            Some(false) => {
                 end(false, name.to_string(), "Denied by the user");
                 return ToolResult::error(format!("Not run: the user denied this action ({reason})"));
             }
-            Err(e) => {
-                log::warn!("no answer to the permission request: {e}");
+            None if !live(&gate.turn, stamp) => {
+                (gate.sink)(ChatEvent::PermissionExpired { id: call_id.to_string() });
+                return ToolResult::error("Not run: the user stopped the agent");
+            }
+            None => {
                 (gate.sink)(ChatEvent::PermissionExpired { id: call_id.to_string() });
                 end(false, name.to_string(), "Not answered in time");
                 return ToolResult::error(format!("Not run: the user did not answer in time ({reason})"));
@@ -299,9 +317,14 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_i
         }
     }
     // The window gets to the call later: Stop, the turn's end or the read-only mode may come first.
-    let (turn, stamp, held) = (gate.clone(), stamp.clone(), (name.to_string(), args.clone()));
-    let wanted = move || live(&turn.turn, &stamp) && !(turn.reading_only() && turn.context.read_only_refusal(&held.0, &held.1).is_some());
+    let (turn, own, held) = (gate.clone(), stamp.clone(), (name.to_string(), args.clone()));
+    let wanted = move || live(&turn.turn, &own) && !(turn.reading_only() && turn.context.read_only_refusal(&held.0, &held.1).is_some());
     let result = remote.call_while(name, args, Box::new(wanted));
+    // The turn ended while the window had the call: its answer still goes to the program, but the
+    // panel (maybe showing the next chat by now) and the next turn's edit mark hear nothing of it.
+    if !live(&gate.turn, stamp) {
+        return result;
+    }
     if !result.is_error && context.mutating(name, args) {
         gate.edited.store(true, Ordering::Relaxed);
     }
@@ -810,6 +833,80 @@ mod tests {
         let answer = Server::new(&remote, &g).handle(&create, &current(&g.turn)).unwrap_or_default();
         let _ = window.join();
         assert!(!answer.to_string().contains("ran create"), "{answer}");
+    }
+
+    /// Retire the turn running now after `after`, as its end does.
+    fn retire_later(g: &Gate, after: Duration) -> std::thread::JoinHandle<()> {
+        let turn = g.turn.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            if let Ok(mut t) = turn.write() {
+                *t = Arc::new(AtomicBool::new(true));
+            }
+        })
+    }
+
+    #[test]
+    fn a_wait_for_an_allow_ends_with_its_turn() {
+        let (remote, _window) = window();
+        let mut g = gate(false, false);
+        g.permission.store(0, Ordering::Relaxed);
+        let expired = Arc::new(AtomicBool::new(false));
+        let seen = expired.clone();
+        let unanswered = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keep = unanswered.clone();
+        g.sink = Arc::new(move |event| match event {
+            // Nobody answers: the card waits (the reply is kept, not dropped).
+            ChatEvent::Permission { reply, .. } => keep.lock().map(|mut k| k.push(reply)).unwrap_or_default(),
+            ChatEvent::PermissionExpired { .. } => seen.store(true, Ordering::Relaxed),
+            _ => {}
+        });
+        let ended = retire_later(&g, Duration::from_millis(200));
+        let save = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_file", "arguments": {}}});
+        let started = std::time::Instant::now();
+        let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
+        let _ = ended.join();
+        assert!(started.elapsed() < ALLOW_WAIT / 2, "the wait outlived its turn");
+        assert!(answer.to_string().contains("stopped"), "{answer}");
+        assert!(expired.load(Ordering::Relaxed), "the card is taken down");
+    }
+
+    #[test]
+    fn a_call_answered_after_its_turn_ended_tells_the_panel_nothing() {
+        struct Tools;
+        impl crate::AgentTools for Tools {
+            fn tools(&mut self) -> Vec<Value> {
+                vec![json!({"name": "create"})]
+            }
+            fn call(&mut self, name: &str, _args: &Value, _roots: &craft_mcp::roots::Roots) -> ToolResult {
+                ToolResult::text(format!("ran {name}"))
+            }
+        }
+        let mut g = gate(false, false);
+        let ends = Arc::new(AtomicUsize::new(0));
+        let seen = ends.clone();
+        g.sink = Arc::new(move |event| {
+            if matches!(event, ChatEvent::ToolEnd { .. } | ChatEvent::Shown(_)) {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let (bridge, remote) = crate::bridge::pair(Arc::new(|| {}));
+        // The window gets to the call only after the turn ended.
+        let window = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let roots = craft_mcp::roots::Roots::default();
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(5) && bridge.serve(&mut Tools, &roots) == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let ended = retire_later(&g, Duration::from_millis(100));
+        let create = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
+        let answer = Server::new(&remote, &g).handle(&create, &current(&g.turn)).unwrap_or_default();
+        let _ = (window.join(), ended.join());
+        assert!(answer.pointer("/result").is_some(), "the program still gets its answer: {answer}");
+        assert_eq!(ends.load(Ordering::Relaxed), 0, "the late answer reached the panel");
+        assert!(!g.edited.load(Ordering::Relaxed));
     }
 
     #[test]

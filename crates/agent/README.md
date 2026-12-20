@@ -30,7 +30,9 @@ to the turn it arrived in and passes Stop, the read-only refusal and the Ask/Aut
 over runs nothing, also when it was already waiting for the window. Every request names the skills
 there are (`load_skill` gives one whole). The next turn resumes the program's conversation by the
 session id it reported; Stop ends the program and what it started (on Windows its process tree, on
-Unix its process group). Each run of the program gets a token of its own, and the token is replaced
+Unix its process group). The request goes to the program on standard input and the token in its
+environment or, for Claude Code, in a private settings file of the run's, so neither is on a
+command line. Each run of the program gets a token of its own, and the token is replaced
 when the turn ends, so an earlier run (or what it left behind) can't reach the tools any more.
 
 What the app decides (Ask, the roots, the read-only set) covers the app's tools only. Claude Code

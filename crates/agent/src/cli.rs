@@ -49,8 +49,8 @@ pub fn locate(kind: CliKind) -> Option<PathBuf> {
 
 /// The file names the program may have. On Windows, npm and pnpm install a `.cmd` launcher and no
 /// `.exe`. A batch launcher can't carry a line break in an argument, so it is taken only for
-/// OpenCode and Codex, whose request (with Codex's rules in it) can go on standard input
-/// ([`prompt_on_stdin`]); Claude Code takes its multi-line rules as an argument.
+/// OpenCode and Codex, whose rules don't go in an argument (every request goes on standard input,
+/// [`input`]); Claude Code takes its multi-line rules as an argument.
 fn file_names(kind: CliKind, windows: bool) -> Vec<String> {
     let name = kind.program();
     if !windows {
@@ -81,18 +81,6 @@ fn runnable(path: &Path) -> bool {
     {
         path.is_file()
     }
-}
-
-/// Whether the program is a Windows batch launcher (`.cmd` or `.bat`).
-fn is_batch(program: &Path) -> bool {
-    program.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
-}
-
-/// Whether the request goes to the program on standard input instead of as an argument: OpenCode
-/// or Codex started through a batch launcher, whose command line can't carry a line break and is
-/// cut off at about 8,000 characters.
-fn prompt_on_stdin(turn: &Turn<'_>) -> bool {
-    matches!(turn.kind, CliKind::OpenCode | CliKind::Codex) && is_batch(turn.program)
 }
 
 /// The request as the program reads it: Codex has no flag for added instructions, so its first
@@ -323,26 +311,24 @@ fn lists_standalone(help: &str) -> bool {
     help.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "--standalone")
 }
 
-/// The command for one turn. `files` are the attached images written to disk, for the programs
-/// that take images as files (Codex, OpenCode); Claude Code reads them from its input instead
-/// ([`stdin_message`]). `standalone` runs an OpenCode turn on a server of its own
-/// (when `opencode run --help` lists `--standalone`).
-pub fn command(turn: &Turn<'_>, files: &[PathBuf], standalone: bool) -> Command {
+/// The command for one turn. The request goes on standard input ([`input`]), never in an
+/// argument: a document's context can be longer than one argument may be, and a batch launcher
+/// can't carry a line break in one. `files` are the attached images written to disk, for the
+/// programs that take images as files (Codex, OpenCode); Claude Code reads them from its input
+/// instead. `mcp_config` is the file with Claude Code's MCP settings ([`claude_config`]): they hold
+/// the token, which the other programs get in their environment, so it is never on a command line
+/// other accounts can read. `standalone` runs an OpenCode turn on a server of its own (when
+/// `opencode run --help` lists `--standalone`).
+pub fn command(turn: &Turn<'_>, files: &[PathBuf], mcp_config: &Path, standalone: bool) -> Command {
     let mut cmd = Command::new(turn.program);
     own_group(hidden(&mut cmd));
-    let piped = (turn.kind == CliKind::ClaudeCode && !turn.images.is_empty()) || prompt_on_stdin(turn);
-    cmd.current_dir(turn.workdir).stdin(if piped { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.current_dir(turn.workdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let server = server_name(turn.app);
     match turn.kind {
         CliKind::ClaudeCode => {
-            let config = json!({"mcpServers": {server.clone(): {
-                "type": "http",
-                "url": turn.mcp_url,
-                "headers": {"Authorization": format!("Bearer {}", turn.mcp_token)},
-            }}});
             cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
             // Only the app's tools: no shell, no file edits, no other MCP servers.
-            cmd.args(["--strict-mcp-config", "--mcp-config"]).arg(config.to_string());
+            cmd.args(["--strict-mcp-config", "--mcp-config"]).arg(mcp_config);
             cmd.args(["--tools", ""]).arg("--allowedTools").arg(format!("mcp__{server}")).arg("--disable-slash-commands");
             cmd.arg("--append-system-prompt").arg(turn.system);
             if !turn.model.trim().is_empty() {
@@ -351,12 +337,8 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], standalone: bool) -> Command 
             if let Some(s) = turn.session {
                 cmd.arg("--resume").arg(s);
             }
-            if piped {
-                // The request, images included, arrives as one message on standard input.
-                cmd.args(["--input-format", "stream-json"]);
-            } else {
-                cmd.arg("--").arg(turn.prompt);
-            }
+            // The request, images included, arrives as one message on standard input.
+            cmd.args(["--input-format", "stream-json"]);
         }
         CliKind::Codex => {
             cmd.env(TOKEN_ENV, turn.mcp_token);
@@ -377,7 +359,7 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], standalone: bool) -> Command 
                 cmd.arg("--image").arg(f);
             }
             // `-` reads the request from standard input.
-            cmd.arg("--").arg(if piped { "-".to_string() } else { request(turn) });
+            cmd.args(["--", "-"]);
         }
         CliKind::OpenCode => {
             let config = json!({
@@ -409,18 +391,32 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], standalone: bool) -> Command 
             if let Some(s) = turn.session {
                 cmd.arg("--session").arg(s);
             }
+            // No message argument: `run` reads the request from standard input.
             for f in files {
                 cmd.arg("--file").arg(f);
-            }
-            if !piped {
-                cmd.arg("--").arg(turn.prompt);
             }
         }
     }
     cmd
 }
 
-/// Claude Code's input when the request carries images: one user message, text and images.
+/// What the program reads on standard input: Claude Code one user message (text and images), the
+/// others the request as text.
+pub fn input(turn: &Turn<'_>) -> String {
+    if turn.kind == CliKind::ClaudeCode { stdin_message(turn) } else { request(turn) }
+}
+
+/// Claude Code's MCP settings: the app's server, with the token.
+pub fn claude_config(turn: &Turn<'_>) -> String {
+    json!({"mcpServers": {server_name(turn.app): {
+        "type": "http",
+        "url": turn.mcp_url,
+        "headers": {"Authorization": format!("Bearer {}", turn.mcp_token)},
+    }}})
+    .to_string()
+}
+
+/// Claude Code's input: one user message, text and images.
 pub fn stdin_message(turn: &Turn<'_>) -> String {
     let mut content = vec![json!({"type": "text", "text": turn.prompt})];
     for i in turn.images {
@@ -429,8 +425,41 @@ pub fn stdin_message(turn: &Turn<'_>) -> String {
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
-/// A folder of copies made for one run, removed when it is dropped (after the program has exited).
+/// A folder of files made for one run (attached images, Claude Code's MCP settings), removed when
+/// it is dropped (after the program has exited).
 struct Staged(Option<PathBuf>);
+
+impl Staged {
+    /// The run's folder, made on first use: new, and on Unix only the person can open it.
+    fn dir(&mut self, workdir: &Path) -> std::io::Result<PathBuf> {
+        if let Some(dir) = &self.0 {
+            return Ok(dir.clone());
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let parent = workdir.join("runs");
+        std::fs::create_dir_all(&parent)?;
+        let dir = parent.join(format!("{stamp}-{}", std::process::id()));
+        // A new folder, never one that is there already.
+        private_dir(&dir)?;
+        self.0 = Some(dir.clone());
+        Ok(dir)
+    }
+
+    /// Write `bytes` to a new file `name` in the run's folder (on Unix only the person can read it).
+    fn write(&mut self, workdir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        use std::io::Write as _;
+        let path = self.dir(workdir)?.join(name);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        opts.open(&path).and_then(|mut f| f.write_all(bytes))?;
+        Ok(path)
+    }
+}
 
 impl Drop for Staged {
     fn drop(&mut self) {
@@ -442,22 +471,13 @@ impl Drop for Staged {
     }
 }
 
-/// Write the attached images where the program can read them, in a new folder of this run's own
-/// that goes away with `staged` (on Unix only the person can open it or the images); their paths,
-/// in order.
+/// Write the attached images where the program can read them, in the run's folder that goes away
+/// with `staged`; their paths, in order.
 fn write_images(turn: &Turn<'_>, staged: &mut Staged) -> Result<Vec<PathBuf>, String> {
     if turn.images.is_empty() || turn.kind == CliKind::ClaudeCode {
         return Ok(Vec::new());
     }
     use base64::Engine as _;
-    use std::io::Write as _;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let parent = turn.workdir.join("attachments");
-    std::fs::create_dir_all(&parent).map_err(|e| format!("can't make the image folder: {}", e.kind()))?;
-    let dir = parent.join(format!("{stamp}-{}", std::process::id()));
-    // A new folder, never one that is there already.
-    private_dir(&dir).map_err(|e| format!("can't make the image folder: {}", e.kind()))?;
-    staged.0 = Some(dir.clone());
     let mut out = Vec::new();
     for (n, i) in turn.images.iter().enumerate() {
         let ext = match i.mime.as_str() {
@@ -467,16 +487,7 @@ fn write_images(turn: &Turn<'_>, staged: &mut Staged) -> Result<Vec<PathBuf>, St
             _ => "png",
         };
         let bytes = base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes()).map_err(|e| format!("an attached image is damaged: {e}"))?;
-        let path = dir.join(format!("{n}.{ext}"));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        let write_err = |e: std::io::Error| format!("can't write an attached image: {}", e.kind());
-        opts.open(&path).and_then(|mut f| f.write_all(&bytes)).map_err(write_err)?;
+        let path = staged.write(turn.workdir, &format!("{n}.{ext}"), &bytes).map_err(|e| format!("can't write an attached image: {}", e.kind()))?;
         out.push(path);
     }
     Ok(out)
@@ -696,13 +707,25 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
             return outcome;
         }
     };
+    // Claude Code's MCP settings hold the token: a private file of the run's, not an argument.
+    let mcp_config = if turn.kind == CliKind::ClaudeCode {
+        match staged.write(turn.workdir, "mcp.json", claude_config(turn).as_bytes()) {
+            Ok(p) => p,
+            Err(e) => {
+                outcome.error = Some(format!("can't write the app's MCP settings: {}", e.kind()));
+                return outcome;
+            }
+        }
+    } else {
+        PathBuf::new()
+    };
     let standalone = turn.kind == CliKind::OpenCode && opencode_standalone(turn.program, cancel);
     // Stop pressed while OpenCode was asked: the turn doesn't start.
     if cancel.load(Ordering::Relaxed) {
         outcome.stopped = true;
         return outcome;
     }
-    let mut child = match command(turn, &files, standalone).spawn() {
+    let mut child = match command(turn, &files, &mcp_config, standalone).spawn() {
         Ok(c) => c,
         Err(e) => {
             outcome.error = Some(format!("can't start {name}: {}", e.kind()));
@@ -711,7 +734,7 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
     };
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write as _;
-        let message = if prompt_on_stdin(turn) { request(turn) } else { stdin_message(turn) };
+        let message = input(turn);
         // Closing standard input after the message ends the request.
         std::thread::spawn(move || {
             if let Err(e) = stdin.write_all(message.as_bytes()).and_then(|()| stdin.write_all(b"\n")) {
@@ -945,15 +968,45 @@ mod tests {
             workdir: &dir,
             images: &[],
         };
-        let cmd = command(&turn, &[], false);
+        let cmd = command(&turn, &[], Path::new("mcp.json"), false);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let at = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
         assert_eq!(at("--tools").as_deref(), Some(""), "no built-in tools");
         assert_eq!(at("--allowedTools").as_deref(), Some("mcp__figcraft"));
         assert!(args.contains(&"--strict-mcp-config".to_string()), "no other MCP servers");
         assert_eq!(at("--resume").as_deref(), Some("s-1"));
-        assert_eq!(at("--").as_deref(), Some("--dangerous-looking prompt"), "the prompt is never read as a flag");
         assert!(!args.iter().any(|a| a == "--model"), "the default model");
+        assert_eq!(at("--mcp-config").as_deref(), Some("mcp.json"), "the settings are a file");
+        let config: Value = serde_json::from_str(&claude_config(&turn)).expect("json");
+        assert_eq!(config.pointer("/mcpServers/figcraft/headers/Authorization").and_then(Value::as_str), Some("Bearer t"));
+    }
+
+    #[test]
+    fn no_program_gets_the_request_or_the_token_in_an_argument() {
+        // Arguments are visible to other accounts and limited in length; a document's context
+        // can be longer than one argument may be.
+        let dir = std::env::temp_dir();
+        let prompt = format!("--dangerous-looking\n{}", "context ".repeat(40_000));
+        for kind in CliKind::ALL {
+            let turn = Turn {
+                kind,
+                program: Path::new("program"),
+                model: "",
+                session: Some("s-1"),
+                prompt: &prompt,
+                system: "rules",
+                app: "figcraft",
+                app_name: "FigCraft",
+                mcp_url: "http://127.0.0.1:1/mcp",
+                mcp_token: "secret-token",
+                workdir: &dir,
+                images: &[],
+            };
+            let cmd = command(&turn, &[], Path::new("mcp.json"), false);
+            let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert!(args.iter().all(|a| !a.contains("context") && !a.contains("secret-token")), "{kind:?}");
+            assert!(input(&turn).contains("--dangerous-looking"), "{kind:?}: the request goes on standard input");
+        }
     }
 
     #[test]
@@ -973,7 +1026,7 @@ mod tests {
             workdir: &dir,
             images: &[],
         };
-        let args: Vec<String> = command(&turn, &[], false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = command(&turn, &[], Path::new("mcp.json"), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let at = |a: &str| args.iter().position(|x| x == a);
         let resume = at("resume").expect("resumes");
         assert!(at("--sandbox").is_some_and(|i| i < resume && args[i + 1] == "read-only"), "{args:?}");
@@ -999,7 +1052,7 @@ mod tests {
             workdir: &dir,
             images: &[],
         };
-        let args: Vec<String> = command(&turn, &[], false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = command(&turn, &[], Path::new("mcp.json"), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let set: Vec<&String> = args.windows(2).filter(|w| w[0] == "-c").map(|w| &w[1]).collect();
         assert!(set.iter().all(|s| !s.starts_with("mcp_servers.figcraft.")), "{set:?}");
         assert!(set.contains(&&format!("mcp_servers.{}.url=\"http://127.0.0.1:1/mcp\"", codex_server("figcraft"))), "{set:?}");
@@ -1190,16 +1243,16 @@ mod tests {
             images: &images,
         };
         let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        let claude = args(&command(&turn, &[], false));
+        let claude = args(&command(&turn, &[], Path::new("mcp.json"), false));
         assert!(claude.windows(2).any(|w| w == ["--input-format", "stream-json"]), "Claude Code reads the request from its input");
         assert!(!claude.contains(&"like this".to_string()), "the prompt is in the message, not an argument");
         let message: Value = serde_json::from_str(&stdin_message(&turn)).expect("json");
         assert_eq!(message.pointer("/message/content/1/type").and_then(Value::as_str), Some("image"));
         turn.kind = CliKind::OpenCode;
         let file = PathBuf::from("/tmp/a.png");
-        assert!(args(&command(&turn, std::slice::from_ref(&file), false)).windows(2).any(|w| w == ["--file", "/tmp/a.png"]));
+        assert!(args(&command(&turn, std::slice::from_ref(&file), Path::new("mcp.json"), false)).windows(2).any(|w| w == ["--file", "/tmp/a.png"]));
         turn.kind = CliKind::Codex;
-        assert!(args(&command(&turn, std::slice::from_ref(&file), false)).windows(2).any(|w| w == ["--image", "/tmp/a.png"]));
+        assert!(args(&command(&turn, std::slice::from_ref(&file), Path::new("mcp.json"), false)).windows(2).any(|w| w == ["--image", "/tmp/a.png"]));
     }
 
     #[test]
@@ -1219,16 +1272,18 @@ mod tests {
             workdir: &dir,
             images: &[],
         };
-        let args = |standalone: bool| command(&turn, &[], standalone).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let args = |standalone: bool| {
+            command(&turn, &[], Path::new("mcp.json"), standalone).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
         let own = args(true);
         assert_eq!(own[..2], ["run", "--standalone"], "{own:?}");
         assert!(own.windows(2).any(|w| w == ["--agent", "figcraft"]));
         assert!(own.windows(2).any(|w| w == ["--session", "ses_1"]), "the conversation still resumes");
-        assert!(own.ends_with(&["--".to_string(), "hi".to_string()]));
+        assert!(!own.contains(&"hi".to_string()), "the request goes on standard input");
         let shared = args(false);
         assert!(!shared.contains(&"--standalone".to_string()), "an OpenCode without the flag would refuse it");
         assert_eq!(shared, own.iter().filter(|a| *a != "--standalone").cloned().collect::<Vec<_>>());
-        let config = command(&turn, &[], true)
+        let config = command(&turn, &[], Path::new("mcp.json"), true)
             .get_envs()
             .find(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT")
             .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
@@ -1410,12 +1465,13 @@ $w = [N.W]::GetConsoleWindow()
             workdir: &dir,
             images: &[],
         };
-        let args = |t: &Turn<'_>| command(t, &[], false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let args =
+            |t: &Turn<'_>| command(t, &[], Path::new("mcp.json"), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert!(!args(&turn).iter().any(|a| a.contains('\n')), "a batch launcher can't pass a line break");
         turn.prompt = &long;
         assert!(!args(&turn).iter().any(|a| a.len() >= long.len()), "nor a command line that long");
         turn.program = Path::new("C:/bin/opencode.exe");
-        assert!(args(&turn).ends_with(&["--".to_string(), long.clone()]), "a program takes it as an argument");
+        assert!(!args(&turn).iter().any(|a| a.len() >= long.len()), "the program itself reads it from its input too");
     }
 
     #[test]
@@ -1435,7 +1491,8 @@ $w = [N.W]::GetConsoleWindow()
             workdir: &dir,
             images: &[],
         };
-        let args = |t: &Turn<'_>| command(t, &[], false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let args =
+            |t: &Turn<'_>| command(t, &[], Path::new("mcp.json"), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let first = args(&turn);
         assert!(!first.iter().any(|a| a.contains('\n')), "a batch launcher can't pass a line break");
         assert!(first.ends_with(&["--".to_string(), "-".to_string()]), "{first:?}");
@@ -1445,7 +1502,7 @@ $w = [N.W]::GetConsoleWindow()
         assert!(resumed.ends_with(&["--".to_string(), "-".to_string()]), "{resumed:?}");
         assert_eq!(request(&turn), "first line\nsecond line");
         turn.program = Path::new("C:/bin/codex.exe");
-        assert!(args(&turn).ends_with(&["--".to_string(), "first line\nsecond line".to_string()]), "a program takes it as an argument");
+        assert!(args(&turn).ends_with(&["--".to_string(), "-".to_string()]), "the program itself reads it from its input too");
     }
 
     /// A launcher named `file`, in a folder of its own, written from `body`.
@@ -1640,7 +1697,7 @@ $w = [N.W]::GetConsoleWindow()
     fn real_codex_signs_in_and_answers_a_multi_line_request_through_its_launcher() {
         let status = status(CliKind::Codex);
         let Status::Ready(program) = status else { panic!("Codex is not ready: {status:?}") };
-        assert!(is_batch(&program), "not a launcher: {}", program.display());
+        assert!(program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")), "not a launcher: {}", program.display());
         eprintln!("signed in; launcher: {}", program.display());
         let dir = std::env::temp_dir().join(format!("craft-agent-cli-real-codex-{}", std::process::id()));
         let mut turn = Turn {
