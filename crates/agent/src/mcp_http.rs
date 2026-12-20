@@ -936,6 +936,44 @@ mod tests {
     }
 
     #[test]
+    fn a_denial_that_comes_after_its_turn_ended_shows_no_card() {
+        let (remote, _window) = window();
+        let mut g = gate(false, false);
+        g.permission.store(0, Ordering::Relaxed);
+        let ends = Arc::new(AtomicUsize::new(0));
+        let seen = ends.clone();
+        let turn = g.turn.clone();
+        let deny = Arc::new(std::sync::Mutex::new(None));
+        let later = deny.clone();
+        // New chat: the turn ends first, then the left card is denied (as the panel does).
+        g.sink = Arc::new(move |event| match event {
+            ChatEvent::Permission { reply, .. } => {
+                let turn = turn.clone();
+                let handle = std::thread::spawn(move || {
+                    if let Ok(mut t) = turn.write() {
+                        *t = Run::ended();
+                    }
+                    let _ = reply.send(false);
+                });
+                if let Ok(mut d) = later.lock() {
+                    *d = Some(handle);
+                }
+            }
+            ChatEvent::ToolEnd { .. } => {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        });
+        let save = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_file", "arguments": {}}});
+        let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
+        if let Some(handle) = deny.lock().ok().and_then(|mut d| d.take()) {
+            let _ = handle.join();
+        }
+        assert!(!answer.to_string().contains("ran"), "{answer}");
+        assert_eq!(ends.load(Ordering::Relaxed), 0, "the next chat got the left call's card");
+    }
+
+    #[test]
     fn a_call_answered_after_its_turn_ended_tells_the_panel_nothing() {
         struct Tools;
         impl crate::AgentTools for Tools {
