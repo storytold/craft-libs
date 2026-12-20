@@ -115,6 +115,18 @@ pub enum TickRank {
     Major,
 }
 
+impl TickRank {
+    /// The length of a tick of this rank in a strip `depth` points deep, in points: a major one is as long as the strip
+    /// is deep, the shorter ones have one length whatever the depth.
+    pub const fn length(self, depth: f32) -> f32 {
+        match self {
+            TickRank::Minor => TICK_MINOR,
+            TickRank::Mid => TICK_MID,
+            TickRank::Major => depth,
+        }
+    }
+}
+
 /// The length of a minor tick, in points. The same in every density, as in the apps' rulers.
 const TICK_MINOR: f32 = 3.0;
 
@@ -138,6 +150,31 @@ impl Tick {
     /// A tick at `at` of the length class `rank`.
     pub const fn new(at: f32, rank: TickRank) -> Self {
         Tick { at, rank }
+    }
+
+    /// The ends of this tick's line along `edge` of `rect` in `face`, where [`ticks`] paints it: a minor tick
+    /// `TICK_MINOR` long, a mid one `TICK_MID`, a major one across the whole depth of `rect`. The edge face hangs it
+    /// from `edge`; the centred face centres it on `rect`'s middle line.
+    pub fn span(&self, rect: Rect, edge: TickEdge, face: RulerFace) -> (Pos2, Pos2) {
+        let depth = match edge {
+            TickEdge::Bottom | TickEdge::Top => rect.height(),
+            TickEdge::Left | TickEdge::Right => rect.width(),
+        };
+        let length = self.rank.length(depth);
+        match (face, edge) {
+            (RulerFace::Edge, TickEdge::Bottom) => (pos2(rect.left() + self.at, rect.bottom()), pos2(rect.left() + self.at, rect.bottom() - length)),
+            (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + self.at, rect.top()), pos2(rect.left() + self.at, rect.top() + length)),
+            (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + self.at), pos2(rect.left() + length, rect.top() + self.at)),
+            (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + self.at), pos2(rect.right() - length, rect.top() + self.at)),
+            (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
+                let (x, y) = (rect.left() + self.at, rect.center().y);
+                (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
+            }
+            (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
+                let (x, y) = (rect.center().x, rect.top() + self.at);
+                (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
+            }
+        }
     }
 }
 
@@ -338,6 +375,96 @@ fn ear_clip(ring: &[Pos2]) -> Vec<[u32; 3]> {
     triangles
 }
 
+/// The area a disc of `radius` swept along `points` covers (a brush stroke's footprint) filled with `color`, as one
+/// strip with round joins and round ends, its edge faded out over `feather` points as egui fades a fill. The strip does
+/// not fold over itself where the path keeps clear of itself and turns no tighter than `radius`, so a translucent
+/// `color` paints each point once there. A disc at each point beside a band along each segment would paint the points
+/// two or three times, and egui's own line has mitred joins that reach past the disc. A turn tighter than that is
+/// swept round its point, so the inside of the turn is painted twice. A strip narrower than the feather fades as egui
+/// fades a thin line. Repeated and non-finite points are skipped; a single point is a disc.
+pub fn fill_swept_disc(points: &[Pos2], radius: f32, color: Color32, feather: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut path: Vec<Pos2> = Vec::with_capacity(points.len());
+    for &at in points {
+        if at.is_finite() && path.last() != Some(&at) {
+            path.push(at);
+        }
+    }
+    let (Some(&first), Some(&last)) = (path.first(), path.last()) else { return mesh };
+    if !(radius.is_finite() && radius > 0.0) || color == Color32::TRANSPARENT {
+        return mesh;
+    }
+    let feather = if feather.is_finite() { feather.max(0.0) } else { 0.0 };
+    // Opaque out to `inner`, clear from `outer`. Narrower than the feather, the strip is a ridge one feather wide each
+    // side of the path, fainter so that it carries the same ink.
+    let inner = (radius - 0.5 * feather).max(0.0);
+    let outer = inner + feather;
+    let ink = if 2.0 * radius < feather { color.gamma_multiply(2.0 * radius / feather) } else { color };
+    // Enough steps that an arc strays from the circle by at most a quarter point.
+    let step = (1.0 - 0.25 / outer.max(0.25)).acos();
+    let steps = |angle: f32| ((angle.abs() / step).ceil() as usize).clamp(1, 128);
+    let segments: Vec<(Vec2, f32)> = path
+        .windows(2)
+        .filter_map(|pair| {
+            let (a, b) = (*pair.first()?, *pair.get(1)?);
+            Some(((b - a).normalized(), a.distance(b)))
+        })
+        .collect();
+
+    // The strip's cross sections in order: a point and the directions from it to the strip's left and right edges,
+    // a unit long, or longer on the inside of a mitred turn.
+    let mut sections: Vec<(Pos2, Vec2, Vec2)> = Vec::new();
+    let quarter = steps(FRAC_PI_2);
+    let ahead = segments.first().map_or(Vec2::X, |(direction, _)| *direction);
+    for k in 0..=quarter {
+        let (sin, cos) = (FRAC_PI_2 * k as f32 / quarter as f32).sin_cos();
+        sections.push((first, -ahead * cos + ahead.rot90() * sin, -ahead * cos - ahead.rot90() * sin));
+    }
+    for (at, pair) in path.iter().skip(1).zip(segments.windows(2)) {
+        let (Some(&(before, before_length)), Some(&(after, after_length))) = (pair.first(), pair.get(1)) else { continue };
+        let cos = before.dot(after);
+        // The side the path turns towards is the inside; its two edges meet at the mitre point when it lies along both
+        // segments, half of each at most so that the next turn's mitre has room too.
+        let inside = if after.dot(before.rot90()) > 0.0 { 1.0 } else { -1.0 };
+        let half_tan = ((1.0 - cos) / (1.0 + cos).max(f32::EPSILON)).max(0.0).sqrt();
+        let turn = (before.x * after.y - before.y * after.x).atan2(cos);
+        if 1.0 + cos > 1e-3 && outer * half_tan <= 0.5 * before_length.min(after_length) {
+            let mitre = (before.rot90() + after.rot90()) * inside / (1.0 + cos);
+            let n = steps(turn);
+            for k in 0..=n {
+                let edge = Vec2::angled((-before.rot90() * inside).angle() + turn * k as f32 / n as f32);
+                sections.push(if inside > 0.0 { (*at, mitre, edge) } else { (*at, edge, mitre) });
+            }
+        } else {
+            let n = steps(turn);
+            for k in 0..=n {
+                let left = Vec2::angled(before.rot90().angle() + turn * k as f32 / n as f32);
+                sections.push((*at, left, -left));
+            }
+        }
+    }
+    let ahead = segments.last().map_or(Vec2::X, |(direction, _)| *direction);
+    for k in 0..=quarter {
+        let (sin, cos) = (FRAC_PI_2 * k as f32 / quarter as f32).sin_cos();
+        sections.push((last, ahead * sin + ahead.rot90() * cos, ahead * sin - ahead.rot90() * cos));
+    }
+
+    for (i, (at, left, right)) in sections.into_iter().enumerate() {
+        mesh.colored_vertex(at + left * outer, Color32::TRANSPARENT);
+        mesh.colored_vertex(at + left * inner, ink);
+        mesh.colored_vertex(at + right * inner, ink);
+        mesh.colored_vertex(at + right * outer, Color32::TRANSPARENT);
+        if let Some(previous) = i.checked_sub(1) {
+            let (from, to) = (4 * previous as u32, 4 * i as u32);
+            for k in 0..3 {
+                mesh.add_triangle(from + k, from + k + 1, to + k);
+                mesh.add_triangle(from + k + 1, to + k, to + k + 1);
+            }
+        }
+    }
+    mesh
+}
+
 /// The samples along each rounded corner of a ramp, so the strip's edge follows the arc.
 const ARC_STEPS: usize = 8;
 
@@ -478,6 +605,22 @@ pub enum GridCrowding {
     Hide,
     /// Doubles the step, at most 32 times, until the lines fit.
     Thin,
+    /// Draws lines down to 1 screen point apart, a faint wash zoomed out (DeckCraft's slide grid), and
+    /// nothing for an axis whose lines come closer.
+    Dense,
+}
+
+/// The smallest step, in screen points, at which a [`GridCrowding::Dense`] grid axis draws.
+const DENSE_STEP: f64 = 1.0;
+
+impl GridCrowding {
+    /// The smallest step, in screen points, at which an axis draws.
+    fn min_step(self) -> f64 {
+        match self {
+            GridCrowding::Hide | GridCrowding::Thin => MIN_STEP,
+            GridCrowding::Dense => DENSE_STEP,
+        }
+    }
 }
 
 /// The lines of one axis: positions along it, in the grid's space.
@@ -490,34 +633,35 @@ pub struct GridAxis {
     pub major: Vec<f64>,
 }
 
-/// The major step an axis draws at `zoom`: `step` when it is at least [`MIN_STEP`] screen points; else, for `Thin`, the
-/// step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and crossings both read it, so
-/// crossings follow what is drawn.
+/// The major step an axis draws at `zoom`: `step` when it is at least the crowding's minimum step in screen points;
+/// else, for `Thin`, the step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and
+/// crossings both read it, so crossings follow what is drawn.
 fn fitted_step(step: f64, zoom: f64, crowding: GridCrowding) -> Option<f64> {
     if !(step.is_finite() && step > 0.0 && zoom.is_finite() && zoom > 0.0) {
         return None;
     }
+    let min = crowding.min_step();
     let mut step = step;
     if crowding == GridCrowding::Thin {
         for _ in 0..MAX_DOUBLINGS {
-            if step * zoom >= MIN_STEP || !step.is_finite() {
+            if step * zoom >= min || !step.is_finite() {
                 break;
             }
             step *= 2.0;
         }
     }
-    (step.is_finite() && step * zoom >= MIN_STEP).then_some(step)
+    (step.is_finite() && step * zoom >= min).then_some(step)
 }
 
 impl GridAxis {
     /// The lines of one axis between `lo` and `hi`: majors every `step` from `origin`, minors between them when the
-    /// minor step is at least [`MIN_STEP`] screen points at `zoom`. An axis whose major step is under `MIN_STEP`
-    /// draws nothing; at most [`MAX_LINES`] lines are given.
+    /// minor step is at least the crowding's minimum step in screen points at `zoom`. An axis whose major step is under
+    /// it draws nothing; at most [`MAX_LINES`] lines are given.
     fn spaced(step: f64, subdivisions: u32, origin: f64, (lo, hi): (f64, f64), zoom: f64, crowding: GridCrowding) -> GridAxis {
         let Some(step) = fitted_step(step, zoom, crowding) else {
             return GridAxis::default();
         };
-        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= MIN_STEP;
+        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= crowding.min_step();
         let pitch = if subdivided { step / f64::from(subdivisions) } else { step };
         let every = if subdivided { i64::from(subdivisions) } else { 1 };
         let (first, last) = (((lo - origin) / pitch).ceil(), ((hi - origin) / pitch).floor());
@@ -648,6 +792,13 @@ impl GridInk {
         self.stroke = stroke;
         self
     }
+
+    /// The resolved major and minor colours, including the default minor tint.
+    pub fn colors(&self, look: &GridLook) -> (Color32, Color32) {
+        let major = self.major.map_or(look.color, |color| color.0);
+        let minor = self.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+        (major, minor)
+    }
 }
 
 /// What the lines of a grid read from the tokens: the line colour and width, and the dash and gap lengths.
@@ -669,15 +820,14 @@ impl GridLook {
 
 /// The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across
 /// the grid's extent and mapped through its view.
-pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
-    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point)
+pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
+    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point, clip)
 }
 
-/// [`grid_lines`] from a look read earlier.
-pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
+/// [`grid_lines`] from a look read earlier. Dashed lines are dashed only where `clip` shows them.
+pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
-    let major = ink.major.map_or(look.color, |color| color.0);
-    let minor = ink.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+    let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
         Some(view) => view.to_screen(kurbo::Point::new(x, y)),
         None => pos2(x as f32, y as f32),
@@ -689,7 +839,9 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
         for (a, b) in ends {
             match ink.stroke {
                 GridStroke::Solid => shapes.extend(Rule::shapes(&RuleLook { color, width: look.width }, a, b, pixels_per_point)),
-                GridStroke::Dashed => shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color)),
+                GridStroke::Dashed => {
+                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, clip))
+                }
                 GridStroke::Dots => shapes.extend(Rule::dotted(&RuleLook { color, width: look.width }, a, b, look.gap, pixels_per_point)),
             }
         }
@@ -697,39 +849,14 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
     shapes
 }
 
-/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`: minor ones
-/// `TICK_MINOR` long, mid ones `TICK_MID`, major ones across the whole depth of `rect`. The edge
-/// face hangs them from `edge`; the centred face centres them on `rect`'s middle line (`rect` is then the face's bar).
+/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`, each where
+/// [`Tick::span`] puts it (`rect` is the centred face's bar).
 pub fn ticks(tokens: &UiTokens, rect: Rect, edge: TickEdge, face: RulerFace, ticks: &[Tick], clip: Rect, pixels_per_point: f32) -> Vec<Shape> {
     let look = RuleLook { color: rgba_color(tokens.color.text.faint), width: RuleWidth::Points(tokens.stroke.thin) };
-    let depth = match edge {
-        TickEdge::Bottom | TickEdge::Top => rect.height(),
-        TickEdge::Left | TickEdge::Right => rect.width(),
-    };
     ticks
         .iter()
         .filter_map(|tick| {
-            let length = match tick.rank {
-                TickRank::Minor => TICK_MINOR,
-                TickRank::Mid => TICK_MID,
-                TickRank::Major => depth,
-            };
-            let (from, to) = match (face, edge) {
-                (RulerFace::Edge, TickEdge::Bottom) => {
-                    (pos2(rect.left() + tick.at, rect.bottom()), pos2(rect.left() + tick.at, rect.bottom() - length))
-                }
-                (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + tick.at, rect.top()), pos2(rect.left() + tick.at, rect.top() + length)),
-                (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + tick.at), pos2(rect.left() + length, rect.top() + tick.at)),
-                (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + tick.at), pos2(rect.right() - length, rect.top() + tick.at)),
-                (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
-                    let (x, y) = (rect.left() + tick.at, rect.center().y);
-                    (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
-                }
-                (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
-                    let (x, y) = (rect.center().x, rect.top() + tick.at);
-                    (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
-                }
-            };
+            let (from, to) = tick.span(rect, edge, face);
             clip.intersects(Rect::from_two_pos(from, to)).then(|| Rule::shapes(&look, from, to, pixels_per_point))
         })
         .flatten()
@@ -744,17 +871,86 @@ pub fn outline(tokens: &UiTokens, shape: &PaintShape) -> Vec<Shape> {
 /// The outline of [`outline`] with the line in `line`, a colour the user picked (a Navigator proxy colour), over the
 /// overlay halo. Every halo is drawn under every line, so the edges of one mark that meet or cross stay unbroken.
 pub fn outline_in(tokens: &UiTokens, shapes: &[PaintShape], line: Color32) -> Vec<Shape> {
-    let halo = Stroke::new(tokens.stroke.thick, rgba_color(tokens.color.overlay.halo));
-    let line = Stroke::new(tokens.stroke.medium, line);
+    outline_with(Stroke::new(tokens.stroke.thick, rgba_color(tokens.color.overlay.halo)), Stroke::new(tokens.stroke.medium, line), shapes)
+}
+
+/// The outline of `shapes` with the strokes given: the halo under the line. For a component that keeps shapes built in
+/// `update`, where only `style` has read the tokens.
+pub fn outline_with(halo: Stroke, line: Stroke, shapes: &[PaintShape]) -> Vec<Shape> {
     let halos = shapes.iter().flat_map(|shape| stroked(shape, halo));
     halos.chain(shapes.iter().flat_map(|shape| stroked(shape, line))).collect()
 }
 
-/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`. The pattern
-/// continues across the segments; the corners are not closed. The one dashed-line implementation: `Draw::dashed` and
-/// the painter's `dashed` call it.
-pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32) -> Vec<Shape> {
-    Shape::dashed_line_with_offset(points, Stroke::new(width, color), &[pattern.dash], &[pattern.gap], pattern.phase)
+/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`: the first dash
+/// starts `pattern.phase` along the path (a negative phase starts the pattern before the path). The pattern
+/// continues across the segments; the corners are not closed. Only the part inside `clip` grown by one period is
+/// dashed, so a line that runs far out of view costs what its visible part does; the dashes are placed by the
+/// distance from the path's start, so the clip never moves a visible dash. A dash of no length draws nothing. The one
+/// dashed-line implementation: `Draw::dashed` and the painter's `dashed` call it.
+pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip: Rect) -> Vec<Shape> {
+    let stroke = Stroke::new(width, color);
+    let dash = f64::from(pattern.dash);
+    let gap = f64::from(pattern.gap.max(0.0));
+    let period = dash + gap;
+    if !(dash > 0.0 && period.is_finite()) {
+        return Vec::new();
+    }
+    let phase = if pattern.phase.is_finite() { f64::from(pattern.phase) } else { 0.0 };
+    let view = clip.expand(period as f32);
+    let mut shapes = Vec::new();
+    // Distance along the path to the start of the segment, in f64 so a start far out of view keeps the phase exact.
+    let mut start = 0.0_f64;
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = f64::from((b - a).length());
+        if !(length > 0.0 && length.is_finite()) {
+            continue;
+        }
+        if let Some((t0, t1)) = segment_in_rect(a, b, view) {
+            let at = |s: f64| a + (b - a) * ((s - start) / length) as f32;
+            let (s0, s1) = (start + f64::from(t0) * length, start + f64::from(t1) * length);
+            // The start of the dash whose period holds `s0`, which may lie before it; no dash starts before a
+            // phase of zero or more.
+            let period_nr = ((s0 - phase) / period).floor();
+            let period_nr = if phase >= 0.0 { period_nr.max(0.0) } else { period_nr };
+            let mut s = phase + period_nr * period;
+            while s < s1 {
+                let (from, to) = (s.max(s0), (s + dash).min(s1));
+                if to > from {
+                    shapes.push(Shape::line_segment([at(from), at(to)], stroke));
+                }
+                s += period;
+            }
+        }
+        start += length;
+    }
+    shapes
+}
+
+/// The part of the segment `a`-`b` inside `rect`, as the fractions of the way from `a` where it enters and leaves;
+/// `None` when the segment misses `rect`.
+fn segment_in_rect(a: Pos2, b: Pos2, rect: Rect) -> Option<(f32, f32)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, q) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
+        if p == 0.0 {
+            // Parallel to this edge: inside its half-plane or wholly out.
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
 }
 
 /// Longer than any line that fits the view: only its part in view is dashed.
@@ -932,6 +1128,16 @@ pub fn ellipse(center: Pos2, axes: [Vec2; 2]) -> Vec<Pos2> {
         .collect()
 }
 
+/// A line `width` points wide along `points`, with round dots at every point, in the theme's text-selection fill
+/// (translucent, so the content under it shows): the swath a rubbing tool leaves.
+pub fn swath(tokens: &UiTokens, points: &[Pos2], width: f32) -> Vec<Shape> {
+    let color = rgba_color(tokens.color.state.text_selection);
+    let mut shapes = vec![Shape::line(points.to_vec(), Stroke::new(width, color))];
+    // A line has butt ends and no joins: a dot at each point keeps the swath's width at the ends and corners.
+    shapes.extend(points.iter().map(|&p| Shape::circle_filled(p, width / 2.0, color)));
+    shapes
+}
+
 fn stroked(shape: &PaintShape, stroke: Stroke) -> Vec<Shape> {
     match shape {
         PaintShape::Rect(rect, radius) => vec![Shape::rect_stroke(*rect, *radius, stroke, egui::StrokeKind::Middle)],
@@ -1003,7 +1209,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints the lines of `grid` in `ink`; see [`grid_lines`].
     pub fn grid_lines(&self, grid: &GridLines, ink: &GridInk) {
-        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp()));
+        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp(), self.painter.clip_rect()));
     }
 
     /// Paints the checkerboard `checker` over `rect` with corners of `radius`. It shows through data, so it paints as
@@ -1034,7 +1240,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints a dashed line along `points`; see [`dashed`].
     pub fn dashed(&self, points: &[Pos2], pattern: Dashes, width: StrokeWidth, color: Color32) {
-        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color));
+        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color, self.painter.clip_rect()));
     }
 
     /// Paints marching ants along `points`, shifted `phase` points; see [`marching_ants`].
@@ -1045,6 +1251,11 @@ impl ContentPainterCx<'_> {
     /// The device pixels per point of the surface being painted.
     pub fn pixels_per_point(&self) -> f32 {
         self.ppp()
+    }
+
+    /// Paints a swath `width` points wide along `points` in the text-selection fill; see [`swath`].
+    pub fn swath(&self, points: &[Pos2], width: f32) {
+        self.painter.extend(swath(self.tokens, points, width));
     }
 
     /// Paints the insertion mark of a drop.

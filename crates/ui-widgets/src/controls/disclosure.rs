@@ -5,8 +5,8 @@ use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
 use crate::primitives::{Glyph, PaintShape, StrokeWidth};
-use crate::style::{ComponentStyle, IconLook, StyleCx, UiTokens, ink_color, rgba_color};
-use craft_behavior::{Metrics, Sense};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, UiTokens, ink_color, rgba_color};
+use craft_behavior::{Axis, ControlMetrics, Metrics, Sense};
 use craft_i18n::Direction;
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
@@ -36,6 +36,19 @@ pub enum ArrowForm {
     Dropdown,
 }
 
+/// Which arrow a field or a picker shows after its text ([`DisclosureGlyph::dropdown_of`]). An app sets it once at its
+/// root (`RootEnv::values`); the default is the stroked chevron.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DropdownArrow {
+    /// The fine stroked chevron.
+    #[default]
+    Chevron,
+    /// The small filled triangle pointing down, the disclosure triangle opened: PdfCraft's fields and pickers.
+    Triangle,
+}
+
 /// The arrow every component shows for something that opens or unfolds. The disclosure is a filled triangle that
 /// turns from pointing to the end of the line (closed) to pointing down (open) as `open` goes from 0 to 1; a
 /// dropdown's arrow is the open chevron; a submenu's is the filled arrow to the end of the line. Components name these
@@ -50,24 +63,44 @@ pub struct DisclosureGlyph {
     pub form: ArrowForm,
     /// The dropdown chevron's line width: a field's or picker's arrow is a fine line, a button's a firmer one.
     pub stroke: StrokeWidth,
+    /// How the turn goes from closed to open: a fold button on a divider turns along its axis.
+    pub turn: DisclosureTurn,
 }
 
-/// The arrow of a field or picker.
+/// The arrow of a field or picker: the fine stroked chevron.
 const DROPDOWN: DisclosureGlyph = DisclosureGlyph::dropdown_form();
+/// The arrow of a field or picker under [`DropdownArrow::Triangle`]: the small filled triangle pointing down.
+const DROPDOWN_TRIANGLE: DisclosureGlyph = DisclosureGlyph::new(1.0);
 /// The arrow of a button that opens a menu.
-const MENU_BUTTON: DisclosureGlyph = DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium };
+const MENU_BUTTON: DisclosureGlyph =
+    DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
 /// The submenu arrow.
-const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin };
+const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
 
 impl DisclosureGlyph {
     /// The disclosure triangle `open` of the way turned.
     pub const fn new(open: f32) -> Self {
-        DisclosureGlyph { open, form: ArrowForm::Disclosure, stroke: StrokeWidth::Thin }
+        DisclosureGlyph { open, form: ArrowForm::Disclosure, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down }
+    }
+
+    /// The same glyph turning as `turn` says between closed and open.
+    #[must_use]
+    pub const fn turned(self, turn: DisclosureTurn) -> Self {
+        DisclosureGlyph { turn, ..self }
     }
 
     /// The dropdown chevron in the fine line, for a component that draws the arrow's path itself.
     pub(crate) const fn dropdown_form() -> Self {
-        DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin }
+        DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down }
+    }
+
+    /// Whether the triangle's base stands upright: at a turn that points along the line.
+    fn upright(&self) -> bool {
+        match self.turn {
+            DisclosureTurn::Down => self.open == 0.0,
+            DisclosureTurn::Along(Axis::X) => self.open == 0.0 || self.open == 1.0,
+            DisclosureTurn::Along(_) => false,
+        }
     }
 
     /// Whether the arrow is a filled shape rather than a stroked chevron.
@@ -75,9 +108,19 @@ impl DisclosureGlyph {
         !matches!(self.form, ArrowForm::Dropdown)
     }
 
-    /// The icon of the arrow after the text of a picker's face or a field with a list.
+    /// The icon of the arrow after the text of a picker's face or a field with a list: the chevron. A component reads
+    /// the app's choice through [`DisclosureGlyph::dropdown_of`].
     pub fn dropdown() -> crate::primitives::IconSpec<'static> {
         crate::primitives::IconSpec::glyph(&DROPDOWN)
+    }
+
+    /// The icon of the arrow after the text of a picker's face or a field with a list, in the form `arrow` names: a
+    /// component passes the scope's [`DropdownArrow`] (`cx.env.get::<DropdownArrow>()`).
+    pub fn dropdown_of(arrow: DropdownArrow) -> crate::primitives::IconSpec<'static> {
+        match arrow {
+            DropdownArrow::Chevron => crate::primitives::IconSpec::glyph(&DROPDOWN),
+            DropdownArrow::Triangle => crate::primitives::IconSpec::glyph(&DROPDOWN_TRIANGLE),
+        }
     }
 
     /// The icon of the arrow after the text of a button that opens a menu: the dropdown arrow in the firmer line.
@@ -97,7 +140,8 @@ impl DisclosureGlyph {
 
     fn outline(&self, rect: Rect, rtl: bool) -> Vec<Pos2> {
         let side = rect.width().min(rect.height());
-        let turn = self.open * QUARTER_TURN * if rtl { -1.0 } else { 1.0 };
+        let (closed, open) = self.turn.ends();
+        let turn = (closed + self.open * (open - closed)) * if rtl { -1.0 } else { 1.0 };
         let (sin, cos) = turn.sin_cos();
         let flip = if rtl { -1.0 } else { 1.0 };
         let center = rect.center();
@@ -137,7 +181,10 @@ impl DisclosureGlyph {
 
 impl Glyph for DisclosureGlyph {
     fn directional(&self) -> bool {
-        self.open < 1.0
+        match self.turn {
+            DisclosureTurn::Down => self.open < 1.0,
+            DisclosureTurn::Along(axis) => axis == Axis::X,
+        }
     }
 
     fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, mirrored: bool) {
@@ -145,7 +192,7 @@ impl Glyph for DisclosureGlyph {
         let mut points = self.outline(rect, mirrored);
         let color = self.tone(tokens, color);
         if self.filled() {
-            if self.open == 0.0 {
+            if self.upright() {
                 // The base is the arrow's vertical edge: on a pixel boundary it paints no half-covered column.
                 let x = points[0].x.round_to_pixels(painter.pixels_per_point());
                 points[0].x = x;
@@ -165,9 +212,36 @@ impl Glyph for DisclosureGlyph {
 pub struct DisclosureStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The triangle.
     #[style(icon)]
     glyph: IconLook,
+    /// The side of the square the disclosure measures ([`Disclosure::side`]).
+    side: f32,
+}
+
+/// How a [`Disclosure`] turns between closed and open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DisclosureTurn {
+    /// From pointing to the end of the line (closed) to pointing down (open).
+    #[default]
+    Down,
+    /// Along an axis: on `Axis::X` it points to the end edge while open and to the start edge while closed, mirrored in a
+    /// right-to-left interface; on `Axis::Y` it points down while open and up while closed.
+    Along(Axis),
+}
+
+impl DisclosureTurn {
+    /// The glyph's angle closed and open, clockwise from pointing to the end of the line, before mirroring.
+    const fn ends(self) -> (f32, f32) {
+        match self {
+            DisclosureTurn::Down => (0.0, QUARTER_TURN),
+            DisclosureTurn::Along(Axis::X) => (std::f32::consts::PI, 0.0),
+            DisclosureTurn::Along(_) => (-QUARTER_TURN, QUARTER_TURN),
+        }
+    }
 }
 
 /// A button bound to an open state, with the expanded state. A face shown by a title row or a tree row has no node.
@@ -179,12 +253,21 @@ pub struct Disclosure<'a> {
     /// Whether the disclosure is its own AccessKit node; a part of another component's node turns it off.
     #[prop]
     node: bool,
+    /// How the glyph turns between closed and open.
+    #[prop]
+    turn: DisclosureTurn,
 }
 
 impl<'a> Disclosure<'a> {
     /// A disclosure of `open`.
     pub fn new(open: Bind<'a, bool>) -> Self {
-        Disclosure { common: Common::new(), open, node: true }
+        Disclosure { common: Common::new(), open, node: true, turn: DisclosureTurn::default() }
+    }
+
+    /// The side of the square a disclosure measures under `control`, for a composite that lays out room for its face
+    /// in a hook that cannot measure one.
+    pub fn side(control: ControlMetrics) -> f32 {
+        control.icon
     }
 }
 
@@ -197,12 +280,13 @@ impl Component for Disclosure<'_> {
     type Output = EditResponse<bool>;
 
     fn style(cx: &StyleCx<'_>, _: DisclosureStyleKey) -> DisclosureStyle {
-        let side = cx.control().icon;
-        DisclosureStyle { metrics: Metrics::new().min_size(Vec2::splat(side)), glyph: IconLook::new(side, cx.quiet_ink()) }
+        let side = Self::side(cx.control());
+        let metrics = Metrics::new().min_size(Vec2::splat(side));
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), side }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.icon())
+        Vec2::splat(cx.style.side)
     }
 
     fn sense(&self) -> Sense {
@@ -230,7 +314,7 @@ impl Component for Disclosure<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
         let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
-        let points = DisclosureGlyph::new(open).path(rect, cx.env.direction());
+        let points = DisclosureGlyph::new(open).turned(self.turn).path(rect, cx.env.direction());
         ui.draw().fill(&PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
     }
 

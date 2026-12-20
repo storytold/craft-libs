@@ -4,7 +4,7 @@ use super::{TransformField, TransformRow};
 use craft_behavior::geometry::quad::{BoxState, SKEW_LIMIT};
 use craft_behavior::kurbo::{Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
-use craft_ui::canvas::RulerText;
+use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::runtime::env::{UnitKind, Units};
 
 /// The largest position of the box's reference point, in document units.
@@ -65,14 +65,16 @@ impl Default for SizeUnit {
 #[derive(Clone, Debug)]
 pub(super) struct Conversion {
     pub(super) rect: Rect,
-    pub(super) x: RulerText,
-    pub(super) y: RulerText,
+    /// The rulers X and Y are measured in, from their zero.
+    pub(super) rulers: CanvasRulers,
     pub(super) size: SizeUnit,
     pub(super) linked: bool,
     /// The document's size; without it X and Y read a typed percentage against the box's side.
     pub(super) document: Option<Size>,
     /// X and Y are the reference point's offset from where the box's origin point maps.
     pub(super) relative: bool,
+    /// The most decimals a length field shows for its unit; `None` takes the unit's own ([`UnitKind::decimals`]).
+    pub(super) length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl Conversion {
@@ -88,7 +90,7 @@ impl Conversion {
             let origin = state.origin_of_pivot(self.rect);
             (state.pivot, origin)
         } else {
-            (state.pivot, craft_behavior::kurbo::Point::ORIGIN)
+            (state.pivot, self.rulers.zero)
         };
         if axis == 0 { pivot.x - origin.x } else { pivot.y - origin.y }
     }
@@ -110,8 +112,8 @@ impl Conversion {
     /// The largest value a field shows or takes.
     pub(super) fn bound(&self, field: TransformField) -> f64 {
         match field {
-            TransformField::X => POSITION_LIMIT * self.x.units.per_doc,
-            TransformField::Y => POSITION_LIMIT * self.y.units.per_doc,
+            TransformField::X => POSITION_LIMIT * self.rulers.x.units.per_doc,
+            TransformField::Y => POSITION_LIMIT * self.rulers.y.units.per_doc,
             TransformField::W => self.limit(0) * self.per_factor(0),
             TransformField::H => self.limit(1) * self.per_factor(1),
             TransformField::Angle => ANGLE_LIMIT,
@@ -119,12 +121,13 @@ impl Conversion {
         }
     }
 
-    /// The unit a field counts in and the most decimals it shows.
+    /// The unit a field counts in and the most decimals it shows. A length shows the host's decimals for its unit when
+    /// the host gave a rule, else its unit's most.
     pub(super) fn format(&self, field: TransformField) -> (UnitKind, usize) {
-        let end = |kind: UnitKind| *kind.decimals().end();
+        let end = |kind: UnitKind| self.length_decimals.map_or_else(|| *kind.decimals().end(), |rule| rule(kind));
         match (field, &self.size) {
-            (TransformField::X, _) => (self.x.kind, end(self.x.kind)),
-            (TransformField::Y, _) => (self.y.kind, end(self.y.kind)),
+            (TransformField::X, _) => (self.rulers.x.kind, end(self.rulers.x.kind)),
+            (TransformField::Y, _) => (self.rulers.y.kind, end(self.rulers.y.kind)),
             (TransformField::W, SizeUnit::Length { x, .. }) => (x.kind, end(x.kind)),
             (TransformField::H, SizeUnit::Length { y, .. }) => (y.kind, end(y.kind)),
             (TransformField::W | TransformField::H, SizeUnit::Percent { decimals }) => (UnitKind::Percent, *decimals),
@@ -132,12 +135,30 @@ impl Conversion {
         }
     }
 
+    fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {
+        let mut parts = state.parts(self.rect, skew_v);
+        if half_turn_scales {
+            parts.w = -parts.w;
+            parts.h = -parts.h;
+            parts.angle = (parts.angle + 360.0).rem_euclid(360.0) - 180.0;
+        }
+        parts
+    }
+
+    pub(super) fn shown_row(&self, row: &TransformRow, field: TransformField) -> f64 {
+        if row.half_turn_scales { self.shown_parts(&row.state, row.skew_v, true, field) } else { self.shown(&row.state, row.skew_v, field) }
+    }
+
     /// What `field` shows for `state`, whose V skew is `skew_v`.
     pub(super) fn shown(&self, state: &BoxState, skew_v: f64, field: TransformField) -> f64 {
-        let parts = state.parts(self.rect, skew_v);
+        self.shown_parts(state, skew_v, false, field)
+    }
+
+    fn shown_parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool, field: TransformField) -> f64 {
+        let parts = self.parts(state, skew_v, half_turn_scales);
         match field {
-            TransformField::X => self.position(state, 0) * self.x.units.per_doc,
-            TransformField::Y => self.position(state, 1) * self.y.units.per_doc,
+            TransformField::X => self.position(state, 0) * self.rulers.x.units.per_doc,
+            TransformField::Y => self.position(state, 1) * self.rulers.y.units.per_doc,
             TransformField::W => parts.w * self.per_factor(0),
             TransformField::H => parts.h * self.per_factor(1),
             TransformField::Angle => parts.angle,
@@ -149,12 +170,15 @@ impl Conversion {
     /// The box and V skew after `field` is set to `value`: X and Y move the box with its reference point; the others
     /// scale, turn and skew it about the reference point. Linked, the other side of W or H follows by the same
     /// factor, each kept within its limit.
-    fn edit(&self, state: &BoxState, skew_v: f64, field: TransformField, value: f64) -> (BoxState, f64) {
-        let now = state.parts(self.rect, skew_v);
+    fn edit(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool, field: TransformField, value: f64) -> (BoxState, f64) {
+        if half_turn_scales && value == self.shown_parts(state, skew_v, true, field) {
+            return (*state, skew_v);
+        }
+        let now = self.parts(state, skew_v, half_turn_scales);
         let mut to = now;
         match field {
-            TransformField::X => return (state.moved(Vec2::new(value / self.x.units.per_doc - self.position(state, 0), 0.0)), skew_v),
-            TransformField::Y => return (state.moved(Vec2::new(0.0, value / self.y.units.per_doc - self.position(state, 1))), skew_v),
+            TransformField::X => return (state.moved(Vec2::new(value / self.rulers.x.units.per_doc - self.position(state, 0), 0.0)), skew_v),
+            TransformField::Y => return (state.moved(Vec2::new(0.0, value / self.rulers.y.units.per_doc - self.position(state, 1))), skew_v),
             TransformField::W | TransformField::H => {
                 let axis = usize::from(field == TransformField::H);
                 let factor = value / self.per_factor(axis);
@@ -174,13 +198,49 @@ impl Conversion {
             TransformField::SkewH => to.skew_h = value,
             TransformField::SkewV => to.skew_v = value,
         }
+        if half_turn_scales {
+            // with_parts intentionally re-decomposes between operations. An alternate readout's
+            // signed axes must instead apply this one field relative to the displayed basis,
+            // or a sign edit can acquire an unintended half turn during re-decomposition.
+            let edited = match field {
+                TransformField::W | TransformField::H => state.scaled_about_pivot(to.w / nonzero(now.w), to.h / nonzero(now.h)),
+                TransformField::Angle => state.turned_about_pivot((to.angle - now.angle).to_radians()),
+                TransformField::SkewH | TransformField::SkewV => {
+                    // Keep the canonical axes/angle unchanged and let the existing public
+                    // conversion apply only skew; its low-level skew helper is private.
+                    let mut canonical = state.parts(self.rect, skew_v);
+                    canonical.skew_h = to.skew_h;
+                    canonical.skew_v = to.skew_v;
+                    state.with_parts(self.rect, skew_v, canonical)
+                }
+                _ => *state, // X and Y returned their translation above.
+            };
+            return (edited, to.skew_v);
+        }
         (state.with_parts(self.rect, skew_v, to), to.skew_v)
     }
 
     /// The row after `field` is set to `value` in `row`.
     pub(super) fn row(&self, row: &TransformRow, field: TransformField, value: f64) -> TransformRow {
-        let (state, skew_v) = self.edit(&row.state, row.skew_v, field, value);
-        TransformRow { state, skew_v }
+        let (state, skew_v) = self.edit(&row.state, row.skew_v, row.half_turn_scales, field, value);
+        // A field can change the readout branch (e.g. changing one negative side to positive).
+        // Keep the branch that was actually typed, not a stale sign inversion on the next pass.
+        let desired = self.parts(&row.state, row.skew_v, row.half_turn_scales);
+        let raw = state.parts(self.rect, skew_v);
+        let (wanted_w, wanted_h) = match field {
+            TransformField::W => (value / self.per_factor(0), desired.h),
+            TransformField::H => (desired.w, value / self.per_factor(1)),
+            _ => (desired.w, desired.h),
+        };
+        let half_turn_scales = row.half_turn_scales
+            && if wanted_w != 0.0 && raw.w != 0.0 {
+                wanted_w.is_sign_negative() != raw.w.is_sign_negative()
+            } else if wanted_h != 0.0 && raw.h != 0.0 {
+                wanted_h.is_sign_negative() != raw.h.is_sign_negative()
+            } else {
+                false
+            };
+        TransformRow { state, skew_v, half_turn_scales }
     }
 
     /// The reader of typed text for `field`: the field's own unit spellings, and for lengths and percentages every
@@ -198,7 +258,7 @@ impl Conversion {
                     _ => self.side(axis),
                 }
                 .max(NO_SIDE);
-                units.document_reader(kind, side, pixels_per_inch(self.x, points), points)
+                units.document_reader(kind, side, pixels_per_inch(self.rulers.x, points), points)
             }
         };
         NumberCodec::new(reader, decimals)

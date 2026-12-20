@@ -15,6 +15,8 @@ pub struct Span<'a> {
     pub tabular: bool,
     /// The monospace face.
     pub mono: bool,
+    /// A mono span set at its run's role size instead of the theme's mono size.
+    pub role_size: bool,
     /// The muted text colour.
     pub muted: bool,
     /// A shortcut hint: muted.
@@ -23,8 +25,12 @@ pub struct Span<'a> {
     pub highlight: bool,
     /// Underlined in the span's colour, `stroke.thin` wide, along the bottom of the line box.
     pub underline: bool,
+    /// Struck through in the span's colour, `stroke.thin` wide, as `underline` draws its line.
+    pub strikethrough: bool,
     /// The role's semibold face, at the role's size.
     pub strong: bool,
+    /// A link in a paragraph: drawn in the run's link colour, and the only part of the paragraph that takes the pointer.
+    pub link: bool,
     /// Underlined in the ink of this tone.
     pub flag: Option<Tone>,
 }
@@ -37,13 +43,22 @@ impl<'a> Span<'a> {
             italic: false,
             tabular: false,
             mono: false,
+            role_size: false,
             muted: false,
             shortcut: false,
             highlight: false,
             underline: false,
+            strikethrough: false,
             strong: false,
+            link: false,
             flag: None,
         }
+    }
+
+    /// Makes the span a link: it takes the run's link colour and the pointer.
+    pub fn link(mut self) -> Self {
+        self.link = true;
+        self
     }
 
     /// Underlines the span in the ink of `tone` (spelling `Bad`, grammar `Info`).
@@ -64,9 +79,16 @@ impl<'a> Span<'a> {
         self
     }
 
-    /// The monospace face.
+    /// The monospace face, at the theme's mono size.
     pub fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+
+    /// Sets a mono span at its run's role size instead of the theme's mono size: a readout that grows through the type
+    /// roles. A span that is not mono keeps its role's size anyway.
+    pub fn at_role_size(mut self) -> Self {
+        self.role_size = true;
         self
     }
 
@@ -91,6 +113,12 @@ impl<'a> Span<'a> {
     /// Underlined: a link, or the mnemonic letter of a menu title.
     pub fn underline(mut self) -> Self {
         self.underline = true;
+        self
+    }
+
+    /// Struck through: text that stands for something removed or done.
+    pub fn strikethrough(mut self) -> Self {
+        self.strikethrough = true;
         self
     }
 

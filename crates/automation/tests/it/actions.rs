@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use craft_automation::actions::ActionList;
 use craft_automation::ui::actions::mock::{FakeActionsHost, action, list_of};
-use craft_automation::ui::actions::{ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, INCLUDE_COLUMN};
+use craft_automation::ui::actions::{
+    ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, INCLUDE_COLUMN, StepCells,
+};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 
@@ -29,16 +31,20 @@ fn app(list: ActionList) -> App {
     App { state: ActionsPanelState::default(), list, host: FakeActionsHost::prefixed("Run "), events: Vec::new() }
 }
 
-fn show(ui: &mut Ui, app: &mut App) {
+fn show(ui: &mut Ui, app: &mut App, cells: StepCells) {
     let App { state, list, host, events } = app;
-    let out = ActionsPanel::new(state, list).host(&*host).show(ui);
+    let out = ActionsPanel::new(state, list).host(&*host).step_cells(cells).show(ui);
     events.extend(out.events);
 }
 
 fn rig(app: App) -> (Fixture, Shared) {
+    rig_cells(app, StepCells::default())
+}
+
+fn rig_cells(app: App, cells: StepCells) -> (Fixture, Shared) {
     let shared = Rc::new(RefCell::new(app));
     let shown = Rc::clone(&shared);
-    let mut fixture = Fixture::new(move |ui| show(ui, &mut shown.borrow_mut()));
+    let mut fixture = Fixture::new(move |ui| show(ui, &mut shown.borrow_mut(), cells));
     fixture.room(PANEL);
     fixture.settle();
     (fixture, shared)
@@ -247,4 +253,212 @@ fn actions_panel_menu_offers_the_library_commands() {
     assert!(!C::ClearAll.state(&panel, &ActionList::new(), idle).is_enabled());
     let events: Vec<_> = [C::ClearAll, C::Reset, C::Replace].into_iter().map(|c| c.run(&mut panel, &list, idle)).collect();
     assert_eq!(events, [ActionsEvent::ClearAll, ActionsEvent::Reset, ActionsEvent::Replace].map(|event| Some(ActionsMenuAction::Event(event))));
+}
+
+/// A step row has an include and a dialog cell, or with `StepCells::Include` the include cell only; a set row with steps
+/// has an include cell whose press reports a toggle of the set, and a set without steps has none.
+#[trial]
+fn a_set_row_has_an_include_cell_and_the_include_variant_has_no_dialog_column() {
+    let mut shown = app(two_sets());
+    shown.state.expanded.insert("First".into());
+    let (fixture, _) = rig(shown);
+    assert!(fixture.by_label("Include in playback: Run b").is_some(), "a step row has its include cell");
+    assert!(fixture.by_label("Show dialog during playback: Run b").is_some(), "and its dialog cell");
+
+    let mut list = two_sets();
+    list.new_set("Hollow").unwrap();
+    let mut shown = app(list);
+    shown.state.expanded.insert("First".into());
+    let (mut fixture, shared) = rig_cells(shown, StepCells::Include);
+    assert!(fixture.by_label("Include in playback: Run b").is_some(), "the include cell stays");
+    assert!(fixture.by_label("Show dialog during playback: Run b").is_none(), "the dialog cell is left out");
+    assert!(fixture.by_label("Include in playback: Hollow").is_none(), "a set with no steps has no include cell");
+
+    let cell = node(&fixture, "Include in playback: Alpha");
+    click(&mut fixture, cell.center());
+    let toggled = take(&shared).into_iter().any(|event| {
+        matches!(event, ActionsEvent::Toggle(craft_ui::contract::SweepStep::Flip(edit))
+            if edit.key == ActionSelection::Set("Alpha".into()) && edit.column == INCLUDE_COLUMN)
+    });
+    assert!(toggled, "a press on a set's include cell reports a toggle of the set");
+}
+
+/// Shift on a later set row selects the sets between, across an expanded set's action rows; Delete reports the range in
+/// one event; a click on an action clears the range.
+#[trial]
+fn shift_clicking_a_set_selects_the_range_and_delete_reports_it_once() {
+    let list = list_of(vec![
+        action("Loose", None, &["a"]),
+        action("First", Some("Alpha"), &["b"]),
+        action("Second", Some("Beta"), &["c"]),
+        action("Third", Some("Gamma"), &["d"]),
+    ]);
+    let (mut fixture, shared) = rig(app(list));
+    let (first, last) = (node(&fixture, "Alpha").center(), node(&fixture, "Gamma").center());
+    click(&mut fixture, first);
+    fixture.hold(Modifiers::SHIFT);
+    click(&mut fixture, last);
+    fixture.hold(Modifiers::NONE);
+    let names = ["Alpha", "Beta", "Gamma"].map(str::to_owned).to_vec();
+    assert_eq!(shared.borrow().state.selected_sets, names, "the sets between, in list order, not the actions among them");
+
+    take(&shared);
+    fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+    let events = take(&shared);
+    let deletes: Vec<_> = events.iter().filter(|event| matches!(event, ActionsEvent::Delete(_) | ActionsEvent::DeleteSets(_))).collect();
+    assert_eq!(deletes, [&ActionsEvent::DeleteSets(names)], "one event for the range");
+
+    let row = node(&fixture, "First").center();
+    click(&mut fixture, row);
+    assert!(shared.borrow().state.selected_sets.is_empty(), "a click on an action ends the range");
+    assert_eq!(shared.borrow().state.selected, Some(ActionSelection::Action(1)));
+}
+
+/// A right-click at `pos`, with the pointer moved there first.
+fn right_click(fixture: &mut Fixture, pos: Pos2) {
+    fixture.frame(vec![pointer::moved(pos)]);
+    fixture.frame(vec![pointer::secondary(pos, true)]);
+    fixture.frame(vec![pointer::secondary(pos, false)]);
+    fixture.idle(2);
+}
+
+/// What the row `item` of the menu a right-click on `row` opens reports.
+fn menu_ran(fixture: &mut Fixture, shared: &Shared, row: &str, item: &str) -> Vec<ActionsEvent> {
+    let at = node(fixture, row).center();
+    right_click(fixture, at);
+    let at = node(fixture, item).center();
+    click(fixture, at);
+    take(shared)
+}
+
+/// A right-click on an action or a set selects it and opens its menu, whose rows report their event for that row;
+/// Play reports nothing while an action plays.
+#[trial]
+fn a_rows_menu_selects_the_row_and_reports_its_rows_for_it() {
+    let (mut fixture, shared) = rig(app(two_sets()));
+    assert_eq!(menu_ran(&mut fixture, &shared, "First", "Action Options…"), [ActionsEvent::ActionOptions(1)]);
+    assert_eq!(shared.borrow().state.selected, Some(ActionSelection::Action(1)), "the right-click selects the action");
+    assert_eq!(menu_ran(&mut fixture, &shared, "Second", "Duplicate"), [ActionsEvent::Duplicate(ActionSelection::Action(2))]);
+    assert_eq!(menu_ran(&mut fixture, &shared, "Alpha", "Delete Set"), [ActionsEvent::Delete(ActionSelection::Set("Alpha".into()))]);
+    assert_eq!(shared.borrow().state.selected, Some(ActionSelection::Set("Alpha".into())), "the right-click selects the set");
+
+    let mut playing = app(two_sets());
+    playing.host.playing = true;
+    let (mut fixture, shared) = rig(playing);
+    assert_eq!(menu_ran(&mut fixture, &shared, "First", "Play"), [], "Play is off while an action plays");
+}
+
+/// The Delete events among `events`.
+fn deletes(events: &[ActionsEvent]) -> Vec<ActionsEvent> {
+    events.iter().filter(|event| matches!(event, ActionsEvent::Delete(_) | ActionsEvent::DeleteSets(_))).cloned().collect()
+}
+
+/// While an action records, a selected step is deleted by the footer's Delete, the Delete key and a drop on Delete; when
+/// the host locks Delete while recording, the footer's Delete is off and none of them reports anything.
+#[trial]
+fn a_host_that_locks_delete_while_recording_turns_the_footer_and_the_key_off() {
+    for locked in [false, true] {
+        let mut shown = app(two_sets());
+        shown.state.expanded.insert("Loose".into());
+        shown.host.recording = Some(0);
+        shown.host.locks_delete_while_recording = locked;
+        let (mut fixture, shared) = rig(shown);
+        let step = node(&fixture, "Run a").center();
+        click(&mut fixture, step);
+        assert_eq!(shared.borrow().state.selected, Some(ActionSelection::Step(0, 0)), "the click selects the step");
+        take(&shared);
+        let expected = if locked { Vec::new() } else { vec![ActionsEvent::Delete(ActionSelection::Step(0, 0))] };
+
+        let delete = node(&fixture, "Delete");
+        assert_eq!(fixture.tree().is_disabled_key(delete.node), locked, "the footer's Delete is off only when locked");
+        click(&mut fixture, delete.center());
+        assert_eq!(deletes(&take(&shared)), expected, "the footer's Delete, locked: {locked}");
+
+        click(&mut fixture, step);
+        take(&shared);
+        fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+        assert_eq!(deletes(&take(&shared)), expected, "the Delete key, locked: {locked}");
+
+        let to = node(&fixture, "Delete").center();
+        drag_to(&mut fixture, step, to);
+        assert_eq!(deletes(&take(&shared)), expected, "the step dropped on Delete, locked: {locked}");
+    }
+}
+
+/// The panel menu's Delete takes a selected step while recording, and is off and runs nothing when the facts lock it;
+/// the lock does nothing while no action records.
+#[trial]
+fn the_panel_menus_delete_follows_the_lock_while_recording() {
+    use craft_automation::ui::actions::{ActionsMenuAction, ActionsMenuFacts, ActionsPanelCommands as C};
+    let list = two_sets();
+    let mut panel = ActionsPanelState { selected: Some(ActionSelection::Step(0, 0)), ..ActionsPanelState::default() };
+    let recording = ActionsMenuFacts::new().recording(true);
+    let locked = recording.locks_delete_while_recording(true);
+    let event = Some(ActionsMenuAction::Event(ActionsEvent::Delete(ActionSelection::Step(0, 0))));
+    assert!(C::Delete.state(&panel, &list, recording).is_enabled());
+    assert_eq!(C::Delete.run(&mut panel, &list, recording), event);
+    assert!(!C::Delete.state(&panel, &list, locked).is_enabled(), "off while recording when locked");
+    assert_eq!(C::Delete.run(&mut panel, &list, locked), None);
+    let idle = ActionsMenuFacts::new().locks_delete_while_recording(true);
+    assert!(C::Delete.state(&panel, &list, idle).is_enabled(), "the lock applies only while recording");
+    assert_eq!(C::Delete.run(&mut panel, &list, idle), event);
+}
+
+/// Two actions that share a name (in two sets) open on their own: opening the second shows its steps only (#26172).
+#[trial]
+fn same_named_actions_expand_on_their_own() {
+    let mut shown = app(list_of(vec![action("Twin", Some("C"), &["a"]), action("Twin", Some("D"), &["b"])]));
+    let list = shown.list.clone();
+    shown.state.set_expanded(&list, 1, true);
+    assert!(shown.state.is_expanded(&list, 1) && !shown.state.is_expanded(&list, 0));
+    let (fixture, _) = rig(shown);
+    assert!(fixture.by_label("Run b").is_some(), "the second Twin shows its step");
+    assert!(fixture.by_label("Run a").is_none(), "the first Twin stays closed");
+}
+
+/// No action name is the key of another action's expansion, not even one spelled like a namesake's key (#26172).
+#[trial]
+fn an_action_name_never_shares_a_namesakes_expansion() {
+    let names = ["Twin\u{1f}2", "\u{1f}2\u{1f}Twin"];
+    let mut actions = vec![action("Twin", None, &["a"]), action("Twin", None, &["b"])];
+    actions.extend(names.iter().map(|name| action(name, None, &["c"])));
+    let list = list_of(actions);
+    let mut state = ActionsPanelState::default();
+    state.set_expanded(&list, 1, true);
+    assert!(!state.is_expanded(&list, 2) && !state.is_expanded(&list, 3), "only the second Twin opens");
+}
+
+/// Expansion stays with the action when a drag moves it past a namesake, and when an earlier namesake is deleted
+/// (#26172).
+#[trial]
+fn a_namesakes_expansion_follows_it_through_moves_and_deletes() {
+    let mut shown = app(list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["b"]), action("End", None, &["c"])]));
+    let list = shown.list.clone();
+    shown.state.set_expanded(&list, 0, true);
+    let (mut fixture, shared) = rig(shown);
+    let (from, to) = (node(&fixture, "Twin").center(), at(&node(&fixture, "End"), 0.9));
+    drag_to(&mut fixture, from, to);
+    assert_eq!(moves(&take(&shared)), [(ActionSelection::Action(0), ActionPlace::action(2, None))]);
+    let mut shown = shared.borrow_mut();
+    shown.list.move_action(0, 2).unwrap();
+    let list = shown.list.clone();
+    assert!(shown.state.is_expanded(&list, 2) && !shown.state.is_expanded(&list, 0), "the moved Twin stays open, the other closed");
+
+    shown.state.remove_expanded(&list, 0);
+    shown.list.delete_action(0).unwrap();
+    let list = shown.list.clone();
+    assert!(shown.state.is_expanded(&list, 1), "the open Twin stays open when the closed one goes");
+}
+
+/// Renaming an action keeps every action's expansion: its namesake's count moves with the rename (#26172).
+#[trial]
+fn a_rename_keeps_the_namesakes_expansion() {
+    let mut list = list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["b"])]);
+    let mut state = ActionsPanelState::default();
+    state.set_expanded(&list, 1, true);
+    for (index, name) in [(0, "Other"), (1, " Other ")] {
+        state.rename_expanded(&list.clone(), index, name);
+        list.rename(index, name, |_, _, _| {}).unwrap();
+        assert!(state.is_expanded(&list, 1) && !state.is_expanded(&list, 0), "the second action stays open after renaming {index}");
+    }
 }

@@ -55,20 +55,18 @@ fn a_recording_that_was_never_finalised_still_gives_its_audio() {
     assert_eq!(probe(&file, Some("wav")).unwrap().frames, 200);
 }
 
-/// Whether an empty `data` chunk is followed by chunks alone is decided by walking the rest of the
-/// file. Doing that for every empty `data` chunk made parsing quadratic in their number (minutes
-/// for this 4 MB file); only the first one is used.
+/// Only the first of many empty `data` chunks is used, and what follows it is metadata. The unit
+/// test `read::wav::tests::many_empty_data_chunks_walk_the_rest_of_the_file_once` counts the chunk
+/// headers the parser walks.
 #[test]
-fn many_empty_data_chunks_parse_in_linear_time() {
+fn many_empty_data_chunks_are_followed_by_metadata_not_samples() {
     let mut b = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0".to_vec();
     b.extend_from_slice(&[1, 0, 1, 0, 0x80, 0xBB, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0]);
     b.extend_from_slice(&b"data\0\0\0\0".repeat(100_000));
     b.extend_from_slice(&b"junk\0\0\0\0".repeat(400_000));
     let n = (b.len() - 8) as u32;
     b[4..8].copy_from_slice(&n.to_le_bytes());
-    let t = std::time::Instant::now();
     let info = probe(&b, Some("wav")).unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "parse took {:?}", t.elapsed());
     // The chunks after the first empty `data` chunk are metadata, not samples.
     assert_eq!(info.frames, 0);
     assert_eq!(decode(&b, Some("wav")).unwrap().1.frames(), 0);

@@ -4,19 +4,22 @@
 
 use egui::{AreaState, Context, Id, Order, Rect};
 
-/// The interact rects, in screen space, of the interactive egui widgets of the running pass that egui's hit test
+/// The ids and interact rects, in screen space, of the interactive egui widgets of the running pass that egui's hit test
 /// puts above the widget `below`: those on a layer higher in its order, or later on `below`'s layer. A layer that is
 /// not interactable is click-through and holds none. Widgets in `skip` are left out. Empty when `below` is not shown
 /// in the pass.
-pub(crate) fn above(ctx: &Context, below: Id, skip: &[Id]) -> Vec<Rect> {
+pub(crate) fn above(ctx: &Context, below: Id, skip: &[Id]) -> Vec<(Id, Rect)> {
     let (base, layers) = ctx.viewport(|viewport| {
         let widgets = &viewport.this_pass.widgets;
         let Some(base) = widgets.get(below).map(|rect| rect.layer_id) else { return (None, Vec::new()) };
         let mut layers = Vec::new();
         for (layer, rects) in widgets.layers().filter(|(layer, _)| layer.order.allow_interaction()) {
             let after = if *layer == base { rects.iter().position(|rect| rect.id == below).map_or(rects.len(), |at| at + 1) } else { 0 };
-            let hits: Vec<Rect> =
-                rects[after..].iter().filter(|rect| rect.sense.interactive() && !skip.contains(&rect.id)).map(|rect| rect.interact_rect).collect();
+            let hits: Vec<(Id, Rect)> = rects[after..]
+                .iter()
+                .filter(|rect| rect.sense.interactive() && !skip.contains(&rect.id))
+                .map(|rect| (rect.id, rect.interact_rect))
+                .collect();
             if !hits.is_empty() {
                 layers.push((*layer, hits));
             }
@@ -36,7 +39,7 @@ pub(crate) fn above(ctx: &Context, below: Id, skip: &[Id]) -> Vec<Rect> {
             continue;
         }
         let to_screen = ctx.layer_transform_to_global(layer).unwrap_or(egui::emath::TSTransform::IDENTITY);
-        found.extend(hits.into_iter().map(|rect| to_screen * rect));
+        found.extend(hits.into_iter().map(|(id, rect)| (id, to_screen * rect)));
     }
     found
 }
