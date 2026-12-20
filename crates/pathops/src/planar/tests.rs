@@ -1477,6 +1477,38 @@ fn cut_out_work_grows_with_the_outline_not_its_square() {
     assert!(large <= small * 5, "{small} then {large} for four times the segments");
 }
 
+/// The long diagonals of a hatch drawn in one stroke have bounds that nearly all overlap. Each is
+/// compared with the few others near it, not with every one whose bounds hold the point.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_diagonal_hatch() {
+    let work = |n: usize| {
+        let step = 1000.0 / n as f64;
+        let hatch: Vec<_> = (0..n).map(|i| (i as f64 * step + (i % 2) as f64 * 1000.0, (i % 2) as f64 * 1000.0)).collect();
+        let path = PathData::single(poly(&hatch, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&hatch[1..n - 1], false), false, 1e-3).expect("on the hatch");
+        assert_eq!(rest.subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(201), work(801));
+    assert!(large <= small * 10, "{small} then {large} for four times the segments");
+}
+
+/// The segments of a level or nearly level line are not cut into thousands of pieces the size of the
+/// lookup grid's cells, which have almost no height there.
+#[test]
+fn cut_out_splits_the_segments_of_a_nearly_level_line_into_few_pieces() {
+    for height in [0.0, 0.002, 0.1] {
+        let line: Vec<_> = (0..101).map(|i| (i as f64 * 10.0, (i % 2) as f64 * height)).collect();
+        let path = PathData::single(poly(&line, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&line[1..100], false), false, 1e-3).expect("on the line");
+        assert_eq!(rest.subpaths.len(), 2);
+        let work = work_done() - started;
+        assert!(work < 100 * 200, "{height} high: {work} for 100 segments");
+    }
+}
+
 #[test]
 fn cut_out_work_is_bounded_when_the_outline_retraces_itself() {
     let work = |n: usize| {

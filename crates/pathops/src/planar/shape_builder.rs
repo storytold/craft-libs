@@ -1,4 +1,4 @@
-use super::index::RectIndex;
+use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
 
@@ -290,19 +290,20 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     // Where the subpath touches itself, another run can join the same ends: the one to cut lies on
     // the piece. Compare points on every segment with nearby segments of the other run.
     let index = |sp: &SubPath| {
-        RectIndex::new(
-            (0..sp.segment_count())
-                .map(|k| {
-                    let seg = sp.segment(k);
-                    (kurbo::Shape::bounding_box(&seg).inflate(2.0 * tol, 2.0 * tol), seg)
-                })
-                .collect(),
-        )
+        let segs = (0..sp.segment_count()).map(|k| PathSeg::Cubic(sp.segment(k))).map(|seg| (kurbo::Shape::bounding_box(&seg), seg));
+        RectIndex::with_footprint(segs.collect(), |r, seg, cell| {
+            // The cells of a nearly level or upright run have almost no height or width. A segment
+            // crosses few of them along it, so it is cut into 64 pieces at most.
+            let footprint = segment_footprint(r, seg, cell.max(r.width().max(r.height()) / 64.0));
+            #[cfg(test)]
+            super::index::note_work(footprint.len());
+            footprint
+        })
     };
     let piece_index = index(piece);
-    let follows = |sp: &SubPath, other: &RectIndex<CubicBez>| {
+    let follows = |sp: &SubPath, other: &RectIndex<PathSeg>| {
         use kurbo::ParamCurveNearest;
-        let near = |p: Point| other.at(p, 0.0).any(|seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
+        let near = |p: Point| other.at(p, 2.0 * tol).any(|seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
         (0..sp.segment_count()).all(|k| [0.25, 0.5, 0.75].into_iter().all(|t| near(sp.segment(k).eval(t))))
     };
     let fits = |(from, on): (f64, f64)| {
