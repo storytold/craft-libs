@@ -1306,6 +1306,69 @@ mod tests {
 
     use super::*;
 
+    fn rectangle_for_area(points: [Point; 4], closed: bool) -> PathData {
+        PathData::single(SubPath::polyline(&points, closed))
+    }
+
+    fn swept_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
+        let contours = normalize_bez(&fill_bezpath(path), rule)?;
+        Ok(contours.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
+    }
+
+    #[test]
+    fn ordinary_rectangles_measure_filled_area_without_a_sweep() {
+        for (x, y, w, h) in [(-3.0, 7.0, 9.0, 4.0), (0.125, -0.375, 0.25, 0.625)] {
+            let points = [Point::new(x, y), Point::new(x + w, y), Point::new(x + w, y + h), Point::new(x, y + h)];
+            for reverse in [false, true] {
+                let mut points = points;
+                if reverse {
+                    points.reverse();
+                }
+                for _ in 0..points.len() {
+                    for closed in [false, true] {
+                        let path = rectangle_for_area(points, closed);
+                        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                            let expected = swept_area(&path, rule).unwrap();
+                            assert!((expected - w * h).abs() < 1e-9, "{points:?}: {expected}");
+                            NORMALIZE_SWEEPS.with(|n| n.set(0));
+                            assert!((area(&path, rule) - expected).abs() < 1e-9);
+                            assert!((try_area(&path, rule).unwrap() - expected).abs() < 1e-9);
+                            assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 0, "{points:?}");
+                        }
+                    }
+                    points.rotate_left(1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn special_or_ambiguous_area_inputs_keep_the_existing_sweep_and_errors() {
+        let points = [Point::new(0.0, 0.0), Point::new(9.0, 0.0), Point::new(9.0, 4.0), Point::new(0.0, 4.0)];
+        let rectangle = rectangle_for_area(points, true);
+        let tiny = rectangle_for_area([points[0], Point::new(1e-7, 0.0), Point::new(1e-7, 4.0), points[3]], true);
+        let crossing = rectangle_for_area([points[0], points[2], points[1], points[3]], true);
+        let duplicate = rectangle_for_area([points[0], points[1], points[1], points[3]], true);
+        let sloped = rectangle_for_area([points[0], Point::new(9.0, 1e-7), points[2], points[3]], true);
+        let nonfinite = rectangle_for_area([points[0], Point::new(f64::NAN, 0.0), points[2], points[3]], true);
+        let distant = rectangle_for_area(points.map(|p| p + kurbo::Vec2::new(1e15, 0.0)), true);
+        let mut curved = rectangle.clone();
+        curved.subpaths[0].anchors[0].h_out = Point::new(2.0, -5.0);
+        let repeated = PathData::new(vec![rectangle.subpaths[0].clone(), rectangle.subpaths[0].clone()]);
+        for (label, path) in [
+            ("tiny", tiny), ("crossing", crossing), ("duplicate", duplicate), ("sloped", sloped),
+            ("nonfinite", nonfinite), ("distant", distant), ("curved", curved), ("repeated", repeated),
+            ("empty", PathData::default()),
+        ] {
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let expected = swept_area(&path, rule);
+                NORMALIZE_SWEEPS.with(|n| n.set(0));
+                assert_eq!(try_area(&path, rule), expected, "{label}: {rule:?}");
+                assert_eq!(area(&path, rule), expected.unwrap_or_default(), "{label}: {rule:?}");
+                assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 2, "{label}: {rule:?}");
+            }
+        }
+    }
     /// A quarter-circle-like arc, the input curve the pieces below are cut from.
     fn arc() -> CubicBez {
         CubicBez::new((0.0, 0.0), (0.0, 55.0), (45.0, 100.0), (100.0, 100.0))
