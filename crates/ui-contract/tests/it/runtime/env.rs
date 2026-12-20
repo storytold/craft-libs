@@ -595,6 +595,32 @@ fn zoom_percent_follows_the_zoom_precision() {
     });
 }
 
+#[trial]
+fn fractional_zoom_percent_agrees_with_the_codec_below_two_decimals() {
+    use craft_behavior::Codec;
+    use craft_ui::runtime::env::ZoomPrecision;
+    Frames::new().frame(vec![], |ui| {
+        let units = Env::of(ui).units();
+        let shown = units.zoom_percent(0.0004);
+        let codec = units.zoom_codec();
+        let number = codec.format(&Some(0.0004));
+        assert!(number == "0.0004" || number == "0,0004", "{number}");
+        assert!(shown.contains(&number), "{shown}");
+        let boundary = 0.00095;
+        let number = codec.format(&Some(boundary));
+        assert!(number == "0.0009" || number == "0,0009", "{number}");
+        assert!(units.zoom_percent(boundary).contains(&number), "{}", units.zoom_percent(boundary));
+        let whole = with_env(
+            ui,
+            |o| {
+                o.values.set(ZoomPrecision::Whole);
+            },
+            |ui| Env::of(ui).units().zoom_percent(0.0004),
+        );
+        assert!(!whole.contains('.') && !whole.contains(','), "{whole}");
+    });
+}
+
 /// The units of a scope are built once: every read of them shares the readers built so far, and a scope that sets its
 /// point size reads units of its own.
 #[trial]
