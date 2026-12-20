@@ -20,6 +20,16 @@ fn sidebearing_links_preserve_ink_width_and_the_unlinked_side() -> Result<(), Er
 }
 
 #[test]
+fn cycle_diagnostics_name_a_member_instead_of_a_blocked_dependent() {
+    let base = measured();
+    let links = BTreeMap::from([
+        ("A".into(), Links { advance: Some(Link::new("B", Metric::Advance)), ..Default::default() }),
+        ("B".into(), Links { advance: Some(Link::new("C", Metric::Advance)), ..Default::default() }),
+        ("C".into(), Links { advance: Some(Link::new("B", Metric::Advance)), ..Default::default() }),
+    ]);
+    assert_eq!(resolve(&base, &links), Err(Error::Cycle("B".into(), Metric::Advance)));
+}
+#[test]
 fn independent_links_derive_the_third_metric() -> Result<(), Error> {
     let base = measured();
     let links = BTreeMap::from([(

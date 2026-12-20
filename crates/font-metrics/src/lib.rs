@@ -7,7 +7,7 @@
 //! returning a new set of metrics.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(test)]
 mod tests;
@@ -187,7 +187,19 @@ pub fn resolve(measured: &BTreeMap<String, Spacing>, links: &BTreeMap<String, Li
             }
         }
     }
-    if let Some((&key, _)) = remaining.iter().find(|(_, count)| **count > 0) {
+    if let Some((&first, _)) = remaining.iter().find(|(_, count)| **count > 0) {
+        // An unresolved key may only depend on a cycle. Follow unresolved dependencies until
+        // one repeats, so the diagnostic identifies a metric that actually needs correction.
+        let mut visited = BTreeSet::new();
+        let mut key = first;
+        while visited.insert(key) {
+            key = expressions[&key]
+                .dependencies()
+                .into_iter()
+                .flatten()
+                .find(|dep| remaining.get(dep).is_some_and(|count| *count > 0))
+                .ok_or_else(|| Error::InvalidLink(key.0.to_owned(), key.1))?;
+        }
         return Err(Error::Cycle(key.0.to_owned(), key.1));
     }
     let mut out = BTreeMap::new();
