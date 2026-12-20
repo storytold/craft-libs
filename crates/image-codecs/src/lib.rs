@@ -29,6 +29,8 @@ pub mod exr_stream;
 mod fidelity;
 mod format;
 mod image;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
+pub mod indexed_cells;
 mod inspection;
 pub mod jp2_probe;
 pub mod jpeg_inks;
