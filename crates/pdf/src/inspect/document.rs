@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{PageRect, PageSpace};
+use super::{Limits, PageRect, PageSpace};
 use crate::pdfdoc::pdfdoc_char;
 use crate::syntax::Pdf;
 use crate::syntax::object::dict::keys::{
@@ -37,11 +37,11 @@ const MAX_NAME_STEPS: usize = MAX_NAMES * 2;
 const MAX_NAME_TREE_DEPTH: usize = 32;
 /// Most optional content groups read.
 const MAX_LAYERS: usize = 10_000;
-/// Most bytes of strings and names decoded in one call, counting a shared string each time it
-/// is read.
-const MAX_TEXT_BYTES: usize = 64 << 20;
 /// Deepest field hierarchy followed for a field name.
 const MAX_FIELD_DEPTH: usize = 32;
+
+/// The fits of an explicit destination (ISO 32000-2 §12.3.2.2).
+const FITS: [&str; 8] = ["XYZ", "Fit", "FitH", "FitV", "FitR", "FitB", "FitBH", "FitBV"];
 
 /// The document-wide parts of a PDF.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -58,8 +58,8 @@ pub struct Document {
     pub layers: Vec<Layer>,
     /// The named destinations (`/Dests` and the `/Names /Dests` tree), by name.
     pub destinations: Vec<NamedDestination>,
-    /// Part of the document was not read: more structure entries, nesting, named destinations,
-    /// layers or decoded text than the reader follows.
+    /// Part of the document was not read: a [`Limits`] budget ran out, or it has more structure
+    /// entries, nesting, named destinations or layers than the reader follows.
     pub truncated: bool,
 }
 
@@ -228,9 +228,10 @@ pub struct LayerState {
     pub layers: Vec<String>,
 }
 
-/// The structure tree, layers and named destinations of `pdf`.
-pub fn document(pdf: &Pdf) -> Document {
-    let links = Links::new(pdf);
+/// The structure tree, layers and named destinations of `pdf`, within `limits` (its
+/// `max_objects` and `max_text_bytes`; the others bound page content).
+pub fn document(pdf: &Pdf, limits: Limits) -> Document {
+    let links = Links::new(pdf, &limits);
     let catalog = links.catalog();
     let mut truncated = false;
     let structure = structure(&links).map(|(elements, cut)| {
@@ -351,27 +352,67 @@ pub(super) struct Links<'p> {
     names: BTreeMap<DestinationKey, NamedDestination>,
     /// Not every named destination was read.
     names_truncated: bool,
+    /// Objects the call may still examine.
+    objects_left: Cell<usize>,
+    objects_cut: Cell<bool>,
     /// Bytes of strings and names the call may still decode.
     text_left: Cell<usize>,
     text_cut: Cell<bool>,
 }
 
 impl<'p> Links<'p> {
-    pub(super) fn new(pdf: &'p Pdf) -> Self {
+    pub(super) fn new(pdf: &'p Pdf, limits: &Limits) -> Self {
         let pages = pdf.pages().iter().enumerate().filter_map(|(i, p)| Some((p.raw().obj_id()?, i))).collect();
-        let mut links =
-            Self { pdf, pages, names: BTreeMap::new(), names_truncated: false, text_left: Cell::new(MAX_TEXT_BYTES), text_cut: Cell::new(false) };
+        let mut links = Self {
+            pdf,
+            pages,
+            names: BTreeMap::new(),
+            names_truncated: false,
+            objects_left: Cell::new(limits.max_objects),
+            objects_cut: Cell::new(false),
+            text_left: Cell::new(limits.max_text_bytes),
+            text_cut: Cell::new(false),
+        };
         links.read_names();
         links
     }
 
-    /// A limit cut what the call read: the named destinations or the decoded text.
+    /// A limit cut what the call read: the named destinations, the examined objects or the
+    /// decoded text.
     pub(super) fn truncated(&self) -> bool {
-        self.names_truncated || self.text_cut.get()
+        self.names_truncated || self.objects_cut.get() || self.text_cut.get()
+    }
+
+    /// Takes one object from the budget; `false`, and the call is cut, when none is left.
+    fn examine(&self) -> bool {
+        match self.objects_left.get().checked_sub(1) {
+            Some(left) => {
+                self.objects_left.set(left);
+                true
+            }
+            None => {
+                self.objects_cut.set(true);
+                false
+            }
+        }
+    }
+
+    /// `item` resolved, after taking one object from the budget; `None` when none is left.
+    fn fetch(&self, item: MaybeRef<Object<'p>>) -> Option<(Option<ObjectIdentifier>, Option<Object<'p>>)> {
+        self.examine().then(|| resolve(self.pdf, item))
+    }
+
+    /// The object budget ran out.
+    fn spent(&self) -> bool {
+        self.objects_cut.get()
     }
 
     /// Takes `len` bytes from the text budget; `false`, and the call is cut, when they don't fit.
+    /// Once the call is cut, nothing more is taken, however short.
     fn charge(&self, len: usize) -> bool {
+        if self.text_cut.get() {
+            return false;
+        }
         match self.text_left.get().checked_sub(len) {
             Some(left) => {
                 self.text_left.set(left);
@@ -398,21 +439,32 @@ impl<'p> Links<'p> {
         destinations
     }
 
+    /// A string entry, not looked up at all once the text budget is spent.
     fn text_of(&self, d: &Dict<'_>, key: &[u8]) -> Option<String> {
+        if self.text_cut.get() {
+            return None;
+        }
         d.get::<PdfString<'_>>(key).and_then(|s| self.text(&s))
     }
 
     fn name_of(&self, d: &Dict<'_>, key: &[u8]) -> Option<String> {
+        if self.text_cut.get() {
+            return None;
+        }
         d.get::<Name<'_>>(key).and_then(|n| self.name(&n))
     }
 
     /// A field's fully qualified name, from the `/T` of it and its parents; `None`, with `cut`
-    /// set, when the parents go deeper than the reader follows.
+    /// set, when the parents go deeper than the reader follows or a budget runs out.
     fn field_name(&self, d: &Dict<'_>, cut: &mut bool) -> Option<String> {
         let mut parts = Vec::new();
         let mut node = Some(d.clone());
         for _ in 0..MAX_FIELD_DEPTH {
             let Some(d) = node.take() else { break };
+            if self.text_cut.get() || !self.examine() {
+                *cut = true;
+                return None;
+            }
             if let Some(part) = d.get::<PdfString<'_>>(T) {
                 let Some(part) = self.text(&part) else {
                     *cut = true;
@@ -445,7 +497,7 @@ impl<'p> Links<'p> {
         // PDF 1.1: a dictionary from names to destinations.
         if let Some(dests) = catalog.get::<Dict<'p>>(DESTS) {
             for (key, value) in dests.entries() {
-                if found.len() >= MAX_NAMES || steps == 0 {
+                if found.len() >= MAX_NAMES || steps == 0 || !self.examine() {
                     self.names_truncated = true;
                     break;
                 }
@@ -478,7 +530,7 @@ impl<'p> Links<'p> {
             return;
         }
         *steps -= 1;
-        let (id, Some(Object::Dict(node))) = resolve(self.pdf, node) else { return };
+        let Some((id, Some(Object::Dict(node)))) = self.fetch(node) else { return };
         if id.is_some_and(|id| !seen.insert(id)) {
             return;
         }
@@ -489,7 +541,8 @@ impl<'p> Links<'p> {
         if let Some(names) = node.get::<Array<'p>>(NAMES) {
             let mut items = names.raw_iter();
             while let (Some(key), Some(value)) = (items.next(), items.next()) {
-                if found.len() >= MAX_NAMES || *steps == 0 {
+                // No name decodes once the text budget is spent.
+                if found.len() >= MAX_NAMES || *steps == 0 || self.text_cut.get() || !self.examine() {
                     self.names_truncated = true;
                     return;
                 }
@@ -499,9 +552,17 @@ impl<'p> Links<'p> {
                 }
             }
         }
-        for kid in node.get::<Array<'p>>(KIDS).map(|a| a.raw_iter()).into_iter().flatten() {
+        // An indirect `/Kids` array is read once, like a node: nodes that share one, given
+        // directly, would otherwise make the walk exponential in the tree's depth.
+        let kids = match node.get_raw::<Object<'p>>(KIDS) {
+            Some(MaybeRef::Ref(r)) if !seen.insert(r.into()) => return,
+            Some(kids) => kids,
+            None => return,
+        };
+        let Some((_, Some(Object::Array(kids)))) = self.fetch(kids) else { return };
+        for kid in kids.raw_iter() {
             self.name_tree(kid, depth + 1, seen, found, steps);
-            if self.names_truncated {
+            if self.names_truncated || self.spent() {
                 return;
             }
         }
@@ -533,7 +594,7 @@ impl<'p> Links<'p> {
             _ => None,
         };
         let fit = match items.next() {
-            Some(MaybeRef::NotRef(Object::Name(n))) => self.name(&n),
+            Some(MaybeRef::NotRef(Object::Name(n))) => FITS.iter().find(|f| f.as_bytes() == n.as_ref()).map(|f| (*f).to_owned()),
             _ => None,
         };
         let params = items
@@ -553,7 +614,7 @@ impl<'p> Links<'p> {
         let mut listed = |key: &[u8]| -> HashSet<ObjectIdentifier> {
             let mut ids = HashSet::new();
             for item in config.get::<Array<'p>>(key).map(|a| a.raw_iter()).into_iter().flatten() {
-                if ids.len() >= MAX_LAYERS {
+                if ids.len() >= MAX_LAYERS || !self.examine() {
                     *truncated = true;
                     break;
                 }
@@ -568,7 +629,8 @@ impl<'p> Links<'p> {
                 *truncated = true;
                 break;
             }
-            let (id, Some(Object::Dict(group))) = resolve(self.pdf, item) else { continue };
+            let Some((id, obj)) = self.fetch(item) else { break };
+            let Some(Object::Dict(group)) = obj else { continue };
             let visible = match id {
                 Some(id) if off.contains(&id) => false,
                 Some(id) if on.contains(&id) => true,
@@ -595,7 +657,11 @@ impl<'p> Links<'p> {
                         *cut = true;
                         break;
                     }
-                    if let (_, Some(Object::Dict(group))) = resolve(self.pdf, item) {
+                    let Some((_, obj)) = self.fetch(item) else {
+                        *cut = true;
+                        break;
+                    };
+                    if let Some(Object::Dict(group)) = obj {
                         names.extend(self.text_of(&group, NAME));
                     }
                 }
@@ -615,7 +681,8 @@ pub(super) fn annotations<'p>(page: &Page<'p>, space: &PageSpace, links: &Links<
             actions.truncated = true;
             break;
         }
-        let (id, Some(Object::Dict(a))) = resolve(links.pdf, item) else { continue };
+        let Some((id, obj)) = links.fetch(item) else { break };
+        let Some(Object::Dict(a)) = obj else { continue };
         let Some(r) = a.get::<PdfRect>(RECT) else { continue };
         let subtype = links.name_of(&a, SUBTYPE).unwrap_or_default();
         let events = match a.get::<Dict<'p>>(AA) {
@@ -654,12 +721,17 @@ impl<'p> Actions<'_, 'p> {
     /// `item` as an action, with the actions that follow it. `chain` holds the objects of the
     /// actions it follows, so a `/Next` loop ends.
     fn action(&mut self, item: MaybeRef<Object<'p>>, depth: usize, chain: &mut Vec<ObjectIdentifier>) -> Option<Action> {
-        // Every action looked at counts, so repeated references can't multiply the work.
-        if self.left == 0 || depth >= MAX_ACTION_DEPTH || item.as_obj_ref().is_some_and(|r| chain.contains(&r.into())) {
+        // Every reference looked at counts, the ones that close a loop or go too deep too, so
+        // repeated references can't multiply the work.
+        if self.left == 0 || !self.links.examine() {
             self.truncated = true;
             return None;
         }
         self.left -= 1;
+        if depth >= MAX_ACTION_DEPTH || item.as_obj_ref().is_some_and(|r| chain.contains(&r.into())) {
+            self.truncated = true;
+            return None;
+        }
         let (id, obj) = resolve(self.links.pdf, item);
         let Some(Object::Dict(d)) = obj else { return None };
         let links = self.links;
@@ -685,10 +757,10 @@ impl<'p> Actions<'_, 'p> {
         action.kind = kind;
         if let Some(next) = d.get_raw::<Object<'p>>(NEXT) {
             chain.extend(id);
-            match resolve(links.pdf, next) {
+            match links.fetch(next).unwrap_or_default() {
                 (_, Some(Object::Array(list))) => {
                     for item in list.raw_iter() {
-                        if self.left == 0 {
+                        if self.left == 0 || links.spent() {
                             self.truncated = true;
                             break;
                         }
@@ -718,19 +790,20 @@ impl<'p> Actions<'_, 'p> {
             }
             _ => None,
         };
-        match resolve(self.links.pdf, t) {
-            (_, Some(Object::Array(list))) => {
+        match links.fetch(t) {
+            Some((_, Some(Object::Array(list)))) => {
                 let mut out = Vec::new();
                 for item in list.raw_iter() {
-                    if out.len() >= MAX_TARGETS {
+                    let Some(item) = (out.len() < MAX_TARGETS).then(|| links.fetch(item)).flatten() else {
                         self.truncated = true;
                         break;
-                    }
-                    out.extend(target(resolve(self.links.pdf, item), &mut self.truncated));
+                    };
+                    out.extend(target(item, &mut self.truncated));
                 }
                 out
             }
-            one => target(one, &mut self.truncated).into_iter().collect(),
+            Some(one) => target(one, &mut self.truncated).into_iter().collect(),
+            None => Vec::new(),
         }
     }
 
@@ -738,11 +811,11 @@ impl<'p> Actions<'_, 'p> {
         let mut out: Vec<LayerState> = Vec::new();
         let mut active_state = false;
         for (i, item) in state.map(|a| a.raw_iter()).into_iter().flatten().enumerate() {
-            if i >= MAX_TARGETS {
+            let Some(item) = (i < MAX_TARGETS).then(|| self.links.fetch(item)).flatten() else {
                 self.truncated = true;
                 break;
-            }
-            match resolve(self.links.pdf, item) {
+            };
+            match item {
                 (_, Some(Object::Name(n))) => {
                     let state = self.links.name(&n);
                     active_state = state.is_some();
@@ -785,22 +858,30 @@ struct Tree<'l, 'p> {
 }
 
 impl<'p> Tree<'_, 'p> {
+    /// The entries of a `/K`. Each one looked at counts against the object budget, one that does
+    /// not resolve too.
     fn kids(&mut self, k: Option<MaybeRef<Object<'p>>>, page: Option<usize>, depth: usize) -> Vec<StructKid> {
         let mut out = Vec::new();
-        match k.map(|k| resolve(self.links.pdf, k)) {
-            Some((_, Some(Object::Array(list)))) => {
+        match k.map(|k| self.fetch(k)) {
+            Some(Some((_, Some(Object::Array(list))))) => {
                 for item in list.raw_iter() {
-                    let (id, obj) = resolve(self.links.pdf, item);
+                    let Some((id, obj)) = self.fetch(item) else { break };
                     out.extend(obj.and_then(|obj| self.kid(id, obj, page, depth)));
                     if self.truncated {
                         break;
                     }
                 }
             }
-            Some((id, Some(obj))) => out.extend(self.kid(id, obj, page, depth)),
+            Some(Some((id, Some(obj)))) => out.extend(self.kid(id, obj, page, depth)),
             _ => {}
         }
         out
+    }
+
+    fn fetch(&mut self, item: MaybeRef<Object<'p>>) -> Option<(Option<ObjectIdentifier>, Option<Object<'p>>)> {
+        let fetched = self.links.fetch(item);
+        self.truncated |= fetched.is_none();
+        fetched
     }
 
     fn kid(&mut self, id: Option<ObjectIdentifier>, obj: Object<'p>, page: Option<usize>, depth: usize) -> Option<StructKid> {

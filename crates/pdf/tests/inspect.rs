@@ -490,10 +490,14 @@ fn content_the_reader_cannot_read_is_truncated() {
     assert!(pages[0].truncated, "an unknown filter: {:?}", pages[0]);
 }
 
-/// `document` on bytes.
+/// `document` with the default limits, on bytes.
 fn document(bytes: &[u8]) -> Document {
+    document_with(bytes, Limits::default())
+}
+
+fn document_with(bytes: &[u8], limits: Limits) -> Document {
     let pdf = craft_pdf::open_slice(bytes, None).unwrap_or_else(|e| panic!("open: {e}"));
-    craft_pdf::inspect::document(&pdf)
+    craft_pdf::inspect::document(&pdf, limits)
 }
 
 fn inspect_one(pdf: &[u8]) -> PageContent {
@@ -668,4 +672,159 @@ fn form_local_paint_retains_the_stream_that_defines_its_mcid() {
     assert_eq!(geometry, content);
     assert_ne!(geometry[0].1, geometry[1].1, "equal MCIDs belong to different streams");
     assert!(geometry[2].1.is_none(), "the last paint inherits its MCID from the page");
+}
+
+/// A `/Next` list that names one action many times, whose own `/Next` names itself as often:
+/// every reference looked at counts, the ones that close the loop too. A budget above the distinct
+/// actions but below the references cuts the page before the next annotation's action, and with
+/// the default limits the page's action cap ends a much larger such list.
+#[test]
+fn every_next_reference_counts_against_the_object_budget() {
+    let chain = |refs: usize| {
+        let many = "6 0 R ".repeat(refs);
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R 5 0 R] >>".into(),
+            format!("<< /Subtype /Link /Rect [0 0 10 10] /A << /S /Named /N /NextPage /Next [{many}] >> >>"),
+            "<< /Subtype /Link /Rect [0 20 10 30] /A << /S /URI /URI (https://example.com/) >> >>".into(),
+            format!("<< /S /Named /N /NextPage /Next [{many}] >>"),
+        ])
+    };
+    let uri = |page: &PageContent| page.annotations.iter().any(|a| a.action.as_ref().is_some_and(|x| x.kind == "URI"));
+    let refs = 50;
+    let whole = inspect_one(&chain(refs));
+    assert!(uri(&whole), "{whole:?}");
+    // More than the distinct actions and their lists, far fewer than all their references.
+    let page = inspect_with(&chain(refs), Some(0), Limits { max_objects: refs * 4, ..Limits::default() }).unwrap_or_else(|e| panic!("{e}")).remove(0);
+    assert!(page.truncated && !uri(&page), "the shared references spend the budget: {page:?}");
+    let large = inspect_one(&chain(2000));
+    assert!(large.truncated && !uri(&large), "the page's action cap ends the walk");
+}
+
+/// Structure entries that name missing objects count against the object budget, so one array of
+/// them shared by many elements can't multiply the work.
+#[test]
+fn a_shared_dangling_k_counts_against_the_object_budget() {
+    let n = 500;
+    let elements = "<< /S /P /K 5 0 R >> ".repeat(n);
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        format!("<< /Type /StructTreeRoot /K [{elements}] >>"),
+        format!("[{}]", "99 0 R ".repeat(n)),
+    ]);
+    let doc = document_with(&pdf, Limits { max_objects: n * 4, ..Limits::default() });
+    let read = doc.structure.as_ref().map_or(0, Vec::len);
+    assert!(doc.truncated && read < n, "{read} of {n} elements: {doc:?}");
+}
+
+/// A name tree whose nodes share one indirect `/Kids` array per level, two wide and 31 levels
+/// deep, reads each array once: the whole tree fits a small object budget and its leaf resolves,
+/// for the document and for a page that links to it.
+#[test]
+fn a_name_tree_sharing_its_kids_arrays_is_read_once() {
+    let depth = 31;
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Kids 5 0 R >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>".into(),
+        "<< /Subtype /Link /Rect [0 0 10 10] /Dest (Leaf) >>".into(),
+    ];
+    for level in 1..depth {
+        let node = format!("<< /Kids {} 0 R >>", 5 + level);
+        objects.push(format!("[{node} {node}]"));
+    }
+    let leaf = "<< /Names [(Leaf) [3 0 R /Fit]] >>";
+    objects.push(format!("[{leaf} {leaf}]"));
+    let pdf = pdf_of(&objects);
+    let limits = Limits { max_objects: 1000, ..Limits::default() };
+    let doc = document_with(&pdf, limits);
+    assert!(!doc.truncated && doc.destinations.iter().any(|d| d.name == "Leaf" && d.dest.page == Some(0)), "{doc:?}");
+    let page = inspect_with(&pdf, Some(0), limits).unwrap_or_else(|e| panic!("{e}")).remove(0);
+    let dest = page.annotations.first().and_then(|a| a.dest.as_ref());
+    assert!(!page.truncated && dest.is_some_and(|d| d.page == Some(0)), "{page:?}");
+}
+
+/// Hide targets, membership dictionary groups and SetOCGState groups count against the object
+/// budget: a budget below the objects one of them names lists fewer and cuts the page.
+#[test]
+fn action_targets_and_layer_groups_count_against_the_object_budget() {
+    let n = 400;
+    let widgets = "5 0 R ".repeat(n);
+    let groups = "6 0 R ".repeat(n);
+    // Each case's entry, and how many objects the annotation lists from it.
+    type Listed = fn(&craft_pdf::inspect::Annotation) -> usize;
+    let cases: [(&str, Listed); 3] = [
+        ("/A << /S /Hide /T [WIDGETS] >>", |a| a.action.as_ref().map_or(0, |x| x.targets.len())),
+        ("/OC << /Type /OCMD /OCGs [GROUPS] >>", |a| a.layers.len()),
+        ("/A << /S /SetOCGState /State [/ON GROUPS] >>", |a| a.action.as_ref().and_then(|x| x.layer_states.first()).map_or(0, |s| s.layers.len())),
+    ];
+    let mut unbounded = Vec::new();
+    for (entry, listed) in cases {
+        let entry = entry.replace("WIDGETS", &widgets).replace("GROUPS", &groups);
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>".into(),
+            format!("<< /Subtype /Link /Rect [0 0 10 10] {entry} >>"),
+            "<< /Subtype /Widget /T (w) /Rect [0 20 10 30] >>".into(),
+            "<< /Type /OCG /Name (g) >>".into(),
+        ]);
+        let whole = inspect_one(&pdf);
+        assert!(!whole.truncated && whole.annotations.first().map(listed) == Some(n), "{entry:.40}: {whole:?}");
+        let page = inspect_with(&pdf, Some(0), Limits { max_objects: n / 2, ..Limits::default() }).unwrap_or_else(|e| panic!("{e}")).remove(0);
+        let read = page.annotations.first().map_or(0, listed);
+        if !page.truncated || read >= n {
+            unbounded.push(format!("{entry:.40}: {read} of {n}"));
+        }
+    }
+    assert!(unbounded.is_empty(), "{unbounded:#?}");
+}
+
+/// Once a string does not fit the text budget, no later string is read, even a short one.
+#[test]
+fn no_string_is_read_after_the_text_budget_runs_out() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        format!("<< /Type /OCG /Name ({}) >>", "x".repeat(100)),
+        "<< /Type /OCG /Name (B) >>".into(),
+    ]);
+    let doc = document_with(&pdf, Limits { max_text_bytes: 50, ..Limits::default() });
+    assert!(doc.truncated && doc.layers.len() == 2 && doc.layers.iter().all(|l| l.name.is_empty()), "{doc:?}");
+}
+
+/// The names a structure type maps through count against the text budget.
+#[test]
+fn role_map_steps_count_against_the_text_budget() {
+    let step = |i: usize| format!("/{}{i}", "Role".repeat(10));
+    let map: String = (0..10).map(|i| format!("{} {}", step(i), if i == 9 { "/P".to_string() } else { step(i + 1) })).collect::<Vec<_>>().join(" ");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+        format!("<< /Type /StructTreeRoot /RoleMap << {map} >> /K << /S {} >> >>", step(0)),
+    ]);
+    let whole = document(&pdf);
+    assert!(!whole.truncated && whole.structure.as_deref().is_some_and(|s| s[0].standard.as_deref() == Some("P")), "{whole:?}");
+    let doc = document_with(&pdf, Limits { max_text_bytes: 200, ..Limits::default() });
+    assert!(doc.truncated, "{doc:?}");
+}
+
+/// A destination's fit is one of the names ISO 32000 defines, or none.
+#[test]
+fn a_destination_fit_outside_the_standard_names_is_none() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Subtype /Link /Rect [0 0 10 10] /Dest [3 0 R /FitBH 20] >>".into(),
+        "<< /Subtype /Link /Rect [0 20 10 30] /Dest [3 0 R /Zoomed 20] >>".into(),
+    ]);
+    let page = inspect_one(&pdf);
+    let fits: Vec<_> = page.annotations.iter().map(|a| a.dest.as_ref().map(|d| d.fit.clone())).collect();
+    assert_eq!(fits, [Some(Some("FitBH".to_string())), Some(None)], "{page:?}");
 }

@@ -39,8 +39,9 @@ const MAX_MARKS: usize = 1024;
 /// each form being drawn.
 const MAX_SAVES: usize = 1024;
 
-/// Bounds on one call to [`inspect`]. Each budget runs across the whole call: a page gets what the
-/// pages before it left, and a page cut short by a spent budget is reported `truncated`.
+/// Bounds on one call to [`inspect`] or [`document`]. Each budget runs across the whole call: a
+/// page gets what the pages before it left, and a page or document cut short by a spent budget is
+/// reported `truncated`.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// Most pages one call reads; a call that selects more fails with [`Error::Pages`].
@@ -54,11 +55,26 @@ pub struct Limits {
     /// Most decoded bytes read through: each page's content, and a form's content each time it is
     /// drawn.
     pub max_walked_bytes: usize,
+    /// Most objects examined outside the content streams: structure tree entries, name tree nodes
+    /// and entries, annotations, actions, action targets, layers and field parents, counting a
+    /// shared object each time it is reached. The default leaves a large tagged file (a few hundred
+    /// thousand structure elements) well inside it.
+    pub max_objects: usize,
+    /// Most bytes of strings and names decoded, counting a shared string each time it is read.
+    pub max_text_bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_pages: 1000, max_entries: 200_000, max_ops: 20_000_000, max_decoded_bytes: 256 << 20, max_walked_bytes: 1 << 30 }
+        Self {
+            max_pages: 1000,
+            max_entries: 200_000,
+            max_ops: 20_000_000,
+            max_decoded_bytes: 256 << 20,
+            max_walked_bytes: 1 << 30,
+            max_objects: 1_000_000,
+            max_text_bytes: 64 << 20,
+        }
     }
 }
 
@@ -161,7 +177,7 @@ pub fn inspect(pdf: &Pdf, page: Option<usize>, limits: Limits) -> Result<Vec<Pag
         walked: limits.max_walked_bytes,
         forms: HashMap::new(),
     };
-    let links = document::Links::new(pdf);
+    let links = document::Links::new(pdf, &limits);
     let mut out = Vec::new();
     for (i, p) in pages.iter().enumerate() {
         if page.is_some_and(|n| n != i) {

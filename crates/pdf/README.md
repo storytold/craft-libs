@@ -81,6 +81,14 @@ Native unwinding panics become errors; discard partial devices, buffers, parsers
 after backend failure. WASM aborts and process-wide allocation failure cannot be caught.
 During interpretation, cancellation is polled between operators, so a decoder may finish before noticing it.
 
+`inspect::inspect(pdf, page, limits)` reads what pages paint and their annotations;
+`inspect::document(pdf, limits)` reads the structure tree, layers and named destinations. Parse
+the `Pdf` once and call both. `inspect::Limits` holds one running budget per call for pages,
+returned entries, operators, decoded and walked content bytes, examined objects (`max_objects`,
+default 1,000,000: structure entries, name tree nodes and entries, annotations, actions, action
+targets and layers, a shared object each time it is reached) and decoded text bytes
+(`max_text_bytes`, default 64 MiB). A spent budget marks the page or document `truncated`.
+
 ## Backend provenance and consumer pins
 
 The shared reader vendors the current patched Hayro trees from PdfCraft revision
