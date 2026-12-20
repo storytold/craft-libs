@@ -467,8 +467,10 @@ mod tests {
     fn inset_keeps_a_shape_with_a_counter_through_its_middle() {
         let bar = slit_bar();
         for d in [0.25, 0.5, 1.0, 2.0] {
-            let width = try_offset_path(&bar, -d, Join::Round, 4.0).unwrap().to_bezpath().bounding_box().width();
+            let inset = try_offset_path(&bar, -d, Join::Round, 4.0).unwrap().to_bezpath();
+            let width = inset.bounding_box().width();
             assert!((width - (100.0 - 2.0 * d)).abs() < 0.01, "inset by {d} left a bar {width} wide");
+            assert_eq!(inset.winding(kurbo::Point::new(50.0, 20.0)), 0, "inset by {d} filled the slit");
         }
     }
 
