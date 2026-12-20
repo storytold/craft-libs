@@ -685,10 +685,10 @@ impl Session {
     /// that fails before the end of the list is the manager's failure, not its end.
     fn each_source(&mut self, mut stop: impl FnMut(&Identity) -> bool) -> Result<(), ScanError> {
         let mut msg = MSG_GETFIRST;
+        // Start from a zeroed TW_IDENTITY so no app identity fields leak into MSG_GETFIRST, and keep the
+        // manager's previous identity across MSG_GETNEXT calls in case a DSM inspects Id to advance.
+        let mut identity = Identity::zeroed();
         for _ in 0..256 {
-            // The manager keeps the list's position and fills the whole structure (TWAIN 2.4, 7-64); pass a zeroed
-            // TW_IDENTITY so no app identity fields leak into the output slot.
-            let mut identity = Identity::zeroed();
             match self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast()) {
                 TWRC_SUCCESS if stop(&identity) => break,
                 TWRC_SUCCESS => msg = MSG_GETNEXT,
