@@ -1,5 +1,5 @@
 diff --git a/src/interchange/tagging/fmt.rs b/src/interchange/tagging/fmt.rs
-index 66c9bdbdc5..472b5e2ad4 100644
+index 66c9bdb..472b5e2 100644
 --- a/src/interchange/tagging/fmt.rs
 +++ b/src/interchange/tagging/fmt.rs
 @@ -158,6 +158,12 @@ impl Output for TagKind {
@@ -16,7 +16,7 @@ index 66c9bdbdc5..472b5e2ad4 100644
          writeln!(f)?;
  
 diff --git a/src/interchange/tagging/generated.rs b/src/interchange/tagging/generated.rs
-index c4c237178f..8af235dfc0 100644
+index c4c2371..8af235d 100644
 --- a/src/interchange/tagging/generated.rs
 +++ b/src/interchange/tagging/generated.rs
 @@ -132,6 +132,10 @@ pub enum TagKind {
@@ -47,7 +47,7 @@ index c4c237178f..8af235dfc0 100644
      }
  
 diff --git a/src/interchange/tagging/mod.rs b/src/interchange/tagging/mod.rs
-index 6096228499..393bf77ba5 100644
+index 6096228..d1b10c8 100644
 --- a/src/interchange/tagging/mod.rs
 +++ b/src/interchange/tagging/mod.rs
 @@ -600,9 +600,52 @@ impl TagKind {
@@ -103,7 +103,7 @@ index 6096228499..393bf77ba5 100644
      pub(crate) fn minimum_version(&self) -> PdfVersion {
          match self {
              Self::Part(_) => PdfVersion::Pdf14,
-@@ -647,6 +690,7 @@ impl TagKind {
+@@ -647,15 +690,22 @@ impl TagKind {
              Self::Title(_) => PdfVersion::Pdf14,
              Self::Strong(_) => PdfVersion::Pdf14,
              Self::Em(_) => PdfVersion::Pdf14,
@@ -111,11 +111,28 @@ index 6096228499..393bf77ba5 100644
          }
      }
  
+     pub(crate) fn should_have_alt(&self) -> bool {
+-        matches!(self, TagKind::Figure(_) | TagKind::Formula(_))
++        match self {
++            Self::Custom(tag) => tag.role().should_have_alt(),
++            _ => matches!(self, TagKind::Figure(_) | TagKind::Formula(_)),
++        }
+     }
+ 
+     pub(crate) fn can_have_title(&self) -> bool {
+-        matches!(self, Self::Hn(_))
++        match self {
++            Self::Custom(tag) => tag.role().can_have_title(),
++            _ => matches!(self, Self::Hn(_)),
++        }
+     }
+ }
+ 
 diff --git a/src/interchange/tagging/tag.rs b/src/interchange/tagging/tag.rs
-index 7d03ed4397..1dcfe57818 100644
+index 7d03ed4..e0e0802 100644
 --- a/src/interchange/tagging/tag.rs
 +++ b/src/interchange/tagging/tag.rs
-@@ -89,6 +89,103 @@ impl<T> Tag<T> {
+@@ -89,6 +89,107 @@ impl<T> Tag<T> {
      }
  }
  
@@ -123,7 +140,10 @@ index 7d03ed4397..1dcfe57818 100644
 +/// stands for a standard type (its role) in the PDF's role map. Readers that
 +/// don't know the name treat the element as its role.
 +///
-+/// Created with [`TagKind::custom`]. Only global attributes can be set.
++/// Created with [`TagKind::custom`]. It starts with the attributes of its role
++/// (such as a Figure's alt text or a heading's title), and the global
++/// attributes can be changed afterwards. Checks that apply to the role (alt
++/// text on a Figure or Formula, a title on a heading) apply to the custom type.
 +#[derive(Clone, Debug, PartialEq)]
 +pub struct CustomTag {
 +    name: String,
@@ -196,7 +216,8 @@ index 7d03ed4397..1dcfe57818 100644
 +        if role.target_role().is_none() {
 +            return Err(CustomTagError::UnsupportedRole);
 +        }
-+        Ok(TagKind::Custom(CustomTag { name, role: Box::new(role), inner: AnyTag::new() }))
++        let inner = role.as_any().clone();
++        Ok(TagKind::Custom(CustomTag { name, role: Box::new(role), inner }))
 +    }
 +}
 +
@@ -220,7 +241,7 @@ index 7d03ed4397..1dcfe57818 100644
  /// global ones.
  #[derive(Clone, Debug, PartialEq)]
 diff --git a/src/serialize.rs b/src/serialize.rs
-index fbd95789b3..e98ba267db 100644
+index fbd9578..e98ba26 100644
 --- a/src/serialize.rs
 +++ b/src/serialize.rs
 @@ -6,7 +6,7 @@ use std::rc::Rc;

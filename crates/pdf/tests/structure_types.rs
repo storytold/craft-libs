@@ -58,3 +58,36 @@ fn a_custom_type_cannot_take_over_a_standard_name_or_an_unmappable_role() {
     let story = TagKind::custom("Story", section()).unwrap();
     assert_eq!(TagKind::custom("Again", story), Err(CustomTagError::UnsupportedRole));
 }
+
+/// One tagged span whose element is `kind`, written with `configuration`.
+fn write_with(kind: TagKind, configuration: Option<backend::configure::Configuration>) -> Result<String, craft_pdf::write::WriteError> {
+    let mut settings = backend::SerializeSettings { compress_content_streams: false, enable_tagging: true, ..Default::default() };
+    if let Some(configuration) = configuration {
+        settings.configuration = configuration;
+    }
+    let mut writer = Writer::new(settings, Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    let id = surface.start_tagged(ContentTag::Span(SpanTag::empty()));
+    surface.end_tagged();
+    surface.finish();
+    page.finish();
+    let mut tree = TagTree::new();
+    tree.push(TagGroup::with_children(kind, vec![id.into()]));
+    writer.document_mut().set_tag_tree(tree);
+    writer.finish().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[test]
+fn a_custom_type_keeps_the_attributes_of_its_role() {
+    let figure = || backend::tagging::Tag::Figure(Some("A red square".to_string()));
+    let pdf = write_with(TagKind::custom("Picture", figure().into()).unwrap(), None).unwrap();
+    assert!(pdf.contains("/S/Picture") && pdf.contains("/Alt"), "the custom element carries its role's alt text: {pdf}");
+    assert!(pdf.contains("A red square"));
+
+    // The alt-text check of PDF/UA applies to a custom type standing for a Figure.
+    let ua = backend::configure::ConfigurationBuilder::new().with_accessibility_validator(backend::configure::Accessibility::UA1).finish().unwrap();
+    let without_alt = TagKind::custom("Picture", backend::tagging::Tag::Figure(None).into()).unwrap();
+    let error = write_with(without_alt, Some(ua)).unwrap_err();
+    assert!(format!("{error:?}").contains("MissingAltText"), "{error:?}");
+}

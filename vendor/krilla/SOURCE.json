@@ -282,12 +282,12 @@
     {
       "path": "src/interchange/tagging/mod.rs",
       "upstream_sha256": "3ca36fab92b870d0b96a74601192269bb248d3880a99ea6cca740347bebed4ea",
-      "sha256": "99cb3422435c281ddaa93468cb940dfb29bd5b1f171b882846cc2b494e5a80f6"
+      "sha256": "ab999a2096bf5cd79e4f4f863f1b19de90527eb39a6dffc2e82255eba4577ecd"
     },
     {
       "path": "src/interchange/tagging/tag.rs",
       "upstream_sha256": "d2777f89eeca52893eb55c079bb460369a80be0d6c923b4d7a994bc1111c9be7",
-      "sha256": "fb8dc784b55947617c494479a679bc03f28b65c13e6555f9934fde9974f83399"
+      "sha256": "cc257ee97d70288683a467c9088d95a3d44a765f19942e1d65688f45c4d5b9d5"
     },
     {
       "path": "src/lib.rs",

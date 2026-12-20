@@ -93,7 +93,10 @@ impl<T> Tag<T> {
 /// stands for a standard type (its role) in the PDF's role map. Readers that
 /// don't know the name treat the element as its role.
 ///
-/// Created with [`TagKind::custom`]. Only global attributes can be set.
+/// Created with [`TagKind::custom`]. It starts with the attributes of its role
+/// (such as a Figure's alt text or a heading's title), and the global
+/// attributes can be changed afterwards. Checks that apply to the role (alt
+/// text on a Figure or Formula, a title on a heading) apply to the custom type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomTag {
     name: String,
@@ -166,7 +169,8 @@ impl TagKind {
         if role.target_role().is_none() {
             return Err(CustomTagError::UnsupportedRole);
         }
-        Ok(TagKind::Custom(CustomTag { name, role: Box::new(role), inner: AnyTag::new() }))
+        let inner = role.as_any().clone();
+        Ok(TagKind::Custom(CustomTag { name, role: Box::new(role), inner }))
     }
 }
 

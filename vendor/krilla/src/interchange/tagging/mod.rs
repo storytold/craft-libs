@@ -695,11 +695,17 @@ impl TagKind {
     }
 
     pub(crate) fn should_have_alt(&self) -> bool {
-        matches!(self, TagKind::Figure(_) | TagKind::Formula(_))
+        match self {
+            Self::Custom(tag) => tag.role().should_have_alt(),
+            _ => matches!(self, TagKind::Figure(_) | TagKind::Formula(_)),
+        }
     }
 
     pub(crate) fn can_have_title(&self) -> bool {
-        matches!(self, Self::Hn(_))
+        match self {
+            Self::Custom(tag) => tag.role().can_have_title(),
+            _ => matches!(self, Self::Hn(_)),
+        }
     }
 }
 
