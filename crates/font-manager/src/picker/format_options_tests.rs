@@ -388,7 +388,8 @@ fn a_picker_given_a_view_lists_and_finds_the_documents_own_fonts() {
 #[trial]
 fn the_variable_filter_keeps_a_colour_variable_family_under_color_format() {
     use craft_font_manager::picker::FontFilters;
-    let catalog = catalog_of(&[&face("Chroma Var", "ChromaVar-Regular", Kind::ColorVariable), &face("Flat Sans", "FlatSans-Regular", Kind::TrueType)]);
+    let catalog =
+        catalog_of(&[&face("Chroma Var", "ChromaVar-Regular", Kind::ColorVariable), &face("Flat Sans", "FlatSans-Regular", Kind::TrueType)]);
     let mut filters = FontFilters::default();
     filters.variable = true;
     let mut settings = FontPickerSettings::default();
@@ -439,7 +440,9 @@ fn a_documents_view_lists_and_reads_without_the_picker() {
     let view = catalog.view(scope);
     let mut options = FamilyOptions::default();
     options.view = Some(view.clone());
-    let listed = |infos: &FamilyInfos| family_rows(&catalog, infos, "", None, &FontFilters::default(), &[], "en").into_iter().map(|row| row.family).collect::<Vec<_>>();
+    let listed = |infos: &FamilyInfos| {
+        family_rows(&catalog, infos, "", None, &FontFilters::default(), &[], "en").into_iter().map(|row| row.family).collect::<Vec<_>>()
+    };
     assert!(!listed(&FamilyInfos::of(&catalog)).iter().any(|family| family == "Inter"), "the catalog lacks the document's family");
     assert!(listed(&FamilyInfos::with_options(&catalog, options)).iter().any(|family| family == "Inter"), "the view lists it");
     assert!(class_of(&catalog, "Doc Serif").is_none() && class_of_in(&view, "Doc Serif").is_some(), "its class is read in the view");

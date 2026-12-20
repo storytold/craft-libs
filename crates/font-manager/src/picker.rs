@@ -1211,9 +1211,9 @@ pub struct FontPicker<'a> {
     /// technology. Copies of one font (one PostScript name) stay one row. Off by default: one row per family.
     #[prop]
     distinct_duplicates: bool,
-    /// The catalog as a document sees it ([`Catalog::view`] of this picker's catalog): its own fonts listed with the
-    /// catalog's, superseding the catalog's faces they replace, and the field's missing mark judged in it. None by
-    /// default: the whole catalog.
+    /// The catalog as a document sees it ([`Catalog::view`] of this picker's catalog, never another's): its own fonts
+    /// listed with the catalog's, superseding the catalog's faces they replace, and the field's missing mark judged in
+    /// it. None by default: the whole catalog.
     #[prop]
     view: Option<&'a CatalogView>,
     /// The interface language as a BCP 47 code (`"ja"`, `"zh-Hant"`), for a host that keeps its interface language
@@ -1377,8 +1377,10 @@ impl<'a> FontPicker<'a> {
         !family.is_empty() && self.catalog.is_ready() && !self.lookup().resolves(self.catalog, family)
     }
 
-    /// Where the family data comes from: the view, and the duplicate and colour options.
+    /// Where the family data comes from: the view, and the duplicate and colour options. The view must be of the
+    /// picker's catalog: faces are loaded, and family data keyed, through the catalog.
     fn lookup(&self) -> Lookup {
+        debug_assert!(self.view.is_none_or(|view| view.catalog_id() == self.catalog.id()), "a picker's view is of another catalog");
         Lookup { view: self.view.cloned(), split: self.distinct_duplicates, color: self.color_format }
     }
 

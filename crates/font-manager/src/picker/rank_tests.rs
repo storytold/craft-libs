@@ -15,9 +15,12 @@ use crate::FontEnv;
 fn copies_of_one_font_in_two_technologies_are_judged_without_comparing_every_pair() {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     let inter = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
-    catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default()).expect("bundled Inter loads");
+    let added = catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default());
+    assert!(added.is_ok(), "bundled Inter loads: {added:?}");
     catalog.rescan();
-    let face = catalog.faces().first().cloned().expect("the Inter face");
+    let face = catalog.faces().first().cloned();
+    assert!(face.is_some(), "the Inter face is listed");
+    let Some(face) = face else { return };
     assert!(face.postscript_name.is_some(), "the face has a PostScript name");
     // Comparing every pair would take some 2e10 name compares, minutes even in an optimized build.
     const EACH: usize = 150_000;
@@ -31,6 +34,6 @@ fn copies_of_one_font_in_two_technologies_are_judged_without_comparing_every_pai
         .collect();
     let (done, answer) = mpsc::channel();
     std::thread::spawn(move || done.send(two_technologies(&faces)));
-    let two = answer.recv_timeout(Duration::from_secs(60)).expect("the judgement finishes without walking every pair");
-    assert!(!two, "faces that share one PostScript name are copies of one font");
+    let two = answer.recv_timeout(Duration::from_secs(60));
+    assert_eq!(two, Ok(false), "the judgement finishes without walking every pair, and faces that share one PostScript name are one font");
 }
