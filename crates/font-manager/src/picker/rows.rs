@@ -34,7 +34,7 @@ use super::rank::{
 };
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
-    FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
+    FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, FormatMarks, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
     POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
@@ -224,6 +224,7 @@ fn listed_again(row: &FamilyRow) -> bool {
 /// matching styles, a heading over the similar group of a search, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
+    infos: &FamilyInfos,
     host: &[HostFontGroup<'_>],
     shown: &[(usize, usize)],
     found: RankedRows,
@@ -274,7 +275,7 @@ fn slots(
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
         if open {
-            slots.extend(style_faces(catalog, &family).into_iter().map(|face| Slot::Style {
+            slots.extend(style_faces(infos, catalog, &family).into_iter().map(|face| Slot::Style {
                 family: family.clone(),
                 shown: shown.clone(),
                 caption: face.style.clone(),
@@ -326,12 +327,12 @@ fn dividers(at: usize, recents: usize, grouped: usize, emoji: usize, layout: &La
 /// listed style, the first row under its chevron, as the reference applications do, except for Enter or Tab on a
 /// non-empty typed query (`drafting`, and the list's activation was not a click on a row: `row_clicked`): that commits
 /// a typed name, which picks the family alone, as a name typed without the list does.
-fn row_style(catalog: &Catalog, drafting: bool, row_clicked: bool, family: &str, style: Option<&str>) -> Option<String> {
+fn row_style(catalog: &Catalog, infos: &FamilyInfos, drafting: bool, row_clicked: bool, family: &str, style: Option<&str>) -> Option<String> {
     if let Some(style) = style {
         return Some(style.to_owned());
     }
     let typed = drafting && !row_clicked;
-    if typed { None } else { style_faces(catalog, family).into_iter().next().map(|face| face.style) }
+    if typed { None } else { style_faces(infos, catalog, family).into_iter().next().map(|face| face.style) }
 }
 
 fn class_label(class: FontClass, words: &FontPickerWords) -> Label {
@@ -353,6 +354,17 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
         FontFormat::OpenType => words.format_open_type.clone(),
         FontFormat::TrueType => words.format_true_type.clone(),
         FontFormat::Variable => words.format_variable.clone(),
+        FontFormat::Color => words.format_color.clone(),
+    }
+}
+
+/// The name and tooltip of a format's icon ([`FormatMarks::Icons`]).
+fn format_icon_label(format: FontFormat, words: &FontPickerWords) -> Label {
+    match format {
+        FontFormat::OpenType => words.format_open_type_font.clone(),
+        FontFormat::TrueType => words.format_true_type_font.clone(),
+        FontFormat::Variable => words.format_variable_font.clone(),
+        FontFormat::Color => words.format_color_font.clone(),
     }
 }
 
@@ -928,14 +940,14 @@ fn unfiltered_rows(
     language: &str,
     expanded: &[String],
 ) -> usize {
-    let listed = picker.catalog.listed_families();
+    let listed = infos.listed(picker.catalog);
     let served: HashSet<&String> = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).collect();
     let families = listed.len() + served.len();
     // A family the catalog holds but lists nowhere has no row, recent or opened.
     let recents =
         settings.map_or(0, |s| s.recent.iter().take(s.recent_limit).filter(|family| listed.contains(*family) || served.contains(*family)).count());
     let opens = |family: &&String| infos.families.get(*family).is_some_and(|info| info.styles > 1) && listed.contains(*family);
-    let styles: usize = expanded.iter().filter(opens).map(|family| style_faces(picker.catalog, family).len()).sum();
+    let styles: usize = expanded.iter().filter(opens).map(|family| style_faces(infos, picker.catalog, family).len()).sum();
     let groups = picker.host.iter().filter(|group| !group.rows.is_empty());
     let host: usize = groups.map(|group| group.rows.len() + usize::from(group.heading.is_some()) + 1).sum();
     // With no families, no gap follows the last host group and no heading stands over them.
@@ -1228,12 +1240,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let actions = picker.actions;
     let has_filters = filters.is_some();
     let chips = picker.filter_layout == FilterLayout::Chips;
+    let marks = picker.format_marks;
     let on_white = settings.as_ref().is_some_and(|s| s.samples_on_white);
     let mut preview_size = settings.as_ref().map(|s| s.preview);
     let (sets, scripts, properties) = (picker.sets, picker.scripts, picker.properties);
     let narrowing = bound_filters.unwrap_or_default();
     let catalog = picker.catalog;
-    let infos = infos_of(&cx.response.ctx, cx.id, catalog);
+    let infos = infos_of(&cx.response.ctx, cx.id, catalog, &picker.lookup());
     let language_code = ui_language(&cx.env);
     let (folder, collator) = (cx.env.folder(), cx.env.collator());
     let listing = Listing {
@@ -1266,7 +1279,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let summary = if chips && has_filters && picker.chips_summary {
         let matches = found.similar.as_ref().map_or(found.families.len(), |group| group.from);
         let shown = found.families.iter().take(matches).filter(|row| !listed_again(row)).count();
-        let total = catalog.listed_families().len() + picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
+        let total = infos.listed(catalog).len() + picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
         let wanted = (!query.trim().is_empty() || narrowing.any()).then_some((shown, total));
         let count = summary_count(cx, wanted, information_loading);
         let active: Vec<Label> =
@@ -1282,7 +1295,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
     let similar_view = has_filters && !chips && narrowing.similar.is_some();
-    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
+    let slots = slots(catalog, &infos, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -1470,6 +1483,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                     line = line.group(*open);
                                 }
                                 line = match row.format {
+                                    Some(format) if !plain && marks == FormatMarks::Icons => {
+                                        line.trailing_icon(IconSpec::svg(format.icon()), format_icon_label(format, &words))
+                                    }
                                     Some(format) if !plain => {
                                         line.trailing_named(Label::from(format.badge().to_owned()), format_label(format, &words))
                                     }
@@ -1618,7 +1634,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // A query typed and deleted again is no typed name: the family row is a row pick.
         // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
         // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
-        picker.picked_style = if typed_family { None } else { row_style(catalog, drafting && !query.trim().is_empty(), row_clicked, family, style) };
+        picker.picked_style = if typed_family { None } else { row_style(catalog, &infos, drafting && !query.trim().is_empty(), row_clicked, family, style) };
         picker.style_row_picked = style.is_some() && !typed_family;
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query

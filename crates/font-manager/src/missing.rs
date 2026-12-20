@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{DisplayOrder, ItemSource};
-use craft_font_catalog::{Catalog, Match};
+use craft_font_catalog::{Catalog, CatalogView, FaceInfo, Match};
 use craft_ui::contract::{Bind, Props as _, SaveKey, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::Text;
@@ -104,15 +104,30 @@ pub struct DocumentFontRow {
 // pc: crates/engine/src/cmd/type_extra_cmds.rs:617 `missing_fonts` (PostScript name first, then
 // family + style through `Catalog::resolve`).
 pub fn document_fonts(catalog: &Catalog, fonts: &[DocumentFont]) -> Vec<DocumentFontRow> {
+    rows_of(fonts, |name| catalog.by_postscript_name(name), |family, style| catalog.resolve(family, style))
+}
+
+/// [`document_fonts`] in a document's view of the catalog ([`Catalog::view`]): the document's own fonts count as
+/// installed, and they supersede the catalog's faces they replace.
+pub fn document_fonts_in(view: &CatalogView, fonts: &[DocumentFont]) -> Vec<DocumentFontRow> {
+    rows_of(fonts, |name| view.by_postscript_name(name), |family, style| view.resolve(family, style))
+}
+
+/// [`document_fonts`]' rule over the lookups `by_postscript_name` and `resolve`.
+fn rows_of(
+    fonts: &[DocumentFont],
+    by_postscript_name: impl Fn(&str) -> Option<FaceInfo>,
+    resolve: impl Fn(&str, &str) -> Option<(FaceInfo, Match)>,
+) -> Vec<DocumentFontRow> {
     let mut rows: Vec<DocumentFontRow> = Vec::new();
     for font in fonts {
         if rows.iter().any(|r| r.font == *font) {
             continue;
         }
-        let status = if font.family.is_empty() || font.postscript_name.as_deref().is_some_and(|ps| catalog.by_postscript_name(ps).is_some()) {
+        let status = if font.family.is_empty() || font.postscript_name.as_deref().is_some_and(|ps| by_postscript_name(ps).is_some()) {
             FontStatus::Installed
         } else {
-            match catalog.resolve(&font.family, &font.style) {
+            match resolve(&font.family, &font.style) {
                 Some((_, Match::Exact)) => FontStatus::Installed,
                 Some((face, Match::NearestStyle)) => FontStatus::OtherStyle(face.style),
                 None => FontStatus::Missing,
