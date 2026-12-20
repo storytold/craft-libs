@@ -560,6 +560,7 @@ font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
 font-cff2 = ["dep:craft-font-cff2"]
+
 font-cmap = ["dep:craft-font-cmap"]
 
 font-color = ["dep:craft-font-color"]
