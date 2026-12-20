@@ -1,4 +1,5 @@
-//! What the small painters (rules, handles, colour markers, scroll bars, the reset mark) draw, read from tokens.
+//! What the small painters (rules, handles, colour markers, scroll bars, the reset mark, the auto-scroll mark) draw,
+//! read from tokens.
 
 use super::tokens::UiTokens;
 use craft_theme::{Rgba, Stateful};
@@ -26,7 +27,7 @@ pub struct RuleLook {
 }
 
 /// The width of a rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum RuleWidth {
     /// One physical pixel at every scale.
@@ -57,6 +58,8 @@ impl RuleWidth {
 pub enum RuleKind {
     /// A separator between neighbours: `line.divider`, `stroke.thin` wide.
     Divider,
+    /// A menu separator adjusted to the theme's non-text contrast minimum.
+    EmphasizedDivider,
     /// The edge of a surface or region: `line.border`, `stroke.thin` wide.
     Edge,
     /// A grid line: `overlay.grid`, one physical pixel wide.
@@ -70,10 +73,15 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     let thin = RuleWidth::Points(tokens.stroke.thin);
     match kind {
         RuleKind::Divider => RuleLook { color: color(c.line.divider), width: thin },
+        RuleKind::EmphasizedDivider => {
+            let ink = c.line.divider.with_alpha(u8::MAX);
+            let minimum = craft_theme::non_text_contrast_min(tokens.contrast());
+            RuleLook { color: color(craft_theme::ensure_contrast(ink, c.surface.panel, minimum)), width: thin }
+        }
         RuleKind::Edge => RuleLook { color: color(c.line.border), width: thin },
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
-        RuleKind::DropMark => RuleLook { color: color(c.accent.solid), width: RuleWidth::Points(tokens.stroke.thick) },
+        RuleKind::DropMark => RuleLook { color: color(c.accent.indicator), width: RuleWidth::Points(tokens.stroke.thick) },
     }
 }
 
@@ -97,7 +105,7 @@ pub struct ResizeLineLook {
 /// The resize divider's line, read from `tokens`.
 pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     let c = &tokens.color;
-    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.solid), style_color(Rgba::TRANSPARENT));
+    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.indicator), style_color(Rgba::TRANSPARENT));
     let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
     ResizeLineLook {
         line: Stateful::new(rest).off(craft_theme::States::new(rest, accent, accent, rest)),
@@ -114,7 +122,7 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
 pub struct HandleLook {
     /// The side or diameter.
     pub side: f32,
-    /// The fill per state.
+    /// The fill per state; `Flags::SELECTED` opts into the attached handle's solid accent fill.
     pub fill: Stateful<StyleColor>,
     /// The stroke colour.
     pub stroke: StyleColor,
@@ -122,14 +130,16 @@ pub struct HandleLook {
     pub stroke_width: f32,
 }
 
-pub(crate) fn handle_look(tokens: &UiTokens) -> HandleLook {
+pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> HandleLook {
     let c = &tokens.color;
-    let fill = Stateful::new(style_color(c.overlay.handle_fill)).off(craft_theme::States::new(
-        style_color(c.overlay.handle_fill),
-        style_color(c.accent.hover),
-        style_color(c.accent.pressed),
-        style_color(c.state.disabled_fill),
-    ));
+    let rest = style_color(c.overlay.handle_fill);
+    let (hovered, pressed) = match hover {
+        super::HandleHover::Tint => (style_color(c.accent.indicator_hover), style_color(c.accent.indicator_pressed)),
+        super::HandleHover::Plain => (rest, rest),
+    };
+    let fill = Stateful::new(rest)
+        .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
+        .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
 
@@ -199,6 +209,23 @@ pub struct ScrollBarLook {
     pub thumb_width: Stateful<f32>,
     /// The shortest the thumb gets along the bar.
     pub min_thumb: f32,
+    /// The round grips at the thumb's ends when its ends zoom ([`ZoomEnds::Grips`](super::ZoomEnds)): their fill
+    /// and ring, and the ring's width. `None` draws no grips.
+    pub grips: Option<(StyleColor, StyleColor, f32)>,
+}
+
+impl ScrollBarLook {
+    /// This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
+    pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
+        self.grips = (ends == super::ZoomEnds::Grips)
+            .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
+        // Each grip stands in a bar-thick end of the thumb, so a thumb with grips is at least two grips long and half a
+        // grip more: both ends show, with a part of the thumb between them that lights under the pointer.
+        if self.grips.is_some() {
+            self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
+        }
+        self
+    }
 }
 
 /// The shortest a scroll bar's thumb gets along the bar, whatever the bar's kind.
@@ -206,8 +233,46 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
     tokens.size.handle.md * 2.0
 }
 
-pub(crate) fn scroll_bar_look(tokens: &UiTokens) -> ScrollBarLook {
-    scroll_bar_look_of(tokens, ScrollBarKind::Floating)
+/// A scroll area's bar's thickness, the room it takes at its view's edge, at either rest.
+pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
+    scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
+}
+
+/// A scroll area's bar: the floating look, at the app's `rest`. Its thickness is the same at either rest.
+pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> ScrollBarLook {
+    let look = scroll_bar_look_of(tokens, ScrollBarKind::Floating);
+    match rest {
+        super::ScrollBarRest::Thin => look,
+        super::ScrollBarRest::Solid => {
+            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
+            ScrollBarLook {
+                track: solid_track(tokens),
+                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
+                thumb_width: Stateful::new(look.thickness),
+                ..look
+            }
+        }
+    }
+}
+
+/// A bar of `kind` at the app's `rest` and `size`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
+/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
+pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest, size: super::ScrollBarSize) -> ScrollBarLook {
+    let mut look = scroll_bar_look_of(tokens, kind);
+    if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
+        let thickness = (tokens.size.icon.sm + tokens.size.icon.md) / 2.0;
+        look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
+    }
+    match (kind, rest) {
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        _ => look,
+    }
+}
+
+/// The tinted track of a bar that always shows (`ScrollBarRest::Solid`): the hover fill in every state. Under the
+/// pointer only the thumb lights; the track stays at rest.
+fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
+    Stateful::new(style_color(tokens.color.state.hover))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
@@ -229,7 +294,10 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
         )),
     };
     let hover = style_color(c.state.hover);
-    let (thickness, thin) = (tokens.size.handle.sm, tokens.stroke.thick);
+    let (thickness, thin) = match kind {
+        ScrollBarKind::Floating => (tokens.size.handle.sm, tokens.stroke.thick),
+        ScrollBarKind::Docked => (tokens.size.icon.md, tokens.size.icon.md),
+    };
     let (track, rest) = match kind {
         ScrollBarKind::Floating => (Stateful::new(clear).off(craft_theme::States::new(clear, hover, hover, clear)), thin),
         ScrollBarKind::Docked => {
@@ -243,6 +311,7 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
         thickness,
         thumb_width: Stateful::new(rest).off(craft_theme::States::new(rest, thickness, thickness, rest)),
         min_thumb: min_thumb(tokens),
+        grips: None,
     }
 }
 
@@ -260,6 +329,22 @@ pub struct ResetMarkLook {
     pub diameter: f32,
 }
 
+/// The auto-scroll mark's colours and sizes: a ring on the panel fill, a dot and two arrowheads in text ink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct AutoScrollMarkLook {
+    /// The ring colour.
+    pub ring: StyleColor,
+    /// The fill inside the ring.
+    pub fill: StyleColor,
+    /// The ink of the dot and the arrowheads.
+    pub ink: StyleColor,
+    /// The ring's line width.
+    pub ring_width: f32,
+    /// The mark's diameter.
+    pub diameter: f32,
+}
+
 /// The state layer: the theme's hover and press fills, clear at rest and while disabled. An opaque state fill takes
 /// the place of the rest fill of a part without a surface of its own.
 pub(crate) fn state_layer_look(tokens: &UiTokens) -> Stateful<StyleColor> {
@@ -269,10 +354,21 @@ pub(crate) fn state_layer_look(tokens: &UiTokens) -> Stateful<StyleColor> {
 
 pub(crate) fn reset_mark_look(tokens: &UiTokens) -> ResetMarkLook {
     ResetMarkLook {
-        color: style_color(tokens.color.accent.solid),
+        color: style_color(tokens.color.accent.indicator),
         ring: style_color(tokens.color.text.disabled),
         ring_width: tokens.stroke.thin,
         diameter: tokens.size.handle.sm / 2.0,
+    }
+}
+
+pub(crate) fn auto_scroll_mark_look(tokens: &UiTokens) -> AutoScrollMarkLook {
+    let c = &tokens.color;
+    AutoScrollMarkLook {
+        ring: style_color(c.text.normal),
+        fill: style_color(c.surface.panel),
+        ink: style_color(c.text.normal),
+        ring_width: tokens.stroke.thin,
+        diameter: tokens.size.icon.lg,
     }
 }
 
@@ -282,12 +378,21 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     let text = &tokens.color.text;
     color(match ink {
         super::key::Ink::OnPanel => text.normal,
-        super::key::Ink::OnDark => text.on_strong,
+        super::key::Ink::OnDark => text.on_picture,
+        super::key::Ink::OnAccentFill => text.on_accent_fill,
         super::key::Ink::Accent => tokens.color.accent.text,
+        super::key::Ink::Muted => text.muted,
+        super::key::Ink::Tone(tone) => tone.ink(tokens),
     })
 }
 
-/// The colour of the scrim behind a modal layer.
-pub(crate) fn scrim_color(tokens: &UiTokens) -> Color32 {
-    color(tokens.color.surface.scrim)
+/// The colour of the scrim behind a modal layer in `env`: `surface.scrim`, nothing under
+/// [`ModalBackdrop::Clear`](super::ModalBackdrop::Clear), or the black of a
+/// [`ModalBackdrop::Shade`](super::ModalBackdrop::Shade).
+pub(crate) fn scrim_color(env: &crate::runtime::env::Env) -> Color32 {
+    match env.get::<super::ModalBackdrop>() {
+        super::ModalBackdrop::Dim => color(env.tokens.color.surface.scrim),
+        super::ModalBackdrop::Clear => Color32::TRANSPARENT,
+        super::ModalBackdrop::Shade(alpha) => Color32::from_black_alpha(alpha),
+    }
 }

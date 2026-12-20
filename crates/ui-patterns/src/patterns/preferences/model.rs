@@ -2,11 +2,12 @@
 
 use std::ops::RangeInclusive;
 
+use craft_behavior::IconId;
 use craft_theme::{Rgba, Srgba};
-use egui::{Context, Response, Ui};
+use egui::{Response, Ui};
 
 use crate::contract::{Entry, NoValue, Outcome};
-use crate::runtime::env::UnitKind;
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::ColorRequest;
 
 /// A setting's value as it crosses the boundary between the window and the host.
@@ -43,17 +44,86 @@ pub struct PageSpec<'a> {
     pub keywords: &'a str,
     /// The host draws the whole page ([`PreferencesModel::custom_page`]).
     pub custom: bool,
+    /// Whether the page offers Reset Section.
+    pub resettable: bool,
+    /// The icon the page list row draws before the title.
+    pub icon: Option<IconId>,
+    /// How the page lays out its groups.
+    pub arrangement: PageArrangement,
+}
+
+/// How a page lays out its groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageArrangement {
+    /// One under another, in order.
+    #[default]
+    Stacked,
+    /// In two columns of equal width, the columns' tops level: each group in order goes to the column that is shorter
+    /// so far (the first on a tie), so the page reads down the first column, then the second. A room narrower than `size.dialog.columns` stacks the groups
+    /// in order, and two columns wider at their least than the room stand one under the other: a page of several framed groups that a wide preferences
+    /// window shows side by side (FilmCraft's Labels page).
+    Two,
 }
 
 impl<'a> PageSpec<'a> {
-    /// A plain page of one untitled group.
-    pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false }
+    /// Sets the icon the page list row draws before the title.
+    #[must_use]
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
-    /// A page the host draws.
+    /// Whether the page offers Reset Section (default true).
+    #[must_use]
+    pub fn resettable(mut self, resettable: bool) -> Self {
+        self.resettable = resettable;
+        self
+    }
+
+    /// Lays the page's groups out as `arrangement` says.
+    #[must_use]
+    pub fn arrangement(mut self, arrangement: PageArrangement) -> Self {
+        self.arrangement = arrangement;
+        self
+    }
+
+    /// A plain page of one untitled group.
+    pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
+        Self {
+            id,
+            title,
+            groups: vec![GroupSpec::new(None, rows)],
+            footnote: None,
+            keywords: "",
+            custom: false,
+            resettable: true,
+            icon: None,
+            arrangement: PageArrangement::Stacked,
+        }
+    }
+
+    /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
+    /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true }
+        Self {
+            id,
+            title,
+            groups: Vec::new(),
+            footnote: None,
+            keywords: "",
+            custom: true,
+            resettable: true,
+            icon: None,
+            arrangement: PageArrangement::Stacked,
+        }
+    }
+
+    /// Adds `group` under a custom page's own part, where the search sees its rows.
+    #[must_use]
+    pub fn group(mut self, group: GroupSpec<'a>) -> Self {
+        self.groups.push(group);
+        self
     }
 
     /// Sets the note shown under the last group.
@@ -107,6 +177,19 @@ pub struct RowSpec<'a> {
     pub keywords: &'a str,
     /// Help under the control: "Applies at next launch." A line break starts a new paragraph. The search matches it.
     pub help: Option<&'a str>,
+    /// What the setting does, in a sentence or two. A window with [`descriptions`](super::PreferencesWindow::descriptions)
+    /// shows the description of the row with a visible focus ring or the row under the pointer, in that order.
+    /// When the pointer leaves the rows, the window keeps showing that description while the row is still on the page
+    /// and no other row has a visible focus ring. The description wraps and scrolls beyond three caption lines or
+    /// one third of the page's available height, whichever is less. The live region announces
+    /// the description when focus enters the row. By default, the description shows under the control after the help.
+    /// The search matches it.
+    pub description: Option<&'a str>,
+    /// Hover text for the row's control, shown after the host's tooltip delay, while the row is greyed too, and not at
+    /// all while the host has tooltips off: a note the row shows only on demand, where `help` stays under the control.
+    /// It paints no line under a row the window draws; the control's accessible description carries it. A row the host
+    /// draws ([`RowKind::Custom`], [`RowKind::CustomRows`]) writes it as its line. The search matches it.
+    pub tooltip: Option<&'a str>,
     /// False for hidden rows and rows hidden by another value.
     pub visible: bool,
     /// False: the control is drawn disabled.
@@ -114,14 +197,37 @@ pub struct RowSpec<'a> {
     /// The step of a [`RowKind::Float`] row (arrow keys, wheel, drag); without one the step comes from the range and
     /// decimals. Ignored by other kinds.
     pub step: Option<f64>,
+    /// A choice row: `Some(true)` draws its options as a segmented (pill) control, `Some(false)` as a drop-down; by
+    /// default a drop-down, and on a card ([`PreferencesLayout::Cards`](super::PreferencesLayout::Cards)) a short
+    /// choice of up to five options is segmented. Ignored by other kinds.
+    pub pills: Option<bool>,
+    /// A [`RowKind::Text`] row: the translated text shown while the field is empty. Ignored by other kinds.
+    pub placeholder: Option<&'a str>,
+    /// The row stands in its group's second column: a group with such rows shows two columns of equal width side by side
+    /// (one under the other where the room is too narrow), its other rows in order down the first, these down the second.
+    pub second_column: bool,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,
 }
 
 impl<'a> RowSpec<'a> {
-    /// A visible, enabled row with no keywords or help.
+    /// A visible, enabled row with no keywords, help or tooltip.
     pub fn new(key: &'a str, label: &'a str, kind: RowKind<'a>) -> Self {
-        Self { key, label, keywords: "", help: None, visible: true, enabled: true, step: None, kind }
+        Self {
+            key,
+            label,
+            keywords: "",
+            help: None,
+            description: None,
+            tooltip: None,
+            visible: true,
+            enabled: true,
+            step: None,
+            pills: None,
+            placeholder: None,
+            second_column: false,
+            kind,
+        }
     }
 
     /// Sets extra search text for the row.
@@ -135,6 +241,22 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn help(mut self, help: &'a str) -> Self {
         self.help = Some(help);
+        self
+    }
+
+    /// Sets what the setting does: the line under the page of a window with
+    /// [`descriptions`](super::PreferencesWindow::descriptions), else a line under the control.
+    #[must_use]
+    pub fn description(mut self, description: &'a str) -> Self {
+        self.description = Some(description);
+        self
+    }
+
+    /// Sets the hover text of the row's control; it shows after the host's tooltip delay, while the row is greyed too,
+    /// and not while the host has tooltips off.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
         self
     }
 
@@ -152,11 +274,52 @@ impl<'a> RowSpec<'a> {
         self
     }
 
+    /// Chooses how a [`RowKind::Choice`] row draws its options: `true` as segments, `false` as a drop-down.
+    #[must_use]
+    pub fn pills(mut self, pills: bool) -> Self {
+        self.pills = Some(pills);
+        self
+    }
+
+    /// Sets the text a [`RowKind::Text`] row shows while empty.
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: &'a str) -> Self {
+        self.placeholder = Some(placeholder);
+        self
+    }
+
     /// Sets the step of a [`RowKind::Float`] row.
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         self.step = Some(step);
         self
+    }
+
+    /// Puts the row in its group's second column, or back in the first.
+    #[must_use]
+    pub fn second_column(mut self, second: bool) -> Self {
+        self.second_column = second;
+        self
+    }
+}
+
+/// The units a number row's value is in, chosen from a drop-down after its field ([`RowKind::unit_choice`]): a
+/// setting of its own, edited under `key` as a [`PrefValue::Choice`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct UnitChoice<'a> {
+    /// The setting's key.
+    pub key: &'a str,
+    /// The id of the chosen unit.
+    pub value: &'a str,
+    /// The units, labelled in the host's language; each entry's value is the unit's id.
+    pub options: Vec<Entry<&'a str>>,
+}
+
+impl<'a> UnitChoice<'a> {
+    /// The units `options` of the setting `key`, with `value` chosen.
+    pub fn new(key: &'a str, value: &'a str, options: Vec<Entry<&'a str>>) -> Self {
+        UnitChoice { key, value, options }
     }
 }
 
@@ -176,6 +339,9 @@ pub enum RowKind<'a> {
         /// What each option's id counts. The row then labels the options itself, spelling each id as a number of
         /// this unit in the user's language.
         unit: Option<UnitKind>,
+        /// The colour of each option, by id, for a choice among colours ([`RowKind::colors`]); empty for a plain
+        /// choice.
+        colors: Vec<(&'a str, Rgba)>,
     },
     /// A swatch and a hex field. A press on the swatch reports [`PreferencesOutput::pick_color`]; the host opens its
     /// colour picker.
@@ -189,6 +355,8 @@ pub enum RowKind<'a> {
         range: RangeInclusive<i64>,
         /// What the number counts, shown after the field in the user's language.
         unit: Option<UnitKind>,
+        /// A translated unit after the number, for quantities with no `UnitKind`; `counting` wins when both are set.
+        unit_text: Option<&'a str>,
     },
     /// A number field.
     #[non_exhaustive]
@@ -201,6 +369,21 @@ pub enum RowKind<'a> {
         decimals: u8,
         /// What the number counts, shown after the field in the user's language.
         unit: Option<UnitKind>,
+        /// A translated unit after the number, for quantities with no `UnitKind`; `counting` wins when both are set.
+        unit_text: Option<&'a str>,
+        /// A drop-down of the units the number is in, after the field on its line; it wins over `unit` and
+        /// `unit_text`.
+        unit_choice: Option<UnitChoice<'a>>,
+    },
+    /// A length: stored in `lengths.stored` and shown in `lengths.shown`; typed text accepts any length spelling.
+    #[non_exhaustive]
+    Length {
+        /// The current value in the stored unit.
+        value: f64,
+        /// The values the field accepts, in the stored unit.
+        range: RangeInclusive<f64>,
+        /// The stored and the shown unit.
+        lengths: LengthUnits,
     },
     /// A text field.
     Text(&'a str),
@@ -215,17 +398,54 @@ pub enum RowKind<'a> {
 impl<'a> RowKind<'a> {
     /// A choice of `options`, with `value` chosen.
     pub fn choice(value: &'a str, options: Vec<Entry<&'a str>>) -> Self {
-        RowKind::Choice { value, options, unit: None }
+        RowKind::Choice { value, options, unit: None, colors: Vec::new() }
+    }
+
+    /// Makes a choice a choice among colours (a label colour): `colors` gives each option's colour by its id. The
+    /// drop-down shows the option's colour as a swatch before its name, on the closed box and in each row of the list,
+    /// and is as wide as its widest option, not the field length, so the colour and the name read as one pair. An
+    /// option with no colour shows no swatch. Other kinds ignore it.
+    #[must_use]
+    pub fn colors(mut self, list: Vec<(&'a str, Rgba)>) -> Self {
+        if let RowKind::Choice { colors, .. } = &mut self {
+            *colors = list;
+        }
+        self
     }
 
     /// An integer field limited to `range`.
     pub fn int(value: i64, range: RangeInclusive<i64>) -> Self {
-        RowKind::Int { value, range, unit: None }
+        RowKind::Int { value, range, unit: None, unit_text: None }
     }
 
     /// A number field limited to `range`, showing `decimals` decimal places.
     pub fn float(value: f64, range: RangeInclusive<f64>, decimals: u8) -> Self {
-        RowKind::Float { value, range, decimals, unit: None }
+        RowKind::Float { value, range, decimals, unit: None, unit_text: None, unit_choice: None }
+    }
+
+    /// A length field limited to `range` in the stored unit, shown in the shown unit of `lengths`.
+    pub fn length(value: f64, range: RangeInclusive<f64>, lengths: LengthUnits) -> Self {
+        RowKind::Length { value, range, lengths }
+    }
+
+    /// A translated unit shown after an integer or number field, for quantities with no `UnitKind`; other kinds
+    /// ignore it.
+    #[must_use]
+    pub fn unit_text(mut self, text: &'a str) -> Self {
+        if let RowKind::Int { unit_text, .. } | RowKind::Float { unit_text, .. } = &mut self {
+            *unit_text = Some(text);
+        }
+        self
+    }
+
+    /// A drop-down of units after a number field, on the field's line: the unit the number is in, kept as a setting of
+    /// its own; other kinds ignore it.
+    #[must_use]
+    pub fn unit_choice(mut self, choice: UnitChoice<'a>) -> Self {
+        if let RowKind::Float { unit_choice, .. } = &mut self {
+            *unit_choice = Some(choice);
+        }
+        self
     }
 
     /// What an integer or number field counts, shown after it, or what the ids of a choice count (the choice labels its
@@ -303,15 +523,16 @@ pub trait PreferencesModel {
         self.set(key, PrefValue::Color(color.into()));
     }
     /// Draws a [`RowKind::Custom`] row's control, which the window labels from the row's label (an empty label shows
-    /// an empty one), or a [`RowKind::CustomRows`] row's whole rows, labels included.
-    fn custom_row(&mut self, ui: &mut Ui, key: &str);
-    /// Draws a [`PageSpec::custom`] page.
-    fn custom_page(&mut self, ui: &mut Ui, page: &str);
+    /// an empty one), or a [`RowKind::CustomRows`] row's whole rows, labels included. Returns whether the row changed
+    /// the draft this pass, so an edit made there clears a failed apply's message as any row's edit does.
+    fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool;
+    /// Draws a [`PageSpec::custom`] page, returning whether it changed the draft this pass.
+    fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool;
     /// Resets the page's rows in the draft to their defaults.
     fn reset_page(&mut self, page: &str);
-    /// Draws the dialogs the host opened from this window (a colour picker) inside the same viewport. Called last in
-    /// every pass.
-    fn nested(&mut self, _ctx: &Context) {}
+    /// Draws the dialogs the host opened from this window (a colour picker) with the body's `Ui`, in the window's own
+    /// viewport. Called last in every pass.
+    fn nested(&mut self, _ui: &mut Ui) {}
     /// Whether a nested dialog is open: the window takes no keys then, and refuses OK.
     fn nested_open(&self) -> bool {
         false
@@ -323,9 +544,12 @@ pub trait PreferencesModel {
 pub trait PreferencesDraft: PreferencesModel {
     /// Whether the draft differs from the saved settings: enables Apply.
     fn differs(&self) -> bool;
-    /// Whether OK may close the window.
-    fn can_ok(&self) -> bool {
-        true
+    /// `Some(reason)` disables OK (and Enter) and Apply, and shows `reason` as OK's disabled reason and as an inline
+    /// notice in the footer while no failed Apply's message shows there. The live modes
+    /// ([`PreferencesMode`](super::PreferencesMode)) do not apply a blocked draft either; they apply it once nothing
+    /// blocks it.
+    fn ok_blocked(&self) -> Option<Label> {
+        None
     }
     /// Commits the draft. `Err` keeps it and the window open and shows the message.
     fn apply(&mut self) -> Result<(), String>;

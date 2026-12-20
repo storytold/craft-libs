@@ -15,11 +15,12 @@ use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
+    outside_view,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::{
-    ACTUAL_TEXT, ANNOTS, AP, AS, C, CA, F, IRT, MCID, N, OC, QUADPOINTS, RECT, RT, SUBTYPE,
+    ACTUAL_TEXT, ANNOTS, AP, AS, C, CA, F, IRT, LANG, MCID, N, OC, QUADPOINTS, RECT, RT, SUBTYPE,
 };
 use hayro_syntax::object::{Array, Dict, Object, Rect, Stream, dict_or_stream};
 use hayro_syntax::page::{ContentReader, Page, Resources, Rotation};
@@ -104,7 +105,8 @@ pub struct InterpreterSettings {
     /// the PDF file. Providing a callback allows you to catch those warnings and handle them, if desired.
     pub warning_sink: WarningSinkFn,
     /// Optional callback for extended PdfCraft warnings (`ColorFallback`, `MalformedIndexedImage`,
-    /// `Type3WidthsMissing`) kept separate from [`InterpreterWarning`] for backward compatibility.
+    /// `Type3WidthsMissing`, `IccProfileFallback`) kept separate from [`InterpreterWarning`] for
+    /// backward compatibility.
     pub extended_warning_sink: ExtendedWarningSinkFn,
     /// Whether annotations should be rendered as well.
     ///
@@ -148,7 +150,8 @@ pub struct InterpreterSettings {
     /// `simulation` converts process colour to an output intent's CMYK.
     pub plate: Option<crate::color::Plate>,
     /// PdfCraft patch (35): told about each spot ink a paint uses (colours, images, shadings
-    /// and uncoloured patterns), whether or not `plate` is set.
+    /// and uncoloured patterns), whether or not `plate` is set. Patch 107: while it is set, no
+    /// form or image is skipped for lying outside the device's view, so the report covers them all.
     pub ink_sink: Option<crate::color::InkSinkFn>,
     /// PdfCraft patch (73): the steps of JBIG2 decoding a page's images may take between them
     /// ([`hayro_syntax::MAX_PAGE_JBIG2_WORK`] by default). Images past it aren't drawn, nor images
@@ -218,6 +221,20 @@ pub enum ExtendedWarning {
     /// which ISO 32000-2 Table 110 requires, was selected; its glyphs advance by the widths
     /// their glyph procedures set with `d0`/`d1`. Reported each time such a font is selected.
     Type3WidthsMissing,
+    /// Craft patch (ICC fallback): an `/ICCBased` colour space did not use its embedded profile,
+    /// for the reason given, and was drawn in its `/Alternate` space, else in the device space
+    /// for `/N` (ISO 32000-2 §8.6.5.5). Reported once per profile per page, when the content
+    /// stream that first met it ends. At most 64 profiles are reported per page: past that,
+    /// later profiles on the page are not reported.
+    IccProfileFallback(crate::color::IccFallback),
+}
+
+/// Craft patch (ICC fallback): report the ICC profile fallbacks the content stream met that the
+/// page has not reported yet.
+fn report_icc_fallbacks(context: &Context<'_>) {
+    for reason in crate::color::take_icc_fallbacks() {
+        (context.settings.extended_warning_sink)(ExtendedWarning::IccProfileFallback(reason));
+    }
 }
 
 /// PdfCraft patch (73): ends a page's JBIG2 allowance with the page, so that what decodes on its
@@ -239,6 +256,8 @@ pub fn interpret_page<'a>(
     // PdfCraft patch (73): a context used again is another page.
     hayro_syntax::set_page_jbig2_work(context.settings.jbig2_work);
     let _allowance = PageJbig2Work;
+    // Craft patch (ICC fallback): and reports its own ICC profile fallbacks.
+    crate::color::reset_icc_fallbacks();
     let resources = page.resources();
     let mut content = page.content_reader();
     // PdfCraft patch: the page's own contents count against its content budget too, where they
@@ -550,19 +569,30 @@ fn named_color_space<'a>(
     defaults: &DefaultColorSpaces<'_, '_>,
     context: &mut Context<'a>,
 ) -> Option<ColorSpace> {
+    named_color_space_and_default(name, resources, defaults, context).map(|(space, _)| space)
+}
+
+/// Craft patch (default spaces): [`named_color_space`], with the cache key of the default it
+/// substituted for a device space, if it did.
+fn named_color_space_and_default<'a>(
+    name: &hayro_syntax::object::Name<'_>,
+    resources: &Resources<'a>,
+    defaults: &DefaultColorSpaces<'_, '_>,
+    context: &mut Context<'a>,
+) -> Option<(ColorSpace, Option<u128>)> {
     if let Some(named) = ColorSpace::new_from_name(name) {
         let default = DeviceFamily::of_name(name).and_then(|family| defaults.get(family));
-        return Some(default.map_or(named, |(space, _)| space));
+        return Some(default.map_or((named, None), |(space, key)| (space, Some(key))));
     }
     let resource = resources.get_color_space(name);
-    if let Some((space, _)) = resource
+    if let Some((space, key)) = resource
         .as_ref()
         .and_then(DeviceFamily::of_object)
         .and_then(|family| defaults.get(family))
     {
-        return Some(space);
+        return Some((space, Some(key)));
     }
-    context.get_color_space(resources, name)
+    context.get_color_space(resources, name).map(|space| (space, None))
 }
 
 /// Interprets the instructions that `ops` yields, until they run out or the caller cancels. It runs
@@ -588,9 +618,7 @@ fn interpret_window<'a>(
         }
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
-            // PdfCraft patch (68): in a form or an appearance stream, a `Q` with no `q` of that
-            // stream to match is ignored, so it cannot pop the states of the content that drew
-            // it. Page content keeps its old behaviour (`stream_floor` stays 0 there).
+            // A `Q` without a matching `q` in this content cannot pop the caller's state.
             TypedInstruction::RestoreState(_) if context.stream_floor_reached() => {
                 warn!("ignored a `Q` with no matching `q` in its content stream");
             }
@@ -640,6 +668,12 @@ fn interpret_window<'a>(
                 )
                 .to_path(0.1);
                 context.path_mut().extend(rect);
+                // Craft patch (re start): `re` is `x y m`, three `l` and `h` (ISO 32000-2 Table
+                // 59), so a segment after it begins a new subpath at (x, y). PdfCraft patch (61)'s
+                // `begin_subpath_after_close` starts it from `last_point`.
+                let start = Point::new(r.0.as_f64(), r.1.as_f64());
+                *(context.last_point_mut()) = start;
+                *(context.sub_path_start_mut()) = start;
             }
             TypedInstruction::MoveTo(m) => {
                 let p = Point::new(m.0.as_f64(), m.1.as_f64());
@@ -891,15 +925,24 @@ fn interpret_window<'a>(
 
                 // PdfCraft patch (25): hand the device the sequence's `/ActualText`, from an inline
                 // property list or one named in the resources' `/Properties`.
-                let actual = dict_or_stream(bdc.1)
+                let props = dict_or_stream(bdc.1)
                     .map(|(props, _)| props.clone())
                     .or_else(|| {
                         let name = bdc.1.clone().into_name()?;
                         resources.properties.get::<Dict<'_>>(name)
-                    })
+                    });
+                let actual = props
+                    .as_ref()
                     .and_then(|props| props.get::<hayro_syntax::object::String<'_>>(ACTUAL_TEXT));
                 if let Some(text) = actual {
                     device.actual_text(text.as_bytes());
+                }
+                // Craft patch (language): and its `/Lang`, from the same property list.
+                let lang = props
+                    .as_ref()
+                    .and_then(|props| props.get::<hayro_syntax::object::String<'_>>(LANG));
+                if let Some(lang) = lang {
+                    device.language(lang.as_bytes());
                 }
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}
@@ -913,6 +956,7 @@ fn interpret_window<'a>(
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {
+                context.text_clip = Default::default();
                 context.get_mut().text_state.text_matrix = Affine::IDENTITY;
                 context.get_mut().text_state.text_line_matrix = Affine::IDENTITY;
             }
@@ -929,32 +973,12 @@ fn interpret_window<'a>(
                 context.get_mut().text_state.text_matrix = m;
             }
             TypedInstruction::EndText(_) => {
-                let has_outline = context
-                    .get()
-                    .text_state
-                    .clip_paths
-                    .segments()
-                    .next()
-                    .is_some();
-
-                // PdfCraft patch: a glyph shown in a clipping mode that contributes no outline
-                // still clips -- the clip is empty, so nothing paints through it, as a glyph with
-                // an outline clips to its shape. Applying nothing instead left what followed
-                // unmasked. A text object that shows no glyph at all is not this case and leaves
-                // the clipping path alone, and a glyph whose outline is unavailable (Type 3)
-                // leaves the real clip unknown, so both stay unclipped.
-                let state = &context.get().text_state;
-                let empty_clip = state.clip_shown && !state.clip_unsupported;
-
-                if has_outline || empty_clip {
-                    let clip_path = context.get().ctm * context.get().text_state.clip_paths.clone();
-
-                    context.push_clip_path(clip_path, FillRule::NonZero, device);
+                let pending = std::mem::take(&mut context.text_clip);
+                let has_outline = pending.path.segments().next().is_some();
+                // No outlines means no clipping, even if outline-less glyphs were shown.
+                if has_outline {
+                    context.push_clip_path(pending.path, FillRule::NonZero, device);
                 }
-
-                context.get_mut().text_state.clip_paths.truncate(0);
-                context.get_mut().text_state.clip_shown = false;
-                context.get_mut().text_state.clip_unsupported = false;
             }
             TypedInstruction::TextFont(t) => {
                 let name = t.0;
@@ -1057,7 +1081,13 @@ fn interpret_window<'a>(
                     .decoded_cache
                     .for_render(context.settings.preview);
                 let transfer_function = context.get().graphics_state.transfer_function.clone();
-                if let Some(x_object) = resources.get_x_object(x.0).and_then(|s| {
+                // Craft patch (viewport cull): an XObject the device can't show is not decoded or drawn,
+                // except while inks are reported, which lists what the page uses, seen or not.
+                let cull = context.settings.ink_sink.is_none() && device.culls_outside_view();
+                let stream = resources
+                    .get_x_object(x.0)
+                    .filter(|s| !(cull && outside_view(s, context)));
+                if let Some(x_object) = stream.and_then(|s| {
                     XObject::new(
                         &s,
                         &context.settings.warning_sink,
@@ -1100,7 +1130,7 @@ fn interpret_window<'a>(
                 // resource, draws in its default.
                 if let Some(x_object) = ImageXObject::new(
                     i.0,
-                    |name| named_color_space(name, resources, &defaults, context),
+                    |name| named_color_space_and_default(name, resources, &defaults, context),
                     &warning_sink,
                     Some(&extended_warning_sink),
                     &cache,
@@ -1191,14 +1221,14 @@ pub fn interpret<'a>(
     let num_states = context.num_states();
 
     context.save_state();
-    let outer_floor = context.enter_stream();
+    let outer = context.enter_stream();
 
     interpret_window(&mut ops, resources, context, device);
 
     while context.num_states() > num_states {
         context.restore_state(device);
     }
-    context.leave_stream(outer_floor);
+    context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if crate::context::content_was_truncated() {
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
@@ -1207,6 +1237,7 @@ pub fn interpret<'a>(
     if crate::color::take_color_fallback() {
         (context.settings.extended_warning_sink)(ExtendedWarning::ColorFallback);
     }
+    report_icc_fallbacks(context);
 }
 
 /// PdfCraft patch: the bytes of a window of page content. A window grows only while an instruction
@@ -1225,6 +1256,7 @@ fn interpret_content<'a>(
     let num_states = context.num_states();
 
     context.save_state();
+    let outer = context.enter_stream();
 
     let mut window = Vec::with_capacity(CONTENT_WINDOW);
     let mut exhausted = false;
@@ -1261,6 +1293,7 @@ fn interpret_content<'a>(
     while context.num_states() > num_states {
         context.restore_state(device);
     }
+    context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if cut || content.truncated() || crate::context::content_was_truncated() {
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
@@ -1269,4 +1302,5 @@ fn interpret_content<'a>(
     if crate::color::take_color_fallback() {
         (context.settings.extended_warning_sink)(ExtendedWarning::ColorFallback);
     }
+    report_icc_fallbacks(context);
 }
