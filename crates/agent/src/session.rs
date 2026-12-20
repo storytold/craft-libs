@@ -111,6 +111,23 @@ impl Agent {
         self.usage
     }
 
+    /// Count the conversation's tokens on from `usage` (an app that also runs turns of its own).
+    pub fn set_usage(&mut self, usage: Usage) {
+        self.usage = usage;
+    }
+
+    /// The program's conversation the next turn resumes, for an app that saves it in a file of its
+    /// own instead of [`save_history`](Self::save_history).
+    pub fn resume(&self) -> Option<Resume> {
+        self.cli_session.as_ref().map(|(kind, session)| Resume { kind: *kind, session: session.clone(), read_only: self.cli_read_only })
+    }
+
+    /// Resume `resume` on the next turn (`None`: a new conversation there).
+    pub fn set_resume(&mut self, resume: Option<Resume>) {
+        self.cli_read_only = resume.as_ref().and_then(|r| r.read_only);
+        self.cli_session = resume.map(|r| (r.kind, r.session));
+    }
+
     /// Forget the conversation (a new chat), keeping the connection.
     pub fn clear(&mut self) {
         self.usage = Usage::default();
@@ -336,6 +353,22 @@ impl Agent {
         self.cli_session = file.cli_kind.zip(file.cli_session);
         self.cli_read_only = file.cli_read_only;
         Ok(())
+    }
+}
+
+/// A program's conversation to resume: which program, its session id, and whether its last turn
+/// read only (`None`: unknown).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Resume {
+    pub kind: CliKind,
+    pub session: String,
+    pub read_only: Option<bool>,
+}
+
+impl Resume {
+    pub fn new(kind: CliKind, session: impl Into<String>, read_only: Option<bool>) -> Self {
+        Self { kind, session: session.into(), read_only }
     }
 }
 

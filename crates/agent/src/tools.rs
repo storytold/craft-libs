@@ -115,22 +115,38 @@ pub struct ReadOnly {
     pub note: String,
     /// What a resumed conversation is told when the mode went off again.
     pub left_note: String,
+    /// Tools only this mode offers (their MCP definitions), listed after the app's read-only ones:
+    /// [`AgentTools::call`] runs them like the others.
+    pub extra: Vec<Value>,
 }
 
 impl ReadOnly {
     /// The read-only set of `tools`, with the notes the agent gets.
     pub fn new(tools: impl IntoIterator<Item = impl Into<String>>, note: impl Into<String>, left_note: impl Into<String>) -> Self {
-        Self { tools: tools.into_iter().map(Into::into).collect(), note: note.into(), left_note: left_note.into() }
+        Self { tools: tools.into_iter().map(Into::into).collect(), note: note.into(), left_note: left_note.into(), extra: Vec::new() }
     }
 
-    /// The definitions of `all` that this set lists.
+    /// `self` offering `extra` as well ([`ReadOnly::extra`]).
+    #[must_use]
+    pub fn with_extra(mut self, extra: Vec<Value>) -> Self {
+        self.extra = extra;
+        self
+    }
+
+    /// The definitions of `all` that this set lists, then its [`extra`](Self::extra) ones.
     pub fn filter(&self, all: &[Value]) -> Vec<Value> {
-        all.iter().filter(|t| t.get("name").and_then(Value::as_str).is_some_and(|n| self.allows(n))).cloned().collect()
+        let own = |n: &str| n == crate::skills::TOOL_NAME || self.tools.iter().any(|t| t == n);
+        let listed = all.iter().filter(|t| t.get("name").and_then(Value::as_str).is_some_and(own));
+        listed.chain(&self.extra).cloned().collect()
     }
 
     /// Whether `name` is one of the tools that only read (the skills tool always is).
     pub fn allows(&self, name: &str) -> bool {
-        name == crate::skills::TOOL_NAME || self.tools.iter().any(|t| t == name)
+        name == crate::skills::TOOL_NAME || self.tools.iter().any(|t| t == name) || self.extra_names().any(|t| t == name)
+    }
+
+    fn extra_names(&self) -> impl Iterator<Item = &str> {
+        self.extra.iter().filter_map(|t| t.get("name").and_then(Value::as_str))
     }
 }
 

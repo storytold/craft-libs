@@ -702,7 +702,7 @@ mod tests {
             (tool == "save_file").then(|| "writes a file".to_string())
         }
         fn read_only(&self) -> Option<crate::ReadOnly> {
-            Some(crate::ReadOnly::new(["inspect"], "Only read.", "Edit again."))
+            Some(crate::ReadOnly::new(["inspect"], "Only read.", "Edit again.").with_extra(vec![json!({"name": "peek"})]))
         }
     }
 
@@ -749,9 +749,13 @@ mod tests {
             let mut server = Server::new(&remote, &g);
             let tools = names(server.handle(&list, &current(&g.turn)));
             assert!(tools.iter().any(|t| t == "inspect") && !tools.iter().any(|t| t == "create"), "{live} {turn}: {tools:?}");
+            assert!(tools.iter().any(|t| t == "peek"), "the mode's own tool is offered: {tools:?}");
             let answer = server.handle(&create, &current(&g.turn)).unwrap_or_default();
             assert_eq!(answer.pointer("/result/isError"), Some(&json!(true)), "{answer}");
             assert!(answer.to_string().contains("only reads"), "{answer}");
+            let peek = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "peek", "arguments": {}}});
+            let answer = server.handle(&peek, &current(&g.turn)).unwrap_or_default();
+            assert!(answer.to_string().contains("ran peek"), "{answer}");
         }
         let g = gate(false, false);
         let tools = names(Server::new(&remote, &g).handle(&list, &current(&g.turn)));
@@ -759,6 +763,7 @@ mod tests {
             tools.iter().any(|t| t == "create") && tools.iter().any(|t| t == crate::skills::TOOL_NAME),
             "outside it every tool is listed: {tools:?}"
         );
+        assert!(!tools.iter().any(|t| t == "peek"), "the mode's own tool only in the mode: {tools:?}");
     }
 
     #[test]

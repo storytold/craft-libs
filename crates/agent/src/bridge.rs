@@ -64,21 +64,41 @@ impl Bridge {
     pub fn serve(&self, tools: &mut dyn AgentTools, roots: &Roots) -> usize {
         let mut n = 0;
         while let Ok(pending) = self.calls.try_recv() {
-            // A call whose turn was stopped or ended, or whose agent stopped waiting, changes nothing.
-            let stale = Instant::now() >= pending.deadline || !(pending.wanted)();
-            let answer = match pending.ask {
-                Ask::Tools => Answer::Tools(tools.tools()),
-                Ask::Call { .. } if stale => {
-                    Answer::Result(ToolResult::error("Not run: the turn ended, or the read-only mode came on, before the window got to it"))
-                }
-                Ask::Call { name, args } => Answer::Result(tools.call(&name, &args, roots)),
-            };
-            // The agent may have stopped waiting (Stop, a time-out): nothing to tell then.
-            let _ = pending.reply.send(answer);
+            answer(pending, tools, roots);
             n += 1;
         }
         n
     }
+
+    /// [`serve`](Self::serve) for an app whose tools wait for its window themselves (they post work
+    /// to the UI thread and wait for its answer), so they run on a thread of the app's own: waits up
+    /// to `timeout` for a request, then answers it and every other one waiting. `None` once the agent
+    /// side is gone (every [`Remote`] dropped): nothing more will come.
+    pub fn serve_wait(&self, tools: &mut dyn AgentTools, roots: &Roots, timeout: Duration) -> Option<usize> {
+        match self.calls.recv_timeout(timeout) {
+            Ok(pending) => {
+                answer(pending, tools, roots);
+                Some(1 + self.serve(tools, roots))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(0),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+        }
+    }
+}
+
+/// Answer one request with `tools`, a call confined to `roots`.
+fn answer(pending: Pending, tools: &mut dyn AgentTools, roots: &Roots) {
+    // A call whose turn was stopped or ended, or whose agent stopped waiting, changes nothing.
+    let stale = Instant::now() >= pending.deadline || !(pending.wanted)();
+    let answer = match pending.ask {
+        Ask::Tools => Answer::Tools(tools.tools()),
+        Ask::Call { .. } if stale => {
+            Answer::Result(ToolResult::error("Not run: the turn ended, or the read-only mode came on, before the window got to it"))
+        }
+        Ask::Call { name, args } => Answer::Result(tools.call(&name, &args, roots)),
+    };
+    // The agent may have stopped waiting (Stop, a time-out): nothing to tell then.
+    let _ = pending.reply.send(answer);
 }
 
 impl Remote {
@@ -173,6 +193,20 @@ mod tests {
         let result = agent.join().expect("agent thread");
         assert!(result.is_error, "{result:?}");
         assert!(tools.0.is_empty(), "the tool never ran");
+    }
+
+    #[test]
+    fn a_serving_thread_answers_calls_and_ends_once_the_agent_side_is_gone() {
+        let (bridge, remote) = pair(Arc::new(|| {}));
+        let server = std::thread::spawn(move || {
+            let mut tools = Seen(Vec::new());
+            let roots = Roots::default();
+            while bridge.serve_wait(&mut tools, &roots, Duration::from_millis(20)).is_some() {}
+            tools.0.len()
+        });
+        assert_eq!(remote.call("make", &json!({})).first_text(), "made");
+        drop(remote);
+        assert_eq!(server.join().expect("server thread"), 1, "the call ran once and the thread ended");
     }
 
     #[test]

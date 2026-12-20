@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub use craft_mcp::roots::Roots;
-pub use session::{Agent, ChatEvent, approval_detail};
+pub use session::{Agent, ChatEvent, Resume, approval_detail};
 pub use skills::{Skill, SkillBook};
 pub use tools::{AgentContext, AgentTools, ReadOnly, Review, Shown, ToolResult};
 
