@@ -88,8 +88,11 @@ impl<'a, K> RowMarks<'a, K> {
     }
 }
 
+/// The function of a [`RowDrawn`].
+type DrawnFn<'a, K> = dyn Fn(&K) -> Option<Srgba> + 'a;
+
 /// The color the cell of a key draws in place of its entry's: `SwatchTable::drawn`.
-pub struct RowDrawn<'a, K>(Box<dyn Fn(&K) -> Option<Srgba> + 'a>);
+pub struct RowDrawn<'a, K>(Box<DrawnFn<'a, K>>);
 
 impl<'a, K> RowDrawn<'a, K> {
     /// The colors `drawn` gives.

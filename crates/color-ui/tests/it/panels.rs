@@ -3032,8 +3032,7 @@ fn the_color_guide_draws_the_hosts_colors_and_reports_its_own() {
         let other = cells.iter().find(|cell| named(cell) != RED.to_hex()).expect("another cell");
         assert!(paints(&shapes, other, DRAWN), "{table}: another cell draws the host's color");
         let own = named(other);
-        let other = other.clone();
-        fixture.click(&other).settle();
+        fixture.click(other).settle();
         let reported = chosen.take();
         assert!(!reported.is_empty() && reported.iter().all(|cell| cell.color.to_hex() == own), "{table}: {own} is chosen: {reported:?}");
     }
