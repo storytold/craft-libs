@@ -10,6 +10,9 @@
 //! with original patterns and the standalone RECOIL 7.0.0 viewer.
 //! No display code is executed. These readers omit the timing margins
 //! for FLI pictures and make no assumption about monitor refresh rates.
+//! Packed data is limited to three input bytes per expanded byte overall.
+//! A zero count repeats 256 bytes in UFLI and UIFLI. In Fun Painter II
+//! and Draz files a complete three-byte run with count zero emits nothing.
 
 use crate::{CodecError, Limits};
 
@@ -208,10 +211,10 @@ fn ultra(file: &[u8], limits: Limits, dual: bool, raw: bool) -> Result<Picture, 
         let marker = *file.get(2).ok_or_else(invalid)?;
         let mut out = allocate(size, limits)?;
         if dual {
-            unpack_runs(file[3..].iter().rev().copied(), marker, &mut out, size)?;
+            unpack_runs(file[3..].iter().rev().copied(), marker, &mut out, size, ZeroCount::Repeat256)?;
             out.reverse();
         } else {
-            unpack_runs(file[3..].iter().copied(), marker, &mut out, size)?;
+            unpack_runs(file[3..].iter().copied(), marker, &mut out, size, ZeroCount::Repeat256)?;
         }
         out
     };
@@ -227,19 +230,31 @@ fn ultra(file: &[u8], limits: Limits, dual: bool, raw: bool) -> Result<Picture, 
         let row = (y / 2 + y % 2) % 21;
         let index = sprites + y / 40 * 768 + y % 4 / 2 * 384 + x / 48 * 64 + 3 * row + x % 48 / 16;
         if bits & (128 >> (x % 8)) == 0 && d[index] & (128 >> (x / 2 % 8)) != 0 {
-            return d[4080] & 15;
+            // A one in the single-image mode byte selects six separate inks.
+            let color = if !dual && d[4079] == 1 { 4082 + x / 48 } else { 4080 };
+            return d[color] & 15;
         }
         let screen = start + if dual { 0 } else { 4096 };
         dot(bits, x, d[screen + y % 8 / 2 * 1024 + cell])
     })
 }
 
-fn unpack_runs(mut src: impl Iterator<Item = u8>, marker: u8, out: &mut Vec<u8>, size: usize) -> Result<(), CodecError> {
+enum ZeroCount {
+    Skip,
+    Repeat256,
+}
+
+fn unpack_runs(mut src: impl Iterator<Item = u8>, marker: u8, out: &mut Vec<u8>, size: usize, zero: ZeroCount) -> Result<(), CodecError> {
     while let Some(v) = src.next() {
         if v == marker {
             let count = src.next().ok_or_else(invalid)?;
             let value = src.next().ok_or_else(invalid)?;
-            repeat(out, size, value, if count == 0 { 256 } else { usize::from(count) })?;
+            let length = match count {
+                0 if matches!(zero, ZeroCount::Skip) => continue,
+                0 => 256,
+                n => usize::from(n),
+            };
+            repeat(out, size, value, length)?;
         } else {
             repeat(out, size, v, 1)?;
         }
@@ -251,8 +266,13 @@ fn unpack_runs(mut src: impl Iterator<Item = u8>, marker: u8, out: &mut Vec<u8>,
 }
 
 fn forward(src: &[u8], marker: u8, size: usize, limits: Limits) -> Result<Vec<u8>, CodecError> {
+    // Fun Painter II and Draz use literal repeat counts. Bound the input
+    // as well as the output since a complete zero run consumes three bytes.
+    if src.len() > 3 * size {
+        return Err(invalid());
+    }
     let mut data = allocate(size, limits)?;
-    unpack_runs(src.iter().copied(), marker, &mut data, size)?;
+    unpack_runs(src.iter().copied(), marker, &mut data, size, ZeroCount::Skip)?;
     Ok(data)
 }
 
@@ -301,10 +321,10 @@ pub fn fun_painter(src: &[u8], limits: Limits) -> Result<Picture, CodecError> {
     interlaced(d, 0x3ff0, limits, [0, 17384], 16384, |_, _| 0)
 }
 
-/// Read a Gunpaint picture (.gun, .ifl). The second section of the
+/// Read a 33,602- or 33,603-byte Gunpaint picture (.gun, .ifl). The second section of the
 /// background table occupies unused screen bytes. Hold its final color.
 pub fn gunpaint(src: &[u8], limits: Limits) -> Result<Picture, CodecError> {
-    let d = payload(src, 0x4000, &[33601], limits)?;
+    let d = payload(src, 0x4000, &[33600, 33601], limits)?;
     interlaced(d, 0x4000, limits, [0, 17408], 16384, |d, y| d[if y < 177 { 16207 + y } else { 18408 + (y - 177).min(19) }])
 }
 
