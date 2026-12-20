@@ -46,40 +46,19 @@ index 69acde5..c8cc2b0 100644
  
  6.2.8.2: krilla does not support thumbnails. 🔵
 diff --git a/src/graphics/image.rs b/src/graphics/image.rs
-index 77949bf..c55c628 100644
+index 77949bf..22ead1d 100644
 --- a/src/graphics/image.rs
 +++ b/src/graphics/image.rs
-@@ -316,24 +316,54 @@ impl PartialEq for ImageRepr {
+@@ -34,6 +34,8 @@ use crate::stream::{deflate_encode, FilterStream, FilterStreamBuilder, ImagePred
+ use crate::util::{set_colorspace, Deferred, NameExt, SipHashable};
+ use crate::Data;
  
- impl Eq for ImageRepr {}
- 
-+/// The rendering intent of an image: how a colour-managed reader maps its colours into the
-+/// output colour space. Written as the image dictionary's `/Intent`.
-+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
-+#[allow(missing_docs)]
-+pub enum RenderingIntent {
-+    Perceptual,
-+    RelativeColorimetric,
-+    Saturation,
-+    AbsoluteColorimetric,
-+}
++pub use crate::graphics::rendering_intent::RenderingIntent;
 +
-+impl RenderingIntent {
-+    fn to_pdf(self) -> pdf_writer::types::RenderingIntent {
-+        match self {
-+            RenderingIntent::Perceptual => pdf_writer::types::RenderingIntent::Perceptual,
-+            RenderingIntent::RelativeColorimetric => {
-+                pdf_writer::types::RenderingIntent::RelativeColorimetric
-+            }
-+            RenderingIntent::Saturation => pdf_writer::types::RenderingIntent::Saturation,
-+            RenderingIntent::AbsoluteColorimetric => {
-+                pdf_writer::types::RenderingIntent::AbsoluteColorimetric
-+            }
-+        }
-+    }
-+}
-+
- /// A bitmap image.
+ /// The number of bits per color component.
+ #[derive(Debug, Hash, Eq, PartialEq, Copy, Clone)]
+ pub enum BitsPerComponent {
+@@ -320,20 +322,24 @@ impl Eq for ImageRepr {}
  ///
  /// This type is cheap to hash and clone, but expensive to create.
  #[derive(Debug, Hash, Eq, PartialEq, Clone)]
@@ -107,7 +86,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Create a new bitmap image from a `.jpg` file.
-@@ -341,12 +371,12 @@ impl Image {
+@@ -341,12 +347,12 @@ impl Image {
          let hash = data.as_ref().sip_hash();
          let metadata = jpeg_metadata(data.as_ref())?;
  
@@ -122,7 +101,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Create a new bitmap image from a `.jpg` file with custom ICC profile.
-@@ -362,12 +392,12 @@ impl Image {
+@@ -362,12 +368,12 @@ impl Image {
              icc_profile.and_then(|d| get_icc_profile_type(d.as_ref(), metadata.color_space));
          metadata.icc = icc_profile;
  
@@ -137,7 +116,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Create a new bitmap image from a `.gif` file.
-@@ -375,12 +405,12 @@ impl Image {
+@@ -375,12 +381,12 @@ impl Image {
          let hash = data.as_ref().sip_hash();
          let metadata = gif_metadata(data.as_ref())?;
  
@@ -152,7 +131,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Create a new bitmap image from a `.webp` file.
-@@ -390,12 +420,12 @@ impl Image {
+@@ -390,12 +396,12 @@ impl Image {
          let hash = data.as_ref().sip_hash();
          let metadata = webp_metadata(data.as_ref())?;
  
@@ -167,7 +146,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Create a new image from a custom image.
-@@ -444,7 +474,7 @@ impl Image {
+@@ -444,7 +450,7 @@ impl Image {
          }
  
          let components = metadata.num_components();
@@ -176,7 +155,7 @@ index 77949bf..c55c628 100644
              inner: Deferred::new(move || {
                  let color_channel = image.color_channel();
  
-@@ -464,7 +494,7 @@ impl Image {
+@@ -464,7 +470,7 @@ impl Image {
              metadata,
              sip: hash,
              interpolate,
@@ -185,7 +164,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Create a new RGB image from raw RGBA pixels.
-@@ -479,7 +509,7 @@ impl Image {
+@@ -479,7 +485,7 @@ impl Image {
              device_n: None,
          };
  
@@ -194,7 +173,7 @@ index 77949bf..c55c628 100644
              inner: Deferred::new(move || {
                  let (color_channel, alpha_channel, bits_per_component) =
                      handle_u8_image(&data, ColorSpace::RGBA, width)?;
-@@ -493,7 +523,18 @@ impl Image {
+@@ -493,7 +499,19 @@ impl Image {
              metadata,
              sip: hash,
              interpolate: false,
@@ -202,10 +181,11 @@ index 77949bf..c55c628 100644
 +        })
 +    }
 +
-+    /// Return the image with `intent` as its rendering intent. An image without one has no
-+    /// `/Intent` and is rendered with the intent of the graphics state it is drawn in.
-+    pub fn with_rendering_intent(self, intent: RenderingIntent) -> Self {
-+        Self(self.0, Some(intent))
++    /// Return the image with `intent` as its rendering intent, written as its `/Intent`. With
++    /// `None` it has no `/Intent` and is rendered with the intent of the graphics state it is
++    /// drawn in.
++    pub fn with_rendering_intent(self, intent: Option<RenderingIntent>) -> Self {
++        Self(self.0, intent)
 +    }
 +
 +    /// Return the rendering intent given with [`Image::with_rendering_intent`], if any.
@@ -214,7 +194,7 @@ index 77949bf..c55c628 100644
      }
  
      /// Return the size of the image.
-@@ -647,6 +688,10 @@ impl Image {
+@@ -647,6 +665,10 @@ impl Image {
                  image_x_object.interpolate(true);
              }
  
@@ -225,3 +205,49 @@ index 77949bf..c55c628 100644
              // Photoshop CMYK images need to be inverted, see
              // https://github.com/sile-typesetter/libtexpdf/blob/1891bee5e0b73165e4a259f910d3ea3fe1df0b42/jpegimage.c#L25-L51
              // I'm not sure if this applies to all JPEG CMYK images out there, but for now we just
+diff --git a/src/graphics/mod.rs b/src/graphics/mod.rs
+index 3864d6e..649984d 100644
+--- a/src/graphics/mod.rs
++++ b/src/graphics/mod.rs
+@@ -8,6 +8,7 @@ pub mod image;
+ pub mod mask;
+ pub mod optional_content;
+ pub mod paint;
++pub mod rendering_intent;
+ pub(crate) mod device_n;
+ pub(crate) mod separation;
+ pub(crate) mod shading_function;
+diff --git a/src/graphics/rendering_intent.rs b/src/graphics/rendering_intent.rs
+new file mode 100644
+index 0000000..f4d6766
+--- /dev/null
++++ b/src/graphics/rendering_intent.rs
+@@ -0,0 +1,28 @@
++//! Rendering intents.
++
++/// How a colour-managed reader maps colours into the output colour space
++/// (ISO 32000-1:2008, section 8.6.5.8).
++#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
++#[allow(missing_docs)]
++pub enum RenderingIntent {
++    Perceptual,
++    RelativeColorimetric,
++    Saturation,
++    AbsoluteColorimetric,
++}
++
++impl RenderingIntent {
++    #[cfg(feature = "raster-images")]
++    pub(crate) fn to_pdf(self) -> pdf_writer::types::RenderingIntent {
++        match self {
++            RenderingIntent::Perceptual => pdf_writer::types::RenderingIntent::Perceptual,
++            RenderingIntent::RelativeColorimetric => {
++                pdf_writer::types::RenderingIntent::RelativeColorimetric
++            }
++            RenderingIntent::Saturation => pdf_writer::types::RenderingIntent::Saturation,
++            RenderingIntent::AbsoluteColorimetric => {
++                pdf_writer::types::RenderingIntent::AbsoluteColorimetric
++            }
++        }
++    }
++}

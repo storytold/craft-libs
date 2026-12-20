@@ -1,4 +1,4 @@
-//! An image's rendering intent is written as its `/Intent` (krilla patch 23).
+//! An image's rendering intent is written as its `/Intent` (krilla patch 24).
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -11,21 +11,56 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
     haystack.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
-#[test]
-fn only_an_image_given_an_intent_carries_one() {
-    let image = Image::from_rgba8([200, 200, 200, 255].repeat(4), 2, 2);
+fn draw(images: &[Image]) -> Vec<u8> {
     let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
     let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
     let mut surface = page.surface();
     let size = Size::from_wh(10.0, 10.0).unwrap();
-    surface.draw_image(image.clone(), size);
-    surface.draw_image(image.with_rendering_intent(RenderingIntent::Saturation), size);
+    for image in images {
+        surface.draw_image(image.clone(), size);
+    }
     surface.finish();
     page.finish();
-    let pdf = writer.finish().unwrap();
+    writer.finish().unwrap()
+}
+
+fn opaque() -> Image {
+    Image::from_rgba8([200, 200, 200, 255].repeat(4), 2, 2)
+}
+
+#[test]
+fn only_an_image_given_an_intent_carries_one() {
+    let image = opaque();
+    let pdf = draw(&[image.clone(), image.with_rendering_intent(Some(RenderingIntent::Saturation))]);
 
     // Opaque, so no soft mask: one image XObject per draw.
     assert_eq!(count(&pdf, b"/Subtype/Image"), 2, "the intent keeps the two draws apart");
     assert_eq!(count(&pdf, b"/Intent"), 1, "the image without an intent has no /Intent");
-    assert_eq!(count(&pdf, b"/Intent/Saturation"), 1);
+}
+
+#[test]
+fn each_intent_is_written_with_its_own_name() {
+    let cases: [(Option<RenderingIntent>, &[u8]); 4] = [
+        (Some(RenderingIntent::Perceptual), b"/Intent/Perceptual"),
+        (Some(RenderingIntent::RelativeColorimetric), b"/Intent/RelativeColorimetric"),
+        (Some(RenderingIntent::Saturation), b"/Intent/Saturation"),
+        (Some(RenderingIntent::AbsoluteColorimetric), b"/Intent/AbsoluteColorimetric"),
+    ];
+    for (intent, name) in cases {
+        let pdf = draw(&[opaque().with_rendering_intent(intent)]);
+        assert_eq!(count(&pdf, name), 1, "{intent:?} is written as {}", String::from_utf8_lossy(name));
+    }
+    let pdf = draw(&[opaque().with_rendering_intent(None)]);
+    assert_eq!(count(&pdf, b"/Intent"), 0, "None writes no /Intent");
+}
+
+#[test]
+fn the_soft_mask_of_an_image_with_an_intent_has_none() {
+    let image = Image::from_rgba8([200, 200, 200, 128].repeat(4), 2, 2);
+    let pdf = draw(&[image.with_rendering_intent(Some(RenderingIntent::Perceptual))]);
+
+    let images = count(&pdf, b"/Subtype/Image");
+    let masks = count(&pdf, b"/SMask ");
+    assert!(masks > 0, "the image with alpha has a soft mask");
+    assert_eq!(count(&pdf, b"/Intent"), images - masks, "only the non-mask images carry /Intent");
 }

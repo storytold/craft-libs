@@ -34,6 +34,8 @@ use crate::stream::{deflate_encode, FilterStream, FilterStreamBuilder, ImagePred
 use crate::util::{set_colorspace, Deferred, NameExt, SipHashable};
 use crate::Data;
 
+pub use crate::graphics::rendering_intent::RenderingIntent;
+
 /// The number of bits per color component.
 #[derive(Debug, Hash, Eq, PartialEq, Copy, Clone)]
 pub enum BitsPerComponent {
@@ -316,32 +318,6 @@ impl PartialEq for ImageRepr {
 
 impl Eq for ImageRepr {}
 
-/// The rendering intent of an image: how a colour-managed reader maps its colours into the
-/// output colour space. Written as the image dictionary's `/Intent`.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
-#[allow(missing_docs)]
-pub enum RenderingIntent {
-    Perceptual,
-    RelativeColorimetric,
-    Saturation,
-    AbsoluteColorimetric,
-}
-
-impl RenderingIntent {
-    fn to_pdf(self) -> pdf_writer::types::RenderingIntent {
-        match self {
-            RenderingIntent::Perceptual => pdf_writer::types::RenderingIntent::Perceptual,
-            RenderingIntent::RelativeColorimetric => {
-                pdf_writer::types::RenderingIntent::RelativeColorimetric
-            }
-            RenderingIntent::Saturation => pdf_writer::types::RenderingIntent::Saturation,
-            RenderingIntent::AbsoluteColorimetric => {
-                pdf_writer::types::RenderingIntent::AbsoluteColorimetric
-            }
-        }
-    }
-}
-
 /// A bitmap image.
 ///
 /// This type is cheap to hash and clone, but expensive to create.
@@ -526,10 +502,11 @@ impl Image {
         })
     }
 
-    /// Return the image with `intent` as its rendering intent. An image without one has no
-    /// `/Intent` and is rendered with the intent of the graphics state it is drawn in.
-    pub fn with_rendering_intent(self, intent: RenderingIntent) -> Self {
-        Self(self.0, Some(intent))
+    /// Return the image with `intent` as its rendering intent, written as its `/Intent`. With
+    /// `None` it has no `/Intent` and is rendered with the intent of the graphics state it is
+    /// drawn in.
+    pub fn with_rendering_intent(self, intent: Option<RenderingIntent>) -> Self {
+        Self(self.0, intent)
     }
 
     /// Return the rendering intent given with [`Image::with_rendering_intent`], if any.

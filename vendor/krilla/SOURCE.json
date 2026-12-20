@@ -177,7 +177,7 @@
     {
       "path": "src/graphics/image.rs",
       "upstream_sha256": "61324d6426ac79aa5322d0d33a95532934cd1e41797a9dad6302210a2b799d5d",
-      "sha256": "9fffbea71a9b81b2a593d8320c980498cd042eafa7e0c0b7e7657aa54366fab8"
+      "sha256": "b511337f2db93413b0abf4dd447d3d92ca9956cde0fc2b6626d57eaaf955658e"
     },
     {
       "path": "src/graphics/mask.rs",
@@ -187,7 +187,7 @@
     {
       "path": "src/graphics/mod.rs",
       "upstream_sha256": "9f82d56c24f2fd51736e68b9c182cae90617816d00e814102f45996705b13224",
-      "sha256": "19fc4fc3476ef3882b9ff9d654f12ee5313d4d6a5fddeeb6ceccdc176a15f6db"
+      "sha256": "c7971fffdec320d8bb2b910698ea05c2b0fbec5f0b17216701428ab3ddeb93f7"
     },
     {
       "path": "src/graphics/optional_content.rs",
@@ -198,6 +198,11 @@
       "path": "src/graphics/paint.rs",
       "upstream_sha256": "c3de4b7056f3f952009f39f0e0d0311bc9af54807660f9e46f67c177572edf45",
       "sha256": "4154beecc810f3d609d2c46ce82ec63b3421c199f01d922f28b9ed9fa4c7a1e5"
+    },
+    {
+      "path": "src/graphics/rendering_intent.rs",
+      "upstream_sha256": null,
+      "sha256": "a67578513bf6224293d06fd1437124cb8ee943d7e12855acbd17e042d23a1663"
     },
     {
       "path": "src/graphics/separation.rs",
