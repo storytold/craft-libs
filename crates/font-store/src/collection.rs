@@ -337,6 +337,29 @@ mod tests {
     }
 
     #[test]
+    fn lists_cff_faces_and_mixed_outline_collections() -> Result<(), Box<dyn std::error::Error>> {
+        let cff: &[u8] = include_bytes!("../../font-subset/tests/data/notosanscjk/NotoSansCJKsc-test.otf");
+        let truetype = face("Regular")?;
+        let otc = encode_font_collection(&[cff, cff], 64 << 10)?;
+        let faces = list_collection_faces(&otc)?;
+        assert_eq!(faces.iter().map(|face| face.index).collect::<Vec<_>>(), [0, 1]);
+        assert!(faces.iter().all(|face| {
+            face.family.as_deref() == Some("Noto Sans CJK SC")
+                && face.style.as_deref() == Some("Regular")
+                && face.sfnt_format == Some(FontBinaryFormat::OpenTypeCff)
+        }));
+
+        let mixed = encode_font_collection(&[&truetype, cff], 64 << 10)?;
+        let faces = list_collection_faces(&mixed)?;
+        assert_eq!(faces[0].index, 0);
+        assert_eq!(faces[0].sfnt_format, Some(FontBinaryFormat::TrueType));
+        assert_eq!(faces[1].index, 1);
+        assert_eq!(faces[1].sfnt_format, Some(FontBinaryFormat::OpenTypeCff));
+        assert_eq!(faces[1].family.as_deref(), Some("Noto Sans CJK SC"));
+        Ok(())
+    }
+
+    #[test]
     fn preserves_face_order_and_shares_only_reusable_tables() -> Result<(), Box<dyn std::error::Error>> {
         let regular = face("Regular")?;
         let bold = face("Bold")?;
