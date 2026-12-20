@@ -645,6 +645,7 @@ fn no_resolution_is_written_when_the_image_has_none() {
 }
 
 /// WebP holds the resolution only in EXIF; with metadata off it stays out.
+#[cfg(feature = "webp")]
 #[test]
 fn webp_with_metadata_off_writes_no_exif() {
     for webp_lossless in [true, false] {
@@ -674,7 +675,14 @@ fn png_rows_write_the_resolution_with_metadata_off() {
 #[test]
 fn dpi_dropped_warning_follows_the_metadata_choice() {
     let img = tagged(ChannelLayout::Rgb, SampleType::U8);
-    for format in [Format::Tga, Format::Ico, Format::Jxl] {
+    let mut dropping = vec![Format::Ico];
+    if cfg!(feature = "tga") {
+        dropping.push(Format::Tga);
+    }
+    if cfg!(feature = "jxl-encode") {
+        dropping.push(Format::Jxl);
+    }
+    for format in dropping {
         for embed_metadata in [false, true] {
             let w = fidelity_warnings_with(&img, format, &EncodeOptions { embed_metadata, ..Default::default() });
             assert_eq!(w.contains(&FidelityWarning::DpiDropped), embed_metadata, "{format:?} metadata {embed_metadata}: {w:?}");
