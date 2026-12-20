@@ -1308,6 +1308,15 @@ impl<'a> FontPicker<'a> {
         self.ui_language.clone().unwrap_or_else(|| ui_language(env))
     }
 
+    /// The text folding and sort order of the interface language: the given one's
+    /// ([`ui_language`](Self::ui_language)), else the scope's.
+    fn language_order(&self, env: &EnvView<'_>) -> (craft_i18n::Folder, std::sync::Arc<craft_i18n::Collator>) {
+        match &self.ui_language {
+            Some(code) => (craft_i18n::Folder::new(code), std::sync::Arc::new(craft_i18n::Collator::new(code))),
+            None => (env.folder(), env.collator()),
+        }
+    }
+
     fn read_settings(&mut self, cx: &mut impl StageAccess) -> Option<FontPickerSettings> {
         match self.store {
             Some(store) => Some(store.settings()),
@@ -1398,7 +1407,7 @@ impl<'a> FontPicker<'a> {
     fn stops(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<Stop>> {
         #[cfg(feature = "screen-testing")]
         craft_ui::runtime::memory::with_session::<StopBuilds, _>(&cx.response.ctx, stop_builds_id(), |builds| builds.0 += 1);
-        let folder = cx.env.folder();
+        let (folder, _) = self.language_order(&cx.env);
         let host = rank::host_rows(self.host, "", &folder)
             .into_iter()
             .filter_map(|(group, at)| self.host.get(group)?.rows.get(at))
@@ -1572,7 +1581,7 @@ impl<'a> FontPicker<'a> {
     /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog, &self.lookup());
-        let (folder, collator) = (cx.env.folder(), cx.env.collator());
+        let (folder, collator) = self.language_order(&cx.env);
         let language = self.language(&cx.env);
         // Without the language's group, so the steps wait on no script reads for it.
         let settings = settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });

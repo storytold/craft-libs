@@ -1286,7 +1286,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let catalog = picker.catalog;
     let infos = infos_of(&cx.response.ctx, cx.id, catalog, &picker.lookup());
     let language_code = picker.language(&cx.env);
-    let (folder, collator) = (cx.env.folder(), cx.env.collator());
+    let (folder, collator) = picker.language_order(&cx.env);
     let listing = Listing {
         query: &query,
         search_styles: !plain && picker.search_styles,
