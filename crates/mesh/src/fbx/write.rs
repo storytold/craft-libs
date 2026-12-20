@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use super::{BINARY_MAGIC, KIND, MAX_ARRAY_BYTES};
 use crate::{
-    Corner, Error, Limits, Mat4, Material, Mesh, NONE, Part, Result, Scene, is_mirror, linear_to_srgb, malformed, too_large, transform_normal,
-    transform_point,
+    AlphaMode, Corner, Error, Limits, Mat4, Material, Mesh, NONE, Part, Result, Scene, is_mirror, linear_to_srgb, malformed, too_large,
+    transform_normal, transform_point,
 };
 
 const VERSION: u32 = 7400;
@@ -29,8 +29,10 @@ const FOOTER_SIGNATURE: [u8; 16] = [0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x
 ///
 /// Keeps per-corner normals, all UV sets and per-polygon material assignments. Unmapped
 /// corners or faces use an empty index. Material output is Phong (diffuse and emissive
-/// colours, opacity and approximate roughness). Diffuse, normal and emissive texture slots
-/// name relative external files from their images' URIs. The caller supplies those files.
+/// colours, opacity and approximate roughness). Opaque materials write full opacity. Blend
+/// uses base-colour alpha, and Mask uses that same scalar approximation without the cutoff.
+/// Diffuse, normal and emissive texture slots name relative external files from their images'
+/// URIs. The caller supplies those files.
 /// A supported texture slot without a usable relative URI is an error.
 /// If images share a normalized URI, any supplied bytes must agree.
 /// A texture file cannot also be a parent directory of another texture file.
@@ -352,7 +354,10 @@ fn write_material(w: &mut Binary, id: i64, material: &Material) -> Result<()> {
     let [r, g, b, alpha] = material.base_color;
     let roughness = f64::from(material.roughness.clamp(0.0, 1.0));
     let shininess = (2.0 / (roughness * roughness) - 2.0).min(1000.0);
-    let opacity = f64::from(alpha.clamp(0.0, 1.0));
+    let opacity = match material.alpha_mode {
+        AlphaMode::Opaque => 1.0,
+        AlphaMode::Blend | AlphaMode::Mask(_) => f64::from(alpha.clamp(0.0, 1.0)),
+    };
     w.record("Material", &[Value::Id(id), Value::ObjectName(&material.name, "Material"), Value::Text("")], |w| {
         w.leaf("Version", &[Value::Int(102)])?;
         w.leaf("ShadingModel", &[Value::Text("phong")])?;

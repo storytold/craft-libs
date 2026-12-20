@@ -131,8 +131,8 @@ fn polygon_export_scene() -> Scene {
         ],
         ..Mesh::default()
     };
-    let mut scene =
-        Scene::from_meshes(vec![mesh], vec![Material::plain("Trim", [0.2, 0.4, 0.8, 1.0]), Material::plain("Coat", [0.8, 0.2, 0.4, 0.4])]);
+    let coat = Material { alpha_mode: AlphaMode::Blend, ..Material::plain("Coat", [0.8, 0.2, 0.4, 0.4]) };
+    let mut scene = Scene::from_meshes(vec![mesh], vec![Material::plain("Trim", [0.2, 0.4, 0.8, 1.0]), coat]);
     let mut mirror = IDENTITY;
     mirror[0] = -2.0;
     mirror[5] = 3.0;
@@ -172,6 +172,22 @@ fn binary_export_reopens_polygons_with_placed_normals_materials_and_uv_seams() {
     assert_eq!((&*coat.name, &*trim.name, mesh.parts[2].material), ("Coat", "Trim", None));
     for (actual, expected) in coat.base_color.into_iter().zip(source.materials[1].base_color) {
         assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn binary_export_uses_material_alpha_mode_for_phong_opacity() {
+    let mut scene = polygon_export_scene();
+    let alpha = scene.materials[1].base_color[3];
+    scene.materials[0].base_color[3] = alpha;
+    let limits = Limits::default();
+    for mode in [AlphaMode::Blend, AlphaMode::Mask(0.5)] {
+        scene.materials[1].alpha_mode = mode;
+        let restored = parse(&write_scene_binary(&scene, &limits).unwrap()).unwrap();
+        let opaque = restored.materials.iter().find(|m| m.name == "Trim").unwrap();
+        let translucent = restored.materials.iter().find(|m| m.name == "Coat").unwrap();
+        assert_eq!((opaque.alpha_mode, opaque.base_color[3]), (AlphaMode::Opaque, 1.0));
+        assert_eq!((translucent.alpha_mode, translucent.base_color[3]), (AlphaMode::Blend, alpha));
     }
 }
 
