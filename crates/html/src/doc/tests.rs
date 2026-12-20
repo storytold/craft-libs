@@ -373,6 +373,8 @@ fn a_list_items_further_paragraph_keeps_its_own_direction_in_the_item() {
         let mut one = Para { rtl: item_rtl, list: Some(model::ListInfo::default()), ..Default::default() };
         one.push_text("One", &Fmt::default());
         let mut cont = Para { rtl: cont_rtl, item: Some(0), ..Default::default() };
+        // At the item's text indent; otherwise the paragraph leaves the item.
+        cont.spacing.left = Some(36.0);
         cont.push_text("Cont", &Fmt::default());
         let flow = Flow { blocks: vec![FBlock::Para(one), FBlock::Para(cont)], meta: Meta::default() };
         let html = export(&model::to_doc(&flow));
