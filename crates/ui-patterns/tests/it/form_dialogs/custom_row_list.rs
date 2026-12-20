@@ -127,7 +127,7 @@ fn a_wheel_over_the_nested_text_field_keeps_it_in_its_row() {
     });
     fixture.window(vec2(1280.0, 950.0)).idle(6);
 
-    let geometry = |fixture: &Fixture<_>| {
+    let geometry = |fixture: &Fixture| {
         let caption = fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == "Code")?;
         let source = fixture.texts().iter().find(|run| run.text.starts_with("visible code 000"))?;
         Some((caption.rect, source.rect, source.clip))
