@@ -2,24 +2,31 @@
 
 use super::{ChannelLevel, LevelMeter, LoudnessReadout, MeterBridge, MeterLook, MeterScale, ScaleSide};
 use craft_behavior::Axis;
-use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::runtime::env::with_env;
+use craft_ui::contract::{LeastHeight, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
+use craft_ui::runtime::env::{Env, with_env};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
+/// Vertical bars fill their row. Give them a track's height in a card that sizes to its content.
+fn meter_row(ui: &mut Ui, mut show: impl FnMut(&mut Ui) -> StoryOutput) -> StoryOutput {
+    let height = Env::of(ui).tokens.size.length.track;
+    Row::new().fill_width().least_height(LeastHeight::Points(height)).show(ui, |ui, _| show(ui)).inner.unwrap_or_default()
+}
+
 #[story(LevelMeter<'static>, covers = [Default], drive = Drive::Never)]
 fn level_meter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    LevelMeter::new("Level", -9.0).peak(-5.0).show(ui).into()
+    meter_row(ui, |ui| LevelMeter::new("Level", -9.0).peak(-5.0).show(ui).into())
 }
 
 #[story(LevelMeter<'static>, covers = [], drive = Drive::Never)]
 fn level_meter_silent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    LevelMeter::new("Silent level", f32::NEG_INFINITY).show(ui).into()
+    meter_row(ui, |ui| LevelMeter::new("Silent level", f32::NEG_INFINITY).show(ui).into())
 }
 
 #[story(LevelMeter<'static>, covers = [], drive = Drive::Never)]
 fn level_meter_clipping(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    LevelMeter::new("Clipping level", 0.0).peak(0.0).clip_light(0.0).show(ui).into()
+    meter_row(ui, |ui| LevelMeter::new("Clipping level", 0.0).peak(0.0).clip_light(0.0).show(ui).into())
 }
 
 #[story(LevelMeter<'static>, covers = [], drive = Drive::Never)]
@@ -30,9 +37,9 @@ fn level_meter_horizontal(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// A meter whose clip latch is set: its clip cell is lit, and a click on it clears the latch. The readout shows the latch.
 #[story(LevelMeter<'static>, covers = [], drive = Drive::Never)]
 fn level_meter_clip_latched(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let shown = LevelMeter::new("Latched level", -9.0).peak(-5.0).clip_latch(data.bind("clip", true)).show(ui);
+    let shown = meter_row(ui, |ui| LevelMeter::new("Latched level", -9.0).peak(-5.0).clip_latch(data.bind("clip", true)).show(ui).into());
     let readout = if *data.value("clip", true) { "Clip: latched" } else { "Clip: clear" };
-    StoryOutput::from(shown).readout(readout.to_owned())
+    shown.readout(readout.to_owned())
 }
 
 static STEREO: [ChannelLevel; 2] = [ChannelLevel { level: -9.0, peak: Some(-5.0) }, ChannelLevel { level: -15.0, peak: Some(-8.0) }];
@@ -82,19 +89,17 @@ fn meter_bridge_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// each, the bars a hairline apart, every zone shaded, no scale and no names although the bridges are given both.
 #[story(MeterBridge<'static>, covers = [], drive = Drive::Never)]
 fn meter_bridge_desk_stereo(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    ui.set_max_height(160.0);
     with_env(
         ui,
         |env| {
             env.values.set(MeterLook::Desk);
         },
         |ui| {
-            ui.horizontal(|ui| {
+            meter_row(ui, |ui| {
                 bridge(&SILENT).label("Silent meters").range(-48.0..=6.0).show(ui);
                 bridge(&ASYMMETRIC).label("Asymmetric meters").range(-48.0..=6.0).show(ui);
                 bridge(&ACROSS).label("Hot meters").range(-48.0..=6.0).show(ui).into()
             })
-            .inner
         },
     )
 }

@@ -455,6 +455,7 @@ fn coincident_grips_give_the_press_to_the_later_grip_and_each_drag_is_one_gestur
     fine.fixture.hold(Modifiers::ALT).drag_at(from, vec2(60.0, 0.0)).hold(Modifiers::NONE);
     let (plain_moved, fine_moved) = (plain.values.borrow()[2] - 0.5, fine.values.borrow()[2] - 0.5);
     assert!(fine_moved > 0.0 && fine_moved < plain_moved, "the fine drag moves {fine_moved}, less than the plain {plain_moved}");
+    assert!((fine_moved * 10.0 - plain_moved).abs() < 1e-6, "Alt gives one tenth of the travel");
 
     let mut reset = grip_rig(alone);
     let from = reset.at(0.5);
@@ -464,6 +465,58 @@ fn coincident_grips_give_the_press_to_the_later_grip_and_each_drag_is_one_gestur
         reset.events.borrow().iter().any(|(n, e)| *n == 2 && matches!(e, EditEvent::Set { after, .. } if *after == RESET)),
         "the reset is one step of the grip"
     );
+}
+
+/// Moving through the same distance three times, Alt down only in the middle, must preserve the travel before each modifier change.
+#[trial]
+fn a_grip_scales_only_the_travel_made_with_alt_down() {
+    let mut rig = grip_rig(vec![0.1, 0.3, 0.5]);
+    let from = rig.at(0.5);
+    let by = vec2(60.0, 0.0);
+    rig.fixture.drag_hold_at(from, by);
+    let first = rig.values.borrow()[2];
+    let plain = first - 0.5;
+    assert!(plain > 0.0);
+    rig.fixture.hold(Modifiers::ALT).frame(vec![pointer::moved(from + by * 2.0)]);
+    let fine = rig.values.borrow()[2];
+    assert!(((fine - first) * 10.0 - plain).abs() < 1e-6, "pressing Alt slows only the second move");
+    let end = from + by * 3.0;
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(end)]).release_at(end);
+    assert!((rig.values.borrow()[2] - fine - plain).abs() < 1e-6, "releasing Alt keeps the fine adjustment");
+}
+
+/// A moving grip must keep keyboard focus, with a single edit for the focused grip even on a second pass.
+#[trial]
+fn a_grip_keeps_focus_through_fine_and_coarse_steps_limits_and_reset() {
+    let mut rig = grip_rig(vec![0.1, 0.3, 0.5]);
+    let node = rig.fixture.by_label("Loop end").expect("loop end grip").node;
+    for _ in 0..rig.fixture.tree().keys().len() {
+        if rig.fixture.tree().focused_key() == node {
+            break;
+        }
+        rig.fixture.key(Key::Tab, Modifiers::NONE);
+    }
+    assert_eq!(rig.fixture.tree().focused_key(), node, "Tab reaches the loop end");
+    let range = rig.fixture.tree().numeric_of(node).expect("slider range").range;
+    let mut press = |key, mods| {
+        rig.events.borrow_mut().clear();
+        rig.fixture.key(key, mods);
+        let value = rig.values.borrow()[2];
+        assert_eq!(rig.fixture.tree().focused_key(), node, "{key:?} keeps focus on the moving grip");
+        assert!(matches!(rig.events.borrow().as_slice(), [(2, EditEvent::Set { after, .. })] if *after == value), "one edit for {key:?}");
+        value
+    };
+    let right = press(Key::ArrowRight, Modifiers::NONE);
+    let back = press(Key::ArrowLeft, Modifiers::NONE);
+    let plain = right - back;
+    assert!(plain > 0.0 && (back - 0.5).abs() < 1e-9);
+    let up = press(Key::ArrowUp, Modifiers::ALT);
+    let down = press(Key::ArrowDown, Modifiers::SHIFT);
+    assert!(((up - back) * 10.0 - plain).abs() < 1e-9, "Alt steps up finely");
+    assert!((up - down - plain * 10.0).abs() < 1e-9, "Shift steps down coarsely");
+    assert_eq!(press(Key::Home, Modifiers::NONE), *range.start());
+    assert_eq!(press(Key::End, Modifiers::NONE), *range.end());
+    assert_eq!(press(Key::Delete, Modifiers::NONE), RESET);
 }
 
 /// A waveform strip and a monitor's ruler given the same marks shade the same span: the strip's shade starts and ends

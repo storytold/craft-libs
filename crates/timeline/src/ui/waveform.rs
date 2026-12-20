@@ -7,9 +7,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::{
-    Axis, CancelReason, CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, NavMove, PartKey, PointerButton, PressPhase,
-    PressState, Sense, ValueDrag,
+    Axis, CancelReason, CursorIcon, DragSegments, EditEvent, GestureId, HitLevel, HitPriority, KeyRole, Metrics, Mixed, NavMove, PartKey,
+    PointerButton, PressPhase, PressState, Sense, ValueDrag,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
@@ -21,6 +22,7 @@ use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::drag::DragPreview;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
@@ -43,8 +45,8 @@ const BODY_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 0);
 /// takes the press (`behavior/src/hit.rs` `resolve_mapped`). Grips 0 and 1 both at fraction 0.5, pressed there: one
 /// rank, one distance, grip 1 registered last wins; grip 2 at 0.55 pressed at 0.56 is nearer than both and wins.
 const GRIP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Handle, 1);
-/// What Left and Right move a focused grip by: a hundredth of the data extent.
-const GRIP_STEP: f64 = 0.01;
+/// Only a grip takes fine value moves and resets, leaving the playhead and envelope their own keys.
+const GRIP_KEYS: KeyRole = KeyRole::new().moves(true).value(true).resettable(true);
 type DragSource<'a> = Box<dyn for<'b, 'c> Fn(&'b mut Cx<'c, WaveformStrip<'a>>) + Send + Sync>;
 
 use crate::time::Tick;
@@ -199,7 +201,7 @@ pub struct WaveGrip {
     pub mark_end: bool,
     /// Whether the grip is drawn in the accent.
     pub accent: bool,
-    /// The value a double click restores.
+    /// The value a double click or the Reset key restores.
     pub reset: f64,
 }
 
@@ -230,7 +232,7 @@ impl WaveGrip {
         self
     }
 
-    /// The value a double click restores.
+    /// The value a double click or the Reset key restores.
     #[must_use]
     pub fn reset(mut self, reset: f64) -> Self {
         self.reset = reset;
@@ -351,6 +353,7 @@ struct StripEvents {
     envelope: Option<EditEvent<ValueLineEdit>>,
     envelope_context: Option<(Tick, Rect, Option<Pos2>)>,
     grips: Vec<(usize, EditEvent<f64>)>,
+    grip_focused: bool,
 }
 
 /// A Select drag under way, in the press slot: the time the press began at, fixed across a zoom, and the range the
@@ -376,6 +379,7 @@ struct GripDrag {
     id: GestureId,
     rest: f64,
     now: f64,
+    segments: DragSegments,
 }
 
 /// Min and max columns per device column, in one lane or stacked lanes, with regions, the In/Out shade, a selection,
@@ -388,9 +392,9 @@ struct GripDrag {
 /// - [`WaveTool::Envelope`]: the hosted line takes the presses, and a click off its keys adds a key at the click's
 ///   frame and height (production's envelope click); no click reports the cursor.
 /// - [`WaveTool::View`]: the body takes no press.
-/// - Grips: a drag takes a grip to the pointer, a tenth as far with the fine modifier (`DragModifiers`, Alt by default);
-///   a double click sets its `reset`; Left and Right step it a hundredth; Escape cancels a drag. A click with no drag
-///   moves nothing.
+/// - A grip follows the pointer. Holding Alt scales subsequent travel to a tenth. Escape cancels the drag.
+///   The arrows step a hundredth of the extent, a thousandth with Alt and a tenth with Shift. Home and End move
+///   to the limits. Delete or a double click restores the grip's `reset`. A single click moves nothing.
 ///
 /// The phases come from the press, one per pass: a frame's second pass gets no new input, so it reports no new press,
 /// release or key, and a drag reports an `Update` only when its value changes, so a resting drag reports nothing.
@@ -680,11 +684,17 @@ impl<'a> WaveformStrip<'a> {
         for (n, grip) in grips.iter().enumerate() {
             let Some(&value) = values.get(n) else { continue };
             let label: Arc<str> = Arc::from(cx.env.resolve(&grip.label).as_str());
-            if let Some(event) = grip_keys(cx, n, value, &label) {
-                events.push((n, event));
-            }
-            let Some(press) = cx.part_if_declared(GRIP.at(n as u64)).map(|result| result.press) else { continue };
+            let part = GRIP.at(n as u64);
+            let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
             let held = GripPress { n, value, reset: grip.reset, label, drag: &drag };
+            if cx.active_part() == Some(part) {
+                self.events.grip_focused = true;
+                // A double click also targets the part on its second press. Wait for its release in `run`.
+                let reset = cx.reset_part() == Some(part) && !press.double_pressed();
+                if let Some(event) = held.keys(cx, reset) {
+                    events.push((n, event));
+                }
+            }
             events.extend(held.run(cx, &press).into_iter().map(|event| (n, event)));
         }
         if let Some(bind) = self.grip_values.as_mut() {
@@ -893,19 +903,6 @@ impl Peaks<'_> {
     }
 }
 
-/// A focused grip's Left and Right: one `Set` of the value stepped a hundredth per press, kept within 0 to 1.
-fn grip_keys(cx: &mut Cx<'_, WaveformStrip<'_>>, n: usize, value: f64, label: &Arc<str>) -> Option<EditEvent<f64>> {
-    if cx.active_part() != Some(GRIP.at(n as u64)) {
-        return None;
-    }
-    let mut to = value;
-    while let Some((step, _)) = cx.intents().take_move_where(|step, _| matches!(step, NavMove::Back | NavMove::Forward)) {
-        to += if step == NavMove::Forward { GRIP_STEP } else { -GRIP_STEP };
-    }
-    let to = to.clamp(0.0, 1.0);
-    (to != value).then(|| EditEvent::set(Mixed::Same(value), to, label.clone(), None))
-}
-
 /// One grip's press in a pass.
 struct GripPress<'g> {
     n: usize,
@@ -916,6 +913,19 @@ struct GripPress<'g> {
 }
 
 impl GripPress<'_> {
+    /// The focused grip takes slider moves, leaving Page keys to its scroll owner.
+    fn keys(&self, cx: &mut Cx<'_, WaveformStrip<'_>>, reset: bool) -> Option<EditEvent<f64>> {
+        let mut steps = ValueSteps::new(self.value, 0.0, 1.0, STEP_SHARE, STEP_SHARE * LARGE_STEPS);
+        let ours = |step, _| matches!(step, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down | NavMove::Start | NavMove::End);
+        while let Some((step, mods)) = cx.intents().take_move_where(ours) {
+            if let StepResult::Set(next) = step_value(&steps, ValueAxes::Both, step, mods) {
+                steps.value = next;
+            }
+        }
+        let to = if reset { self.reset.clamp(0.0, 1.0) } else { steps.value };
+        (to != self.value).then(|| EditEvent::set(Mixed::Same(self.value), to, self.label.clone(), None))
+    }
+
     /// The grip's events of the pass: a drag is one gesture under one `GestureId` (`Begin`, `Update`s, `Commit` or
     /// `Cancel`, Escape's from `behavior/src/press.rs` `PressCancel::Escape`), a double click one `Set` of the reset.
     fn run(self, cx: &mut Cx<'_, WaveformStrip<'_>>, press: &PressState) -> Vec<EditEvent<f64>> {
@@ -924,14 +934,15 @@ impl GripPress<'_> {
         match press.phase {
             PressPhase::DragStart { .. } => {
                 let id = next_gesture_id(&cx.response.ctx);
-                let now = self.drag.value(self.value, press, false).unwrap_or(self.value);
-                *cx.press_slot::<GripDrag>() = Some(GripDrag { index: n, id, rest: self.value, now });
+                let mut segments = DragSegments::default();
+                let now = self.drag.value_segmented(self.value, press, false, &mut segments).unwrap_or(self.value);
+                *cx.press_slot::<GripDrag>() = Some(GripDrag { index: n, id, rest: self.value, now, segments });
                 let begin = EditEvent::begin(id, Mixed::Same(self.value), self.label, None);
                 if now == self.value { vec![begin] } else { vec![begin, EditEvent::update(id, now)] }
             }
             PressPhase::Drag { .. } => {
                 let Some(held) = cx.press_slot::<GripDrag>().as_mut().filter(|held| held.index == n) else { return Vec::new() };
-                let now = self.drag.value(held.rest, press, false).unwrap_or(held.now);
+                let now = self.drag.value_segmented(held.rest, press, false, &mut held.segments).unwrap_or(held.now);
                 if now == held.now {
                     return Vec::new();
                 }
@@ -963,6 +974,10 @@ impl Component for WaveformStrip<'_> {
     const ROLE: Role = Role::IMAGE;
     type Style = WaveformStripStyle;
     type Output = WaveformStripOutput;
+
+    fn keys(&self) -> KeyUse {
+        if self.events.grip_focused { Self::KEYS.with_moves() } else { Self::KEYS }
+    }
 
     fn style(cx: &StyleCx<'_>, key: WaveformStripStyleKey) -> WaveformStripStyle {
         let c = &cx.tokens.color;
@@ -1038,7 +1053,9 @@ impl Component for WaveformStrip<'_> {
                 .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(GRIP_PRIORITY)
                 .cursor(CursorIcon::ResizeHorizontal)
-                .focusable();
+                .focusable()
+                .key_role(GRIP_KEYS)
+                .own_reset();
         }
     }
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

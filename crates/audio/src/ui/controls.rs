@@ -176,6 +176,10 @@ pub struct ParamCell<'a> {
     /// Where a dial's accent arc begins. By default there is no arc. A choice button ignores this.
     #[prop]
     dial_fill: DialFill,
+    /// Optional increment in dial units for a key, wheel notch or accessibility step.
+    /// Pointer precision stays on the dial's original grid. A choice button ignores this.
+    #[prop]
+    dial_key_step: Option<f64>,
     /// The least width for a choice button in a grid of dials. The button is centred in the
     /// dial's height, so the captions of top-aligned cells line up. A dial ignores this.
     #[prop]
@@ -197,6 +201,7 @@ impl<'a> ParamCell<'a> {
             layout: ParamLayout::CaptionAbove,
             step_well: None,
             dial_fill: DialFill::None,
+            dial_key_step: None,
             gap: Gap::None,
         }
     }
@@ -210,7 +215,7 @@ impl<'a> ParamCell<'a> {
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let ParamCell { label, mut control, key, value_text, tooltip, layout, dial_fill, step_well, gap } = self;
+        let ParamCell { label, mut control, key, value_text, tooltip, layout, dial_fill, dial_key_step, step_well, gap } = self;
         let stack = built_apart(|| Stack::new().gap(gap)).show(ui, |ui, _| {
             let caption = |ui: &mut Ui| {
                 centred(ui, None, |ui| {
@@ -226,7 +231,7 @@ impl<'a> ParamCell<'a> {
             };
             let edit = centred(ui, height, |ui| match &mut control {
                 ParamControl::Dial(value, range) => {
-                    dial(ui, &label, (value, &*range), dial_fill, key.as_ref(), value_text.as_ref(), tooltip.as_ref())
+                    dial(ui, &label, (value, &*range, dial_key_step), dial_fill, key.as_ref(), value_text.as_ref(), tooltip.as_ref())
                 }
                 ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, choices, step_well),
             });
@@ -272,13 +277,16 @@ fn step_choice(at: usize, count: usize, forward: bool) -> Option<usize> {
 fn dial(
     ui: &mut Ui,
     label: &Label,
-    (value, range): (&mut Bind<'_, f64>, &RangeInclusive<f64>),
+    (value, range, key_step): (&mut Bind<'_, f64>, &RangeInclusive<f64>, Option<f64>),
     fill: DialFill,
     key: Option<&Arc<str>>,
     value_text: Option<&Label>,
     tooltip: Option<&Tooltip>,
 ) -> EditResponse<f64> {
     let mut dial = AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0).fill(fill);
+    if let Some(step) = key_step {
+        dial = dial.key_step(step);
+    }
     if let Some(text) = value_text {
         dial = dial.value_text(text.clone());
     }
