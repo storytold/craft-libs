@@ -134,6 +134,39 @@ fn written_polygons_round_trip_uv_seams_and_mirrored_normals() {
 }
 
 #[test]
+fn textured_write_requires_uvs_at_every_placement() {
+    use crate::{Corner, Mesh, Part};
+
+    // Original synthetic triangles with one translated placement and independent vertex attributes.
+    let triangle = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        uv_sets: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+        parts: vec![Part { corners: (0..3).map(|position| Corner { uv: position, ..Corner::at(position) }).collect(), ..Part::default() }],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![triangle.clone(), triangle], Vec::new());
+    scene.nodes[1].transform[12] = 2.0;
+    let limits = Limits::default();
+    let texture = Some("colour.png");
+
+    let textured = parse(&write_binary(&scene, texture, &limits).unwrap()).unwrap();
+    assert_eq!(textured.external, ["colour.png"]);
+    assert_eq!(textured.meshes[0].uv_sets[0].len(), 6);
+    assert_eq!(textured.meshes[0].parts[0].faces().count(), 2);
+
+    let untextured = &mut scene.meshes[1];
+    untextured.uv_sets.clear();
+    for corner in &mut untextured.parts[0].corners {
+        *corner = Corner::at(corner.position);
+    }
+    assert!(matches!(write_binary(&scene, texture, &limits), Err(Error::Malformed(message)) if message.contains("TextureFile requires")));
+    let plain = parse(&write_binary(&scene, None, &limits).unwrap()).unwrap();
+    assert!(plain.external.is_empty());
+    assert!(plain.meshes[0].uv_sets.is_empty());
+    assert_eq!(plain.meshes[0].parts[0].faces().count(), 2);
+}
+
+#[test]
 fn written_normals_keep_the_rotated_direction_across_magnitudes() {
     use crate::{IDENTITY, Mesh};
 
