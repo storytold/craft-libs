@@ -506,6 +506,11 @@ impl<R: Read + Seek> SeekablePackage<R> {
     ///
     /// Nothing is charged to [`Limits::max_total`]: the part is not inflated, and the range lies
     /// within the file. Its checksum is not verified either.
+    ///
+    /// The range describes the file as it was when this package opened it, and only that file:
+    /// it holds only while the file is unchanged. A caller that rewrites or replaces the file (a
+    /// save) must drop the ranges it has, reopen the package and ask again; the same offsets in a
+    /// changed file, even one of the same length, can be other bytes.
     pub fn stored_range(&mut self, part: &str) -> Result<Option<StoredRange>, Error> {
         let Some(index) = self.inner.index(part) else { return Ok(None) };
         self.inner.zip.stored_range(index).map_err(|e| Error::Zip(format!("{part}: {e}")))

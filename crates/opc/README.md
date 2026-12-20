@@ -41,7 +41,8 @@ Three readers, because the apps read in three ways:
 `SeekablePackage::stored_range(part)` gives a part stored without compression (pictures, audio,
 video: `compression_for`) as a byte range of the file, which a player can read and seek in place.
 Nothing is inflated or charged to the total, and the range is checked to lie within the file; the
-part's checksum is not verified.
+part's checksum is not verified. A range holds only while the file is unchanged: after a save
+rewrites or replaces it, reopen the package and ask for the ranges again.
 
 Both look parts up without regard to case, leading `/` or `\` for `/`.
 
