@@ -287,7 +287,9 @@ impl<R: Read + Seek> SeekableArchive<R> {
     /// CRC-32 is not checked: a reader of the range gets the archive's bytes, whatever they are.
     /// The range is checked to lie within the archive and to match the size the entry declares.
     /// It describes the archive as it was opened, and holds only while the archive is unchanged:
-    /// after the file is rewritten or replaced, reopen it and ask again.
+    /// after the file is rewritten or replaced, reopen it and ask again. Read it through a handle
+    /// of its own (the file opened again, not a cloned `File`, which shares this archive's
+    /// position), so this archive's seeks can't move the reads.
     pub fn stored_range(&mut self, index: usize) -> Result<Option<StoredRange>, Error> {
         let Some(name) = self.virtual_entry_name(index)? else {
             return Ok(None);

@@ -511,6 +511,12 @@ impl<R: Read + Seek> SeekablePackage<R> {
     /// it holds only while the file is unchanged. A caller that rewrites or replaces the file (a
     /// save) must drop the ranges it has, reopen the package and ask again; the same offsets in a
     /// changed file, even one of the same length, can be other bytes.
+    ///
+    /// Read the range through a handle of its own (the file opened again), not one that shares
+    /// its position with this package's reader: a cloned `File` shares it, so a seek the package
+    /// makes between the player's seek and read would give the player bytes from elsewhere in the
+    /// file, and nothing checks them. Positional reads on a shared handle don't avoid this on
+    /// Windows, where they move the position too.
     pub fn stored_range(&mut self, part: &str) -> Result<Option<StoredRange>, Error> {
         let Some(index) = self.inner.index(part) else { return Ok(None) };
         self.inner.zip.stored_range(index).map_err(|e| Error::Zip(format!("{part}: {e}")))
