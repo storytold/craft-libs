@@ -138,7 +138,14 @@ impl<D: Dictionary> DictSlot<D> {
         if let Some((aff, dic)) = crate::hunspell::preferred(self.names) {
             match D::load(&aff, &dic).and_then(|d| if d.is_empty() { Err("dictionary contains no words".into()) } else { Ok(d) }) {
                 Ok(dictionary) => return crate::hunspell::note_load(self.name(), &dic, Ok(dictionary)).unwrap_or_default(),
-                Err(error) => log::warn!("{} spelling: the chosen dictionary: {error}", self.english),
+                Err(error) => {
+                    log::warn!("{} spelling: the chosen dictionary: {error}", self.english);
+                    let loaded = self.load_from(crate::hunspell::find(self.names), crate::data::PACKS);
+                    // `installed_dictionaries` still names the chosen file, and the fallback's
+                    // load cleared its error: keep why it failed until a later load succeeds.
+                    let _ = crate::hunspell::note_load::<()>(self.name(), &dic, Err(error));
+                    return loaded;
+                }
             }
         }
         self.load_from(crate::hunspell::find(self.names), crate::data::PACKS)

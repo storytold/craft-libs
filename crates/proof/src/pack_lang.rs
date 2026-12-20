@@ -305,11 +305,27 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
                 let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
                 return (Arc::new(crate::hunspell::note_load(key, &dic, Ok(d)).unwrap_or_default()), Some(dic), bytes);
             }
-            Err(e) => log::warn!("{locale} spelling: the chosen dictionary: {e}"),
+            Err(e) => {
+                log::warn!("{locale} spelling: the chosen dictionary: {e}");
+                let loaded = load_automatic(locale, &names);
+                // The fallback's load cleared the error: keep why the chosen file failed, so
+                // callers can explain it until a later load succeeds.
+                let _ = crate::hunspell::note_load::<()>(key, &dic, Err(e));
+                return loaded;
+            }
         }
     }
+    load_automatic(locale, &names)
+}
+
+/// Load `locale`'s dictionary as if none were chosen: the first installed one ([`crate::hunspell::find`]),
+/// else an embedded one.
+fn load_automatic(locale: PackLocale, names: &[String]) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let key = names.first().map_or("", String::as_str);
+    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let Some((aff, dic)) = crate::hunspell::find(&refs) else {
-        return embedded_dictionary(crate::data::PACKS, &names, key).unwrap_or_else(|| (Arc::default(), None, 0));
+        return embedded_dictionary(crate::data::PACKS, names, key).unwrap_or_else(|| (Arc::default(), None, 0));
     };
     let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
     match crate::hunspell::note_load(key, &dic, crate::hunspell::load(&aff, &dic)) {

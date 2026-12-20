@@ -494,6 +494,8 @@ pub fn load_user_dictionary(path: &Path) -> Vec<String> {
         if set.added.contains_key(&key) || set.removed.contains_key(&key) || set.added.len() >= MAX_CUSTOM_WORDS {
             continue;
         }
+        // Read back from the file, the word is no longer one this process took off.
+        set.dropped_added.remove(&key);
         set.added.insert(key, w.clone());
         added.push(w);
     }
@@ -537,11 +539,16 @@ fn save_user_dictionary_bounded(path: &Path, removed: &[String], max_bytes: u64)
         merged |= set.added.remove(w).is_some();
     }
     let words = sorted(Some(&set.added));
+    let dropped = set.dropped_added.clone();
     drop(s);
     if merged {
         changed();
     }
-    write_words(path, &words, max_bytes)
+    write_words(path, &words, max_bytes)?;
+    // The file written is the baseline: a word taken off and saved that another process adds
+    // back is merged in by the next save, as in [`save_user_list`].
+    write().all_languages_mut().dropped_added.retain(|k| !dropped.contains(k));
+    Ok(())
 }
 
 /// Write `words` to `path`, one a line, creating its folder; refused with `InvalidData` when the
@@ -634,7 +641,9 @@ pub fn save_user_list(list: &UserList) -> std::io::Result<()> {
             .collect()
     };
     let new_added = unseen(on_disk_added, &words.dropped_added);
-    let new_removed = unseen(on_disk_removed, &words.dropped_removed);
+    let mut new_removed = unseen(on_disk_removed, &words.dropped_removed);
+    // A word on both files is added, as [`load_user_list`] reads it.
+    new_removed.retain(|key, _| !new_added.contains_key(key));
     if words.added.len() + new_added.len() > MAX_CUSTOM_WORDS || words.removed.len() + new_removed.len() > MAX_CUSTOM_WORDS {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -699,23 +708,36 @@ fn own_locks() -> &'static std::sync::Mutex<HashMap<PathBuf, String>> {
     L.get_or_init(Default::default)
 }
 
-/// The text of the lock file `lock` (at most 4 KiB of it).
-fn lock_text(lock: &Path) -> Option<String> {
+/// Most characters of the app name a lock file holds.
+const MAX_LOCK_APP_CHARS: usize = 256;
+/// Most bytes of a lock file read: more than this process ever writes (the app name, a pid and
+/// a time), so its own lock reads back whole.
+const MAX_LOCK_FILE_BYTES: u64 = MAX_LOCK_APP_CHARS as u64 * 4 + 64;
+
+/// The text of the lock file `lock` (at most [`MAX_LOCK_FILE_BYTES`] of it); `None` when there is
+/// none. Other read errors come back, so a lock this process holds isn't taken for gone.
+fn lock_text(lock: &Path) -> std::io::Result<Option<String>> {
+    let file = match std::fs::File::open(lock) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let mut bytes = Vec::new();
-    std::fs::File::open(lock).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    file.take(MAX_LOCK_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Lock the dictionary at `path` for this process: create [`lock_file`] exclusively, holding
-/// `<app> <pid> <RFC 3339 time>` (spaces in `app` become `-`). A lock that already exists is
-/// never broken, however old: it comes back as [`LockOutcome::HeldBy`]. A lock this process
-/// took counts as its own only while the file still holds what it wrote. Errors are the file
-/// system's (a read-only folder); on the web, `Unsupported`.
+/// `<app> <pid> <RFC 3339 time>` (spaces in `app` become `-`, and it is cut to 256 characters).
+/// A lock that already exists is never broken, however old: it comes back as
+/// [`LockOutcome::HeldBy`]. A lock this process took counts as its own only while the file still
+/// holds what it wrote. Errors are the file system's (a read-only folder, or the lock file can't
+/// be read, which leaves a lock this process holds its own); on the web, `Unsupported`.
 pub fn lock_dictionary(path: &Path, app: &str) -> std::io::Result<LockOutcome> {
     let lock = lock_file(path);
     let mut own = own_locks().lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(text) = own.get(&lock) {
-        if lock_text(&lock).as_ref() == Some(text) {
+        if lock_text(&lock)?.as_ref() == Some(text) {
             return Ok(LockOutcome::Locked);
         }
         own.remove(&lock);
@@ -723,7 +745,7 @@ pub fn lock_dictionary(path: &Path, app: &str) -> std::io::Result<LockOutcome> {
     if cfg!(target_arch = "wasm32") {
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "dictionary locks need a file system"));
     }
-    let app: String = app.chars().map(|c| if c.is_whitespace() || c.is_control() { '-' } else { c }).collect();
+    let app: String = app.chars().take(MAX_LOCK_APP_CHARS).map(|c| if c.is_whitespace() || c.is_control() { '-' } else { c }).collect();
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let text = format!("{app} {} {now}\n", std::process::id());
     match craft_atomic::write_new(&lock, text.as_bytes()) {
@@ -745,12 +767,15 @@ pub fn lock_dictionary(path: &Path, app: &str) -> std::io::Result<LockOutcome> {
 
 /// Remove the lock this process holds on the dictionary at `path`. A lock file that no longer
 /// holds what this process wrote (another process's) is left alone. Returns whether a lock was
-/// removed.
+/// removed. A lock file that can't be read is an error, and the lock stays this process's, so
+/// the caller can try again.
 pub fn unlock_dictionary(path: &Path) -> std::io::Result<bool> {
     let lock = lock_file(path);
     let mut own = own_locks().lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(text) = own.remove(&lock) else { return Ok(false) };
-    if lock_text(&lock).as_ref() != Some(&text) {
+    let Some(text) = own.get(&lock).cloned() else { return Ok(false) };
+    let still_ours = lock_text(&lock)?.as_ref() == Some(&text);
+    own.remove(&lock);
+    if !still_ours {
         return Ok(false);
     }
     match std::fs::remove_file(&lock) {
@@ -763,10 +788,14 @@ pub fn unlock_dictionary(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// The lock on the dictionary at `path`, if its lock file exists.
+/// The lock on the dictionary at `path`, if its lock file exists; one that can't be read names
+/// no app.
 pub fn dictionary_lock(path: &Path) -> Option<DictionaryLock> {
     let file = lock_file(path);
-    let text = lock_text(&file)?;
+    let text = match lock_text(&file) {
+        Ok(text) => text?,
+        Err(_) => return Some(DictionaryLock { file, app: String::new(), pid: None, since: None }),
+    };
     let line = text.lines().next().unwrap_or("").trim().to_string();
     let mut parts = line.rsplitn(3, ' ');
     let since = parts.next().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());

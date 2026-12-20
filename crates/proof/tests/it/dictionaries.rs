@@ -102,6 +102,13 @@ fn a_dictionary_pair_loads_and_merges_another_process_words() {
     assert!(added.contains(&"delta".to_string()) && added.contains(&"alfa".to_string()), "the other process's word is kept: {added:?}");
     assert!(!added.contains(&"beta".to_string()) && removed.contains(&"beta".to_string()) && removed.contains(&"gamma".to_string()));
 
+    // A word another process put on both files is added, as a load reads it.
+    std::fs::write(&path, format!("{}\nepsilon\n", added.join("\n"))).unwrap();
+    std::fs::write(&removed_file, format!("{}\nepsilon\n", removed.join("\n"))).unwrap();
+    craft_proof::save_user_list(&list).unwrap();
+    assert!(craft_proof::added_words_in(&list).contains(&"epsilon".to_string()));
+    assert!(!craft_proof::removed_words_in(&list).contains(&"epsilon".to_string()) && !lines(&removed_file).contains(&"epsilon".to_string()));
+
     // A reader of the main file alone (WordCraft's custom dictionary) sees added words only.
     let other = std::env::temp_dir().join(format!("proof-pair-reader-{}.txt", std::process::id()));
     std::fs::copy(&path, &other).unwrap();
@@ -118,6 +125,26 @@ fn a_dictionary_pair_loads_and_merges_another_process_words() {
     assert_eq!(craft_proof::load_user_list(&list).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     assert!(craft_proof::added_words_in(&list).contains(&"delta".to_string()));
     assert!(craft_proof::drop_user_list(&list));
+}
+
+#[test]
+fn a_word_taken_off_and_saved_comes_back_when_another_process_adds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("custom-dictionary.txt");
+    let word = "zqvcomesback".to_string();
+    craft_proof::add_word(&word);
+    craft_proof::save_user_dictionary(&path, &[]).unwrap();
+    assert!(craft_proof::remove_word(&word));
+    craft_proof::save_user_dictionary(&path, &[]).unwrap();
+    assert!(!lines(&path).contains(&word), "the word taken off stays off the file");
+
+    let mut other = lines(&path);
+    other.push(word.clone());
+    std::fs::write(&path, other.join("\n") + "\n").unwrap();
+    craft_proof::save_user_dictionary(&path, &[]).unwrap();
+    assert!(lines(&path).contains(&word), "another process's later addition is kept");
+    assert!(craft_proof::user_dictionary().contains(&word));
+    craft_proof::remove_word(&word);
 }
 
 #[test]
@@ -143,6 +170,14 @@ fn a_held_dictionary_lock_is_reported_and_never_broken() {
 
     assert!(craft_proof::unlock_dictionary(&ours).unwrap());
     assert!(craft_proof::dictionary_lock(&ours).is_none());
+
+    // A long app name still leaves a lock this process can take again and remove.
+    let long_name = "\u{e9}".repeat(5000);
+    assert_eq!(craft_proof::lock_dictionary(&ours, &long_name).unwrap(), LockOutcome::Locked);
+    assert_eq!(craft_proof::lock_dictionary(&ours, &long_name).unwrap(), LockOutcome::Locked);
+    assert!(craft_proof::dictionary_lock(&ours).is_some_and(|l| l.pid == Some(std::process::id()) && l.app.chars().count() < 5000));
+    assert!(craft_proof::unlock_dictionary(&ours).unwrap());
+    assert!(!craft_proof::lock_file(&ours).exists());
 
     // A lock file replaced by another process's is no longer ours: it is reported and kept.
     assert_eq!(craft_proof::lock_dictionary(&ours, "Test App").unwrap(), LockOutcome::Locked);
@@ -219,11 +254,14 @@ fn folder_hyphenation_files_come_first_and_a_language_can_choose_its_dictionary(
     let unreadable = candidates.iter().find(|c| c.kind == DictionaryKind::Spelling && c.name == "sv").expect("the folder's sv pair");
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Spelling, Some(&unreadable.id)).unwrap();
     assert_eq!(craft_proof::pack_dictionary_file(swedish), spelling.file, "the chosen KOI8-U pair can't be read");
+    assert!(craft_proof::dictionary_load_error(swedish).is_some(), "why the chosen pair failed stays beside the fallback");
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Hyphenation, Some(&hyphenation.id)).unwrap();
     assert_eq!(craft_proof::hyphen::word_breaks_in(word, swedish).0, after);
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Spelling, None).unwrap();
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Hyphenation, None).unwrap();
     assert!(craft_proof::preferred_dictionary(swedish, DictionaryKind::Spelling).is_none());
+    assert_eq!(craft_proof::pack_dictionary_file(swedish), spelling.file);
+    assert!(craft_proof::dictionary_load_error(swedish).is_none(), "a load that succeeds clears it");
 
     craft_proof::set_dictionaries_folder(None);
     assert_eq!(craft_proof::hyphen::word_breaks_in(word, swedish).0, before, "the folder's file goes with the folder");

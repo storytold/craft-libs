@@ -254,8 +254,10 @@ pub fn prefer_dictionary(lang: ProofLang, kind: DictionaryKind, id: Option<&str>
     match kind {
         DictionaryKind::Spelling => crate::reload_dictionaries(),
         DictionaryKind::Hyphenation => {
-            crate::hyphen::forget_hyphenation_choices();
+            // Pack patterns first: a folder lookup that reads the generation after the bump below
+            // must see the cleared pack cache, or it could keep a folder file the pack replaces.
             crate::packs::forget_hyphenation();
+            crate::hyphen::forget_hyphenation_choices();
             crate::DICTIONARY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
