@@ -98,6 +98,7 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
         Ok(scan) => {
             assert!(!scan.files.is_empty() && scan.files.iter().all(|(_, f)| readable(f)), "unreadable glass page");
             assert_eq!(scan.files.len(), 1, "{} glass pages with paper in the feeder", scan.files.len());
+            assert_eq!(scan.source, Source::Glass, "the page of a glass scan is named as from {:?}", scan.source);
             assert_eq!(scan.stop, None);
             println!("3. glass {glass:?}: {} page(s), {} dpi, warning {:?}", scan.files.len(), scan.dpi, scan.warning);
         }
