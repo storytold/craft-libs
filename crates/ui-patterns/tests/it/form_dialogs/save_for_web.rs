@@ -997,13 +997,16 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
         fixture.advance(1.0).click_at(point).advance(1.0).settle();
     };
     let quality = current(&host).quality;
+    // On macOS a Control-click is a secondary click, which picks no slice, so the user slice stays selected.
+    let mac = craft_ui::runtime::windows::os_of(fixture.ctx()) == craft_host::target::Os::Mac;
     for mods in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT] {
         click_variant(&mut fixture, 50.0);
         render(&mut fixture);
         fixture.hold(mods);
         click_variant(&mut fixture, 150.0);
         fixture.hold(Modifiers::NONE);
-        assert_eq!(current(&host).slices, WebSlices::Selected(vec![2]), "a modified click selects the generated slice");
+        let picked = if mac && mods == Modifiers::CTRL { 1 } else { 2 };
+        assert_eq!(current(&host).slices, WebSlices::Selected(vec![picked]), "a modified click ({mods:?}) selects the generated slice");
         assert_eq!(current(&host).quality, quality, "a modified click preserves the encode settings");
         render(&mut fixture);
     }
@@ -1152,7 +1155,7 @@ fn four_up_with_accent() -> (Fixture, Rc<RefCell<egui::Color32>>) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
-        *seen.borrow_mut() = egui::Color32::from(Srgba::from(Env::of(ui).tokens.color.accent.solid));
+        *seen.borrow_mut() = egui::Color32::from(Srgba::from(Env::of(ui).tokens.color.accent.indicator));
         shown.borrow_mut().run(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0));
@@ -1230,18 +1233,32 @@ fn the_selected_four_up_pane_has_the_accent_outline() {
     assert!(!accent_outlined(&mut fixture, accent, original), "Original is never outlined");
 }
 
-/// At ordinary desktop widths, the four-up comparison gets a clear majority of the space, with room for insets.
+/// The settings column is as wide as its rows and the four-up comparison takes the rest: at least half of the dialog
+/// at its opening size. Every settings row ends inside the dialog, and New… stays on the Preset picker's line.
 #[trial]
-fn four_up_gives_the_comparison_most_of_the_dialog_width() {
-    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(128)));
+fn four_up_gives_the_comparison_the_width_the_settings_leave() {
+    let (_, mut fixture) = open(
+        HostedSaveForWeb::new("poster.psd", IMAGE, texture())
+            .options(gif(128))
+            .presets(vec![WebPreset::new("JPEG Medium", SaveForWebOptions::default())]),
+    );
     let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&four_up).idle(4);
     let panes = pane_rects(&fixture);
     assert_eq!(panes.len(), 4);
     let comparison = panes.into_iter().reduce(|a, b| a.union(b)).expect("the four previews");
     let dialog = dialog_rect(&fixture);
-    let minimum_width = dialog.width() * 0.55;
-    assert!(comparison.width() > minimum_width, "the four-up comparison at {comparison:?} has a clear majority of {dialog:?}");
+    assert!(comparison.width() >= dialog.width() * 0.5, "the four-up comparison at {comparison:?} takes at least half of {dialog:?}");
+    let preset = fixture.by_label("Preset").expect("the Preset picker").rect;
+    let new = fixture.by_label("New…").expect("the New… button").rect;
+    assert!(new.left() >= preset.right() && preset.y_range().contains(new.center().y), "New… {new:?} follows the picker {preset:?} on its line");
+    for label in ["New…", "Width", "Unit", "Resample method"] {
+        let row = fixture.by_label(label).expect("a settings row").rect;
+        assert!(
+            row.left() > comparison.right() && row.right() <= dialog.right(),
+            "{label} at {row:?} lies between the comparison and the dialog's edge"
+        );
+    }
     let format = fixture.by_label("Format").expect("the Format control").rect;
     assert!(format.left() > comparison.right() && format.right() < dialog.right(), "the Format control stays beside the comparison: {format:?}");
 }

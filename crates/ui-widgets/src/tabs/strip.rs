@@ -1077,7 +1077,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             metrics: Metrics::new().padding(Insets::new(lead, 0.0, 0.0, 0.0)),
             focus: cx.focus_look(),
             line: tokens.typography.body.line_height,
-            underline: cx.color(tokens.color.accent.solid),
+            underline: cx.color(tokens.color.accent.indicator),
             underline_inset: tokens.stroke.thick / 2.0,
             underline_side: side,
             underline_height: {

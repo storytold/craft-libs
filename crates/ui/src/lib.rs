@@ -47,6 +47,8 @@ pub mod patterns {
 #[cfg(feature = "testing")]
 pub mod testing {
     pub use craft_ui_canvas::testing::*;
+    #[cfg(feature = "app")]
+    pub use craft_ui_shell::testing::app_fixture;
 
     #[cfg(feature = "suite")]
     crate::registry!();
