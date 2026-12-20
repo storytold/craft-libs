@@ -69,8 +69,7 @@ pub type ModelResult<T> = std::result::Result<T, ModelError>;
 
 /// What the caller supplies where a file or a presentation leaves something out. The reader asks
 /// for a master when a file has none it can read, and for the theme of a master that names none;
-/// the writer for a master when the presentation has none, and for the text styles a master or
-/// the presentation leaves empty.
+/// the writer for a master when the presentation has none, and for fallback text styles.
 pub trait Defaults {
     /// A slide master for slides of `size`, with at least one layout. Its ids (master, layouts,
     /// shapes) are above `after`; returns the master and the largest id it used.
@@ -79,7 +78,8 @@ pub trait Defaults {
     fn theme(&self) -> Theme {
         Theme::default()
     }
-    /// The title, body and other text styles written for a master whose own are empty.
+    /// Fallback title and other styles for empty values, plus the body style for a newly authored
+    /// or older master model with no information about its original body style.
     fn master_styles(&self) -> (text::ListStyle, text::ListStyle, text::ListStyle) {
         Default::default()
     }
@@ -145,21 +145,37 @@ pub fn import_theme(bytes: &[u8]) -> Result<(Theme, Vec<MediaItem>), Error> {
     read::import_theme(bytes)
 }
 
+/// Which comment parts to write in a presentation package.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommentExport {
+    /// Write threaded comments and a flattened copy for legacy readers.
+    #[default]
+    LegacyAndModern,
+    /// Write only threaded comments, for readers that support the modern format.
+    ModernOnly,
+}
+
 /// Writes a `.pptx` package that PowerPoint opens without repair. `defaults` fills in what the
 /// presentation leaves out (see [`Defaults`]).
 pub fn export(p: &Presentation, defaults: &dyn Defaults) -> Result<Vec<u8>, Error> {
-    write::export(p, defaults, write::CT_PRES)
+    export_as(p, defaults, "pptx")
 }
 
 /// Writes a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
 /// the main part's content type.
 pub fn export_as(p: &Presentation, defaults: &dyn Defaults, ext: &str) -> Result<Vec<u8>, Error> {
+    export_as_with_comments(p, defaults, ext, CommentExport::default())
+}
+
+/// Writes a package as in [`export_as`], with an explicit choice of comment format.
+pub fn export_as_with_comments(p: &Presentation, defaults: &dyn Defaults, ext: &str, comments: CommentExport) -> Result<Vec<u8>, Error> {
     let ct = match ext {
         "potx" => write::CT_TEMPLATE,
         "ppsx" => write::CT_SHOW,
         _ => write::CT_PRES,
     };
-    write::export(p, defaults, ct)
+    write::export(p, defaults, ct, comments)
 }
 
 /// Content type for a file name's extension.
@@ -865,6 +881,10 @@ pub struct Master {
     pub background: Option<Background>,
     pub title_style: text::ListStyle,
     pub body_style: text::ListStyle,
+    /// Whether the imported slide master contained `p:bodyStyle`. An explicit empty style and an
+    /// omitted style behave differently. Authored masters and older models can leave this unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_style_present: Option<bool>,
     pub other_style: text::ListStyle,
     pub layouts: Vec<Layout>,
     /// `bg1`→`lt1` etc. Default mapping when empty.

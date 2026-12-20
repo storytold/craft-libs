@@ -29,6 +29,8 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
+| `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -482,3 +484,59 @@ metadata for the original synthetic gradient, all sampled layouts/depths and mas
 raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
+
+## 21: interword space between replacement spans
+
+Krilla wraps a shaped cluster of several glyphs in a marked-content span with `/ActualText`, so
+the cluster copies and searches as its original characters (for example `e` plus a combining
+accent shaped as two glyphs, mapped to `é`). The writer also draws the space between two words
+and maps its glyph to U+0020. PDFium can drop that space when it falls between two separate
+`/ActualText` spans: the line `á é ñ ä x` shows its spaces but PDFium copies `á éñä x`, and a
+search for `é ñ` finds nothing. Text outside such spans, such as an ASCII line or an ordinary
+accented sentence, extracts correctly.
+
+The patch moves the space into the replacement text of the span before it. The span's text then
+reads `é ` (U+00E9, U+0020), so the separator survives extraction without relying on the
+space's own mapping. The rule is narrow:
+
+- The next glyph maps to exactly U+0020, and its text range starts where the preceding cluster
+  ends.
+- The run is forward. Reversed (right-to-left) runs keep upstream's grouping.
+- The preceding cluster and the cluster after the space each have more than one glyph. A space
+  before a single-glyph cluster or ordinary text stays outside the replacement, and the space
+  before such text keeps its regular Unicode mapping.
+- The glyphs are not split by an incompatible change (font, Type 3 font, y shift) at the space.
+
+The space keeps its own drawing operation. `GlyphSpan::Spanned` carries it as `trailing_space`,
+and `GlyphSpan::glyph_runs` yields the cluster glyphs and then the space as separate runs, which
+`ContentBuilder` feeds to `GlyphGrouper` one at a time. Glyph positions, advances and the
+page's rendering do not change; only the text payload of the span differs. Output without a
+qualifying space is the same as upstream's.
+
+Test: `crates/pdf/tests/unicode_writing.rs`
+(`actual_text_keeps_the_space_between_forward_multi_glyph_clusters`) serializes a synthetic
+glyph run and checks the `/ActualText` payloads: the first includes the space, and the space
+before ordinary text stays outside the second. It checks the serialized spans, not what PDFium
+returns. A PDFium copy and search check on the rebuilt output remains pending.
+
+Dropping the patch: remove it once a Krilla release keeps the space itself, or once the PDFium
+versions the apps ship extract a space between adjacent `/ActualText` spans. To check, export a
+line such as `á é ñ ä x` without the patch, copy it from PDFium, and search for `é ñ`; if both
+return the original spaces exactly once, the patch is no longer needed.
+
+## 22: custom structure types
+
+`TagKind::custom(name, role)` makes a structure type with the application's own `name`
+(for example `Story`) that stands for a standard kind (`role`, for example `Section`). The
+element is written as `/S /<name>`; a PDF before 2.0 gets `/RoleMap <</<name> /Sect>>`, and a
+PDF 2.0 gets the element in the krilla namespace with a `RoleMapNS` entry to the standard
+structure namespace, the way `Datetime` and `Terms` already are. Names that are standard or
+built-in types, and roles with no PDF 2.0 type (`Article`, `TOC`, ...), are refused with
+`CustomTagError`. Nothing changes for documents that don't use `TagKind::custom`.
+
+`generated.rs` has no generator in this vendored copy, so the `Custom` variant is added by
+hand beside the generated ones.
+
+Tests: `crates/pdf/tests/structure_types.rs`.
+
+Dropping the patch: remove it once Krilla can write application-named structure types.

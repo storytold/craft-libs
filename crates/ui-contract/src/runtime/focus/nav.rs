@@ -286,7 +286,10 @@ impl State {
         if moved {
             self.arrived = Some((self.frame, stop.key(), origin));
             // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
-            self.own_arrival = matches!(origin, FocusOrigin::Request | FocusOrigin::Open).then(|| stop.key());
+            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open);
+            self.own_arrival = asked.then(|| stop.key());
+            // A focus move that an app command's key made shows where the focus went.
+            self.visible |= asked && self.keyed;
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
@@ -453,15 +456,21 @@ impl State {
         let trap = trap_of_focus.or_else(|| self.trap_of(current.as_ref()));
         let in_dialog = trap.and_then(|id| self.last_scopes.get(&id)).is_some_and(|scope| scope.policy.kind == ScopeKind::Dialog);
         let fields = in_dialog && dialog_tab == TabReach::Fields;
+        // An app's own modal area (`egui::Modal`) opens no runtime trap, but egui takes no input behind its layer: with
+        // no runtime trap open and the focus not behind that layer, Tab goes round the stops in it and above it.
+        let behind = |rec: &StopRec| self.behind_modal.contains(&rec.stop.root);
+        let modal = trap.is_none() && !self.behind_modal.is_empty() && !current.as_ref().is_some_and(behind);
         let mut entries = self.entries(trap, all_controls && !fields);
         // A layer playing its exit takes no focus (`exiting`): an Escape that closed a menu leaves it no Tab entry for the
         // fade's frames, so the next Tab does not land in it and have the closed menu hand the focus back to its opener.
         entries.retain(|entry| {
-            let scope = entry.arrival().scope;
+            let arrival = entry.arrival();
+            let scope = arrival.scope;
             self.anchored_layer(scope).is_none()
                 && !self.exiting(scope)
                 && exits.is_none_or(|menu| !self.within(scope, menu))
-                && (!fields || entry.arrival().stop.text)
+                && (!fields || arrival.stop.text)
+                && !(modal && behind(arrival))
         });
         // The opener a `tab_exits` menu hands Tab to is no entry itself where only some stops are (a non-text opener in a
         // dialog that tabs through fields): it keeps its place in the order, so Tab takes the entry after that place and
@@ -740,6 +749,29 @@ impl State {
         false
     }
 
+    /// Hands each scope still open whose opener sat inside a scope that went away in this pass (a question asked from a
+    /// dialog that closed under it) the opener of that scope: when the open scope closes later, focus returns past the
+    /// closed dialog to where that dialog was opened from, not to a stop that is gone.
+    pub(super) fn hand_on_orphaned_openers(&mut self) {
+        let gone = |state: &State, id: Id| state.scopes.get(&id).is_none_or(|now| now.closing);
+        let closed: Vec<Id> = self.last_scopes.keys().chain(self.scopes.keys()).copied().filter(|id| gone(self, *id)).collect();
+        if closed.is_empty() {
+            return;
+        }
+        let open: Vec<(Id, StopKey)> =
+            self.scopes.iter().filter(|(_, scope)| !scope.closing).filter_map(|(id, scope)| scope.opener.map(|opener| (*id, opener))).collect();
+        for (id, opener) in open {
+            let Some(at) = self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.key() == opener).map(|rec| rec.scope) else { continue };
+            if !closed.iter().any(|scope| self.within(at, *scope)) {
+                continue;
+            }
+            let handed = self.opener_back(at, |scope| closed.contains(&scope));
+            if let Some(scope) = self.scopes.get_mut(&id) {
+                scope.opener = handed;
+            }
+        }
+    }
+
     /// The opener of a scope that went away, or plays its exit, while focus was inside it.
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
@@ -954,20 +986,24 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::Field => Initial::FirstField,
         initial => initial,
     };
-    let in_body = (initial == Initial::FirstField)
+    let in_body = matches!(initial, Initial::FirstField | Initial::Control)
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
-            body.entries(|_| true, true).into_iter().next().map(|entry| entry.arrival().clone())
+            let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
+            // `Control` passes over the fields a key types into.
+            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
         })
         .flatten();
     let pick = match initial {
-        Initial::First => entry.as_ref(),
+        // A layer's host settles `FirstUnlessPointed` for its appearance; any other scope has no pointer that opened it.
+        Initial::First | Initial::FirstUnlessPointed => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
         Initial::FirstField => {
             stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
         }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
+        Initial::Control => in_body.as_ref(),
         _ => None,
     };
     match pick.cloned() {
@@ -984,6 +1020,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.rotate();
     state.frame = input.frame;
     state.focus_now = input.focused;
+    state.behind_modal = input.behind_modal;
     state.tab_all_controls = input.tab_all_controls;
     state.dialog_tab = input.dialog_tab;
     state.dialog_focus = input.dialog_focus;
@@ -1024,6 +1061,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
 pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, frame: u64) -> Vec<Act> {
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
+    state.hand_on_orphaned_openers();
     let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back.
@@ -1051,6 +1089,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         root: stop.as_ref().filter(|stop| stop.root != stop.id && !stop.text).map(|stop| stop.root),
         menu: state.focused_menu_level(),
         pages: stop.as_ref().is_some_and(|stop| stop.role.pages),
+        typed: stop.as_ref().is_some_and(|stop| stop.keys.owner == craft_behavior::OwnerClass::Text || stop.role.type_ahead || stop.role.digits),
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),

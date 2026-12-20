@@ -17,7 +17,8 @@ pub const SAMPLE_THEME_JSON: &str = r##"{
   "id": "sample.navy-cream",
   "name": "Navy and cream",
   "version": 3,
-  "author": { "name": "Craft test fixtures", "url": null },
+  "author": "Craft test fixtures",
+  "credits": { "name": "Craft test fixtures", "url": null },
   "variants": "both",
   "seeds": {
     "accent": "#1F4E9C",
@@ -28,13 +29,13 @@ pub const SAMPLE_THEME_JSON: &str = r##"{
   "light": {
     "surface.background": "#F2F1EE", "surface.panel": "#FBFAF7", "surface.raised": "#FFFFFF",
     "text.normal": "#1B2340", "text.muted": "#4A5068", "line.border": "#D9D6CC",
-    "accent.solid": "#1F4E9C", "text.on_accent": "#FFFFFF", "state.selected": "#D6E0F2",
+    "accent.indicator": "#1F4E9C", "text.on_accent_indicator": "#FFFFFF", "state.selected": "#D6E0F2",
     "line.focus": "#1F4E9C"
   },
   "dark": {
     "surface.background": "#0F1424", "surface.panel": "#161C30", "surface.raised": "#1E2540",
     "text.normal": "#F2EAD8", "text.muted": "#C4BCA8", "line.border": "#2C3452",
-    "accent.solid": "#E8C27A", "text.on_accent": "#1B1606", "state.selected": "#2F3A63",
+    "accent.indicator": "#E8C27A", "text.on_accent_indicator": "#1B1606", "state.selected": "#2F3A63",
     "line.focus": "#E8C27A"
   },
   "apps": { "pdfcraft": { "tokens_version": 1, "dark": { "surface.canvas": "#101010" } } },
@@ -50,8 +51,8 @@ pub const SAMPLE_LIGHT: [(ColorToken, &str); 10] = [
     (ColorToken::TextNormal, "#1b2340"),
     (ColorToken::TextMuted, "#4a5068"),
     (ColorToken::LineBorder, "#d9d6cc"),
-    (ColorToken::AccentSolid, "#1f4e9c"),
-    (ColorToken::TextOnAccent, "#ffffff"),
+    (ColorToken::AccentIndicator, "#1f4e9c"),
+    (ColorToken::TextOnAccentIndicator, "#ffffff"),
     (ColorToken::StateSelected, "#d6e0f2"),
     (ColorToken::LineFocus, "#1f4e9c"),
 ];
@@ -64,8 +65,8 @@ pub const SAMPLE_DARK: [(ColorToken, &str); 10] = [
     (ColorToken::TextNormal, "#f2ead8"),
     (ColorToken::TextMuted, "#c4bca8"),
     (ColorToken::LineBorder, "#2c3452"),
-    (ColorToken::AccentSolid, "#e8c27a"),
-    (ColorToken::TextOnAccent, "#1b1606"),
+    (ColorToken::AccentIndicator, "#e8c27a"),
+    (ColorToken::TextOnAccentIndicator, "#1b1606"),
     (ColorToken::StateSelected, "#2f3a63"),
     (ColorToken::LineFocus, "#e8c27a"),
 ];

@@ -6,6 +6,8 @@
 //! highlights above it are kept as values over 1.0, as Photoshop holds HDR in a 32-bit document.
 //! The caller tags the result with a linear profile on the declared primaries.
 
+use craft_color_transform::hlg::{Ootf, REFERENCE_PEAK_NITS};
+
 use crate::error::CodecError;
 use crate::image::{Image, SampleType};
 
@@ -37,11 +39,11 @@ impl Cicp {
 }
 
 /// The luminance that becomes 1.0: BT.2408's HDR reference (diffuse) white.
-pub const REFERENCE_WHITE_NITS: f32 = 203.0;
+pub const REFERENCE_WHITE_NITS: f32 = craft_color::REFERENCE_WHITE_NITS as f32;
 /// The nominal display peak HLG is rendered for (BT.2100's reference display).
-pub const HLG_PEAK_NITS: f32 = 1000.0;
+pub const HLG_PEAK_NITS: f32 = REFERENCE_PEAK_NITS as f32;
 /// PQ's absolute peak.
-pub const PQ_PEAK_NITS: f32 = 10_000.0;
+pub const PQ_PEAK_NITS: f32 = craft_color::PQ_PEAK_NITS as f32;
 
 /// HDR content light levels in the units used by PNG `cLLI` (0.0001 cd/m² per unit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,48 +55,47 @@ pub struct ContentLightLevel {
 }
 
 /// BT.2100 HLG inverse OETF: non-linear signal `E'` (0..1) to normalised scene light `E` (0..1).
+/// A signal outside 0..1 reads as the nearest end and a non-finite one as 0.
 pub fn hlg_inverse_oetf(e: f32) -> f32 {
-    const A: f32 = 0.178_832_77;
-    const B: f32 = 1.0 - 4.0 * A;
-    const C: f32 = 0.559_910_7;
-    let e = if e.is_finite() { e.clamp(0.0, 1.0) } else { 0.0 };
-    if e <= 0.5 { e * e / 3.0 } else { (((e - C) / A).exp() + B) / 12.0 }
+    craft_color::hlg_inverse_oetf(clamp_signal(e))
 }
 
 /// BT.2100 HLG signal to display light relative to [`REFERENCE_WHITE_NITS`]: the inverse OETF,
-/// then the OOTF for a [`HLG_PEAK_NITS`] display (system gamma 1.2, zero black level), whose
-/// luminance uses the weights of the `luma` primaries.
+/// then the OOTF ([`Ootf`]) for a [`HLG_PEAK_NITS`] display (system gamma 1.2, zero black
+/// level), whose luminance uses the weights of the `luma` primaries.
 pub fn hlg_to_linear(rgb: [f32; 3], luma: [f32; 3]) -> [f32; 3] {
-    let s = rgb.map(hlg_inverse_oetf);
-    let ys = luma[0] * s[0] + luma[1] * s[1] + luma[2] * s[2];
-    // γ = 1.2 + 0.42·log10(Lw / 1000) is exactly 1.2 at 1000 cd/m².
-    let gain = if ys > 0.0 { HLG_PEAK_NITS * ys.powf(0.2) / REFERENCE_WHITE_NITS } else { 0.0 };
-    s.map(|v| v * gain)
+    hlg_to_linear_with(&hlg_ootf(luma), rgb)
+}
+
+/// The OOTF of the [`HLG_PEAK_NITS`] display, whose luminance uses the weights of the `luma`
+/// primaries. A caller decoding many pixels builds it once: building it costs about as much as
+/// decoding a pixel.
+pub(crate) fn hlg_ootf(luma: [f32; 3]) -> Ootf {
+    Ootf::with_weights(REFERENCE_PEAK_NITS, luma)
+}
+
+/// [`hlg_to_linear`] through an OOTF from [`hlg_ootf`].
+pub(crate) fn hlg_to_linear_with(ootf: &Ootf, rgb: [f32; 3]) -> [f32; 3] {
+    // The OOTF gives light relative to the display's peak.
+    ootf.apply(rgb.map(hlg_inverse_oetf)).map(|v| v * (HLG_PEAK_NITS / REFERENCE_WHITE_NITS))
 }
 
 /// SMPTE ST 2084 (PQ) signal `E'` (0..1) to display light relative to [`REFERENCE_WHITE_NITS`].
+/// A signal outside 0..1 reads as the nearest end and a non-finite one as 0.
 pub fn pq_to_linear(e: f32) -> f32 {
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 4096.0 * 128.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 4096.0 * 32.0;
-    const C3: f32 = 2392.0 / 4096.0 * 32.0;
-    let e = if e.is_finite() { e.clamp(0.0, 1.0) } else { 0.0 };
-    let p = e.powf(1.0 / M2);
-    let y = ((p - C1).max(0.0) / (C2 - C3 * p)).powf(1.0 / M1);
-    y * PQ_PEAK_NITS / REFERENCE_WHITE_NITS
+    craft_color::pq_eotf(clamp_signal(e)) * PQ_PEAK_NITS / REFERENCE_WHITE_NITS
 }
 
-/// BT.2100 PQ signal for linear light relative to [`REFERENCE_WHITE_NITS`].
+/// BT.2100 PQ signal for linear light relative to [`REFERENCE_WHITE_NITS`]. Light beyond PQ's
+/// peak encodes as the peak; negative and non-finite light as 0.
 pub fn linear_to_pq(linear: f32) -> f32 {
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 4096.0 * 128.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 4096.0 * 32.0;
-    const C3: f32 = 2392.0 / 4096.0 * 32.0;
-    let nits = if linear.is_finite() { linear.max(0.0) * REFERENCE_WHITE_NITS } else { 0.0 };
-    let y = (nits / PQ_PEAK_NITS).clamp(0.0, 1.0).powf(M1);
-    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
+    craft_color::linear_to_pq(linear)
+}
+
+/// A transfer signal clamped to 0..1, with a non-finite one read as 0: `craft_color`'s curves
+/// take their input as given and leave their range outside 0..1.
+fn clamp_signal(e: f32) -> f32 {
+    if e.is_finite() { e.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The primaries code point `code`, with 2 (unspecified) read as 1 (BT.709).
@@ -124,10 +125,10 @@ pub fn linearize(img: Image, cicp: Cicp) -> Result<Image, CodecError> {
     let (w, h) = img.dimensions();
     let ch = layout.channels();
     let mut v = img.to_normalized();
-    let luma = luma_weights(primaries_or_bt709(cicp.primaries));
+    let ootf = hlg_ootf(luma_weights(primaries_or_bt709(cicp.primaries)));
     for px in v.chunks_exact_mut(ch) {
         let [r, g, b, ..] = *px else { continue };
-        let out = if cicp.transfer == Cicp::TRANSFER_HLG { hlg_to_linear([r, g, b], luma) } else { [r, g, b].map(pq_to_linear) };
+        let out = if cicp.transfer == Cicp::TRANSFER_HLG { hlg_to_linear_with(&ootf, [r, g, b]) } else { [r, g, b].map(pq_to_linear) };
         px[..3].copy_from_slice(&out);
     }
     let mut out = Image::from_raw(w, h, layout, SampleType::F32, v.iter().flat_map(|x| x.to_ne_bytes()).collect())?;
@@ -193,6 +194,19 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_past_either_end_reads_as_that_end_and_a_non_finite_one_as_zero() {
+        let hlg_grey = |e: f32| hlg_to_linear([e; 3], BT2020)[0];
+        for decode in [pq_to_linear as fn(f32) -> f32, hlg_inverse_oetf, hlg_grey] {
+            for over in [1.0 + f32::EPSILON, 1.5, 1.0e30, f32::MAX] {
+                assert_eq!(decode(over), decode(1.0), "{over}");
+            }
+            for under in [-f32::EPSILON, -1.0, f32::MIN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(decode(under), decode(0.0), "{under}");
+            }
+        }
+    }
+
+    #[test]
     fn linearize_decodes_hlg_to_float_and_keeps_alpha() {
         let hlg = Cicp { primaries: 9, transfer: Cicp::TRANSFER_HLG, matrix: 9, full_range: true };
         let three_quarters = (0.75f32 * 65535.0).round() as u16;
@@ -212,6 +226,21 @@ mod tests {
         let v = out.to_normalized();
         assert!(v[..3].iter().all(|&x| close(x, 1.0, 0.005)), "{v:?}");
         assert!(close(v[3], 1.0, 1e-6) && v[4..7] == [0.0; 3] && close(v[7], 0.5, 1e-3), "{v:?}");
+    }
+
+    /// The OOTF weighs luminance with the file's primaries: light on one primary gets a gain of
+    /// its weight to the OOTF's exponent, so HLG red on BT.709 primaries, whose red weighs less
+    /// than BT.2020's, is darker by the ratio of the two weights to that power.
+    #[test]
+    fn linearize_weighs_hlg_luminance_with_the_files_primaries() {
+        let red = |primaries| {
+            let img = Image::from_u16(1, 1, ChannelLayout::Rgb, &[(0.75f32 * 65535.0).round() as u16, 0, 0]).unwrap();
+            let hlg = Cicp { primaries, transfer: Cicp::TRANSFER_HLG, matrix: 0, full_range: true };
+            linearize(img, hlg).unwrap().to_normalized()[0]
+        };
+        let [bt709, bt2020] = [1, 9].map(|primaries| luma_weights(primaries)[0]);
+        let want = (bt709 / bt2020).powf(hlg_ootf(BT2020).exponent());
+        assert!(close(red(1) / red(9), want, 1e-5), "{} vs {want}", red(1) / red(9));
     }
 
     #[test]
