@@ -3285,7 +3285,6 @@ fn range_typed_precision_keeps_native_length_arrow_steps() {
     }
 }
 
-
 #[trial]
 fn range_typed_precision_preserves_native_alt_arrow_steps() {
     use craft_ui::value_drag::SliderScale;
@@ -3295,24 +3294,28 @@ fn range_typed_precision_preserves_native_alt_arrow_steps() {
             let held = fields.clone();
             let row = |key: &'static str, label: &'static str| {
                 let row = Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear));
-                match unit { Some(unit) => row.unit(unit), None => row }
+                match unit {
+                    Some(unit) => row.unit(unit),
+                    None => row,
+                }
             };
             let rows = vec![row("native", "Native"), row("configured", "Configured").typed_decimals(12)];
             let mut fixture = Fixture::new(move |ui| {
-                ParamDialog::new("typed-modifier-steps", "Modifier steps", rows.clone())
-                    .values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+                ParamDialog::new("typed-modifier-steps", "Modifier steps", rows.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
             });
             fixture.room(vec2(1200.0, 800.0)).settle();
             press_in(&mut fixture, "Native", Key::ArrowUp, modifiers);
             press_in(&mut fixture, "Configured", Key::ArrowUp, modifiers);
             let values = fields.borrow();
             assert_ne!(values.number("native"), Some(50.0), "positive control: the native modifier steps");
-            assert_eq!(values.number("configured"), values.number("native"),
-                "unit={unit:?}, modifiers={modifiers:?}: typing precision preserves native modifier steps");
+            assert_eq!(
+                values.number("configured"),
+                values.number("native"),
+                "unit={unit:?}, modifiers={modifiers:?}: typing precision preserves native modifier steps"
+            );
         }
     }
 }
-
 
 fn typing_input_comparison(unit: Option<UnitKind>) -> (Fixture, Rc<RefCell<DialogFields>>) {
     use craft_ui::value_drag::SliderScale;
@@ -3320,12 +3323,14 @@ fn typing_input_comparison(unit: Option<UnitKind>) -> (Fixture, Rc<RefCell<Dialo
     let held = fields.clone();
     let row = |key: &'static str, label: &'static str| {
         let row = Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear));
-        match unit { Some(unit) => row.unit(unit), None => row }
+        match unit {
+            Some(unit) => row.unit(unit),
+            None => row,
+        }
     };
     let rows = vec![row("native", "Native"), row("configured", "Configured").typed_decimals(12)];
     let mut fixture = Fixture::new(move |ui| {
-        ParamDialog::new("typing-input-comparison", "Typing comparison", rows.clone())
-            .values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+        ParamDialog::new("typing-input-comparison", "Typing comparison", rows.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
     });
     fixture.room(vec2(1200.0, 800.0)).settle();
     (fixture, fields)
@@ -3348,7 +3353,9 @@ fn range_typed_precision_preserves_native_label_scrubs() {
     for unit in [None, Some(UnitKind::Percent)] {
         let (mut fixture, fields) = typing_input_comparison(unit);
         for label in ["Native", "Configured"] {
-            let caption = fixture.by_role(Role::LABEL).into_iter()
+            let caption = fixture
+                .by_role(Role::LABEL)
+                .into_iter()
                 .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.trim_end_matches(':') == label))
                 .expect("the visible scrub label");
             fixture.drag(&caption, vec2(34.5, 0.0)).settle();

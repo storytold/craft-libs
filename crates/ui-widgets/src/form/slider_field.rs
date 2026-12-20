@@ -639,9 +639,7 @@ impl Look {
                 .pointer_modifiers(self.pointer_modifiers)
                 .scalar_access_step(access_step);
             let field = match self.set_step() {
-                Some(step) => {
-                    field.step(step * length_scale.unwrap_or(1.0)).snap_typed(self.typed_decimals.is_none())
-                }
+                Some(step) => field.step(step * length_scale.unwrap_or(1.0)).snap_typed(self.typed_decimals.is_none()),
                 None => field,
             };
             return self.finish_field(field);
