@@ -29,6 +29,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
 
+### craft-ui-canvas: edge autoscroll moves at a deep zoom
+
+- `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
+  points instead of document units. A view zoomed in past about 2,000x scrolls during a slow edge drag, where it stood
+  still.
+- Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
+  screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
+
 ### craft-ui-contract: a live room in a memoized view
 
 - `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
