@@ -905,17 +905,21 @@ impl Scoped {
         })
     }
 
-    /// A key for caches that follow the whole scope, including inherited geometry.
+    /// A key for caches that follow the whole scope, including the values keyed when read. What is kept under it stands
+    /// for a run that could read any of them, so the memoized view around reads them all. A scope with an input the key
+    /// cannot follow keeps nothing: what runs there notes its own reads.
     pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
-        let (scope, follows) = self.memo_scope_key(ctx);
-        crate::runtime::replay::note_app_values(ctx, &AppValues::read_types());
-        if !self.values.has_read_keys() {
-            return (scope, follows);
+        let (mut scope, mut follows) = self.memo_scope_key(ctx);
+        if self.values.has_read_keys() {
+            let mut key = crate::contract::MemoKey::of_view(ctx);
+            key.write(&scope.to_le_bytes());
+            self.values.read_key(&mut key, None);
+            (scope, follows) = (key.finish(), follows && key.follows());
         }
-        let mut key = crate::contract::MemoKey::of_view(ctx);
-        key.write(&scope.to_le_bytes());
-        self.values.read_key(&mut key, None);
-        (key.finish(), follows && key.follows())
+        if follows {
+            crate::runtime::replay::note_app_values(ctx, &[AppValues::whole_scope()]);
+        }
+        (scope, follows)
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
