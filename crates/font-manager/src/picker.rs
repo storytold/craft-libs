@@ -1168,7 +1168,7 @@ pub struct FontPicker<'a> {
     #[style_key]
     width_chars: Option<u16>,
     /// The library list, for a query that is one family's whole name (ignoring case), lists that family first, the
-    /// other matches next and then a group "Similar to <family>" of up to [`SIMILAR_COUNT`] other families that pass
+    /// other matches next and then a group "Similar to `<family>`" of up to [`SIMILAR_COUNT`] other families that pass
     /// the filters, nearest first by Show Similar Fonts' distance. A query that names no family, or a family whose
     /// tables say nothing of how it looks, adds no group; Show Similar Fonts itself is unchanged. Off by default.
     #[prop]

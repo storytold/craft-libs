@@ -339,7 +339,7 @@ pub(super) struct RankedRows {
     pub(super) families: Vec<FamilyRow>,
     /// Present for a style search, even when only a host-provided family without faces matched.
     pub(super) styles: Option<Arc<StyleMatches>>,
-    /// The group "Similar to <family>" at the end of `families` (`Listing::similar_in_search`).
+    /// The group "Similar to `<family>`" at the end of `families` (`Listing::similar_in_search`).
     pub(super) similar: Option<SimilarGroup>,
 }
 
@@ -1264,7 +1264,7 @@ fn list_with_read(
 }
 
 /// For a query that is one listed family's whole name (ignoring case, as the catalog names it or as the list shows it):
-/// moves that family, when the filters keep it, to the top of `rows`, and adds the group "Similar to <family>" after
+/// moves that family, when the filters keep it, to the top of `rows`, and adds the group "Similar to `<family>`" after
 /// them: up to [`SIMILAR_COUNT`] other families that pass the filters and are not already in `rows`, nearest first by
 /// the distance Show Similar Fonts uses ([`Traits::difference`]), ties in the browse list's order. `None`, with `rows`
 /// unchanged, for a query that names no family, a family whose tables say nothing of how it looks, or an empty group.
