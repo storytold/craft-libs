@@ -1688,10 +1688,11 @@ fn transfer_outcome(
     }
     let cancel = ScanError::cancelled();
     let error = match result {
-        Err(error) if error.kind() != ErrorKind::Cancelled => {
-            ScanError::new(ErrorKind::Cancelled, crate::error::joined(error.message(), cancel.message()))
-        }
-        _ => cancel,
+        // An error that already says the scan was cancelled keeps what it says beside that, such as the scanner's
+        // own report of the cancel joined with a document that was rejected.
+        Err(error) if error.kind() == ErrorKind::Cancelled => error,
+        Err(error) => ScanError::new(ErrorKind::Cancelled, crate::error::joined(error.message(), cancel.message())),
+        Ok(()) => cancel,
     };
     (Err(error), cleanup)
 }
@@ -2416,6 +2417,16 @@ mod transfer_tests {
         assert_eq!(cleanup, Some(true));
         assert_eq!(error.kind(), ErrorKind::Cancelled);
         assert!(error.message().contains("paper jam") && error.message().contains(ScanError::cancelled().message()));
+    }
+
+    #[test]
+    fn a_cancel_the_scanner_reported_keeps_the_rejected_document_it_arrived_with() {
+        // The scanner's status says the job was cancelled while a document's inspection fails, and the caller cancelled.
+        let reported = ScanError::new(ErrorKind::Cancelled, "The scanner reported that the job was Canceled.");
+        let (result, _) = transfer_outcome(Err("Inspection failed.".into()), None, Some((reported, true)), true);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+        assert!(error.message().contains("Inspection failed."), "the cancel replaced the document's own failure: {error}");
     }
 
     #[test]

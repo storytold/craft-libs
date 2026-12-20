@@ -332,6 +332,11 @@ pub(super) struct Driver<'a> {
     ended: bool,
     /// A kill reached the group. Each member ends in time, but one in uninterruptible I/O lives on after the driver.
     killed: bool,
+    /// The driver was started to scan. Killed while it still runs, it can leave its job open on the scanner, so the kill
+    /// leaves a check that the scanner is idle; a query sends the scanner no job and leaves none.
+    pub(super) scanning: bool,
+    /// The check such a kill left with the device's lease: see [`Driver::unconfirmed`].
+    unconfirmed: Option<crate::DeviceCheck>,
     /// The folder the driver writes into. A driver handed to the reserved worker takes a share of it, so it is removed
     /// only once the group has ended and the caller has let go of its own share, after collecting the pages.
     folder: Option<std::sync::Arc<SharedFolder>>,
@@ -370,7 +375,21 @@ impl Driver<'_> {
             }
         };
         let pid = child.pid;
-        Ok(Self { child, pid, group, anchor, cleanup, lease: None, drained: false, reaped: false, ended: false, killed: false, folder: None })
+        Ok(Self {
+            child,
+            pid,
+            group,
+            anchor,
+            cleanup,
+            lease: None,
+            drained: false,
+            reaped: false,
+            ended: false,
+            killed: false,
+            scanning: false,
+            unconfirmed: None,
+            folder: None,
+        })
     }
 
     /// Keep `folder`, the one the driver writes into, until the driver's group has ended.
@@ -436,6 +455,9 @@ impl Driver<'_> {
         if self.ended {
             return Ok(());
         }
+        if signal == Signal::KILL {
+            self.before_kill();
+        }
         let sent = deliver(self.group, signal).map_err(|error| io::Error::other(format!("Could not stop the Linux scanner driver: {error}")));
         if signal != Signal::KILL {
             return sent;
@@ -465,6 +487,33 @@ impl Driver<'_> {
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(())
+    }
+
+    /// A scanning driver about to be killed while it still runs may leave its job open on the scanner, and its group's
+    /// end does not show that the job ended: its lease is told that the device takes no job until the app has checked
+    /// that it is idle. That is done here, before the lease can go to the reserved worker, so every way to the kill
+    /// leaves the check: a stop the driver did not obey, a supervision that failed, and an unwind through the caller.
+    /// The driver is looked at without being reaped or marked, so the kill goes on as it would have. One that has
+    /// ended, or that the system reaped first, ended by itself and leaves no check.
+    fn before_kill(&mut self) {
+        if !self.scanning || self.unconfirmed.is_some() || self.reaped {
+            return;
+        }
+        let seen = waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT);
+        if !matches!(seen, Ok(None)) {
+            return;
+        }
+        let check = crate::DeviceCheck::pending();
+        if let Some(lease) = self.lease.as_deref_mut().and_then(Option::as_mut) {
+            lease.submitting(&check);
+        }
+        self.unconfirmed = Some(check);
+    }
+
+    /// The check a kill left because the driver still ran ([`Driver::before_kill`]); `None` for a driver that ended by
+    /// itself.
+    pub(super) fn unconfirmed(&self) -> Option<crate::DeviceCheck> {
+        self.unconfirmed.clone()
     }
 
     /// Give the group to the reserved worker. While the driver or a helper of its group may still run (`pending`), the

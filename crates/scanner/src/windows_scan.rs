@@ -493,8 +493,13 @@ impl OpenDevice {
                     || cfg.IsAutoCroppingModeSupported(ImageScannerAutoCroppingMode::Disabled),
                     |mode| cfg.SetAutoCroppingMode(mode),
                 ) {
-                    Ok(true) => cfg.ActualResolution().map_err(|error| fault.get_or_insert(error)).ok(),
-                    Ok(false) => None,
+                    Ok(Ok(true)) => cfg.ActualResolution().map_err(|error| fault.get_or_insert(error)).ok(),
+                    Ok(Ok(false)) => None,
+                    // A fault while it was asked is the answer if no setting survives, as any other fault here.
+                    Ok(Err(error)) => {
+                        fault.get_or_insert(error);
+                        None
+                    }
                     Err(error) => {
                         restore_error = Some(error);
                         None
@@ -652,26 +657,34 @@ fn cropping_off(
     }
 }
 
+/// Whether the driver's cropping can be turned off at the settings selected now: tried, then put back as it was.
+/// `Ok(Ok(false))` is a driver that crops and cannot be told to stop. `Ok(Err(fault))` is a driver that failed while it
+/// was asked, as a busy device does, which says nothing of what it supports. `Err` means its cropping could not be read
+/// at first, or could not be put back.
 fn probe_crop(
     read: impl Fn() -> windows::core::Result<ImageScannerAutoCroppingMode>,
     supported: impl FnOnce() -> windows::core::Result<bool>,
     set: impl Fn(ImageScannerAutoCroppingMode) -> windows::core::Result<()>,
-) -> windows::core::Result<bool> {
+) -> windows::core::Result<windows::core::Result<bool>> {
     let original = read()?;
     if original == ImageScannerAutoCroppingMode::Disabled {
-        return Ok(true);
+        return Ok(Ok(true));
     }
     let changed = std::cell::Cell::new(false);
-    let allowed = cropping_off(read, supported, |mode| {
+    let tried = cropping_off(read, supported, |mode| {
         set(mode)?;
         changed.set(true);
         Ok(())
-    })
-    .is_ok();
+    });
     if changed.get() {
         set(original)?;
     }
-    Ok(allowed)
+    Ok(match tried {
+        Ok(()) => Ok(true),
+        // `cropping_off`'s own refusal: the driver crops and cannot be told to stop.
+        Err(error) if error.code() == refused("").code() => Ok(false),
+        Err(fault) => Err(fault),
+    })
 }
 
 fn confirmed_resolutions(candidates: impl Iterator<Item = u32>, mut set: impl FnMut(u32) -> Option<ImageScannerResolution>) -> Vec<u32> {
@@ -810,8 +823,10 @@ const MOST_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The completed spool files, held by hard links in a folder of their own beside the spool: making a link reads no
 /// bytes, so a stop is not kept waiting, and the bytes stay reachable if the driver removes its file once cancelled.
-/// The folder is named after the spool (`<spool>-held-…`), so one an ended process left is found with it, and it is
-/// removed as a spool is: one that cannot be removed is tried again by a later scan.
+/// The folder is named after the spool (`<spool>-held-…`) and, like the spool, lies inside the scan's `craft-scan-`
+/// folder: that folder's removal takes it too, and a link that cannot be removed keeps that folder, whose cleanup
+/// names it for the app ([`Spool::cleanup`]). It is removed as a spool is when its files have been read: one that
+/// cannot be removed then is tried again by a later scan.
 struct HeldFiles {
     dir: Option<tempfile::TempDir>,
     root: std::path::PathBuf,
@@ -1002,7 +1017,7 @@ fn read_limited(length: Option<u64>, file: impl Read, limit: u64) -> Result<Vec<
     Ok(data)
 }
 
-fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>>, root: &Path, scan: &mut WindowsScan) -> Result<(), ScanError> {
+fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanError>>, root: &Path, scan: &mut WindowsScan) -> Result<(), ScanError> {
     let order: Vec<_> = scan.files.iter().map(|(name, _)| name.clone()).collect();
     let mut remaining = MOST_BYTES - scan.files.iter().map(|(_, data)| data.len() as u64).sum::<u64>();
     let mut saved: std::collections::BTreeMap<_, _> = std::mem::take(&mut scan.files).into_iter().collect();
@@ -1050,12 +1065,42 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>
 impl WindowsScan {
     /// The driver's file list could not be read in full. A file over the limit with nothing read before it is the
     /// scan's error, so the caller learns it hit the limit; otherwise the pages already read are kept, with the reason
-    /// as a warning.
+    /// as a warning, and Windows' code for it unless an earlier failure is the scan's own.
     fn listing_failed(&mut self, error: &ScanError) {
         if error.kind() == ErrorKind::Limit && self.files.is_empty() {
             self.fail(error);
         } else {
+            if self.failure.is_none() && self.windows_code.is_none() {
+                self.windows_code = error.windows_code();
+            }
             self.warn(error.message());
+        }
+    }
+
+    /// The final list could not name one of its files (`error`), which may still be complete in the spool at `root`:
+    /// the spool's `completed` files not kept yet are read too, as when the whole list is unavailable. `completed`
+    /// counts every completed file, so the kept ones the driver has since removed are taken off before the rest are
+    /// looked for. The pages the list named keep the list's order: each recovered file goes before the first of them
+    /// that the spool lists after it, or last. The list's failure is the warning, and a recovery that failed is said
+    /// too.
+    fn keep_unlisted(&mut self, root: &Path, completed: u32, error: &ScanError) {
+        let kept: Vec<std::ffi::OsString> = self.files.iter().map(|(name, _)| name.into()).collect();
+        let recovery = spool_listing(root).map_err(ScanError::from).and_then(|listing| {
+            let order: Vec<_> = listing.iter().filter_map(|(_, path)| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
+            let place = |name: &str| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name));
+            let more = completed_after(|| Ok(listing.clone()), &kept, &kept, completed)?;
+            let read = read_each(more, root, self);
+            for (name, data) in self.files.split_off(kept.len()) {
+                let position = place(&name);
+                let after = |(other, _): &(String, Vec<u8>)| position.is_some() && place(other) > position;
+                let at = self.files.iter().position(after).unwrap_or(self.files.len());
+                self.files.insert(at, (name, data));
+            }
+            read
+        });
+        self.listing_failed(error);
+        if let Err(detail) = recovery {
+            self.warn(detail.message());
         }
     }
 
@@ -1349,12 +1394,16 @@ fn remove_owned(folder: &Path) -> bool {
 /// Whether a `craft-scan-` folder under the chosen directory may still be in use: a scan, in this process or another,
 /// still writes into it or still holds it for a job Windows has not confirmed as stopped. The scanning process keeps a
 /// handle on its folder that does not let another process delete it, and Windows closes that handle when the process
-/// ends, however it ends. The system's scanner service writes a scan's data only into streams the scanning process
-/// supplies ([`IWiaTransferCallback::GetNextStream`](https://learn.microsoft.com/en-us/windows/win32/wia/-wia-iwiatransfercallback-getnextstream)),
-/// so once that process has ended, nothing writes into the folder any more. This asks Windows whether the folder can
-/// be opened for deletion: a folder that is gone is not in use, and any other answer than yes, another program's
-/// handle or a folder this user may not delete included, counts as in use. Delete a left folder, and the
-/// `<folder>-held-…` folders named after it, only once this says no, also after a restart.
+/// ends, however it ends. This asks Windows whether the folder can be opened for deletion: a folder that is gone is
+/// not in use, and any other answer than yes, another program's handle or a folder this user may not delete included,
+/// counts as in use. Delete a left folder only once this says no, also after a restart; the folders of kept page links
+/// are inside it.
+///
+/// A no says that no process holds the folder now. It does not show that Windows will write nothing more into it.
+/// WIA's own transfer interface has the scanner service write only into streams the scanning process supplies
+/// ([`IWiaTransferCallback::GetNextStream`](https://learn.microsoft.com/en-us/windows/win32/wia/-wia-iwiatransfercallback-getnextstream)),
+/// but Microsoft documents no such thing for `ScanFilesToFolderAsync`, which this crate uses: a folder deleted then
+/// can appear again, and is deleted the same way.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     match fs::OpenOptions::new()
@@ -1419,7 +1468,7 @@ impl Spool {
         };
         let name = self.path.file_name()?.to_string_lossy();
         Some(format!(
-            "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name}, and any folder whose name starts with {name}-held-, if they remain. They may contain scanned documents."
+            "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
         ))
     }
 
@@ -1886,10 +1935,22 @@ impl OpenDevice {
                     scan.nothing_delivered(files.load(Ordering::Acquire));
                 }
                 if count > 0 {
-                    let paths = (0..count.min(MOST_FILES as u32))
-                        .map(|i| ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| e.to_string()));
+                    // Whether Windows could not give an entry of the list: its file may still be complete in the spool.
+                    let unlisted = std::cell::Cell::new(false);
+                    let paths = (0..count.min(MOST_FILES as u32)).map(|i| {
+                        ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| {
+                            unlisted.set(true);
+                            describe(&e)
+                        })
+                    });
                     if let Err(error) = read_files(paths, &root, &mut scan) {
-                        scan.listing_failed(&error);
+                        if unlisted.get() {
+                            // Windows' count of the list and the count it reported during the scan: a job can end
+                            // before the first report, and a list can leave out a file the driver removed.
+                            scan.keep_unlisted(&root, count.max(files.load(Ordering::Acquire)), &error);
+                        } else {
+                            scan.listing_failed(&error);
+                        }
                     } else if !limited
                         && status == AsyncStatus::Completed
                         && arrived_before_cancel.as_ref().is_some_and(|names| scan.all_files_arrived(names))
@@ -2266,6 +2327,27 @@ mod tests {
             assert!(!path.exists());
         }
         assert!(Spool::new(tempfile::tempdir().unwrap()).cleanup().is_none());
+    }
+
+    #[test]
+    fn a_folder_of_kept_page_links_that_cannot_be_removed_is_named_with_its_scan_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let spool = Spool::new(tempfile::Builder::new().prefix("craft-scan-").tempdir().unwrap());
+        let path = spool.path().to_owned();
+        // As a scan lays them out: the driver's files in a folder of the scan folder, with one completed page.
+        let pages = path.join("pages");
+        fs::create_dir(&pages).unwrap();
+        fs::write(pages.join("page.jpg"), [1]).unwrap();
+        let held = hold_completed(&pages.canonicalize().unwrap(), 1).expect("the completed page is held by a link");
+        assert!(held.root.starts_with(path.canonicalize().unwrap()), "the links are kept outside the scan folder: {:?}", held.root);
+        // Another program keeps the link open without letting it be deleted, so the links' own removal fails unseen.
+        let link = fs::OpenOptions::new().read(true).share_mode(0).open(held.root.join("page.jpg")).unwrap();
+        drop(held);
+        let note = spool.cleanup().expect("the app is told of the folder left behind");
+        assert!(note.contains(path.file_name().unwrap().to_str().unwrap()) && note.contains("delete"), "{note}");
+        drop(link);
+        retry_leftovers();
+        assert!(!path.exists());
     }
 
     #[test]
@@ -2691,7 +2773,7 @@ mod tests {
     fn probing_cropping_restores_the_original_mode() {
         use ImageScannerAutoCroppingMode as Crop;
         let mode = std::cell::Cell::new(Crop::SingleRegion);
-        assert!(!probe_crop(|| Ok(mode.get()), || Ok(false), |_| panic!()).unwrap());
+        assert!(!probe_crop(|| Ok(mode.get()), || Ok(false), |_| panic!()).unwrap().unwrap());
         assert!(
             probe_crop(
                 || Ok(mode.get()),
@@ -2702,9 +2784,22 @@ mod tests {
                 }
             )
             .unwrap()
+            .unwrap()
         );
         assert_eq!(mode.get(), Crop::SingleRegion);
-        assert!(probe_crop(|| Ok(Crop::Disabled), || panic!(), |_| panic!()).unwrap());
+        assert!(probe_crop(|| Ok(Crop::Disabled), || panic!(), |_| panic!()).unwrap().unwrap());
+    }
+
+    #[test]
+    fn a_fault_while_probing_cropping_is_not_read_as_a_driver_that_cannot_stop_cropping() {
+        use ImageScannerAutoCroppingMode as Crop;
+        let busy = || windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY);
+        // The driver fails when asked whether it can stop cropping, or when told to stop: nothing was learned of what
+        // it supports, and its fault is kept.
+        let asked = probe_crop(|| Ok(Crop::SingleRegion), || Err(busy()), |_| panic!()).unwrap();
+        assert_eq!(asked.err().map(|fault| fault.code()), Some(busy().code()), "a busy driver read as one that cannot stop cropping");
+        let told = probe_crop(|| Ok(Crop::SingleRegion), || Ok(true), |_| Err(busy())).unwrap();
+        assert_eq!(told.err().map(|fault| fault.code()), Some(busy().code()));
     }
 
     #[test]
@@ -3433,6 +3528,57 @@ mod tests {
         assert!(read_files(failed, &root, &mut scan).is_err());
         // The list's order for the files it reached, each once, with the bytes saved first.
         assert_eq!(scan.files, [("front.png".to_owned(), vec![1]), ("back.png".to_owned(), vec![2])]);
+    }
+
+    #[test]
+    fn a_file_the_final_list_cannot_name_is_read_from_the_spool_and_the_failure_keeps_its_code() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let scan = || WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::NotAsked,
+            source: Source::Feeder,
+            warning: None,
+            stop: None,
+            windows_code: None,
+            failure: None,
+        };
+        // Windows completed two files, both still in the spool, and its list cannot give the entry of the first.
+        fs::write(root.join("page-1.png"), [1]).unwrap();
+        fs::write(root.join("page-2.png"), [2]).unwrap();
+        let entry_failed = describe(&windows::core::Error::from(WIA_ERROR_BUSY));
+        let mut partial = scan();
+        let error = read_files([Err(entry_failed.clone()), Ok(root.join("page-2.png"))], &root, &mut partial).expect_err("an entry failed");
+        partial.keep_unlisted(&root, 2, &error);
+        let kept = partial.finish().expect("both files are kept");
+        assert_eq!(
+            kept.files,
+            [("page-1.png".to_owned(), vec![1]), ("page-2.png".to_owned(), vec![2])],
+            "the unlisted file was not recovered in its place"
+        );
+        assert!(kept.warning.is_some_and(|w| w.contains(entry_failed.message())), "the list's failure is not reported");
+        assert_eq!(kept.windows_code, entry_failed.windows_code(), "Windows' code for the entry's failure was lost");
+        // The list named the later files in an order of its own, which they keep: the recovered one goes before them.
+        fs::write(root.join("page-3.png"), [3]).unwrap();
+        let mut reordered = scan();
+        let listed = [Err(entry_failed.clone()), Ok(root.join("page-3.png")), Ok(root.join("page-2.png"))];
+        let error = read_files(listed, &root, &mut reordered).expect_err("an entry failed");
+        reordered.keep_unlisted(&root, 3, &error);
+        let names: Vec<_> = reordered.finish().expect("all three files are kept").files.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["page-1.png", "page-3.png", "page-2.png"], "the pages the list named lost its order");
+        // With no file at all, the error carries the code too.
+        let mut none = scan();
+        none.listing_failed(&entry_failed);
+        assert_eq!(none.finish().err().and_then(|e| e.windows_code()), entry_failed.windows_code());
+        // An earlier failure of the scan keeps its own code.
+        let mut jammed = scan();
+        let jam = describe(&windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_PAPER_JAM));
+        jammed.fail(&jam);
+        jammed.listing_failed(&entry_failed);
+        assert_eq!(jammed.windows_code, jam.windows_code());
     }
 
     #[test]

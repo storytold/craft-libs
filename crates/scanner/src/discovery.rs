@@ -73,17 +73,18 @@ struct Service {
     txt: Option<BTreeMap<String, String>>,
 }
 
-// A UTF-8 DNS target can supply numeric routes even when it cannot be used
-// verbatim as a URL host. Never let URL delimiters change the authority.
-fn local_target(host: &str) -> bool {
+// A DNS target supplies numeric routes whatever its labels hold, short of control characters: DNS allows names, such
+// as `scan_room.local` or a UTF-8 one, that cannot be used verbatim as a URL host.
+fn dns_target(host: &str) -> bool {
     host.ends_with(".local")
         && host.len() <= 253
-        && host.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || (!c.is_ascii() && !c.is_control()))
-        })
+        && host.split('.').all(|label| (1..=63).contains(&label.len()) && !label.chars().any(char::is_control))
+}
+
+// Only a name of ASCII letters, digits and inner hyphens goes into a URL as its host. A URL parser decodes and maps the
+// host it is given, so any other name could come out as another host: never let a target's text change the authority.
+fn url_host(host: &str) -> bool {
+    host.split('.').all(|label| !label.starts_with('-') && !label.ends_with('-') && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 impl Service {
@@ -379,7 +380,7 @@ impl Catalog {
                             service.srv_until = service.srv_until.map(|end| end.min(until));
                         } else {
                             service.srv_until = Some(until);
-                            if port > 0 && local_target(&host) {
+                            if port > 0 && dns_target(&host) {
                                 service.expired_host = None;
                                 service.target = Some((host, port));
                             } else {
@@ -535,7 +536,7 @@ impl Catalog {
                 let port = if printer { 80 } else { *port };
                 let mut names = Vec::new();
                 let local_ips = self.hosts.get(&(*link, host.clone()));
-                let hostname_usable = host.is_ascii()
+                let hostname_usable = url_host(host)
                     && host_links.get(host).is_some_and(|links| links.len() == 1)
                     && local_ips.is_none_or(|ips| !ips.is_empty() && ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
                 let mut hostnames = Vec::new();
@@ -548,7 +549,7 @@ impl Catalog {
                     // and even if the host also has addresses that are not offered (link-local IPv6,
                     // say). Only a loopback address withholds the hostname: DNS could return it.
                     let pinned_tls =
-                        secure && host.is_ascii() && local_ips.is_some_and(|ips| !ips.keys().any(|other| other.to_canonical().is_loopback()));
+                        secure && url_host(host) && local_ips.is_some_and(|ips| !ips.keys().any(|other| other.to_canonical().is_loopback()));
                     if pinned_tls || (hostname_usable && hostnames.is_empty()) {
                         hostnames.push((host.clone(), Some(format!("mdns-link={link}&mdns-ip={ip}"))));
                     }
@@ -904,6 +905,15 @@ fn browse_with(
         // Retry the same batch within the four rounds. Listener and receive errors are terminal.
         if sent.is_empty() {
             result = Err("No multicast query could be sent.".into());
+            // The exchange's subnets decide the endpoints all the same, and records can lapse meanwhile: the list they
+            // leave is published before the retry, not only once something else changes it.
+            if catalog.expire(Instant::now()) | routes_changed {
+                let current = catalog.devices();
+                if current != last && !cancelled() {
+                    last = current.clone();
+                    changed(current);
+                }
+            }
             continue;
         }
         result = Ok(());
