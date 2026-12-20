@@ -2011,6 +2011,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
+        // The painted "Mixed" is a placeholder for assistive technology too, never the value.
+        if self.options.placeholder.is_none() && self.mixed_word && cx.value().is_none() {
+            access.placeholder(cx.env.resolve(&cx.words::<TextWords>().mixed).as_str());
+        }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
             if shown {
                 access.node(key, Role::BUTTON);
