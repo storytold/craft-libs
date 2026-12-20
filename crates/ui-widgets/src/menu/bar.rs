@@ -41,15 +41,16 @@ use crate::runtime::commands::{self, CommandRef};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::memory::{Facts, Remember as _};
+use crate::runtime::overlay::{self, Rank};
 use crate::runtime::words::common::CommonWords;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use crate::text::TextField;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
+use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, OwnerClass, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
 use craft_theme::Flags;
-use egui::{Context, Rect, Response, Ui, Vec2};
+use egui::{Context, Id, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
 const TITLE: PartKey = PartKey::new("title");
@@ -322,17 +323,33 @@ struct Query(String, u32, bool);
 
 craft_ui_contract::stays!(BarFact);
 
-/// What the bar published for `is_open` and `is_focused`.
+/// The open menu and focus the bar published for the next pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BarFact {
-    open: bool,
+    popup: Option<Id>,
     focused: bool,
 }
 
 /// Whether a menu of a bar is open. The app leaves the keys to it meanwhile: its shortcuts wait until the menu
 /// closes.
 pub fn is_open(ctx: &Context) -> bool {
-    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.open))
+    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.popup.is_some()))
+}
+
+/// Whether the popup shown last pass at `id` is a title's menu, or a submenu opened from one, of a menu bar.
+/// A different popup, a modal, or a menu that has finished closing does not belong to the bar.
+pub fn owns_popup(ctx: &Context, mut id: Id) -> bool {
+    while let Some(entry) = overlay::entry(ctx, id) {
+        if entry.exiting || entry.rank != Rank::Popup || entry.keys != OwnerClass::Menu {
+            return false;
+        }
+        if Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.popup == Some(id))) {
+            return true;
+        }
+        let Some(parent) = entry.parent else { return false };
+        id = parent;
+    }
+    false
 }
 
 /// Whether the keyboard is on a menu bar's titles.
@@ -676,7 +693,8 @@ impl Component for MenuBar<'_> {
         });
         self.opened = opened.is_some() && !began_open;
         self.open = opened.is_some();
-        Facts::<BarFact>::register(&cx.ctx, BarFact { open: self.open, focused: cx.is_focused() });
+        let popup = opened.map(|slot| Self::popup(cx, slot, found).id());
+        Facts::<BarFact>::register(&cx.ctx, BarFact { popup, focused: cx.is_focused() });
     }
 
     /// The open title's menu below it: the caller's body, with the help search above it in the Help menu. The
