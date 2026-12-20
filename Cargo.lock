@@ -1882,6 +1882,7 @@ dependencies = [
  "craft-flow",
  "craft-font-catalog",
  "craft-font-cff2",
+ "craft-font-cmap",
  "craft-font-color",
  "craft-font-features",
  "craft-font-info",
@@ -2961,6 +2962,13 @@ dependencies = [
  "rustybuzz",
  "ttf-parser",
  "write-fonts 0.55.0",
+]
+
+[[package]]
+name = "craft-font-cmap"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
