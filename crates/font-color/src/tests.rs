@@ -38,12 +38,8 @@ impl<'a> colr::Painter<'a> for Painter {
                 assert_eq!((gradient.x0, gradient.y0, gradient.x1, gradient.y1, gradient.x2, gradient.y2), (0., 0., 600., 0., 0., 600.));
                 ("linear", gradient.stops(self.palette, &[]).map(|s| (s.stop_offset, s.color)).collect())
             }
-            colr::Paint::RadialGradient(gradient) => {
-                ("radial", gradient.stops(self.palette, &[]).map(|s| (s.stop_offset, s.color)).collect())
-            }
-            colr::Paint::SweepGradient(gradient) => {
-                ("sweep", gradient.stops(self.palette, &[]).map(|s| (s.stop_offset, s.color)).collect())
-            }
+            colr::Paint::RadialGradient(gradient) => ("radial", gradient.stops(self.palette, &[]).map(|s| (s.stop_offset, s.color)).collect()),
+            colr::Paint::SweepGradient(gradient) => ("sweep", gradient.stops(self.palette, &[]).map(|s| (s.stop_offset, s.color)).collect()),
         };
         self.fills.push((kind, stops));
     }
@@ -83,7 +79,11 @@ fn gradient_layers_paint_in_order_with_palette_stops_and_opacity() -> Result<(),
     let layers = vec![
         solid(2),
         Layer { glyph: 3, fill: Fill::Linear { points: [[0, 0], [600, 0], [0, 600]], gradient: gradient() }, transform: None },
-        Layer { glyph: 4, fill: Fill::Radial { centers: [[300, 300]; 2], radii: [0, 300], gradient: gradient() }, transform: Some([65536, 0, 0, 32768, 0, 0]) },
+        Layer {
+            glyph: 4,
+            fill: Fill::Radial { centers: [[300, 300]; 2], radii: [0, 300], gradient: gradient() },
+            transform: Some([65536, 0, 0, 32768, 0, 0]),
+        },
         Layer { glyph: 5, fill: Fill::Sweep { center: [300, 300], angles: [-16384, 16384], gradient: gradient() }, transform: None },
     ];
     let tables = encode(7, &[Glyph { base: 6, layers: vec![solid(2)] }, Glyph { base: 1, layers }], &palettes(), 100_000)?;
@@ -134,11 +134,7 @@ fn invalid_geometry_palette_and_byte_limit_are_rejected() {
 #[test]
 fn more_than_255_gradient_layers_keep_their_paint_order() -> Result<(), String> {
     let mut layers = vec![solid(2); 260];
-    layers[258] = Layer {
-        glyph: 3,
-        fill: Fill::Linear { points: [[0, 0], [600, 0], [0, 600]], gradient: gradient() },
-        transform: None,
-    };
+    layers[258] = Layer { glyph: 3, fill: Fill::Linear { points: [[0, 0], [600, 0], [0, 600]], gradient: gradient() }, transform: None };
     let bytes = font(encode(4, &[Glyph { base: 1, layers }], &palettes(), 100_000)?, 4);
     let face = Face::parse(&bytes, 0).map_err(|error| error.to_string())?;
     let mut painter = Painter::default();

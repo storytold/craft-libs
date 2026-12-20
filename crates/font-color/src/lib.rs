@@ -48,12 +48,26 @@ pub struct Gradient {
 /// The fill of an outline in a color glyph.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Fill {
-    Solid { palette_index: u16, alpha: u16 },
-    Linear { points: [[i16; 2]; 3], gradient: Gradient },
-    Radial { centers: [[i16; 2]; 2], radii: [u16; 2], gradient: Gradient },
+    Solid {
+        palette_index: u16,
+        alpha: u16,
+    },
+    Linear {
+        points: [[i16; 2]; 3],
+        gradient: Gradient,
+    },
+    Radial {
+        centers: [[i16; 2]; 2],
+        radii: [u16; 2],
+        gradient: Gradient,
+    },
     /// Angles use COLR's biased signed 2.14 representation:
     /// counter-clockwise degrees = (angle / 16384 + 1) * 180.
-    Sweep { center: [i16; 2], angles: [i16; 2], gradient: Gradient },
+    Sweep {
+        center: [i16; 2],
+        angles: [i16; 2],
+        gradient: Gradient,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -194,14 +208,26 @@ fn layer_paint(layer: &Layer, entries: u16) -> Result<Paint, String> {
                 return Err("Gradient circles must describe a nonempty radial fill.".into());
             }
             Paint::RadialGradient(PaintRadialGradient::new(
-                line(gradient, entries)?, w(*x0), w(*y0), UfWord::new(*r0), w(*x1), w(*y1), UfWord::new(*r1),
+                line(gradient, entries)?,
+                w(*x0),
+                w(*y0),
+                UfWord::new(*r0),
+                w(*x1),
+                w(*y1),
+                UfWord::new(*r1),
             ))
         }
         Fill::Sweep { center: [x, y], angles: [start, end], gradient } => {
             if start == end && gradient.extend != Extend::Pad {
                 return Err("A repeating sweep must span distinct angles.".into());
             }
-            Paint::SweepGradient(PaintSweepGradient::new(line(gradient, entries)?, w(*x), w(*y), F2Dot14::from_bits(*start), F2Dot14::from_bits(*end)))
+            Paint::SweepGradient(PaintSweepGradient::new(
+                line(gradient, entries)?,
+                w(*x),
+                w(*y),
+                F2Dot14::from_bits(*start),
+                F2Dot14::from_bits(*end),
+            ))
         }
     };
     if let Some([xx, yx, xy, yy, dx, dy]) = layer.transform {
