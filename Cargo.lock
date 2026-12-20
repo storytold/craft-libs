@@ -1812,8 +1812,11 @@ dependencies = [
  "craft-aaf",
  "craft-aep",
  "craft-affinity",
+ "craft-agent-bridge",
  "craft-ai",
+ "craft-ai-assistant-dialog",
  "craft-ai-core",
+ "craft-ai-decomposer",
  "craft-android-res",
  "craft-anicraft-format",
  "craft-asr",
@@ -1906,6 +1909,7 @@ dependencies = [
  "craft-gpu-wgpu",
  "craft-gpu-yuv",
  "craft-gridcraft-format",
+ "craft-guide",
  "craft-gzip",
  "craft-har",
  "craft-hdr",
@@ -1989,6 +1993,7 @@ dependencies = [
  "craft-preview-policy",
  "craft-print",
  "craft-proof",
+ "craft-proof-hybrid",
  "craft-proto",
  "craft-prproj",
  "craft-ps",
@@ -2021,6 +2026,7 @@ dependencies = [
  "craft-stencilcraft-document",
  "craft-stencilcraft-format",
  "craft-stream-codecs",
+ "craft-studio-director",
  "craft-suite-account",
  "craft-svg",
  "craft-table",
@@ -2095,6 +2101,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-agent-bridge"
+version = "0.1.0"
+dependencies = [
+ "craft-i18n",
+ "jsonschema",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-ai"
 version = "0.1.0"
 dependencies = [
@@ -2122,10 +2139,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-ai-assistant-dialog"
+version = "0.1.0"
+dependencies = [
+ "craft-guide",
+ "craft-i18n",
+ "egui",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-ai-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-ai-decomposer"
+version = "0.1.0"
+dependencies = [
+ "craft-agent-bridge",
+ "craft-i18n",
+ "craft-studio-director",
+ "log",
  "serde",
  "serde_json",
 ]
@@ -3248,6 +3289,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-guide"
+version = "0.1.0"
+dependencies = [
+ "craft-i18n",
+ "egui",
+ "log",
+ "serde",
+]
+
+[[package]]
 name = "craft-gzip"
 version = "0.1.0"
 dependencies = [
@@ -4355,6 +4406,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof-hybrid"
+version = "0.1.0"
+dependencies = [
+ "craft-proof",
+ "serde",
+]
+
+[[package]]
 name = "craft-proto"
 version = "0.1.0"
 dependencies = [
@@ -4735,6 +4794,19 @@ dependencies = [
  "proptest",
  "thiserror 2.0.21",
  "weezl 0.2.1",
+]
+
+[[package]]
+name = "craft-studio-director"
+version = "0.1.0"
+dependencies = [
+ "craft-agent-bridge",
+ "craft-guide",
+ "craft-i18n",
+ "log",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
