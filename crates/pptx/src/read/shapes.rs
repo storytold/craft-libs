@@ -357,6 +357,7 @@ fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> 
 
 fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     let mut s = base(imp, part, ctx, e.child(Local("nvPicPr")));
+    s.aspect_lock = Some(picture_aspect_lock(e));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -397,16 +398,12 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
                         .collect();
                 }
             }
-            s.aspect_lock = Some(picture_aspect_lock(e));
             s.kind = ShapeKind::Media(clip);
             return s;
         }
     }
     match pf {
-        Some(fill) => {
-            s.aspect_lock = Some(picture_aspect_lock(e));
-            s.kind = ShapeKind::Picture { fill };
-        }
+        Some(fill) => s.kind = ShapeKind::Picture { fill },
         None => log::warn!("pptx: picture {} in {} has no readable image", s.name, part.name),
     }
     s

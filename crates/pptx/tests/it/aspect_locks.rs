@@ -101,6 +101,37 @@ fn imported_aspect_locks_survive_two_pptx_saves() {
     assert_two_saves(&changed, Some("0"), None);
 }
 
+#[test]
+fn picture_aspect_lock_survives_missing_image_round_trip() {
+    const PICTURE: &str = "Free picture";
+    for (locked, value) in [(false, "0"), (true, "1")] {
+        let pic_locks = format!(r#"<a:picLocks noChangeAspect="{value}" />"#);
+        let missing_image = common::rewrite(
+            FIXTURE,
+            |name, data| match name {
+                "ppt/media/image1.jpeg" => None,
+                SLIDE => Some(std::str::from_utf8(data).unwrap().replacen(r#"<a:picLocks noChangeAspect="0" />"#, &pic_locks, 1).into_bytes()),
+                _ => Some(data.to_vec()),
+            },
+            &[],
+        );
+        let check_fallback = |doc: &Presentation| {
+            let shape = doc.slides[0].shapes.iter().find(|s| s.name == PICTURE).unwrap();
+            assert!(matches!(shape.kind, ShapeKind::Shape));
+            assert!(!shape.locked, "the aspect setting alone leaves the shape editable");
+            assert_eq!(shape.aspect_lock, Some(AspectLock::Explicit(locked)));
+        };
+
+        let imported = common::import(&missing_image);
+        check_fallback(&imported);
+        let saved = common::export(&imported);
+        let xml = common::bytes_of(&saved, SLIDE);
+        let root = craft_xml::Options::default().strict().parse(&xml).unwrap();
+        assert_eq!(locking(&root, PICTURE).and_then(|l| l.attr_local("noChangeAspect")), Some(value));
+        check_fallback(&common::import(&saved));
+    }
+}
+
 fn lock_of<'a>(slide: &'a El, name: &str) -> Option<&'a El> {
     let tree = slide.path(&[Local("cSld"), Local("spTree")]).unwrap();
     let shape = tree
