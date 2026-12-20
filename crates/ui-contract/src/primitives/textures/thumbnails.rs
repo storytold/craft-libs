@@ -219,6 +219,11 @@ pub struct ThumbPaint {
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
+    /// Stretch the picture a device pixel past its rect over the paper's edge (default off): for a
+    /// page picture in a view that clips to the page rect, where the filled paper rect tessellates
+    /// (rounding and feathering) a pixel past the hard textured quad. Off where the caller clips
+    /// to a core rect the picture exactly fills, which would crop a pixel of picture content.
+    pub paper_overscan: bool,
     /// Multiplies the picture (default untinted): a dimmed row's faint thumbnail.
     pub tint: DataColor,
     /// What a picture that is not ready, or failed, shows: a glyph or a caption (default `Glyph`).
@@ -243,6 +248,7 @@ impl Default for ThumbPaint {
             checker: true,
             grid: Checker::new(),
             paper: None,
+            paper_overscan: false,
             tint: DataColor::new(super::UNTINTED),
             states: StateLook::Glyph,
         }
@@ -276,6 +282,14 @@ impl ThumbPaint {
     #[must_use]
     pub fn paper(mut self, paper: DataColor) -> Self {
         self.paper = Some(paper);
+        self
+    }
+
+    /// Sets whether the picture stretches a device pixel past its rect over the paper's edge (see
+    /// [`paper_overscan`](Self::paper_overscan)).
+    #[must_use]
+    pub fn paper_overscan(mut self, overscan: bool) -> Self {
+        self.paper_overscan = overscan;
         self
     }
 
@@ -585,7 +599,7 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     // the quad, showing as a paper line along the picture's edge. Stretch the picture over that
     // pixel: edge texels repeat invisibly, and transparent edge texels stay transparent, so the
     // paper still shows through them.
-    let texture_rect = if paint.paper.is_some() { target.expand(1.0 / cx.pixels_per_point()) } else { target };
+    let texture_rect = if paint.paper.is_some() && paint.paper_overscan { target.expand(1.0 / cx.pixels_per_point()) } else { target };
     textures::paint(&cx.painter, texture.id, texture_rect, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
 }
 
