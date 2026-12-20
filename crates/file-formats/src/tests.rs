@@ -1,6 +1,17 @@
 use super::{Availability, Format};
 
 #[test]
+fn vbm_is_not_a_windows_bitmap_even_with_a_bmp_extension() {
+    let vbm = b"BM\xcb\x02\0\x10\0\x03\x80\0\0\0\0\x01";
+    for name in ["drawing.vbm", "drawing.bmp", "drawing"] {
+        assert_eq!(super::detect(name, vbm), None);
+    }
+    // The file size of a BMP can begin with the same two bytes.
+    let bmp = b"BM\xcb\x02\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0";
+    assert_eq!(super::detect("drawing.vbm", bmp), Some(Format::Bmp));
+}
+
+#[test]
 fn every_registered_family_has_consistent_metadata_and_extension_lookup() {
     for format in Format::ALL {
         let extensions = format.extensions();
