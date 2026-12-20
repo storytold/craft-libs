@@ -279,6 +279,11 @@ impl AgentPanelState {
         }
         if let Some(w) = &self.worker {
             let _ = w.set_history(self.session_path());
+            // An empty chat resumes nothing, even if an older program session was left on disk
+            // (a new chat whose reset of the session file did not get there).
+            if self.entries.is_empty() {
+                let _ = w.clear();
+            }
         }
         // After the history: the program's conversation read back belongs to this connection.
         if let Some(connection) = connection {
@@ -463,7 +468,6 @@ impl AgentPanelState {
                 self.drop_empty_answer();
                 self.say.push((words.failed.fill(&[("error", &e)]), Politeness::Assertive));
                 self.entries.push(Entry::Error(e));
-                self.running = false;
             }
             ChatEvent::Done { stopped } => {
                 let failed = matches!(self.entries.last(), Some(Entry::Error(_)));

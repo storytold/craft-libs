@@ -356,10 +356,9 @@ impl Worker {
                         history = path;
                         // The next conversation starts empty unless its own file holds one.
                         agent.clear();
-                        // The program runs beside the saved chats, never in a project.
-                        if let Some(dir) = history.as_deref().and_then(Path::parent) {
-                            agent.workdir = Some(dir.join("cli"));
-                        }
+                        // The program runs beside the saved chats, never in a project; without a folder
+                        // it runs in the temporary one, not in the last document's.
+                        agent.workdir = history.as_deref().and_then(Path::parent).map(|dir| dir.join("cli"));
                         if let Some(path) = history.as_deref().filter(|p| present(p))
                             && let Err(e) = agent.load_history(path)
                         {

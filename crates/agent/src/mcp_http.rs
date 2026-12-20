@@ -12,9 +12,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use craft_jsonrpc::RpcError;
@@ -78,9 +78,26 @@ fn live(turn: &TurnFlag, stamp: &Arc<AtomicBool>) -> bool {
 /// A running endpoint; dropping it stops the listener.
 pub struct Endpoint {
     pub url: String,
-    pub token: String,
+    /// The bearer token requests need now; [`renew`](Self::renew) replaces it.
+    token: Arc<RwLock<String>>,
     stop: Arc<AtomicBool>,
     port: u16,
+}
+
+impl Endpoint {
+    /// The bearer token requests need now.
+    pub fn token(&self) -> String {
+        self.token.read().map(|t| t.clone()).unwrap_or_default()
+    }
+
+    /// Replace the token, so whoever holds the old one (an earlier run of the program, or what it
+    /// left behind) is refused from now on; the new one is for the next run.
+    pub fn renew(&self) -> Result<String, String> {
+        let token = new_token()?;
+        let mut current = self.token.write().map_err(|_| "the endpoint's token is unreadable".to_string())?;
+        current.clone_from(&token);
+        Ok(token)
+    }
 }
 
 impl Drop for Endpoint {
@@ -108,7 +125,7 @@ impl Drop for Open {
 pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
-    let token = new_token().map_err(std::io::Error::other)?;
+    let token = Arc::new(RwLock::new(new_token().map_err(std::io::Error::other)?));
     let stop = Arc::new(AtomicBool::new(false));
 
     // One server thread keeps the MCP session state; the connections hand it messages in turn.
@@ -297,7 +314,7 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_i
 
 /// Serve one keep-alive connection until it closes or sends something unreadable. Each request is
 /// tied to the turn running when it arrived.
-fn connection(stream: TcpStream, token: &str, turn: &TurnFlag, jobs: &Sender<Job>) {
+fn connection(stream: TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: &Sender<Job>) {
     if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(900))) {
         log::warn!("can't set the read timeout: {e}");
     }
@@ -322,7 +339,9 @@ fn connection(stream: TcpStream, token: &str, turn: &TurnFlag, jobs: &Sender<Job
         };
         let close = request.header("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
         let stamp = current(turn);
-        let response = respond(&request, token, &mut |msg| {
+        // The token of now: one replaced since the connection opened no longer counts.
+        let Ok(token) = token.read().map(|t| t.clone()) else { return };
+        let response = respond(&request, &token, &mut |msg| {
             let (tx, rx) = channel();
             if jobs.send((msg, stamp.clone(), tx)).is_err() {
                 return None;
@@ -791,6 +810,37 @@ mod tests {
         let answer = Server::new(&remote, &g).handle(&create, &current(&g.turn)).unwrap_or_default();
         let _ = window.join();
         assert!(!answer.to_string().contains("ran create"), "{answer}");
+    }
+
+    #[test]
+    fn a_renewed_token_shuts_out_the_old_one() {
+        use std::io::Read;
+        let (remote, _window) = window();
+        let endpoint = start(remote, gate(false, false)).expect("endpoint");
+        let status = |token: &str| {
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+            let mut s = TcpStream::connect(("127.0.0.1", endpoint.port)).expect("connect");
+            let head = format!(
+                "POST /mcp HTTP/1.1
+Host: 127.0.0.1
+Authorization: Bearer {token}
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                body.len()
+            );
+            s.write_all(head.as_bytes()).expect("send");
+            let mut answer = String::new();
+            let _ = s.read_to_string(&mut answer);
+            answer.split_whitespace().nth(1).unwrap_or_default().to_string()
+        };
+        let old = endpoint.token();
+        assert_eq!(status(&old), "200");
+        let new = endpoint.renew().expect("renewed");
+        assert_eq!(status(&old), "401", "the earlier run's token still reaches the tools");
+        assert_eq!(status(&new), "200");
     }
 
     #[test]

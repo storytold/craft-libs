@@ -136,9 +136,16 @@ impl Agent {
         }
         let prompt = context.map_or_else(|| text.to_string(), |c| format!("{c}\n\n{text}"));
         let outcome = self.passes(&prompt, images, out, cancel);
-        // The turn is over: a call of it still waiting for the window runs nothing.
+        // The turn is over: a call of it still waiting for the window runs nothing, and the
+        // program's token no longer reaches the tools.
         if let Ok(mut turn) = self.turn.write() {
             *turn = Arc::new(AtomicBool::new(true));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(endpoint) = &self.endpoint
+            && let Err(e) = endpoint.renew()
+        {
+            log::warn!("{e}");
         }
         out(ChatEvent::Done { stopped: outcome? });
         Ok(())
@@ -221,6 +228,8 @@ impl Agent {
             self.endpoint = Some(endpoint);
         }
         let endpoint = self.endpoint.as_ref().ok_or_else(|| "can't serve the app's tools".to_string())?;
+        // Each run gets a token of its own: an earlier run, or what it left behind, is refused.
+        let token = endpoint.renew()?;
         let app = self.context.app_id().to_string();
         let workdir = self.workdir.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("{}-agent", crate::cli::server_name(&app))));
         let session = self.cli_session.as_ref().filter(|(k, _)| *k == kind).map(|(_, s)| s.clone());
@@ -237,7 +246,7 @@ impl Agent {
             app: &app,
             app_name: self.context.app_name(),
             mcp_url: &endpoint.url,
-            mcp_token: &endpoint.token,
+            mcp_token: &token,
             workdir: &workdir,
             images,
         };

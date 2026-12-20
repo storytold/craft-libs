@@ -30,7 +30,13 @@ to the turn it arrived in and passes Stop, the read-only refusal and the Ask/Aut
 over runs nothing, also when it was already waiting for the window. Every request names the skills
 there are (`load_skill` gives one whole). The next turn resumes the program's conversation by the
 session id it reported; Stop ends the program and what it started (on Windows its process tree, on
-Unix its process group).
+Unix its process group). Each run of the program gets a token of its own, and the token is replaced
+when the turn ends, so an earlier run (or what it left behind) can't reach the tools any more.
+
+What the app decides (Ask, the roots, the read-only set) covers the app's tools only. Claude Code
+and OpenCode get no tools of their own; Codex keeps its own read tools inside its read-only
+sandbox, and what they can read depends on the person's Codex setup, so an app that offers Codex
+should not promise that the agent sees nothing but the app.
 
 The programs' JSON event streams are read as hostile input: a line is at most `cli::MAX_LINE`
 bytes (a longer one is passed over, and at most a few lines wait to be read), a line that is not
