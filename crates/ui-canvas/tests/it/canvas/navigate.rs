@@ -1982,6 +1982,78 @@ fn autoscroll_moves_at_a_deep_zoom() {
     assert_eq!(view.center, far);
 }
 
+/// At 1e12 the numbers a center can hold are 2^-13 document units apart, 12.2 points at 100,000x: the edge scroll moves
+/// by whole spacings, reports the move it made and never brings the image's edge into the canvas.
+#[trial]
+fn autoscroll_keeps_to_the_edge_where_the_center_is_coarse() {
+    const SPACING: f64 = 1.0 / 8192.0;
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let start = Point::new(1.0e12, 500.0);
+    let view = CanvasView::new(rect, start, 1.0e5);
+
+    let mut open = view;
+    let moved = Autoscroll::scroll(&mut open, Vec2::new(8.0, 0.0), Size::new(2.0e12, 1000.0));
+    assert_eq!(moved, Some(craft_behavior::kurbo::Vec2::new(SPACING, 0.0)), "the move the center made, not the step asked for");
+    assert_eq!(open.center, start + craft_behavior::kurbo::Vec2::new(SPACING, 0.0));
+
+    // The image ends this many spacings from the center, from just outside the canvas to 530 points past it.
+    for end in 17..=60 {
+        let width = 1.0e12 + f64::from(end) * SPACING;
+        for (turn, flip, toward) in [(0.0, false, Vec2::X), (0.0, true, -Vec2::X), (90.0, false, Vec2::Y), (180.0, false, -Vec2::X)] {
+            let mut turned = view.rotation(turn).flip_x(flip);
+            let size = Size::new(width, 1000.0);
+            // How far past the canvas's edge the image is drawn, in points.
+            let past = |view: &CanvasView| {
+                let quad = view.quad(craft_behavior::kurbo::Rect::from_origin_size(Point::ORIGIN, size));
+                let drawn = quad.map(|corner| toward.dot(corner - rect.center())).into_iter().fold(f32::MIN, f32::max);
+                drawn - toward.abs().dot(rect.size() / 2.0)
+            };
+            let what = format!("{end} spacings, {turn} degrees, flipped {flip}");
+            let outside = past(&turned);
+            let moved = Autoscroll::scroll(&mut turned, toward * 100.0, size);
+            assert_eq!(moved.map_or(0.0, |d| d.x), turned.center.x - start.x, "{what}");
+            assert!(outside < 0.0 || past(&turned) >= 0.0, "{what}: from {outside} to {} points past the canvas", past(&turned));
+            // Far enough from the edge the whole step fits: 8 spacings are nearest to 100 points.
+            assert!(outside < 130.0 || turned.center.x - start.x == 8.0 * SPACING, "{what}: {moved:?}");
+        }
+    }
+
+    // Two spacings would draw the right edge inside this canvas, and one leaves it 14 points outside: the view moves one.
+    let narrow = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(210.0, 300.0));
+    let mut near = CanvasView::new(narrow, start, 1.0e5);
+    let moved = Autoscroll::scroll(&mut near, Vec2::new(100.0, 0.0), Size::new(1.0e12 + 10.0 * SPACING, 1000.0));
+    assert_eq!(moved, Some(craft_behavior::kurbo::Vec2::new(SPACING, 0.0)), "the largest step that fits");
+
+    // An edge stops a diagonal step on its own axis only, however the canvas's width falls between the spacings.
+    for (end, width) in (13..=24).flat_map(|end| [300.0, 304.0, 308.0, 312.0].map(|width| (end, width))) {
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 300.0));
+        let image = 1.0e12 + f64::from(end) * SPACING;
+        let mut right = CanvasView::new(rect, Point::new(1.0e12, 1.0e12), 1.0e5);
+        let moved = Autoscroll::scroll(&mut right, Vec2::new(8.0, 8.0), Size::new(image, 2.0e12));
+        assert_eq!(moved.map(|d| d.y), Some(SPACING), "right edge, {end} spacings, {width} points wide: {moved:?}");
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, width));
+        let mut bottom = CanvasView::new(rect, Point::new(1.0e12, 1.0e12), 1.0e5);
+        let moved = Autoscroll::scroll(&mut bottom, Vec2::new(8.0, 8.0), Size::new(2.0e12, image));
+        assert_eq!(moved.map(|d| d.x), Some(SPACING), "bottom edge, {end} spacings, {width} points high: {moved:?}");
+    }
+
+    // A document axis of a turned view moves both screen axes: an edge that stops one never sends the view back by more
+    // than a spacing on each document axis, 17.3 points.
+    let center = Point::new(1.0e12, 1.0e12);
+    for (left, below, turn) in (0..33 * 33 * 3).map(|i| (i % 33, i / 33 % 33, [30.0, 45.0, 60.0][i / (33 * 33)])) {
+        // The corner drawn farthest left is this many spacings left of and below the center.
+        let (left, below) = (left as f64 * SPACING, below as f64 * SPACING);
+        let document = craft_behavior::kurbo::Rect::new(center.x - left, 0.0, 2.0e12, center.y + below);
+        for step in [Vec2::new(-100.0, -100.0), Vec2::new(-100.0, 100.0), Vec2::new(100.0, -100.0), Vec2::new(100.0, 100.0)] {
+            let mut turned = CanvasView::new(rect, center, 1.0e5).rotation(turn);
+            let moved = Autoscroll::scroll_in(&mut turned, step, document);
+            let by = moved.map_or(Vec2::ZERO, |d| turned.map_vec(d));
+            let along = |by: f32, step: f32| by * step.signum() >= -17.5;
+            assert!(along(by.x, step.x) && along(by.y, step.y), "{document:?}, {turn} degrees, {step:?}: {by:?}");
+        }
+    }
+}
+
 /// State owned by an app that opts into the extra Zoom option, separate from the shared navigation preferences.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ZoomBarState {
