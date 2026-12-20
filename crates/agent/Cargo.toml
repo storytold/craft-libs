@@ -1,0 +1,13 @@
+[package]
+name = "craft-agent"
+description = "The in-app agent window every Craft app can show: a command-line agent (Claude Code, Codex, OpenCode) run against the app's own tools, and with `ui` the chat panel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
