@@ -856,14 +856,16 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
         let at = cx.core.memory.shown::<MenuAt>(at_id).0;
-        let close_empty_tab = matches!(at, Some(PointMenu::Tab(_))) && self.tab_menu.is_empty();
-        if close_empty_tab {
-            popup.close(cx);
-        } else if self.menu.is_none() && self.tab_menu.is_empty() {
-            return;
-        }
+        let has_rows = match at {
+            Some(PointMenu::Tab(_)) => !self.tab_menu.is_empty(),
+            _ => self.menu.is_some(),
+        };
+        let open = popup.is_open(cx);
         let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
-        if close_empty_tab || !popup.is_open(cx) {
+        if !open || !has_rows {
+            if open {
+                popup.close(cx);
+            }
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
             cx.core.memory.shown::<ShowHidden>(hidden_id).0 = false;
             return;
@@ -932,9 +934,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // A context request on a tab in the last pass, or a host's request, opens the group or tab menu at its point.
         // The slot moves out, so a later pass of the frame opens nothing again, and a host's request made while the
         // header or body runs stays for the next pass.
+        // Register even without a new request or a visible button; the popup can outlive both.
+        let popup = cx.popup("panel_menu");
         if let Some(request) = cx.take::<MenuAsked>().and_then(|asked| asked.0) {
             let dedicated = matches!(request, PointMenu::Tab(_)) && self.tab_context_enabled;
-            let popup = cx.popup("panel_menu");
             let menu = if !self.tab_menu.is_empty() {
                 Some(PointMenu::Tab(request.at()))
             } else if dedicated {
