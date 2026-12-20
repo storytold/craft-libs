@@ -348,15 +348,23 @@ fn albedo(m: &Material, theta: f32, steps: u32) -> f64 {
     let view = v.map(f64::from);
     let view_length = view.into_iter().map(|c| c * c).sum::<f64>().sqrt();
     let view = view.map(|c| c / view_length);
+    // The quadrature uses the same azimuths on every row. Keep every sample and its arithmetic,
+    // but do not recompute the trigonometry for each row or each lobe.
+    let azimuths: Vec<_> = (0..steps)
+        .map(|j| {
+            let phi = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(steps);
+            (phi.cos(), phi.sin())
+        })
+        .collect();
     let (mut spec, mut diff) = (0.0f64, 0.0f64);
     for i in 0..steps {
         let xi = (f64::from(i) + 0.5) / f64::from(steps);
-        for j in 0..steps {
-            let phi = 2.0 * std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(steps);
+        let ct = ((1.0 - xi) / (1.0 + (a * a - 1.0) * xi)).sqrt();
+        let st = (1.0 - ct * ct).max(0.0).sqrt();
+        let (cl, sl) = ((1.0 - xi).sqrt(), xi.sqrt());
+        for &(cos_phi, sin_phi) in &azimuths {
             // Specular: a half vector drawn from D (n·h), a light reflected about it.
-            let ct = ((1.0 - xi) / (1.0 + (a * a - 1.0) * xi)).sqrt();
-            let st = (1.0 - ct * ct).max(0.0).sqrt();
-            let hv = [st * phi.cos(), st * phi.sin(), ct];
+            let hv = [st * cos_phi, st * sin_phi, ct];
             let vh = view.into_iter().zip(hv).map(|(v, h)| v * h).sum::<f64>();
             if vh > 0.0 {
                 let l = [2.0 * vh * hv[0] - view[0], 2.0 * vh * hv[1] - view[1], 2.0 * vh * hv[2] - view[2]];
@@ -370,8 +378,7 @@ fn albedo(m: &Material, theta: f32, steps: u32) -> f64 {
                 }
             }
             // Diffuse: a light drawn from n·l / π.
-            let (cl, sl) = ((1.0 - xi).sqrt(), xi.sqrt());
-            let l = [sl * phi.cos(), sl * phi.sin(), cl].map(|c| c as f32);
+            let l = [sl * cos_phi, sl * sin_phi, cl].map(|c| c as f32);
             let d = m.try_direct(n, v, l).unwrap()[0] - spec_only.try_direct(n, v, l).unwrap()[0];
             diff += f64::from(d) / cl;
         }

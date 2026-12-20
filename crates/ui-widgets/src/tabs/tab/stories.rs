@@ -1,6 +1,6 @@
 //! Stories of `Tab`.
 
-use super::{Tab, TabKind, TabRole};
+use super::{Tab, TabKind, TabRole, TabShows};
 use crate::contract::{Props as _, SetPosition, Show as _};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::IconId;
@@ -37,9 +37,28 @@ fn tab_panel(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tab::new("Layers").position(SetPosition::new(1).of(3)).kind(TabKind::Panel).selected(true).show(ui).into()
 }
 
+/// A panel tab showing its icon alone ([`TabShows::Icon`]): its title is its name and tooltip.
+#[story(Tab<'static>, covers = [], drive = Drive::Never)]
+fn tab_icon_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tab::new("Camera settings")
+        .position(SetPosition::new(1).of(3))
+        .kind(TabKind::Panel)
+        .icon(IconId::new("image"))
+        .shows(TabShows::Icon)
+        .selected(true)
+        .show(ui)
+        .into()
+}
+
 #[story(Tab<'static>, covers = [], drive = Drive::Never)]
 fn tab_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tab::new("General").position(SetPosition::new(1).of(3)).kind(TabKind::Text).selected(true).show(ui).into()
+}
+
+/// A shown filled tab (`DialogTabLook::Filled`): its label on the selection fill.
+#[story(Tab<'static>, covers = [], drive = Drive::Never)]
+fn tab_filled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tab::new("General").position(SetPosition::new(1).of(3)).kind(TabKind::Filled).selected(true).show(ui).into()
 }
 
 /// A shown ribbon tab: its label in semibold and the accent text colour, with no underline of its own (the strip

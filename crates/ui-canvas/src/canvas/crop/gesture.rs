@@ -30,6 +30,8 @@ pub(super) enum Kind {
 #[derive(Clone, Debug)]
 pub(super) struct Drag {
     pub kind: Kind,
+    /// Lines that snapped the first corner of a new frame.
+    pub draw_start_lines: Vec<SnapLine>,
     /// The frame at the press.
     pub at_press: CropBox,
     /// The press in document space.
@@ -47,6 +49,17 @@ pub(super) struct Drag {
 }
 
 impl Drag {
+    /// Include the press guides while the anchor still meets them, even if the other corner moves away.
+    pub fn add_draw_start_lines(&self, lines: &mut Vec<SnapLine>) {
+        let Kind::Draw { anchor, .. } = self.kind else { return };
+        for &line in &self.draw_start_lines {
+            let position = if line.along == Axis::Y { anchor.x } else { anchor.y };
+            if position == line.position && !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+
     /// The pointer that asks to scroll the view past the canvas edge: a draw, a classic move, and a resize the view
     /// does not keep centred. A turn, an image-mode move (the view follows the frame) and a Straighten line never
     /// scroll. Read from the running drag, not this pass's input, so every pass of a frame reports the same.
@@ -83,6 +96,22 @@ pub(super) struct Rules {
 }
 
 impl Rules {
+    /// Snap the new frame's first corner to targets using the modifiers held at the press.
+    pub fn snap_draw_start(&self, from: Point, mods: Mods) -> (Point, Vec<SnapLine>) {
+        let Some(snap) = &self.snap else { return (from, Vec::new()) };
+        let (_, lines) = snap.point(from, mods, GestureSnap::default());
+        // Only a target can pull the anchor. Keep the raw press on any axis without a target.
+        let mut anchor = from;
+        for line in &lines {
+            if line.along == Axis::Y {
+                anchor.x = line.position;
+            } else {
+                anchor.y = line.position;
+            }
+        }
+        (anchor, lines)
+    }
+
     /// What a resize holds: the set ratio; else, with Shift, the frame's own proportions along its diagonal.
     fn hold(&self, mods: Mods) -> AspectHold {
         match self.ratio {
@@ -109,7 +138,9 @@ impl Rules {
                 }
                 *last = to;
                 if *anchor == *cur {
-                    return None;
+                    // Both corners on one point (a corner that snapped back onto the snapped start): a frame with no
+                    // size, which the release cancels, instead of the last frame with a size.
+                    return Some(CropBox::upright(Rect::from_points(*anchor, *cur)));
                 }
                 (CropBox::upright(drawn(*anchor, *cur, self.ratio, mods)), true, self.ratio.is_some() || mods.shift)
             }
@@ -192,20 +223,26 @@ impl Rules {
                 let (snapped, lines) = snap.point(point, mods, GestureSnap::default());
                 let travel = if self.image && self.auto_center && !mods.alt { 0.5 } else { 1.0 };
                 let corner = matches!(part, BoxPart::Corner(_));
-                if corner && !lines.is_empty() && self.hold(mods) != AspectHold::Free {
+                let (by, mut lines) = if corner && !lines.is_empty() && self.hold(mods) != AspectHold::Free {
                     // The reach at the press view: the rule `Snap::at` sets the tolerance with; a crop drag never
                     // changes the zoom.
                     let Some(reach) = snap_tolerance(drag.press_view.as_ref().unwrap_or(view), mods, self.os, snap.options().suspend, false) else {
                         return (to, Vec::new());
                     };
                     match slid_along(point, point - candidate.center(), lines, reach) {
-                        Some((by, lines)) => (by, lines, travel),
+                        Some(correction) => correction,
                         // The diagonal meets no snapped line within reach: the handle stays where the drag put it.
                         None => return (to, Vec::new()),
                     }
                 } else {
-                    (snapped - point, lines, travel)
+                    (snapped - point, lines)
+                };
+                // An ordinary document crop handle snaps without displaying guides. Keep the lines
+                // used for calculating the correction, and preserve the modified and rotated paths.
+                if self.resize_grows && drag.at_press.angle == 0.0 && !mods.shift && !mods.alt {
+                    lines.clear();
                 }
+                (by, lines, travel)
             }
             Kind::Turn { .. } | Kind::Line { .. } => return (to, Vec::new()),
         };
