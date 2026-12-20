@@ -54,13 +54,28 @@ fn each_intent_is_written_with_its_own_name() {
     assert_eq!(count(&pdf, b"/Intent"), 0, "None writes no /Intent");
 }
 
+/// The dictionary (the text before `stream`) of each image XObject in `pdf`.
+fn image_dicts(pdf: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut rest = pdf;
+    while let Some(end) = rest.windows(6).position(|w| w == b"endobj") {
+        let obj = &rest[..end];
+        let dict = obj.windows(6).position(|w| w == b"stream").map_or(obj, |s| &obj[..s]);
+        if count(dict, b"/Subtype/Image") > 0 {
+            out.push(dict);
+        }
+        rest = &rest[end + 6..];
+    }
+    out
+}
+
 #[test]
 fn the_soft_mask_of_an_image_with_an_intent_has_none() {
-    let image = Image::from_rgba8([200, 200, 200, 128].repeat(4), 2, 2);
+    let image = Image::from_rgba8([200, 40, 40, 128].repeat(4), 2, 2);
     let pdf = draw(&[image.with_rendering_intent(Some(RenderingIntent::Perceptual))]);
 
-    let images = count(&pdf, b"/Subtype/Image");
-    let masks = count(&pdf, b"/SMask ");
-    assert!(masks > 0, "the image with alpha has a soft mask");
-    assert_eq!(count(&pdf, b"/Intent"), images - masks, "only the non-mask images carry /Intent");
+    let (masks, colour): (Vec<_>, Vec<_>) = image_dicts(&pdf).into_iter().partition(|d| count(d, b"/DeviceGray") > 0);
+    assert!(!masks.is_empty() && !colour.is_empty(), "a colour image and its DeviceGray soft mask");
+    assert!(colour.iter().all(|d| count(d, b"/Intent/Perceptual") == 1), "the colour image carries the intent");
+    assert!(masks.iter().all(|d| count(d, b"/Intent") == 0), "the soft mask carries none");
 }

@@ -549,8 +549,8 @@ Dropping the patch: remove it once Krilla can write application-named structure 
 image XObject dictionary. A reader then converts the image's colours with that intent instead
 of the one in the graphics state it is drawn in
 ([ISO 32000-1:2008, section 8.9.5, Table 89](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf)).
-`RenderingIntent` lives in the `rendering_intent` module, which needs no feature, and `image`
-re-exports it. An image given `None`, or never given an intent, writes no `/Intent`, so
+`RenderingIntent` is public at `krilla::rendering_intent::RenderingIntent`, which needs no
+feature, and `krilla::image` re-exports it when `raster-images` is on. An image given `None`, or never given an intent, writes no `/Intent`, so
 documents that don't call it are unchanged. The intent is part of the image's identity: the
 same image drawn with and without an intent, or with two intents, becomes separate XObjects.
 The same pixels drawn with different intents are therefore stored once per intent, soft mask
