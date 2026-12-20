@@ -91,6 +91,17 @@ impl RowInfo {
         self.in_table || self.ttp || self.cell_mark
     }
 
+    /// Take the cell edges and the TC80s' vertical alignment from a `sprmTDefTable`. A
+    /// top-aligned TC80 only replaces an earlier override; otherwise the cell keeps no setting.
+    fn def_table(&mut self, operand: &[u8]) {
+        self.edges = def_table_edges(operand);
+        for (c, v) in def_table_valign(operand) {
+            if v != VAlign::Top || self.valign.iter().any(|(k, _)| *k == c) {
+                set(&mut self.valign, c, v);
+            }
+        }
+    }
+
     /// The row height from `sprmTDyaRowHeight`, for tests.
     #[cfg(test)]
     pub(crate) fn height(&self) -> Option<f32> {
@@ -162,7 +173,7 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
+            T_DEF_TABLE => r.def_table(prl.operand),
             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
             T_ROW_HEIGHT => {
@@ -566,6 +577,22 @@ fn def_table_edges(operand: &[u8]) -> Vec<f32> {
         }
     }
     edges
+}
+
+/// Per-cell vertical alignment from a `sprmTDefTable` operand's TC80s (20 bytes each, after
+/// the itcMac+1 boundaries): bits 7-8 of each TC80's `tcgrf` (0 top, 1 center, 2 bottom).
+/// Word may store fewer TC80s than cells; the walk stops at the operand's end.
+fn def_table_valign(operand: &[u8]) -> impl Iterator<Item = (u8, VAlign)> + '_ {
+    let itc = operand.get(2).copied().unwrap_or(0) as usize;
+    let tcs = operand.get(3 + (itc + 1) * 2..).unwrap_or(&[]);
+    tcs.as_chunks::<20>().0.iter().take(itc.min(MAX_COLS)).enumerate().map(|(i, tc)| {
+        let v = match (u16::from_le_bytes([tc[0], tc[1]]) >> 7) & 3 {
+            1 => VAlign::Center,
+            2 => VAlign::Bottom,
+            _ => VAlign::Top,
+        };
+        (i as u8, v)
+    })
 }
 
 /// Table borders from `sprmTTableBorders80`: cb (0x18) then six Brc80s in the order top,
