@@ -114,7 +114,7 @@ fn drop_spot(
         return Some(Spot { over, insert: over, parent: None, mark: DropMark::Into(Rect::from_min_max(low, high)) });
     }
     if let Some(TreeDrop { step, top_level, below_rows_at_top_level }) = groups {
-        let gap = if top_level && below_rows_at_top_level && past {
+        let gap = if top_level && below_rows_at_top_level && past && at.y > row.max.y {
             reorder::tree_gap_past_end(outline, row, rtl, step)
         } else if top_level {
             reorder::tree_gap_at(outline, over, row, rtl, step, at)
