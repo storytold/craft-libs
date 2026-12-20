@@ -1224,12 +1224,13 @@ pub struct FontPicker<'a> {
     ui_language: Option<String>,
 }
 
-/// The collator of the language `code`, built once per code for the process: a pass asks for it several times, and
-/// building one loads the language's collation data.
-fn collator_of(code: &str) -> Arc<craft_i18n::Collator> {
-    static BUILT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Arc<craft_i18n::Collator>>>> = std::sync::OnceLock::new();
-    let mut built = BUILT.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    Arc::clone(built.entry(code.to_owned()).or_insert_with_key(|code| Arc::new(craft_i18n::Collator::new(code))))
+/// The collator of the language `code`, built once per code in `ctx`'s session memory: a pass asks for it several
+/// times, and building one loads the language's collation data.
+fn collator_of(ctx: &egui::Context, code: &str) -> Arc<craft_i18n::Collator> {
+    let id = craft_ui::runtime::memory::global("font_picker_collators", ());
+    craft_ui::runtime::memory::with_session::<std::collections::HashMap<String, Arc<craft_i18n::Collator>>, _>(ctx, id, |built| {
+        Arc::clone(built.entry(code.to_owned()).or_insert_with_key(|code| Arc::new(craft_i18n::Collator::new(code))))
+    })
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1319,9 +1320,9 @@ impl<'a> FontPicker<'a> {
 
     /// The text folding and sort order of the interface language: the given one's
     /// ([`ui_language`](Self::ui_language)), else the scope's.
-    fn language_order(&self, env: &EnvView<'_>) -> (craft_i18n::Folder, std::sync::Arc<craft_i18n::Collator>) {
+    fn language_order(&self, ctx: &egui::Context, env: &EnvView<'_>) -> (craft_i18n::Folder, std::sync::Arc<craft_i18n::Collator>) {
         match &self.ui_language {
-            Some(code) => (craft_i18n::Folder::new(code), collator_of(code)),
+            Some(code) => (craft_i18n::Folder::new(code), collator_of(ctx, code)),
             None => (env.folder(), env.collator()),
         }
     }
@@ -1418,7 +1419,7 @@ impl<'a> FontPicker<'a> {
     fn stops(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<Stop>> {
         #[cfg(feature = "screen-testing")]
         craft_ui::runtime::memory::with_session::<StopBuilds, _>(&cx.response.ctx, stop_builds_id(), |builds| builds.0 += 1);
-        let (folder, _) = self.language_order(&cx.env);
+        let (folder, _) = self.language_order(&cx.response.ctx, &cx.env);
         let host = rank::host_rows(self.host, "", &folder)
             .into_iter()
             .filter_map(|(group, at)| self.host.get(group)?.rows.get(at))
@@ -1592,7 +1593,7 @@ impl<'a> FontPicker<'a> {
     /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog, &self.lookup());
-        let (folder, collator) = self.language_order(&cx.env);
+        let (folder, collator) = self.language_order(&cx.response.ctx, &cx.env);
         let language = self.language(&cx.env);
         // Without the language's group, so the steps wait on no script reads for it.
         let settings = settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
