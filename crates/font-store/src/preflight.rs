@@ -928,6 +928,23 @@ mod tests {
     }
 
     #[test]
+    fn character_coverage_rejects_ambiguous_standalone_directory() -> Result<(), String> {
+        use crate::{FontCoverageError, font_character_coverage};
+
+        let font = standalone(Some(LOCATIONS))?;
+        let extra_tag = Tag::new(b"cmbp");
+        let extra_map = cmap_with_encodings(&[([3, 10], &grouped_map(12, &[[0x42, 0x42, 2]]))]);
+        let mut bytes = with_table(&font, extra_tag, &extra_map)?;
+        let font = FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        let directory = font.table_directory();
+        let index = directory.table_records().iter().position(|record| record.tag() == extra_tag).ok_or("Missing fixture table")?;
+        let tag_start = directory.table_records_byte_range().start + index * 16;
+        bytes[tag_start..tag_start + 4].copy_from_slice(b"cmap");
+        assert!(matches!(font_character_coverage(&bytes, 0, bytes.len()), Err(FontCoverageError::Font(FontPreflightError::Directory))));
+        Ok(())
+    }
+
+    #[test]
     fn inspection_uses_typographic_names_and_inherited_advances() -> Result<(), String> {
         let mut bytes = standalone(Some(LOCATIONS))?;
         let names = Name::new(vec![
