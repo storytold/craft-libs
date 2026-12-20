@@ -913,7 +913,9 @@ mod tests {
         let font = standalone(Some(LOCATIONS))?;
         let damaged = cmap_with_encodings(&[([3, 10], &grouped_map(12, &[[0x41, 0x41, 3]]))]);
         let bytes = with_table(&font, CMAP, &damaged)?;
-        assert!(matches!(font_character_coverage(&bytes, 0, bytes.len()), Err(FontCoverageError::Font(FontPreflightError::TableData(tag))) if tag == CMAP));
+        assert!(
+            matches!(font_character_coverage(&bytes, 0, bytes.len()), Err(FontCoverageError::Font(FontPreflightError::TableData(tag))) if tag == CMAP)
+        );
 
         // One compact format 13 group aliases more Unicode scalars than the browser's mapping budget.
         let compact = cmap_with_encodings(&[([3, 10], &grouped_map(13, &[[0x10000, 0x10000 + MAX_INSPECTION_MAPPINGS as u32, 1]]))]);
