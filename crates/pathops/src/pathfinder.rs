@@ -647,8 +647,8 @@ pub fn merge_regions(regions: &[&Region]) -> PathData {
 /// Merges faces of the planar arrangement of a set of shapes (as [`regions`] gives them) into one
 /// path, from the arrangement itself, made once for every merge of the set: the faces' contours
 /// share their edges, so the edges between merged faces vanish (when two faces' copies of an edge
-/// differ in the first merge to unite contours, every point within 16 eps of a point kept before
-/// it moves onto that point first, in that merge and every later one). Uniting the faces' tidied
+/// differ in a merge, every point within 16 eps of a point kept before it moves onto that point
+/// first, in that merge and every later one). Uniting the faces' tidied
 /// outlines ([`merge_regions`]) could leave those edges in, as a hairline gap or a spur, where
 /// neighbouring faces' outlines had been refit apart. Shapes with open paths (faces lines cut, as
 /// [`shape_builder`](crate::shape_builder) gives them) merge in their planar map the same way
@@ -665,9 +665,9 @@ pub struct FaceMerger {
     lines: Option<(Vec<Shape>, std::cell::OnceCell<Option<crate::planar::Map>>)>,
     /// With `divided`, the map of the edges that bound filled regions, once a merge has needed it.
     filled: std::cell::OnceCell<Option<crate::planar::Map>>,
-    /// Whether every merge moves the points of the faces' contours together first: the first
-    /// merge that unites contours decides it (`unite_faces`).
-    snap: std::cell::OnceCell<bool>,
+    /// Whether every merge moves the points of the faces' contours together first: set from the
+    /// first merge in which two copies of an edge differ on (`unite_faces`).
+    snap: std::cell::Cell<bool>,
 }
 
 impl FaceMerger {
@@ -683,7 +683,7 @@ impl FaceMerger {
             shapes: shapes.len(),
             lines,
             filled: std::cell::OnceCell::new(),
-            snap: std::cell::OnceCell::new(),
+            snap: std::cell::Cell::new(false),
         }
     }
 
@@ -912,19 +912,81 @@ fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &
 }
 
 /// The union of the faces whose contours are `raw`, tidied with `tidy`. The points of the
-/// contours move together first ([`snap_points`]) when `snap` holds `true`. When `snap` is empty,
-/// it is set to whether two copies of an edge in `raw` differ.
-fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::OnceCell<bool>) -> Option<PathData> {
+/// contours move together first ([`snap_points`]) when two copies of an edge in `raw` differ, which
+/// sets `snap`, or when `snap` is already set. The edges two faces share go before the sweep
+/// ([`without_shared_edges`]).
+fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Option<PathData> {
     // The planar map joins the ends of copies of an edge within 16 eps too.
     let eps = eps_for([raw]).ok()?;
-    let snapped = if snap.get() == Some(&false) {
-        None
-    } else {
-        let (snapped, differ) = snap_points(raw, 16.0 * eps);
-        snap.get_or_init(|| differ).then_some(snapped)
-    };
-    let merged = normalize_bez(snapped.as_ref().unwrap_or(raw), FillRule::NonZero).ok()?;
+    let (snapped, differ) = snap_points(raw, 16.0 * eps);
+    if differ {
+        snap.set(true);
+    }
+    let contours = if snap.get() { &snapped } else { raw };
+    let apart = without_shared_edges(contours, (16.0 * eps).min(DEFAULT_PRECISION));
+    let merged = normalize_bez(apart.as_ref().unwrap_or(contours), FillRule::NonZero).ok()?;
     Some(all_contours_to_path(&merged, tidy))
+}
+
+/// `raw` without its pairs of pieces that run opposite ways between the same two points with their
+/// handles within `tol` of each other, what is left of its contours joined up again. Such a pair
+/// bounds nothing, but linesweeper 0.5 can leave it in where other curves run close to it at one
+/// of its ends (vectorcraft#12847). The caller caps `tol` at [`DEFAULT_PRECISION`], the mean
+/// width below which [`is_sliver`](crate::boolean::is_sliver) drops contours.
+/// `None` when there are none, or a contour is open.
+fn without_shared_edges(raw: &BezPath, tol: f64) -> Option<BezPath> {
+    let raw = craft_geom::bez::explicit_moves(raw);
+    let mut pieces: Vec<PathSeg> = Vec::new();
+    for (range, closed) in craft_geom::bez::subpaths(&raw) {
+        let contour = craft_geom::bez::segments(raw.elements().get(range)?);
+        if !closed && contour.first().map(PathSeg::start) != contour.last().map(PathSeg::end) {
+            return None;
+        }
+        pieces.extend(contour);
+    }
+    let ends = |s: &PathSeg| (vertex_key(s.start()), vertex_key(s.end()));
+    let mut waiting: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut left = vec![true; pieces.len()];
+    for (i, s) in pieces.iter().enumerate() {
+        let back = to_seg(s.reverse()).c;
+        let copies = |j: usize| pieces.get(j).map(|o| to_seg(*o).c).is_some_and(|o| o.p1.distance(back.p1) <= tol && o.p2.distance(back.p2) <= tol);
+        let (from, to) = ends(s);
+        let others = waiting.entry((to, from)).or_default();
+        if let Some(at) = others.iter().position(|&j| copies(j)) {
+            for k in [i, others.swap_remove(at)] {
+                if let Some(l) = left.get_mut(k) {
+                    *l = false;
+                }
+            }
+        } else {
+            waiting.entry((from, to)).or_default().push(i);
+        }
+    }
+    if left.iter().all(|l| *l) {
+        return None;
+    }
+    // As many pieces end at each point as start there, so a walk over them ends where it started.
+    let mut from: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, s) in pieces.iter().enumerate().rev().filter(|(i, _)| left.get(*i) == Some(&true)) {
+        from.entry(vertex_key(s.start())).or_default().push(i);
+    }
+    let mut out = BezPath::new();
+    for (i, first) in pieces.iter().enumerate() {
+        if left.get(i) != Some(&true) {
+            continue;
+        }
+        out.move_to(first.start());
+        let mut at = vertex_key(first.start());
+        while let Some((j, s)) = from.get_mut(&at).and_then(Vec::pop).and_then(|j| Some((j, pieces.get(j)?))) {
+            out.push(s.as_path_el());
+            at = vertex_key(s.end());
+            if let Some(l) = left.get_mut(j) {
+                *l = false;
+            }
+        }
+        out.close_path();
+    }
+    Some(out)
 }
 
 /// `raw` with the points of its contours gathered onto points more than `tol` apart: each point
@@ -1560,7 +1622,7 @@ mod tests {
     fn faces_unite_into_one_outline_when_their_copies_of_an_edge_end_a_few_eps_apart() {
         let tidy = Tidy::free(crate::DEFAULT_PRECISION);
         for (bottom, top, nudge) in [(0.0, 3e-6, 4e-7), (3e-6, 3e-6, 4e-7), (0.0, 3e-6, 0.0), (3e-6, 3e-6, 0.0)] {
-            let merged = unite_faces(&faces_apart(bottom, top, nudge), &tidy, &std::cell::OnceCell::new()).unwrap();
+            let merged = unite_faces(&faces_apart(bottom, top, nudge), &tidy, &std::cell::Cell::new(false)).unwrap();
             assert_eq!(merged.subpaths.len(), 1, "ends apart by {bottom} and {top}, nudge {nudge}: {merged:?}");
             assert!((merged.length() - 600.0).abs() < 1e-3, "ends apart by {bottom} and {top}, nudge {nudge}: {} pt of outline", merged.length());
         }
@@ -1574,21 +1636,55 @@ mod tests {
         let raw = faces_matching();
         let as_they_are = all_contours_to_path(&normalize_bez(&raw, FillRule::NonZero).unwrap(), &tidy);
         assert_eq!(as_they_are.subpaths.len(), 1, "{as_they_are:?}");
-        assert_eq!(unite_faces(&raw, &tidy, &std::cell::OnceCell::new()), Some(as_they_are));
+        assert_eq!(unite_faces(&raw, &tidy, &std::cell::Cell::new(false)), Some(as_they_are));
     }
 
-    /// #1770: the first union decides for every later union of the same set whether the points
-    /// move together. After faces whose copies of an edge end apart, the faces whose copies match
-    /// lose their point 5e-6 pt from another point.
+    /// A union whose copies of an edge end apart moves its points together though an earlier union
+    /// of the same set had no need to (vectorcraft#12847).
     #[test]
-    fn later_unions_move_points_as_the_first_union_decided() {
+    fn a_later_union_moves_points_when_its_copies_of_an_edge_differ() {
         let tidy = Tidy::free(crate::DEFAULT_PRECISION);
-        let snap = std::cell::OnceCell::new();
+        let snap = std::cell::Cell::new(false);
+        unite_faces(&faces_matching(), &tidy, &snap).unwrap();
+        let later = unite_faces(&faces_apart(0.0, 3e-6, 4e-7), &tidy, &snap).unwrap();
+        assert_eq!(later.subpaths.len(), 1, "{later:?}");
+        assert!((later.length() - 600.0).abs() < 1e-3, "{} pt of outline", later.length());
+    }
+
+    /// #1770: once a union has moved its points together, every later union of the same set does.
+    /// After faces whose copies of an edge end apart, the faces whose copies match lose their point
+    /// 5e-6 pt from another point.
+    #[test]
+    fn unions_after_one_that_moved_points_move_them_too() {
+        let tidy = Tidy::free(crate::DEFAULT_PRECISION);
+        let snap = std::cell::Cell::new(false);
         let first = unite_faces(&faces_apart(0.0, 3e-6, 0.0), &tidy, &snap).unwrap();
         assert_eq!(first.subpaths.len(), 1, "{first:?}");
         let later = unite_faces(&faces_matching(), &tidy, &snap).unwrap();
         let moved = Point::new(-30.0, 50.0 - 5e-6);
         assert!(later.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| a.p != moved), "{later:?}");
+    }
+
+    /// The edge two faces share goes, its copies' handles a rounding error apart, and the rest of
+    /// their contours joins up into one. A closed contour that shares no edge stays as it is, and
+    /// so does one beside a contour that isn't closed.
+    #[test]
+    fn contours_join_up_without_the_edge_they_share() {
+        let edge = shared_edge();
+        let raw = faces_apart(0.0, 0.0, 4e-7);
+        let left = without_shared_edges(&raw, 16e-6).expect("a shared edge");
+        assert_eq!(left.elements().iter().filter(|el| matches!(el, kurbo::PathEl::MoveTo(_))).count(), 1, "{left:?}");
+        assert!((left.perimeter(1e-9) - 600.0).abs() < 1e-9, "{left:?}");
+        assert!((left.area() - raw.area()).abs() < 1e-3, "{left:?}");
+        assert!(left.segments().all(|s| s.eval(0.5).distance(edge.eval(0.5)) > 1.0), "{left:?}");
+        let apart = faces_apart(0.0, 0.0, 32e-6);
+        assert_eq!(without_shared_edges(&apart, 16e-6), None);
+        let alone = rect(0.0, 0.0, 10.0, 10.0).to_bezpath();
+        assert_eq!(without_shared_edges(&alone, 16e-6), None);
+        let mut open = raw.clone();
+        open.move_to((0.0, 300.0));
+        open.line_to((50.0, 300.0));
+        assert_eq!(without_shared_edges(&open, 16e-6), None);
     }
 
     /// A merge walks the arrangement once for each batch of the faces' coverages. 49 rectangles in
@@ -1937,6 +2033,24 @@ mod tests {
         assert_eq!(merged.subpaths.len(), 2, "the outline and the hole");
         let area = crate::area(&merged, FillRule::NonZero);
         assert!((area - (1e6 - 1.0)).abs() < 1e-3, "{area}");
+    }
+
+    /// The middle of a ring of looped curves, cut up by a second ring over it, merges back without
+    /// the loops at its corners.
+    #[test]
+    fn faces_whose_outline_turns_where_a_curve_crosses_itself_merge_without_its_loop() {
+        let shapes = [petals(0.0), petals(15.0)].map(|p| Shape::new(p, FillRule::NonZero, 0));
+        let ring = shapes[0].path.to_bezpath();
+        let middle = ring.winding(Point::ORIGIN);
+        let faces = crate::shape_builder(&shapes, false).regions;
+        let inside = |r: &&Region| crate::interior_point(&r.path).is_some_and(|p| ring.winding(p) == middle);
+        let picked: Vec<&Region> = faces.iter().filter(inside).collect();
+        assert!(picked.len() > 1, "{} faces", picked.len());
+        let merged = FaceMerger::new(&shapes).merge(&picked);
+        let alone = crate::shape_builder(&shapes[..1], false).regions;
+        let want = alone.iter().find(|r| r.path.to_bezpath().winding(Point::ORIGIN) != 0).expect("the middle of the ring");
+        let [got, want] = [&merged, &want.path].map(|p| p.to_bezpath().area().abs());
+        assert!((got - want).abs() < 10.0, "{got}, not {want}, as near as refitting lets it be");
     }
 
     /// With the even-odd rule the pentagon is a pocket that nothing fills, and no edge runs inside

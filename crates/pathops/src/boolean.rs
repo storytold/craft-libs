@@ -671,7 +671,7 @@ fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
 /// Only the input curves whose bounds hold both ends of the run are tested
 /// ([`Tidy::curves_around`]).
 fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
-    use kurbo::{ParamCurve, ParamCurveNearest};
+    use kurbo::{ParamCurve, ParamCurveArclen, ParamCurveNearest};
     let a = run[0].c.p0;
     let b = run[run.len() - 1].c.p3;
     let scale = 1.0 + a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
@@ -700,6 +700,13 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
             let r = c.subsegment(tb..ta);
             CubicBez::new(r.p3, r.p2, r.p1, r.p0)
         };
+        // A run can turn at the crossing of a curve that crosses itself, from one pass to the
+        // other: the sub-curve between its ends then has the loop the run leaves out.
+        let slack = tidy.precision.max(1e-5);
+        let length = |c: &CubicBez| c.arclen(slack * 0.1);
+        if (length(&sub) - run.iter().map(|s| length(&s.c)).sum::<f64>()).abs() > slack * run.len() as f64 {
+            continue;
+        }
         return Some(CubicBez::new(a, sub.p1, sub.p2, b));
     }
     None
@@ -1345,6 +1352,12 @@ mod tests {
                 assert!(got.eval(k).distance(want.eval(k)) < 1e-6, "{got:?}, not {want:?}");
             }
         }
+        // The curve's two ends meet at the crossing too, and don't take the loop back in.
+        let mut ends = [c.subsegment(0.02..t), c.subsegment(1.0 - t..0.98)];
+        (ends[0].p3, ends[1].p0) = (cross, cross);
+        assert_eq!(exact_merge(&ends.map(|c| Seg { c, line: false }), &tidy), None);
+        let tidy = Tidy { precision: 0.0, ..tidy };
+        assert!(exact_merge(&halves.map(|c| Seg { c, line: false }), &tidy).is_some());
     }
 
     /// A contour of one curve keeps its outline when its ends are a rounding error apart.
