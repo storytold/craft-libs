@@ -426,6 +426,26 @@ fn the_stores_face_wins_over_its_copy_in_the_os_folder() {
 }
 
 #[test]
+fn fonts_in_the_store_staging_folder_do_not_count_as_installed() {
+    let root = temp("staged-fonts");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("home/.local/share/craft-fonts");
+    let staging = store.join(".staging/download");
+    let installed = store.join("ofl/CopiedSans-Regular.ttf");
+    let bytes = font(&spec("Copied Sans", "Regular", 400));
+    write(&installed, &bytes);
+    write(&staging.join("CopiedSans-Regular.ttf"), &bytes);
+    write(&staging.join("UnfinishedSans-Regular.ttf"), font(&spec("Unfinished Sans", "Regular", 400)));
+
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    assert!(cat.listed_families().iter().all(|name| name != "Unfinished Sans"), "a staged-only family was listed");
+    let face = &cat.styles("Copied Sans")[0];
+    assert_eq!(face.path.as_deref(), Some(installed.as_path()));
+    assert_eq!(cat.scanned_faces().iter().filter(|f| f.family == "Copied Sans").count(), 1);
+}
+
+#[test]
 fn installed_and_removed_fonts_are_seen_without_a_restart() {
     let root = temp("rescan");
     let cat = system(&root);
