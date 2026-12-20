@@ -102,7 +102,8 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// The list's selection, which the list shows. With `Bind::bound`, the manager writes each change through the
     /// binding, and the host clears it when `taken.kind` changes, since the keys belong to the picked kind's presets;
     /// with `Bind::given`, every change comes out in `taken.events` as `PresetEvent::Selection`; with `Bind::kept`,
-    /// each kind's list keeps its own selection in the dialog's memory.
+    /// the selection is kept in the dialog's memory per position in `kinds`, as the list's search and scroll are, so a
+    /// host that reorders or replaces `kinds` binds it with `Bind::bound` and clears it instead.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
 }
