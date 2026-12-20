@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+    paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
   pull_request:
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+    paths: ['crates/**', 'vendor/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   docs:
-    timeout-minutes: 30
+    timeout-minutes: 45
     name: Workspace docs
     runs-on: ubuntu-latest
     # craft-proof's build embeds the Language data from craft-i18n, at the commit in craft-i18n.rev.
@@ -49,7 +49,7 @@ jobs:
           toolchain: stable
           components: clippy
       # Pull requests restore the cache but never save one (a 1.1 GB entry per open PR otherwise).
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # A lib build selects no dev-dependency, so craft-ui's `testing` stays off as in an app's

@@ -18,7 +18,7 @@ use craft_behavior::ColumnWidth;
 use craft_host::{Host, Section, Wake};
 use craft_i18n::Folder;
 use craft_i18n::matcher::Matcher;
-use craft_ui::contract::{Animate as _, NoValue, Outcome, Props as _, ShowContainer as _};
+use craft_ui::contract::{Animate as _, Bind, NoValue, Outcome, Props as _, ShowContainer as _};
 use craft_ui::dialog::Prompt;
 use craft_ui::fonts::{EmbeddedFace, I18nScripts, UiFonts};
 use craft_ui::layout_components::{Grid, Stack};
@@ -33,6 +33,7 @@ use crate::axes::AxisValues;
 use crate::panel::browse::{FontsBrowseWords, Texts};
 use crate::panel::details::DetailsSheet;
 use crate::panel::i18n::LANGUAGES;
+use crate::panel::installs::{Clash, Installs, StoreKey};
 use crate::panel::jobs::{self, Finished, Jobs, Kind, Request};
 use crate::panel::legal::LegalTexts;
 use crate::panel::samples;
@@ -77,6 +78,12 @@ craft_ui::words! {
         consent_text_host: template "fontsPanel.consentTextHost" = "Craft Font Manager downloads {family} ({size}) from {host}, the server of {source}, a source you added, and checks every file before using it.";
         consent_note: "fontsPanel.consentNote" = "Downloads stay allowed until you turn them off.";
         consent_allow: "fontsPanel.consentAllow" = "Download";
+        replace_title: template "fontsPanel.replaceTitle" = "Replace {family}?";
+        replace_text: template "fontsPanel.replaceText" = "{family} is already installed from {installed}. Replace it with the {source} version?";
+        replace: "fontsPanel.replace" = "Replace";
+        same_name_title: template "fontsPanel.sameNameTitle" = "{family} can't be installed";
+        same_name_busy_text: template "fontsPanel.sameNameBusyText" = "{family} from {installed} is being installed. When that is done, you can replace it with the {source} version.";
+        same_name_text: template "fontsPanel.sameNameText" = "A font installed outside the font store already has the name of {family} or of one of its styles, and the font store can't replace it. To install the {source} version, first remove that font with your system's font tools.";
     }
 }
 
@@ -142,13 +149,31 @@ pub enum Tab {
     Catalogue,
 }
 
-/// Which catalogue families show by install state.
+/// Which catalogue families show by install state: the panel's Show filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Show {
+#[non_exhaustive]
+pub enum ShowFilter {
+    /// Every family.
     #[default]
     All,
+    /// Families installed here.
     Installed,
+    /// Families not installed here.
     NotInstalled,
+}
+
+/// A font source of the catalogue and its families, whatever the filters: what a host lists beside the source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceCount {
+    /// The source's ID, as [`FontsPanel::set_source`] takes it.
+    pub id: String,
+    /// Its display name (`Google Fonts`, `Noto`).
+    pub name: String,
+    /// Its families.
+    pub families: usize,
+    /// Its families installed here.
+    pub installed: usize,
 }
 
 /// Which installed families show by where they come from.
@@ -189,14 +214,41 @@ pub(crate) enum Pending {
     /// One file of a family, by its path in the index.
     InstallFile(usize, String),
     Preview(usize),
+    /// An install, after removing other sources' families of the same name.
+    Replace(Box<Pending>, Vec<RemoveRequest>),
 }
 
 impl Pending {
     pub(crate) fn family(&self) -> usize {
+        self.download().family_here()
+    }
+
+    /// What it downloads: the install a replacement holds, else itself.
+    fn download(&self) -> &Pending {
         match self {
-            Pending::Install(i, _) | Pending::InstallFile(i, _) | Pending::Preview(i) => *i,
+            Pending::Replace(install, _) => install.download(),
+            other => other,
         }
     }
+
+    fn family_here(&self) -> usize {
+        match self {
+            Pending::Install(i, _) | Pending::InstallFile(i, _) | Pending::Preview(i) => *i,
+            Pending::Replace(install, _) => install.family_here(),
+        }
+    }
+}
+
+/// An install that waits for the user, as fonts of the family's name are installed already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SameName {
+    /// Other sources' store families have the name: Replace removes them and installs; Cancel installs nothing.
+    Replace { install: Pending, others: Vec<StoreKey> },
+    /// Fonts outside the store have it, which the store can't replace: nothing is installed.
+    Outside(Pending),
+    /// Another source's family of the name is being installed, and can be replaced once that ends: nothing is
+    /// installed now. The string is the other install's source ID.
+    Busy(Pending, String),
 }
 
 /// The family the details sheet shows.
@@ -267,13 +319,11 @@ pub struct FontsPanel {
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
     pub(crate) query: Query,
-    pub(crate) show: Show,
+    pub(crate) show: ShowFilter,
     pub(crate) results: Vec<usize>,
-    results_for: Option<(Query, Show, Option<String>, Option<u64>)>,
+    results_for: Option<(Query, ShowFilter, Option<String>, Option<u64>)>,
     /// Only this source's families (a source ID).
     pub(crate) source: Option<String>,
-    /// Families per source, in [`Index::sources`] order, for the other filters as set.
-    pub(crate) source_counts: Vec<usize>,
     /// The indexes being downloaded again (the sources' Update).
     sources_job: Option<std::sync::mpsc::Receiver<Result<Index, StoreError>>>,
     /// What the Sources settings show: the URL being typed, and the last problem.
@@ -282,10 +332,9 @@ pub struct FontsPanel {
     /// Families per category (all first) and per install state, for the other filters as set.
     pub(crate) category_counts: [usize; 6],
     pub(crate) show_counts: [usize; 3],
-    pub(crate) language_text: String,
     pub(crate) installed: Vec<InstalledFamily>,
-    /// Installed faces by lower-case family name, every source together.
-    pub(crate) installed_by_name: HashMap<String, Vec<FaceInfo>>,
+    /// The installed faces by the catalogue family they count toward.
+    pub(crate) installs: Installs,
     installed_generation: Option<u64>,
     pub(crate) installed_text: String,
     pub(crate) origin: Origin,
@@ -303,6 +352,8 @@ pub struct FontsPanel {
     pub(crate) legal: LegalTexts,
     pub(crate) jobs: Jobs,
     pub(crate) asking: Option<Pending>,
+    /// An install waiting for the user's answer about fonts of its name already installed.
+    pub(crate) same_name: Option<SameName>,
     /// By lower-case family name.
     pub(crate) failed: HashMap<String, Failure>,
     /// The last problem that belongs to no family.
@@ -387,19 +438,17 @@ impl FontsPanel {
             shared_at_start: false,
             catalogue,
             query: Query::default(),
-            show: Show::All,
+            show: ShowFilter::All,
             results: Vec::new(),
             results_for: None,
             source: None,
-            source_counts: Vec::new(),
             sources_job: None,
             source_url: String::new(),
             source_message: None,
             category_counts: [0; 6],
             show_counts: [0; 3],
-            language_text: String::new(),
             installed: Vec::new(),
-            installed_by_name: HashMap::new(),
+            installs: Installs::default(),
             installed_generation: None,
             installed_text: String::new(),
             origin: Origin::All,
@@ -412,6 +461,7 @@ impl FontsPanel {
             legal: LegalTexts::new(),
             jobs: Jobs::new(),
             asking: None,
+            same_name: None,
             failed: HashMap::new(),
             notice: None,
             not_copied: HashMap::new(),
@@ -446,6 +496,7 @@ impl FontsPanel {
         self.results_for = None;
         self.detail = None;
         self.asking = None;
+        self.same_name = None;
         if let Ok(c) = &self.catalogue
             && self.source.as_ref().is_some_and(|s| c.index.source(s).is_none())
         {
@@ -548,6 +599,43 @@ impl FontsPanel {
     /// Switch to `tab`.
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
+    }
+
+    /// The source the catalogue shows (a source ID), or `None` for every source.
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    /// Shows the catalogue families of the source `id` only (an ID of [`FontsPanel::source_counts`]), or of every
+    /// source with `None`. The panel's Source filter shows the choice, and the user changes it from there.
+    pub fn set_source(&mut self, id: Option<&str>) {
+        self.source = id.map(str::to_owned);
+    }
+
+    /// Which catalogue families show by install state.
+    pub fn show_filter(&self) -> ShowFilter {
+        self.show
+    }
+
+    /// Shows the catalogue families of `filter`. The panel's Show filter shows the choice, and the user changes it from
+    /// there.
+    pub fn set_show_filter(&mut self, filter: ShowFilter) {
+        self.show = filter;
+    }
+
+    /// Every source of the catalogue, in the index's order, with its families and how many of them are installed,
+    /// whatever the filters. Empty while the index is unreadable.
+    pub fn source_counts(&self) -> Vec<SourceCount> {
+        let Ok(c) = &self.catalogue else { return Vec::new() };
+        let mut counts: Vec<SourceCount> =
+            c.index.sources().iter().map(|s| SourceCount { id: s.id.clone(), name: s.name.clone(), families: 0, installed: 0 }).collect();
+        for f in c.index.families() {
+            if let Some(count) = counts.iter_mut().find(|count| count.id == f.source) {
+                count.families += 1;
+                count.installed += usize::from(self.installs.installed(&f.source, &f.family));
+            }
+        }
+        counts
     }
 
     /// The installed families, as the Installed tab lists them.
@@ -726,10 +814,7 @@ impl FontsPanel {
         self.installed_generation = Some(generation);
         let faces = self.catalog.faces();
         self.installed = group(&faces);
-        self.installed_by_name.clear();
-        for family in &self.installed {
-            self.installed_by_name.entry(family.name.to_lowercase()).or_default().extend(family.faces.iter().cloned());
-        }
+        self.installs = Installs::new(&self.installed, self.installer.installed_families());
     }
 
     fn refresh_results(&mut self) {
@@ -739,25 +824,18 @@ impl FontsPanel {
             return;
         }
         let from = |i: usize, source: &Option<String>| source.as_ref().is_none_or(|s| c.index.families().get(i).is_some_and(|f| &f.source == s));
-        let installed = |i: usize| c.index.families().get(i).is_some_and(|f| self.installed_by_name.contains_key(&f.family.to_lowercase()));
-        let shows = |show: Show, i: usize| match show {
-            Show::All => true,
-            Show::Installed => installed(i),
-            Show::NotInstalled => !installed(i),
+        let installed = |i: usize| c.index.families().get(i).is_some_and(|f| self.installs.installed(&f.source, &f.family));
+        let shows = |show: ShowFilter, i: usize| match show {
+            ShowFilter::All => true,
+            ShowFilter::Installed => installed(i),
+            ShowFilter::NotInstalled => !installed(i),
         };
         let any_category = Query { category: None, ..self.query.clone() };
         let mut by_category = [0usize; 6];
         let mut by_state = [0usize; 3];
-        let mut by_source: Vec<usize> = vec![0; c.index.sources().len()];
         for i in c.search.families(&c.index, &any_category) {
             let Some(f) = c.index.families().get(i) else { continue };
             let in_category = self.query.category.is_none_or(|q| categories(f).any(|fc| fc == q));
-            if in_category
-                && shows(self.show, i)
-                && let Some(n) = c.index.sources().iter().position(|s| s.id == f.source).and_then(|n| by_source.get_mut(n))
-            {
-                *n += 1;
-            }
             if !from(i, &self.source) {
                 continue;
             }
@@ -776,7 +854,6 @@ impl FontsPanel {
         }
         self.category_counts = by_category;
         self.show_counts = by_state;
-        self.source_counts = by_source;
         self.results = c.search.families(&c.index, &self.query).into_iter().filter(|&i| shows(self.show, i) && from(i, &self.source)).collect();
         self.results_for = Some(key);
     }
@@ -818,13 +895,56 @@ impl FontsPanel {
         }
     }
 
-    /// Runs `pending` if downloads are allowed, or asks first.
+    /// Runs `pending` if downloads are allowed, or asks first. An install whose family's name, or one of its PostScript
+    /// names, is installed already asks about that first ([`SameName`]).
     pub(crate) fn ask(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
+        if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
+            let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
+            if let Some(family) = family {
+                // An install of another source's family of the name that hasn't ended isn't in `installs` yet.
+                if let Some(job) = self.jobs.installing_elsewhere(&family.source, &family.family) {
+                    self.same_name = Some(SameName::Busy(pending, job.source.clone()));
+                    return;
+                }
+                if let Some(clash) = self.installs.clash(&family) {
+                    self.same_name = Some(match clash {
+                        Clash::Outside => SameName::Outside(pending),
+                        Clash::Store(others) => SameName::Replace { install: pending, others },
+                    });
+                    return;
+                }
+            }
+        }
+        self.consent(host, pending);
+    }
+
+    /// Runs `pending` if downloads are allowed, or asks for the consent first.
+    fn consent(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
         if self.allowed() {
             self.download(host, pending);
         } else {
             self.asking = Some(pending);
         }
+    }
+
+    /// Answers the question about a family of the same name: with `replace`, removes the other sources' families and
+    /// installs, as one job (after the download consent, when downloads are off); otherwise installs nothing.
+    pub(crate) fn answer_same_name(&mut self, host: Option<&Arc<Host>>, replace: bool) {
+        if !matches!(self.same_name, Some(SameName::Replace { .. })) {
+            return;
+        }
+        let Some(SameName::Replace { install, others }) = self.same_name.take() else { return };
+        if !replace {
+            return;
+        }
+        let removals = others.iter().filter_map(|key| self.installs.removal(key)).collect();
+        self.consent(host, Pending::Replace(Box::new(install), removals));
+    }
+
+    /// The name of the source `id` as the panel shows it.
+    fn source_name_of(&self, id: &str) -> String {
+        let index = self.index();
+        index.as_deref().and_then(|index| index.source(id)).map_or_else(|| id.to_owned(), |s| s.name.clone())
     }
 
     fn download(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
@@ -836,12 +956,7 @@ impl FontsPanel {
         if let Some(f) = index.families().get(pending.family()) {
             self.failed.remove(&family_key(&f.source, &f.family));
         }
-        let request = match pending {
-            Pending::Install(i, share) => Request::Install(index, i, share),
-            Pending::InstallFile(i, path) => Request::InstallFile(index, i, path),
-            Pending::Preview(i) => Request::Preview(index, i),
-        };
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request);
+        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request_of(index, pending));
     }
 
     /// Removes store files: a whole family, or the files of some of its styles.
@@ -866,18 +981,37 @@ impl FontsPanel {
     fn consent_text(&self, pending: &Pending, words: &FontsPanelWords, units: &craft_ui::runtime::env::Units) -> Option<(String, String)> {
         let Ok(c) = &self.catalogue else { return None };
         let family = c.index.families().get(pending.family())?;
+        let pending = pending.download();
         let file = match pending {
             Pending::InstallFile(_, path) => family.files.iter().find(|f| &f.path == path),
             _ => family.files.first(),
         };
-        let size = match pending {
-            Pending::InstallFile(..) => file.map_or(0, |f| f.size),
-            _ => family.size(),
+        let files: Vec<&FontFile> = match pending {
+            Pending::InstallFile(..) => file.into_iter().collect(),
+            _ => family.files.iter().collect(),
         };
+        // A file with no URL of its own comes from its archive: an archive whose size any of its files gives counts
+        // that size once; the files of one without a size count their own.
+        let archive_only = |f: &FontFile| f.archive.as_ref().filter(|_| c.index.file_urls(family, f).is_empty()).map(|a| a.sha256.clone());
+        let mut sized: HashMap<String, u64> = HashMap::new();
+        for f in &files {
+            if let (Some(sha), Some(n)) = (archive_only(f), f.archive.as_ref().and_then(|a| a.size)) {
+                sized.entry(sha).or_insert(n);
+            }
+        }
+        let mut size: u64 = sized.values().sum();
+        for f in &files {
+            if !archive_only(f).is_some_and(|sha| sized.contains_key(&sha)) {
+                size = size.saturating_add(f.size);
+            }
+        }
         let (source, curated) = source_label(&c.index, family);
         // A curated source's files come through its repository's CDN; a source the user added can point anywhere, so
-        // the prompt names the server.
-        let host = file.filter(|_| !curated).and_then(|f| c.index.file_urls(family, f).first().and_then(|u| url_host(u)).map(str::to_owned));
+        // the prompt names the server: the first URL's, else the archive's.
+        let host = file.filter(|_| !curated).and_then(|f| {
+            let url = c.index.file_urls(family, f).into_iter().next().or_else(|| f.archive.as_ref().map(|a| a.url.clone()))?;
+            url_host(&url).map(str::to_owned)
+        });
         let size = units.file_size(size);
         let args = [("family", family.family.as_str()), ("size", size.as_str()), ("source", source), ("host", host.as_deref().unwrap_or(""))];
         let text = match &host {
@@ -885,6 +1019,16 @@ impl FontsPanel {
             Some(_) => words.consent_text_host.fill(&args),
         };
         Some((words.consent_title.fill(&[("source", source)]), text))
+    }
+}
+
+/// The job that runs `pending` over `index`.
+fn request_of(index: Arc<Index>, pending: Pending) -> Request {
+    match pending {
+        Pending::Install(i, share) => Request::Install(index, i, share),
+        Pending::InstallFile(i, path) => Request::InstallFile(index, i, path),
+        Pending::Preview(i) => Request::Preview(index, i),
+        Pending::Replace(install, removals) => Request::Replace(removals, Box::new(request_of(index, *install))),
     }
 }
 
@@ -896,6 +1040,12 @@ pub enum FontsCommand {
     /// Move the keyboard focus to the search field.
     #[command(label = "Find", icon = "search", default = "Cmd+F")]
     Find,
+    /// While an install asks about a family of the same name from another source: remove that family and install.
+    #[command(label = "Replace Installed Font")]
+    ReplaceInstalled,
+    /// While an install asks about a family of the same name: install nothing.
+    #[command(label = "Keep Installed Font")]
+    KeepInstalled,
 }
 
 /// What [`FontsPanelView::show`] reports.
@@ -955,10 +1105,19 @@ impl<'a> FontsPanelView<'a> {
             if !std::mem::replace(&mut begun, true) {
                 panel.subsets.begin(root.now(), &wake);
             }
-            while root.take_command::<FontsCommand>().is_some() {
-                focus::request(ui.ctx(), FocusTarget::Id(search));
+            while let Some((command, _)) = root.take_command::<FontsCommand>() {
+                match command {
+                    FontsCommand::Find => {
+                        focus::request(ui.ctx(), FocusTarget::Id(search));
+                    }
+                    FontsCommand::ReplaceInstalled => panel.answer_same_name(host.as_ref(), true),
+                    FontsCommand::KeepInstalled => panel.same_name = None,
+                }
             }
+            let replacing = matches!(panel.same_name, Some(SameName::Replace { .. }));
             root.publish(FontsCommand::Find, CommandState::new());
+            root.publish(FontsCommand::ReplaceInstalled, CommandState::new().enabled(replacing));
+            root.publish(FontsCommand::KeepInstalled, CommandState::new().enabled(panel.same_name.is_some()));
             panel.top_bar(ui, &browse, texts.format, search);
             let shown = Grid::new(panes).fill().show(ui, |ui, _| {
                 panel.filters(ui, &texts);
@@ -982,6 +1141,7 @@ impl<'a> FontsPanelView<'a> {
         if let Some(seconds) = panel.subsets.next_wake() {
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), seconds);
         }
+        panel.same_name_prompt(ui, &env, &words, host.as_ref());
         panel.consent_prompt(ui, &env, &words, host.as_ref());
         panel.save_settings(host.as_ref());
         FontsPanelOutput { response: shown.output }
@@ -989,6 +1149,64 @@ impl<'a> FontsPanelView<'a> {
 }
 
 impl FontsPanel {
+    /// The question about a family of the same name, while an install waits for its answer: Replace or Cancel, or OK
+    /// where nothing can be replaced. Its answers run [`FontsCommand::ReplaceInstalled`]'s and
+    /// [`FontsCommand::KeepInstalled`]'s work.
+    fn same_name_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
+        let Some(question) = self.same_name.clone() else { return };
+        let (SameName::Replace { install: pending, .. } | SameName::Outside(pending) | SameName::Busy(pending, _)) = &question;
+        let Some(family) = self.index().and_then(|index| index.families().get(pending.family()).cloned()) else {
+            self.same_name = None;
+            return;
+        };
+        let source = self.source_name_of(&family.source);
+        let common = env.words::<CommonWords>();
+        let name = family.family.as_str();
+        // The question decides whether the prompt shows, so it opens again for the next install.
+        let mut open = true;
+        let out = match &question {
+            SameName::Replace { others, .. } => {
+                // Everything Replace removes: a source's name for a family of this name, else "Family (Source)".
+                let mut named: Vec<String> = Vec::new();
+                for key in others {
+                    let source_name = self.source_name_of(&key.source);
+                    let entry = if key.family.eq_ignore_ascii_case(name) { source_name } else { format!("{} ({source_name})", key.family) };
+                    if !named.contains(&entry) {
+                        named.push(entry);
+                    }
+                }
+                let installed = named.join(", ");
+                let text = words.replace_text.fill(&[("family", name), ("installed", &installed), ("source", &source)]);
+                let answers =
+                    [FooterButton::new(words.replace.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
+                Prompt::new(Label::from(words.replace_title.fill(&[("family", name)])), Label::from(text))
+                    .answers(answers)
+                    .opened(Bind::bound(&mut open))
+                    .show(ui)
+            }
+            SameName::Outside(_) | SameName::Busy(..) => {
+                let text = match &question {
+                    SameName::Busy(_, other) => {
+                        let installed = self.source_name_of(other);
+                        words.same_name_busy_text.fill(&[("family", name), ("installed", &installed), ("source", &source)])
+                    }
+                    _ => words.same_name_text.fill(&[("family", name), ("source", &source)]),
+                };
+                let answers = [FooterButton::new(common.ok.clone(), DialogRole::Accept)];
+                Prompt::new(Label::from(words.same_name_title.fill(&[("family", name)])), Label::from(text))
+                    .answers(answers)
+                    .opened(Bind::bound(&mut open))
+                    .show(ui)
+            }
+        };
+        match (out.picked, &question) {
+            (Some(0), SameName::Replace { .. }) => self.answer_same_name(host, true),
+            (Some(_), _) => self.same_name = None,
+            (None, _) if !open => self.same_name = None,
+            (None, _) => {}
+        }
+    }
+
     /// The download consent, while a download waits for the user's answer.
     fn consent_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
         let Some(pending) = self.asking.clone() else { return };

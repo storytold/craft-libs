@@ -52,6 +52,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.env.measure()
     }
 
+    /// How far in this layer's points a shape's feathered edge spans when tessellated into [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh)
+    /// (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(self.ui.ctx(), self.ui.layer_id())
+    }
+
     /// The bound command as step 1 resolved it, with the scoped bindings of the scopes above the component.
     pub fn command(&self) -> Option<&ResolvedCommand> {
         self.resolved.command
@@ -130,6 +136,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.resolved.label_value.clone()
     }
 
+    /// The label of the enclosing field container, when the component sits in one: `Accessible::field_label` as the
+    /// measure reads it, so a composite that names its parts by it measures them as it shows them.
+    pub fn field_label(&self) -> Option<crate::runtime::access::FieldLabel> {
+        crate::runtime::access::scope::field_label(self.ui.ctx())
+    }
+
     /// Reports, from the `Ideal` measure of a collection's item, the width its content in `column` takes unclipped,
     /// its padding included. The collection sizes its `Content` columns by the widest it hears and fits a column to it
     /// on a double click on the column's edge. Outside such a measure it does nothing.
@@ -145,6 +157,10 @@ impl<C: Component> MeasureCx<'_, C> {
     /// Lays `run` out `width` wide, for a text that paints in a band narrower than the room.
     pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout {
         let layout = run.layout(self.ui.ctx(), &self.text_env(), width);
+        // Its lines break at the width it is given: a label step measures it again where that width changes.
+        if run.wrap == crate::primitives::text::Wrap::Wrap && width.is_finite() {
+            crate::runtime::access::scope::record_control_wraps(self.ui.ctx());
+        }
         // A text laid out at its scope's line length that broke a line there (not at a newline of its own) would take
         // more of a column that settles wider: the column sweeps again across its width (`layout::LineBreaks`).
         if let Some(line) = self.env.measure()
@@ -190,6 +206,20 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&self.under()))
     }
 
+    /// Measures a container child with its body under `key`, through the measure memo, as a leaf child is measured.
+    pub fn container<D: crate::contract::ShowContainer, R>(
+        &self,
+        key: impl Hash + Debug,
+        container: &mut D,
+        body: &mut dyn FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) -> R,
+        proposal: Proposal,
+    ) -> Vec2 {
+        // The id and env are the ones `PaintUi::container` shows the container under, so the measure memo keys the
+        // measurement where the shown run reads it.
+        let id = self.id.with(key);
+        crate::contract::run::measure_container(container, self.ui, proposal, body, Some(id), Some(&self.under()))
+    }
+
     /// Measures a child as `PaintUi::labelled` will show it with `side`: under the inside label `side` gives it
     /// (`FieldLayout::Inside`), and otherwise as `child` does. The label's own room is the composite's to add.
     pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2 {
@@ -197,6 +227,16 @@ impl<C: Component> MeasureCx<'_, C> {
         let mut under = self.under();
         under.inside = crate::contract::label::inside(self.env, side, under.enabled);
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
+    }
+
+    /// The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead`
+    /// 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the
+    /// group around the composite, which a measuring run reports the lead and the label to, or the lead and the
+    /// label's own width where no column is shared. The gap after it is the composite's to add.
+    pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
+        // The child is not known here: the column is capped as for a control of no least width.
+        let key = self.id.with(key).with("label");
+        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), (lead, 0.0)).width
     }
 
     fn under(&self) -> crate::contract::cx::Under {

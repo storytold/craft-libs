@@ -140,7 +140,7 @@ pub enum ActionInclude {
 /// `color` and `automation` likewise.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Action {
-    /// The name, unique in its [`ActionList`](super::ActionList).
+    /// The name; other actions of the [`ActionList`](super::ActionList) may have it.
     pub name: String,
     /// The steps in order.
     #[serde(default)]

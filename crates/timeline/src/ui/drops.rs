@@ -263,7 +263,7 @@ impl<P: Clone> DropTarget<P> for Target<'_, P> {
 impl<P> Target<'_, P> {
     /// `t` at a snap target within reach (and the view's snap line there), else at the nearest frame.
     fn snapped(&self, t: Tick) -> Tick {
-        let (to, target) = snap_time(self.targets, t, &self.axis.view, self.reach, &[]);
+        let (to, target) = snap_time(self.targets, t, &self.axis.view, self.reach);
         self.overlay.snapped(target);
         if target.is_some() { to } else { self.axis.format.rate.snap_nearest(t).max(Tick::ZERO) }
     }
