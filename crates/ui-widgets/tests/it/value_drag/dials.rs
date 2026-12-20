@@ -3,7 +3,7 @@
 //! its edges.
 
 use craft_behavior::Mixed;
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
 use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker, PointPickerLeast};
 use egui::{Key, Modifiers, Ui, Vec2};
@@ -54,6 +54,18 @@ fn a_dial_wraps_round_a_turn_and_stops_at_the_ends_of_a_narrower_range() {
     let mut wraps = focused(quarter_end_wrapping);
     key(&mut wraps, Key::ArrowRight, Modifiers::NONE);
     assert_eq!(angle(&wraps), 1.0, "a range that wraps by choice continues from its start");
+}
+
+#[trial]
+fn a_normalized_dial_reports_a_value_inside_a_near_turn_range() {
+    let max = 359.9999999995;
+    let mut fixture = Fixture::new(move |ui| {
+        AngleDial::new(craft_ui::contract::Bind::given(359.99999999975)).range(0.0..=max).normalize_display(true).label("Angle").show(ui);
+    });
+    fixture.settle();
+    let dial = fixture.by_label("Angle").expect("the dial");
+    let value = fixture.tree().numeric_of(dial.node).and_then(|numeric| numeric.value).expect("the dial value");
+    assert!((0.0..=max).contains(&value));
 }
 
 fn point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -315,4 +327,34 @@ fn a_point_picker_beside_fields_stays_a_plot_unless_the_app_lets_it_narrow() {
     assert!(well.width() >= plot.x - 0.5 && well.height() >= plot.y - 0.5, "the well stays a plot {plot:?}: {well:?}");
     let (narrow, _) = well_beside_fields(260.0, Some(PointPickerLeast::Grab));
     assert!(narrow.width() < plot.x - 0.5, "under Grab the well narrows below a plot {plot:?}: {narrow:?}");
+}
+
+#[trial]
+fn a_dial_points_to_the_nearest_equivalent_angle_in_multi_turn_ranges() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for (range, start, expected) in [
+        (-1080.0..=0.0, -900.0, -900.0),
+        (-1080.0..=0.0, -899.0, -900.0),
+        (0.0..=1080.0, 900.0, 900.0),
+        (-1080.0..=0.0, -720.0, -900.0),
+        (-180.0..=180.0, 0.0, -180.0),
+        (-180.0..=180.0, 179.0, 180.0),
+        (-180.0..=180.0, -179.0, -180.0),
+    ] {
+        let value = Rc::new(Cell::new(start));
+        let shown = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut angle = shown.get();
+            let _ = AngleDial::new(Bind::bound(&mut angle)).range(range.clone()).label("Angle").show(ui);
+            shown.set(angle);
+        });
+        fixture.settle();
+        let rect = fixture.by_label("Angle").expect("the angle dial").rect;
+        let left = rect.center() - Vec2::new(rect.width() * 0.3, 0.0);
+        fixture.drag_hold_at(left, Vec2::ZERO);
+        fixture.release_at(left);
+        fixture.settle();
+        assert_eq!(value.get(), expected, "the left direction from {start} keeps the nearest turn");
+    }
 }

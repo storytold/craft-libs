@@ -50,6 +50,30 @@ fn reads_values_formulas_formats_and_widths() {
 }
 
 #[test]
+fn reads_decimal_comma_values_without_converting_quoted_text() {
+    // Handwritten SYLK records for storytold/gridcraft#4483.
+    let file = b"ID;P\nP;P0%\nF;P0;Y2;X2\nC;Y2;X2;K0,125\n\
+        C;Y3;X4;K\"0,125\"\nC;Y4;X2;K0.125\nC;Y5;X2;K125\n\
+        C;Y6;X2;K-1,25E+2\nC;Y7;X2;K1,2,3\nC;Y8;X2;K1.234,5\nC;Y9;X2;K1,0E999\n\
+        C;Y10;X2;K1,234\nC;Y11;X2;K-12,500\nC;Y12;X2;K,5\nC;Y13;X2;K1,\nE\n";
+    let sheet = read(file).unwrap();
+    let cell = |address| &sheet.cells[&at(address)];
+    assert_eq!(cell("B2").value, Value::Number(0.125));
+    assert_eq!(cell("B2").format.as_deref(), Some("0%"));
+    assert_eq!(cell("D3").value, Value::Text("0,125".into()));
+    assert_eq!(cell("B4").value, Value::Number(0.125));
+    assert_eq!(cell("B5").value, Value::Number(125.0));
+    assert_eq!(cell("B6").value, Value::Number(-125.0));
+    assert_eq!(cell("B7").value, Value::Text("1,2,3".into()));
+    assert_eq!(cell("B8").value, Value::Text("1.234,5".into()));
+    assert_eq!(cell("B9").value, Value::Text("1,0E999".into()));
+    // Thousands grouping, or a comma without a digit on each side, stays as written.
+    for (address, text) in [("B10", "1,234"), ("B11", "-12,500"), ("B12", ",5"), ("B13", "1,")] {
+        assert_eq!(cell(address).value, Value::Text(text.into()));
+    }
+}
+
+#[test]
 fn r1c1_formulas_become_a1() {
     for (r1c1, a1) in [
         ("RC", "B2"),

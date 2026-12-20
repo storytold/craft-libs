@@ -1,7 +1,7 @@
 //! The tooltip of a control that paints no label: its own label shows there, inside a field or not; a control named
 //! only by its field label shows none, and the field's label stays where it was. A bound command's hint is the
 //! tooltip's second line, and makes a disabled control a focus stop that shows it. A label the layout cut shows its full
-//! text as its tooltip.
+//! text as its tooltip. An info mark at a label's start shows its own tip beside the label's.
 
 use super::kit::PlainStyle;
 use craft_behavior::Sense;
@@ -505,6 +505,79 @@ fn a_part_tip_shows_on_a_rest_on_the_part() {
     }
 }
 
+/// What the info mark on the "Opacity" row explains.
+const INFO_TIP: &str = "Lower values let the layers underneath show through";
+
+/// The "Opacity" label's own tooltip.
+const OWN_TIP: &str = "How much of the layer shows";
+
+/// Two inspector rows, each with a button: "Opacity" (its own tooltip `OWN_TIP`, and an info mark explaining
+/// `INFO_TIP` when `info`) and the shorter "Size", so "Opacity" sets the shared label column. Returns the buttons'
+/// rects.
+fn info_rows(ui: &mut Ui, info: bool) -> [Rect; 2] {
+    let rows = FieldGroup::new("Layer").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        let side = SideLabel::new().tooltip(OWN_TIP);
+        let side = if info { side.info(INFO_TIP) } else { side };
+        let apply = Field::new("Opacity").side(side).show(ui, |ui, _| Button::new("Apply").show(ui).rect);
+        let reset = Field::new("Size").show(ui, |ui, _| Button::new("Reset").show(ui).rect);
+        [apply.inner.unwrap_or(Rect::NOTHING), reset.inner.unwrap_or(Rect::NOTHING)]
+    });
+    rows.inner.unwrap_or([Rect::NOTHING; 2])
+}
+
+/// The stops Tab reaches over `info_rows`, in order.
+fn info_row_stops(info: bool) -> Vec<(Id, Option<craft_behavior::PartRef>)> {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = info_rows(ui, info);
+    });
+    fixture.settle();
+    let mut stops = Vec::new();
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        stops.extend(fixture.focused_stop());
+    }
+    stops
+}
+
+/// An info mark at a label's start shows what it explains on a rest on the mark, under the row, while a rest on the
+/// name still shows the label's own tooltip. The mark takes no Tab stop, and counts in the shared label column: the
+/// name it pushes along still ends before the control, whose start edge the other row shares.
+#[trial]
+fn an_info_mark_explains_its_row_without_replacing_the_labels_tooltip() {
+    let buttons = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let seen = Rc::clone(&buttons);
+    let mut fixture = Fixture::new(move |ui| seen.set(info_rows(ui, true)));
+    fixture.settle();
+    let [apply, reset] = buttons.get();
+    let run = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| (run.rect, run.elided));
+    let (Some((opacity, cut)), Some((size, _))) = (run("Opacity"), run("Size")) else { panic!("both labels show") };
+    assert!((apply.left() - reset.left()).abs() < 0.5, "both rows' controls start on one edge: {apply:?} vs {reset:?}");
+    assert!(opacity.left() > size.left() + 0.5, "the mark sits before the name, at the row's start: {opacity:?} vs {size:?}");
+    assert!(!cut && opacity.right() <= apply.left() + 0.5, "the column counts the mark, so the name is whole before its control");
+
+    // The mark spans the label's start, where the plain row's name starts, up to the gap before the name it leads.
+    let mark = Pos2::new((size.left() + opacity.left()) / 2.0, opacity.center().y);
+    fixture.frame(vec![moved(mark)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text.contains(INFO_TIP)), "a rest on the mark shows what it explains");
+    let tip = fixture.by_role(Role::TOOLTIP).first().map(|tip| tip.rect).expect("the mark's tooltip shows");
+    assert!(tip.top() >= opacity.bottom() - 0.5, "the mark's tooltip hangs under the row: {tip:?} vs {opacity:?}");
+
+    let on_name = texts_added_by_hover(move |ui| {
+        let _ = info_rows(ui, true);
+        Rect::from_center_size(opacity.center(), Vec2::splat(2.0))
+    });
+    let on_name = lines(&on_name);
+    assert!(on_name.iter().any(|line| line.contains(OWN_TIP)), "a rest on the name shows the label's own tooltip: {on_name:?}");
+    assert!(!on_name.iter().any(|line| line.contains(INFO_TIP)), "and not the mark's: {on_name:?}");
+
+    let (marked, plain) = (info_row_stops(true), info_row_stops(false));
+    assert!(!plain.is_empty(), "Tab reaches the rows' buttons");
+    assert_eq!(marked, plain, "the mark adds no Tab stop");
+}
+
 /// The command the hint trials bind: an app command with a chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "tooltipHintTrial")]
@@ -698,4 +771,61 @@ fn a_press_on_a_control_hides_its_tooltip_until_the_pointer_leaves() {
     fixture.advance(DELAY);
     fixture.settle();
     assert!(shows(&fixture), "once the pointer left and came back, a rest shows the tooltip again");
+}
+
+/// A select's own tooltip, shown under the face part its list opens from.
+const PROFILE_TIP: &str = "Variable width profile";
+
+/// Shows a select with a tooltip of its own; its face is a part that toggles the list.
+fn profile_select(ui: &mut Ui) {
+    let entries = [craft_ui::contract::Entry::new(0u8, "Uniform"), craft_ui::contract::Entry::new(1u8, "Taper")];
+    craft_ui::pickers::Select::new("Profile", craft_ui::contract::Bind::given(0u8), &entries)
+        .tooltip(PROFILE_TIP)
+        .show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 24.0)));
+}
+
+/// A click on a select's face, a part of the select, opens its list and hides the select's own tooltip, which would
+/// lie over the list's first entry; it stays hidden while the pointer rests on the face after the click, and after
+/// Escape closes the list, until the pointer leaves the select.
+#[trial]
+fn a_click_on_a_selects_face_hides_its_tooltip_over_the_open_list() {
+    let mut fixture = Fixture::new(profile_select);
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == PROFILE_TIP);
+    let center = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 24.0)).center();
+    fixture.frame(vec![moved(center)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "a rest on the select shows its tooltip");
+
+    fixture.click_at(center);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the click opens the list");
+    assert!(!shows(&fixture), "the select's tooltip stays hidden over its open list while the pointer rests on the face");
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the list");
+    assert!(!shows(&fixture), "the press keeps the tooltip hidden after the list closes, until the pointer leaves the select");
+}
+
+/// A list opened with the keyboard hides the select's tooltip too: the keyboard's tooltip shows on the focused select,
+/// and goes when Space opens the list under it.
+#[trial]
+fn a_list_opened_with_the_keyboard_hides_its_selects_tooltip() {
+    let mut fixture = Fixture::new(profile_select);
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == PROFILE_TIP);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "the keyboard on the select shows its tooltip");
+
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Space opens the list");
+    assert!(!shows(&fixture), "the select's tooltip hides while its list is open");
 }

@@ -40,8 +40,9 @@ fn resolve_named(name: &str, mode: Mode, contrast: Contrast) -> UiTokens {
     assert!(index.is_some(), "no built-in theme {id}");
     let index = index.unwrap_or_default();
     let appearance = Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-    let resolved = resolve(&builtins()[index], appearance, None);
-    UiTokens::new(Arc::new(resolved.tokens), contrast, Size::Compact)
+    let theme = &builtins()[index];
+    let resolved = resolve(theme, appearance, None);
+    UiTokens::new(Arc::new(resolved.tokens), theme.variants.mode_for(mode), contrast, Size::Compact)
 }
 
 /// Every built-in theme in each mode it has, at `contrast`, as (`<theme>.<mode>`, tokens). Built once per thread and

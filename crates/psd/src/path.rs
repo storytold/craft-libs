@@ -270,9 +270,71 @@ pub fn clipping_path_resource(name: &str, flatness: f32) -> Vec<u8> {
     out
 }
 
+/// First and last resource ids of the paths saved in an image.
+pub const SAVED_PATH_IDS: std::ops::RangeInclusive<u16> = 2000..=2997;
+
+/// A path saved in an image (an image resource with an id in [`SAVED_PATH_IDS`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SavedPath {
+    /// Resource id.
+    pub id: u16,
+    /// The path's name (the resource's name).
+    pub name: String,
+    /// Its subpaths; coordinates are fractions of the image's width and height.
+    pub subpaths: Vec<PsdSubpath>,
+}
+
+/// The paths saved in `resources`, in file order, and the index among them of the image's
+/// clipping path: the one the Clipping Path Name resource (2999) names, when a saved path has
+/// that name. A path whose records can't be read is left out.
+pub fn saved_paths(resources: &[crate::ImageResource]) -> (Vec<SavedPath>, Option<usize>) {
+    let paths: Vec<SavedPath> = resources
+        .iter()
+        .filter(|r| SAVED_PATH_IDS.contains(&r.id))
+        .filter_map(|r| {
+            let path = PathData::from_bytes(&r.data).ok()?;
+            Some(SavedPath { id: r.id, name: crate::resources::decode_resource_name(&r.name), subpaths: path.subpaths() })
+        })
+        .collect();
+    let clipping = resources
+        .iter()
+        .find(|r| r.id == crate::resources::ids::CLIPPING_PATH)
+        .and_then(|r| clipping_path_name(&r.data))
+        .map(crate::resources::decode_resource_name)
+        .and_then(|name| paths.iter().position(|p| p.name == name));
+    (paths, clipping)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Saved paths come back by name with their subpaths; the clipping path is found by the
+    /// name resource 2999 gives, and other resources are skipped.
+    #[test]
+    fn saved_paths_lists_paths_and_finds_the_clipping_path() {
+        let res = |id: u16, name: &str, data: Vec<u8>| crate::ImageResource {
+            signature: *b"8BIM",
+            id,
+            name: crate::resources::encode_resource_name(name),
+            data,
+        };
+        let path = PathData::from_subpaths(&sample(), false).to_bytes();
+        let resources = vec![
+            res(1005, "", vec![0; 16]),
+            res(2000, "Outline", path.clone()),
+            res(2001, "Cut out", path),
+            res(crate::resources::ids::CLIPPING_PATH, "", clipping_path_resource("Cut out", 0.0)),
+        ];
+        let (paths, clipping) = saved_paths(&resources);
+        assert_eq!(paths.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Outline", "Cut out"]);
+        assert_eq!(paths[0].subpaths, sample());
+        assert_eq!(clipping, Some(1));
+        // Without the Clipping Path Name resource, no path is the clipping path.
+        let (_, clipping) = saved_paths(&resources[..3]);
+        assert_eq!(clipping, None);
+    }
 
     #[test]
     fn record_knot_decodes_signed_y_first_coordinates_without_grouping() {

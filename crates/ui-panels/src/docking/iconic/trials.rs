@@ -145,6 +145,10 @@ struct Flyouts {
     shown: Rc<Cell<Option<Rect>>>,
     /// A drag of the group started on its strip.
     strip_dragged: Rc<Cell<bool>>,
+    /// Where a button under the flyout's layer stands while set, so a trial sees what a press there reaches.
+    probe: Rc<Cell<Option<Rect>>>,
+    /// The clicks the probe button took.
+    probed: Rc<Cell<usize>>,
 }
 
 impl Flyouts {
@@ -161,12 +165,19 @@ impl Flyouts {
         let layout = Rc::new(RefCell::new(Layout::new(Some(Node::dock(edge, vec![column])), Vec::new())));
         let (shown, strip_dragged) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
         let (held, seen, dragged, open) = (Rc::clone(&layout), Rc::clone(&shown), Rc::clone(&strip_dragged), Cell::new(None));
+        let (probe, probed) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+        let (probe_at, hits) = (Rc::clone(&probe), Rc::clone(&probed));
         let place = if right {
             Rect::from_min_max(Pos2::new(SCREEN.x - RAIL, 0.0), SCREEN.to_pos2())
         } else {
             Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y))
         };
         let mut fixture = Fixture::new(move |ui| {
+            if let Some(rect) = probe_at.get()
+                && clicked(&Button::new("Probe").show_at(ui, rect))
+            {
+                hits.set(hits.get() + 1);
+            }
             let column = first_column(&held.borrow());
             let mut now = open.get();
             let groups = RefCell::new(Vec::new());
@@ -192,7 +203,7 @@ impl Flyouts {
             }
         });
         fixture.room(SCREEN).settle();
-        Flyouts { fixture, layout, shown, strip_dragged }
+        Flyouts { fixture, layout, shown, strip_dragged, probe, probed }
     }
 
     /// The open flyout's rect.
@@ -236,15 +247,24 @@ impl Flyouts {
     }
 }
 
-/// A press outside the open flyout leaves it open; with Auto-Collapse Iconic Panels on it closes it.
+/// A press outside the open flyout leaves it open and reaches the button under it; with Auto-Collapse Iconic Panels on
+/// it closes the flyout and reaches nothing below.
 #[trial]
 fn a_press_outside_closes_the_flyout_only_with_auto_collapse() {
     for auto_collapse in [false, true] {
         let mut d = Flyouts::with(&[&[1, 2]], false, screen(), auto_collapse);
         d.open("Brushes");
         let away = d.rect().right_center() + Vec2::new(100.0, 0.0);
+        d.probe.set(Some(Rect::from_center_size(away, Vec2::splat(40.0))));
+        d.fixture.settle();
+        assert!(d.shown.get().is_some(), "auto-collapse {auto_collapse}: showing the probe leaves the flyout open");
         d.fixture.click_at(away).settle();
         assert_eq!(d.shown.get().is_none(), auto_collapse, "auto-collapse {auto_collapse}: a press outside closes the flyout only with it on");
+        assert_eq!(
+            d.probed.get() == 0,
+            auto_collapse,
+            "auto-collapse {auto_collapse}: the press reaches the button under it only while it does not close the flyout"
+        );
     }
 }
 
@@ -625,9 +645,14 @@ fn one_line(sizes: &DockSizes) -> f32 {
 /// The height of the flyout of the [`docked_tall`] panel at `height`, whose group measures [`one_line`], and the dock
 /// sizes it showed in.
 fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
+    flyout_height_under(docked_tall(height))
+}
+
+/// The height of the flyout of the panel "Swatches" of `spec`, whose group measures [`one_line`], and the dock sizes it
+/// showed in.
+fn flyout_height_under(spec: impl Fn(&u8) -> PanelSpec + 'static) -> (f32, DockSizes) {
     let shown = Rc::new(Cell::new(None));
     let (seen, open) = (Rc::clone(&shown), Cell::new(None));
-    let spec = docked_tall(height);
     let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
     let mut fixture = Fixture::new(move |ui| {
         let column = Column::new(vec![Group::new(vec![0], 0)]);
@@ -648,6 +673,20 @@ fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
     let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
     fixture.click_at(icon).settle();
     (shown.get().expect("the flyout is open").height(), StyleCx::with_root(fixture.ctx(), DockSizes::style))
+}
+
+/// A panel's flyout growth limits the docked height its flyout opens with too, and a growth that is no height limits
+/// nothing.
+#[trial]
+fn a_flyout_growth_limits_the_docked_height_a_flyout_opens_with() {
+    const GROWTH: f32 = 20.0;
+    let under = |growth: f32| flyout_height_under(move |panel| docked_tall(FlyoutHeight::Docked)(panel).flyout_growth(growth));
+    let (limited, sizes) = under(GROWTH);
+    let measured = one_line(&sizes);
+    assert!(near(limited, measured + GROWTH), "the flyout stops {GROWTH} over the {measured} its body measures: {limited}");
+    for growth in [f32::NAN, -GROWTH] {
+        assert_eq!(under(growth).0, flyout_height_of(FlyoutHeight::Docked).0, "a growth of {growth} limits nothing");
+    }
 }
 
 /// A panel that asks for a tall docked height opens a flyout at least that tall by default; with
@@ -1128,6 +1167,53 @@ fn a_flush_docks_flyout_stands_square_with_no_shadow() {
     for rect in &docked {
         assert_eq!(rect.corner_radius, egui::CornerRadius::ZERO, "the docked flyout's surface is square: {rect:?}");
         assert!(rect.blur_width <= 0.0, "the docked flyout casts no shadow: {rect:?}");
+    }
+}
+
+/// The parts of what the open flyout of the last of the [`TALL`] groups paints that show below `within`, when its body
+/// measures `body` and the column is `framed`: the window goes on below the bounds, as a bar under a dock does.
+fn painted_below(within: Rect, body: f32, framed: bool) -> Vec<Rect> {
+    let mut column = Column::new((0..TALL.len() as u8).map(|panel| Group::new(vec![panel], 0)).collect());
+    column.iconic = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = Some(TALL.len() as u8 - 1);
+        IconicColumn::new("Panels", global("iconic column", "flyout below the bounds"), &column, Bind::bound(&mut open), &|panel: &u8| {
+            PanelSpec::new(TALL[usize::from(*panel) % TALL.len()])
+        })
+        .edge(DockEdge::Start)
+        .opens(Side::End)
+        .framed(framed)
+        .within(within)
+        .show_flyouts_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, within.height())), |_, at, ui, _| {
+            match at {
+                GroupAt::Measure(_) => return Some(body),
+                GroupAt::Show(rect) => {
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                }
+            }
+            None
+        });
+    });
+    fixture.room(SCREEN).settle();
+    let below = Rect::from_min_max(Pos2::new(RAIL, within.bottom() + EPS), SCREEN.to_pos2());
+    fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| shape.visual_bounding_rect().intersect(clip).intersect(below))
+        .filter(|shown| shown.is_positive())
+        .collect()
+}
+
+/// A flyout that reaches the bottom of its bounds paints nothing below them, a raised flyout's shadow included, whether
+/// its body fits the bounds or measures taller than them: the bar a window shows under a dock keeps its pixels.
+#[trial]
+fn a_flyout_at_the_foot_of_its_bounds_paints_nothing_below_them() {
+    let within = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, SCREEN.y - 100.0));
+    for framed in [true, false] {
+        for body in [TALL_BODY, within.height() - 10.0, within.height(), within.height() + OVERFLOW] {
+            let below = painted_below(within, body, framed);
+            assert!(below.is_empty(), "framed {framed}, body {body}: the flyout paints below its bounds {within:?}: {below:?}");
+        }
     }
 }
 

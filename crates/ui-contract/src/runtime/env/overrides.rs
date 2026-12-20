@@ -149,6 +149,10 @@ pub enum WheelScope {
     /// scope, so open it in a `Ui` limited to the bar's own space (not a panel or column that also holds the canvas),
     /// or the canvas is inside the area.
     Bar,
+    /// No value control takes the wheel, focused, armed or not: the wheel and a trackpad's swipe scroll the region
+    /// around them (a develop workspace's column of settings, where a scroll must never move a value). Other takers
+    /// are unchanged.
+    Scroll,
 }
 
 /// Changes to the inherited values for a stretch of code.

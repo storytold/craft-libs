@@ -207,10 +207,10 @@ impl Component for AddBesideHandles<'_> {
             focus: cx.focus_look(),
             offset: tokens.space.gap.section,
             radius: tokens.shape.radius.surface,
-            accent: cx.color(tokens.color.accent.solid),
+            accent: cx.color(tokens.color.accent.indicator),
             fill: cx.color(tokens.color.surface.raised),
-            hot_fill: cx.color(tokens.color.accent.solid),
-            hot_plus: cx.color(tokens.color.text.on_strong),
+            hot_fill: cx.color(tokens.color.accent.fill),
+            hot_plus: cx.color(tokens.color.text.on_accent_fill),
         }
     }
 

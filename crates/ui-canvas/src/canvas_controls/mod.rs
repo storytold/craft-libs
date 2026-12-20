@@ -8,7 +8,7 @@ pub(crate) mod guides;
 pub(crate) mod smart_guides;
 pub(crate) use smart_guides::{paint_lines, paint_measures};
 
-pub use guides::{GuideCommands, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
+pub use guides::{GuideCommands, GuideDragLine, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
 pub use smart_guides::{Measure, SmartGuides, SmartGuidesStyle, SmartLine};
 pub use words::CanvasControlWords;
 
@@ -17,6 +17,7 @@ mod bands;
 pub(crate) mod grid;
 pub(crate) mod line_preview;
 pub(crate) mod marquee;
+pub(crate) mod nav_column;
 pub(crate) mod outline;
 pub(crate) mod pixel_grid;
 pub(crate) mod safe_margins;
@@ -32,7 +33,10 @@ pub mod grid_mesh {
 }
 pub use line_preview::{LineGuideStyle, StraightLinePreview};
 pub use marquee::{Marquee, MarqueeLook, MarqueeShape, MarqueeStyle, Run};
-pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineColor, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
+pub use nav_column::{NavColumn, NavColumnButton, NavColumnOutput, NavColumnStyle, NavDrag};
+pub use outline::{
+    HoverMask, HoverOutline, HoverRectLine, HoverShape, OutlineColor, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs,
+};
 pub use pixel_grid::{GridSegment, PixelGrid, PixelGridStyle};
 pub use safe_margins::{SafeMargins, SafeMarginsStyle};
 pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
