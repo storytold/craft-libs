@@ -226,6 +226,8 @@ pub struct PageResolver<'a> {
     sep: Option<char>,
     /// The longest text that can be a page in a group, in bytes.
     group_page_limit: usize,
+    /// The longest text that can be a page number in a group, in bytes.
+    number_limit: usize,
     /// Pages where a run in [`Self::format`] breaks: each group's first page and the page after it.
     breaks: HashSet<usize>,
 }
@@ -261,7 +263,7 @@ impl<'a> PageResolver<'a> {
             groups.push(GroupPages { first: g.first, last, numbers });
         }
         let group_page_limit = group_names.limit.saturating_add(sep.map_or(0, char::len_utf8)).saturating_add(number_limit);
-        PageResolver { count, rules, page_labels: names.labels, labels, group_names, groups, sep, group_page_limit, breaks }
+        PageResolver { count, rules, page_labels: names.labels, labels, group_names, groups, sep, group_page_limit, number_limit, breaks }
     }
 
     /// The pages a range names (0-based). `range` is `None` or blank for every page; otherwise it
@@ -467,7 +469,11 @@ impl<'a> PageResolver<'a> {
             return None;
         }
         let (sep, fold) = (self.sep?, self.rules.ignore_case);
-        t.match_indices(sep).find_map(|(i, _)| {
+        // Only splits whose name and number both fit the longest ones are tried, so a part full of
+        // separators folds and hashes a few prefixes, not every one.
+        let from = t.len().saturating_sub(sep.len_utf8().saturating_add(self.number_limit));
+        let mut splits = t.match_indices(sep).skip_while(|(i, _)| *i < from).take_while(|(i, _)| *i <= self.group_names.limit);
+        splits.find_map(|(i, _)| {
             let (name, number) = t.split_at(i);
             let g = self.groups.get(*self.group_names.get(name, fold)?)?;
             let offset = *g.numbers.get(number.strip_prefix(sep)?, fold)?;
