@@ -128,7 +128,7 @@ impl Outcome for AppearanceGroupOutput {
     }
 }
 
-/// The Appearance group of every app's Preferences over the suite's shared selection: the same rows in every app; an
+/// The Appearance group of every app's Preferences over the suite's shared selection: the same rows in every app. An
 /// app that shows UI Font Size in a group of its own leaves that row out with [`text_size`](Self::text_size).
 ///
 /// Rows, top to bottom: Apply to ("{App}" or All Apps) with the status line of what this app follows and Use the Same
