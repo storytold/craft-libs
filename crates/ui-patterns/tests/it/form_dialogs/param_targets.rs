@@ -86,11 +86,11 @@ fn held_slider(layout: SliderFieldLayout, popup: bool) {
     assert!(before_switch > first, "the unchanged target continues the same held gesture");
     h.target.set(2);
     h.fixture.frame(vec![Event::PointerMoved(from + by * 2.0)]).settle();
-    let after_switch = h.value();
+    assert_eq!(h.value(), before_switch, "the previous target's held slider cannot edit the equal-valued new target");
     h.fixture
         .frame(vec![Event::PointerButton { pos: from + by * 2.0, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }])
         .settle();
-    assert_eq!(after_switch, before_switch, "the previous target's held slider cannot edit the equal-valued new target");
+    assert_eq!(h.value(), before_switch, "releasing the previous target's press cannot edit the new target");
     let slider = h.slider();
     h.fixture.drag(&slider, vec2(-slider.rect.width() / 10.0, 0.0)).settle();
     assert_ne!(h.value(), before_switch, "a fresh press can edit the new target");

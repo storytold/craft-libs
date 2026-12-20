@@ -966,7 +966,7 @@ impl Param {
     /// Combines with the dialog's Undo/Redo revision. Other row kinds ignore this Range-only option.
     #[must_use]
     pub fn range_edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
-        self.options.get_or_insert_default().range_edit_target = Some(egui::Id::unique(key));
+        self.options.get_or_insert_default().range_edit_target = Some(crate::runtime::memory::unique(key));
         self
     }
 
