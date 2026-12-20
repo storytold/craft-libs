@@ -20,7 +20,10 @@ use crate::style::{
     ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, SurroundLook, TypeRole,
 };
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, CanvasView, EditEvent, GestureId, HitLevel, HitPriority, HitShape, Metrics, Mixed, PartKey, Sense};
+use craft_behavior::{
+    CancelReason, CanvasView, EditEvent, GestureId, HitLevel, HitPriority, HitShape, Metrics, Mixed, PartKey, PointerButton, PressPhase, PressState,
+    Sense,
+};
 use craft_keymap::Mods;
 use craft_theme::Rgba;
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
@@ -190,7 +193,7 @@ pub struct PasteboardStyle {
     name_gap: f32,
 }
 
-/// What the pasteboard reports: its response, the page name clicked and the pasteboard menu request.
+/// What the pasteboard reports: its response, page name interactions and the pasteboard menu request.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct PasteboardOutput {
@@ -199,6 +202,10 @@ pub struct PasteboardOutput {
     /// A page name was clicked: the index of its frame and the modifiers of the release. The app selects the artboard
     /// or page.
     pub name_clicked: Option<(usize, Mods)>,
+    /// A primary drag when [enabled](Pasteboard::drags_names): the frame index and modifiers at the press, then the
+    /// current press state. Its phase runs from `DragStart` through `Drag` to `Release` or `Cancel`. The origin and
+    /// positions are screen points. Use the press modifiers to choose an operation and the live ones to constrain it.
+    pub name_drag: Option<(usize, Mods, PressState)>,
     /// The rename of a page's name: the draft edited, committed or cancelled.
     pub rename: Option<EditEvent<Rename<usize>>>,
     /// The secondary button was released on the canvas background outside every page and name (a press no canvas
@@ -242,6 +249,9 @@ pub struct Pasteboard<'a> {
     /// The surround paints under the pictures while the frames keep `active` edges and names.
     #[prop(flag)]
     shows_outside: bool,
+    /// Whether a drag on a page name reports [`PasteboardOutput::name_drag`]. Off by default.
+    #[prop]
+    drags_names: bool,
     /// The size of each page's name, measured in `parts`; `None` for a page without one and for one whose page is
     /// narrower than the name's readable least.
     name_sizes: Vec<Option<Vec2>>,
@@ -250,6 +260,7 @@ pub struct Pasteboard<'a> {
     /// The page whose name is being renamed, read from the rename's memory in `update`.
     renaming_at: Option<usize>,
     name_clicked: Option<(usize, Mods)>,
+    name_drag: Option<(usize, Mods, PressState)>,
     rename: Option<EditEvent<Rename<usize>>>,
     context_at: Option<Point>,
 }
@@ -264,10 +275,12 @@ impl<'a> Pasteboard<'a> {
             artboard_edge: ArtboardEdge::Accent,
             uncovered: &[],
             shows_outside: false,
+            drags_names: false,
             name_sizes: Vec::new(),
             visible_quads: Vec::new(),
             renaming_at: None,
             name_clicked: None,
+            name_drag: None,
             rename: None,
             context_at: None,
         }
@@ -344,6 +357,31 @@ fn page_corner(view: &CanvasView, page: &PageFrame) -> Pos2 {
 fn name_rect(view: &CanvasView, page: &PageFrame, gap: f32, size: Vec2) -> Rect {
     let corner = page_corner(view, page);
     Rect::from_min_size(Pos2::new(corner.x, corner.y - gap - size.y), size)
+}
+
+/// The name that owns the press, even if the pointer crosses another name or the view stops showing this one.
+#[derive(Clone, Copy, Default)]
+struct NamePress {
+    at: usize,
+    mods: Mods,
+    dragging: bool,
+}
+
+fn name_drag(cx: &mut Cx<'_, Pasteboard<'_>>) -> Option<(usize, Mods, PressState)> {
+    let held = (*cx.press_slot::<NamePress>())?;
+    let press = cx.part_if_declared(NAME.at(held.at as u64))?.press;
+    match press.phase {
+        PressPhase::DragStart { .. } => *cx.press_slot::<NamePress>() = Some(NamePress { dragging: true, ..held }),
+        PressPhase::Drag { .. } if held.dragging => {}
+        PressPhase::Release { .. } | PressPhase::Cancel { .. } => {
+            *cx.press_slot::<NamePress>() = None;
+            if !held.dragging {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some((held.at, held.mods, press))
 }
 
 /// The rename of a page's name: the page, its gesture, its name when it began and the text being typed. Kept in the
@@ -429,7 +467,7 @@ impl Component for Pasteboard<'_> {
         for (at, page) in self.pages.iter().enumerate() {
             let Some(size) = self.name_sizes[at] else { continue };
             cx.part(NAME.at(at as u64), name_rect(&space.view, page, cx.style.name_gap, size))
-                .sense(Sense::CLICK)
+                .sense(if self.drags_names { Sense::CLICK | Sense::DRAG } else { Sense::CLICK })
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .pointer_only("the application's artboard list selects the same page");
         }
@@ -453,14 +491,21 @@ impl Component for Pasteboard<'_> {
                 self.name_clicked = Some((at, crate::runtime::pointer::frame(&cx.core.ctx).pick_mods));
             }
             // Only the pass that receives the second press begins; a rerun pass finds the rename open.
-            if page.renames && cx.keep::<Renaming>().open.is_none() && cx.part_if_declared(part).is_some_and(|result| result.press.double_pressed()) {
+            let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
+            if page.renames && cx.keep::<Renaming>().open.is_none() && press.double_pressed() {
                 let gesture = crate::runtime::edit::next_gesture_id(&cx.core.ctx);
                 let open = RenameOpen { at, gesture, name: name.clone() };
                 self.rename = Some(EditEvent::begin(gesture, open.before(), cx.core.label_arc(), None));
                 *cx.keep::<Renaming>() = Renaming { draft: name.clone(), open: Some(open), shown: None };
                 popup.open(cx);
+            } else if self.drags_names
+                && let PressPhase::Down { start, .. } = press.phase
+                && start.button == PointerButton::Primary
+            {
+                *cx.press_slot::<NamePress>() = Some(NamePress { at, mods: press.mods, dragging: false });
             }
         }
+        self.name_drag = name_drag(cx);
         self.renaming_at = cx.keep::<Renaming>().open.as_ref().map(|open| open.at);
         let background = space.background();
         if let Some(pos) = background.context {
@@ -653,6 +698,12 @@ impl Component for Pasteboard<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PasteboardOutput {
-        PasteboardOutput { response: cx.response.clone(), name_clicked: self.name_clicked, rename: self.rename, context_at: self.context_at }
+        PasteboardOutput {
+            response: cx.response.clone(),
+            name_clicked: self.name_clicked,
+            name_drag: self.name_drag,
+            rename: self.rename,
+            context_at: self.context_at,
+        }
     }
 }

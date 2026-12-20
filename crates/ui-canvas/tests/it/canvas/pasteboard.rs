@@ -4,14 +4,14 @@
 //! page name's rename field opens over the name, clear of the page.
 
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CanvasView, EditEvent, PixelSize};
+use craft_behavior::{CanvasView, EditEvent, PixelSize, PressCancel, PressPhase};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
+use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, PasteboardOutput, RasterDisplay};
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::access::Role;
 use craft_ui::style::DataColor;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -186,6 +186,76 @@ fn rename_pages() -> [PageFrame; 2] {
         PageFrame::new(Rect::new(100.0, 80.0, 300.0, 220.0)).name("Artboard 1").renames(true),
         PageFrame::new(Rect::new(340.0, 80.0, 500.0, 220.0)).name("Artboard 2"),
     ]
+}
+
+/// The two names with a record of the interactions the pasteboard reported.
+fn name_fixture(drags: bool) -> (Fixture, Rc<RefCell<Vec<PasteboardOutput>>>) {
+    let pages = rename_pages();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(300.0, 150.0), 1.0);
+        let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let board = Pasteboard::new("Pasteboard", &pages);
+            board.drags_names(drags).show_at(ui, body.rect)
+        });
+        if let Some(out) = shown.inner {
+            seen.borrow_mut().push(out);
+        }
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    (fixture, log)
+}
+
+#[trial]
+fn a_name_drag_keeps_the_pressed_page_and_modifiers_across_other_names() {
+    let (mut fixture, log) = name_fixture(true);
+    let source = fixture.by_label("Artboard 2").expect("second name");
+    let other = fixture.by_label("Artboard 1").expect("first name");
+    let from = source.center();
+    let through = from + vec2(0.0, 60.0);
+    fixture.hold(Modifiers::ALT).press(&source);
+    fixture.hold(Modifiers::SHIFT).frame(vec![pointer::moved(through)]).frame(vec![pointer::moved(other.center())]).release(&other).settle();
+    let log = log.borrow();
+    assert!(log.iter().all(|out| out.name_clicked.is_none() && out.rename.is_none()));
+    let drags: Vec<_> = log.iter().filter_map(|out| out.name_drag).collect();
+    assert!(drags.iter().all(|(page, mods, press)| *page == 1 && mods.alt && press.phase.start().is_some_and(|start| start.origin == from)));
+    let first = drags.first().expect("drag began").2;
+    assert!(matches!(first.phase, PressPhase::DragStart { pos, .. } if pos == through));
+    assert!(first.mods.shift && !first.mods.alt);
+    assert!(drags.iter().any(|(_, _, press)| matches!(press.phase, PressPhase::Drag { pos, .. } if pos == other.center())));
+    let last = drags.last().expect("drag ended").2;
+    assert!(matches!(last.phase, PressPhase::Release { pos, .. } if pos == other.center()));
+    assert!(last.mods.shift);
+}
+
+#[trial]
+fn escape_ends_a_name_drag_without_releasing_or_clicking_it() {
+    let (mut fixture, log) = name_fixture(true);
+    let from = fixture.by_label("Artboard 1").expect("first name").center();
+    let by = vec2(0.0, 70.0);
+    fixture.drag_hold_at(from, by).key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+    let log = log.borrow();
+    let mut phases = log.iter().filter_map(|out| out.name_drag.map(|(_, _, press)| press.phase));
+    assert!(matches!(phases.next(), Some(PressPhase::DragStart { .. })));
+    assert!(matches!(phases.next_back(), Some(PressPhase::Cancel { reason: PressCancel::Escape, .. })));
+    assert!(log.iter().all(|out| out.name_clicked.is_none()));
+}
+
+#[trial]
+fn name_drags_are_opt_in_and_leave_shift_click_and_double_press_intact() {
+    let (mut fixture, log) = name_fixture(false);
+    let name = fixture.by_label("Artboard 1").expect("first name");
+    fixture.drag(&name, vec2(50.0, 40.0)).settle();
+    assert!(log.borrow().iter().all(|out| out.name_drag.is_none()));
+
+    let (mut fixture, log) = name_fixture(true);
+    let name = fixture.by_label("Artboard 1").expect("first name");
+    fixture.hold(Modifiers::SHIFT).click(&name);
+    assert!(log.borrow().iter().any(|out| out.name_clicked.is_some_and(|(page, mods)| page == 0 && mods.shift)));
+    fixture.hold(Modifiers::NONE).click(&name).click(&name).settle();
+    assert!(log.borrow().iter().any(|out| matches!(out.rename, Some(EditEvent::Begin { .. }))));
+    assert!(log.borrow().iter().all(|out| out.name_drag.is_none()));
 }
 
 /// Double presses the name `label`, then runs `then`; returns every rename event the pasteboard reported, in order, and
