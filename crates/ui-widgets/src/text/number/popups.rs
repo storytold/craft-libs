@@ -20,7 +20,10 @@ use std::ops::RangeInclusive;
 
 /// Keep the track still while a drag changes the number. Reopening anchors it to the new value.
 #[derive(Clone, Copy, Default)]
-struct SliderOpening(f64);
+struct SliderOpening {
+    value: f64,
+    place: PopupSliderPlace,
+}
 
 /// The semantic target whose popup gesture and rollback snapshots belong to this field.
 #[derive(Clone, Default)]
@@ -199,6 +202,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .filter(|_| restores)
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, &range, *grid)));
+        let placement_changed = cx.memory::<SliderOpening>().place != self.popup_slider_place;
+        if open && (popup.changed(cx) || placement_changed) {
+            cx.memory::<SliderOpening>().value = start;
+        }
+        cx.memory::<SliderOpening>().place = self.popup_slider_place;
+        let opening_value = cx.memory::<SliderOpening>().value;
         let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
             let mut slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone()).page_keys(!self.dialog_step_keys);
             if let Some(tooltip) = &tooltip {
@@ -224,10 +233,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let mut edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
             && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
         {
-            if popup.is_open(cx) && popup.changed(cx) {
-                cx.memory::<SliderOpening>().0 = start;
-            }
-            let position = SliderScale::Linear.position(&range, cx.memory::<SliderOpening>().0) as f32;
+            let position = slider_opening_position(&range, opening_value);
             let direction = if ui.is_rtl() { -1.0 } else { 1.0 };
             let owner_scale = cx
                 .core
@@ -243,7 +249,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             // clamps the shifted strip inside the room again, so it stays on screen.
             let place = Place::anchored(Anchor::Rect(arrow), Side::Below, Align::Center).offset(vec2(shift, 0.0));
             // The popup's own body, with no padding around the slider: a strip as high as the slider.
-            ui.show(popup, overlay.place(place).min_width(MinWidth::None).pad(Pad::None), slider)
+            ui.show(popup, overlay.place(place).min_width(MinWidth::None).pad(Pad::None).body_scroll(false), slider)
         } else {
             ui.show(popup, overlay, slider)
         };
@@ -531,4 +537,12 @@ impl<V> Default for SliderStep<V> {
     fn default() -> Self {
         SliderStep { open: false, gesture_from: None, before: None }
     }
+}
+
+fn slider_opening_position(range: &RangeInclusive<f64>, opening: f64) -> f32 {
+    if !opening.is_finite() {
+        return 0.5;
+    }
+    let position = SliderScale::Linear.position(range, opening) as f32;
+    if position.is_finite() { position } else { 0.5 }
 }

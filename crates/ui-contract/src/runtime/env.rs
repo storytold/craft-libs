@@ -220,6 +220,7 @@ impl Flow {
 /// its root (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
 #[non_exhaustive]
+#[env(style)]
 pub enum LayerSize {
     /// The size of the control that opened it: a pick list opened from a status bar's small select has small rows.
     #[default]
