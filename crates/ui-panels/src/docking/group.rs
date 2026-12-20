@@ -856,16 +856,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
         let at = cx.core.memory.shown::<MenuAt>(at_id).0;
-        if matches!(at, Some(PointMenu::Tab(_))) && self.tab_menu.is_empty() {
+        let close_empty_tab = matches!(at, Some(PointMenu::Tab(_))) && self.tab_menu.is_empty();
+        if close_empty_tab {
             popup.close(cx);
-            cx.core.memory.shown::<MenuAt>(at_id).0 = None;
-            return;
-        }
-        if self.menu.is_none() && self.tab_menu.is_empty() {
+        } else if self.menu.is_none() && self.tab_menu.is_empty() {
             return;
         }
         let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
-        if !popup.is_open(cx) {
+        if close_empty_tab || !popup.is_open(cx) {
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
             cx.core.memory.shown::<ShowHidden>(hidden_id).0 = false;
             return;

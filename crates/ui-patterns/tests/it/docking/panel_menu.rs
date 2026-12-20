@@ -11,7 +11,7 @@ use craft_ui::menu::{Menu, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -819,6 +819,7 @@ fn a_hidden_row_leaves_the_panel_menu_until_show_all_menu_items_runs() {
 /// Panel zero keeps only the dock's closing commands and can supply a button-only row.
 struct EmptyClosingMenu {
     button_rows: bool,
+    tab_rows: bool,
 }
 
 impl DockPanels<usize> for EmptyClosingMenu {
@@ -828,12 +829,24 @@ impl DockPanels<usize> for EmptyClosingMenu {
         if *panel == 0 && self.button_rows { vec![PanelRow::Submenu("Button-only command".into(), Vec::new())] } else { Vec::new() }
     }
 
+    fn tab_rows(&mut self, panel: &usize) -> Vec<PanelRow> {
+        if *panel == 0 && self.tab_rows {
+            vec![PanelRow::Submenu("Tab command".into(), Vec::new()), PanelRow::hidden(PanelRow::Submenu("Hidden tab command".into(), Vec::new()))]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn dock_menu_close_only(&self, panel: &usize) -> bool {
         *panel == 0
     }
 }
 
 fn docked_closing_menu(button_rows: bool) -> Fixture {
+    docked_closing_menu_with_tab_rows(button_rows, Rc::new(Cell::new(false)), Rc::new(Cell::new(None)))
+}
+
+fn docked_closing_menu_with_tab_rows(button_rows: bool, tab_rows: Rc<Cell<bool>>, reopen: Rc<Cell<Option<egui::Pos2>>>) -> Fixture {
     use craft_behavior::dock::PanelPlace;
 
     let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0usize, 1], 0)])]);
@@ -844,7 +857,11 @@ fn docked_closing_menu(button_rows: bool) -> Fixture {
     let specs = Tracked::new(Specs);
     let config = DockConfig::default().close_menu_items(false).panel_menu_always(true).tab_context_menu(true).tab_group_item(true);
     let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut EmptyClosingMenu { button_rows }, config.clone()).show(ui);
+        if let Some(at) = reopen.take() {
+            craft_ui::docking::open_panel_menu(ui.ctx(), 0usize, at);
+        }
+        let mut panels = EmptyClosingMenu { button_rows, tab_rows: tab_rows.get() };
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone()).show(ui);
     });
     fixture.room(Vec2::new(1000.0, 600.0)).settle();
     fixture
@@ -919,4 +936,29 @@ fn an_empty_dock_tab_context_does_not_open_the_button_menu() {
     fixture.click(&button).idle(3);
     assert!(fixture.by_label("Button-only command").is_some(), "the button still opens its host command");
     assert!(fixture.by_label("Tab Group").is_none(), "the close-only button menu excludes dock navigation");
+}
+
+#[trial]
+fn when_a_dock_tab_menu_loses_its_rows_the_next_opening_hides_rows_again() {
+    let show_tab_rows = Rc::new(Cell::new(true));
+    let reopen = Rc::new(Cell::new(None));
+    let mut fixture = docked_closing_menu_with_tab_rows(false, Rc::clone(&show_tab_rows), Rc::clone(&reopen));
+    let tab = fixture.by_label("Panel 0").expect("the close-only dock tab");
+    right_click(&mut fixture, &tab);
+    assert!(menu_row(&fixture, "Hidden tab command").is_none(), "the first opening hides the command");
+    let show = menu_row(&fixture, "Show All Menu Items").expect("the tab menu offers Show All Menu Items");
+    fixture.click(&show).idle(3);
+    assert!(menu_row(&fixture, "Hidden tab command").is_some(), "Show All reveals the hidden command");
+
+    show_tab_rows.set(false);
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "losing the last tab row closes the menu");
+
+    // Request the next opening before the group runs in the very pass that restores its tab rows.
+    // A separate closed pass with rows would clear stale menu state and miss the empty-menu path.
+    show_tab_rows.set(true);
+    reopen.set(Some(tab.center()));
+    fixture.idle(3);
+    assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "the reopened menu offers Show All again");
+    assert!(menu_row(&fixture, "Hidden tab command").is_none(), "the emptied menu did not retain its transient Show All state");
 }
