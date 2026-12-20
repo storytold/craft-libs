@@ -1222,6 +1222,9 @@ impl<'p> Pass<'p> {
             if let Some(typed) = typed_places(&option, places, step) {
                 slider = slider.typed_decimals(typed).commit_typed(true).stored_offsets(places.map(|places| places as usize));
             }
+            if let Some(typed) = option.range_typed_decimals {
+                slider = slider.typing_decimals(typed).commit_typed(true);
+            }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }
@@ -1370,6 +1373,10 @@ impl<'p> Pass<'p> {
                 if let Some(tip) = line.param.tooltip_text() {
                     field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
                 }
+                let field = match option.range_typed_decimals {
+                    Some(typed) => field.typing_decimals(typed).commit_typed(true).snap_typed(false),
+                    None => field,
+                };
                 let field = match option.range_edit_target() {
                     Some(target) => field.edit_target(target.with(history_target(ui).unwrap_or_default())),
                     None => number_after_undo(ui, field),

@@ -6271,3 +6271,51 @@ fn closed_number_popup_keeps_an_opening_from_the_edit_target_change() {
         }
     }
 }
+
+// Original synthetic popup readouts: a caller's explicit display policy wins; otherwise typing precision stays visible.
+fn typing_precision_popup_readout(under_thumb: bool) {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PopupSliderPlace;
+    for explicit in [Some(2), None] {
+        let value = std::rc::Rc::new(RefCell::new(Some(12.345)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow_mut();
+            let field = NumberField::new("Amount", Bind::bound(&mut *current))
+                .range(0.0..=100.0)
+                .typing_decimals(3)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(if under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned });
+            let field = match explicit {
+                Some(places) => field.display_max_decimals(places),
+                None => field,
+            };
+            field.show(ui);
+        });
+        fixture.room(Vec2::new(1000.0, 800.0)).settle();
+        let expected = if explicit.is_some() { "12.35" } else { "12.345" };
+        assert!(fixture.texts().iter().any(|run| run.text == expected), "positive control: the field paints the configured precision");
+        let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the native number field");
+        assert_eq!(fixture.tree().value_of(field.node), Some(expected), "the field exposes its displayed value");
+        let arrow = *fixture.by_role(Role::BUTTON).first().expect("the popup arrow");
+        fixture.click(&arrow).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("positive control: the native popup opened");
+        assert_eq!(
+            fixture.tree().value_of(slider.node),
+            Some(expected),
+            "popup value text matches the field: under_thumb={under_thumb}, explicit={explicit:?}"
+        );
+        assert_eq!(*value.borrow(), Some(12.345), "opening the readout does not change the stored value");
+    }
+}
+
+#[trial]
+fn typing_precision_popup_readout_tracks_field_precision() {
+    typing_precision_popup_readout(false);
+}
+
+#[trial]
+fn typing_precision_under_thumb_readout_tracks_field_precision() {
+    typing_precision_popup_readout(true);
+}

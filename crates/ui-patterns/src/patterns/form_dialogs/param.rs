@@ -624,6 +624,8 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    /// Independent precision for typed range values, without adding a track step.
+    pub(crate) range_typed_decimals: Option<usize>,
     /// Optional number-field bounds independent of a range row's physical slider track.
     pub(crate) numeric_range: Option<RangeInclusive<f64>>,
     pub(crate) truncated_range_display: Option<usize>,
@@ -1730,6 +1732,19 @@ impl Param {
             ParamKind::OptionalNumber { decimals, .. } => *decimals = places,
             ParamKind::Range { .. } => self.options.get_or_insert_default().range_decimals = Some(places),
             _ => {}
+        }
+        self
+    }
+
+    /// Keeps a range row's typed values at `places` decimal places without changing its slider's stops or its
+    /// arrow, wheel and scrub steps. The field commits the value when editing ends. Other row kinds are unchanged.
+    /// Displayed precision is capped at twelve places, as on the native number field. A row's [`decimals`](Self::decimals)
+    /// still sets the precision it stores; use this option alone to keep fractional values independently of the step.
+    /// A length row applies these places in its shown unit, keeping its unit parser and step.
+    #[must_use]
+    pub fn typed_decimals(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().range_typed_decimals = Some(places);
         }
         self
     }
