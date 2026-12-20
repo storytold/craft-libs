@@ -24,9 +24,14 @@ const MAX_ENTRIES: usize = 50_000;
 const MAX_FORM_DEPTH: usize = 12;
 /// Most decoded bytes of one Form XObject's content.
 const MAX_FORM_BYTES: usize = 64 << 20;
+/// Most decoded bytes of Form XObject content on one page, counting each time a form is drawn.
+const MAX_PAGE_FORM_BYTES: usize = 256 << 20;
+/// Most decoded bytes of the page's own content.
+const MAX_PAGE_BYTES: usize = 256 << 20;
 /// Most operators read on one page, counting each time a form is drawn.
 const MAX_OPS: usize = 10_000_000;
-/// Most graphics states saved (`q`) at once.
+/// Deepest graphics state stack: the `q` saves at once, plus one state for the page and one for
+/// each form being drawn.
 const MAX_SAVES: usize = 1024;
 
 /// `[x, y, w, h]` in points on the page.
@@ -34,6 +39,7 @@ pub type PageRect = [f64; 4];
 
 /// What one page paints, in content order within each list.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct PageContent {
     /// The page's width and height in points.
     pub size: [f64; 2],
@@ -42,11 +48,13 @@ pub struct PageContent {
     /// Each clip path set by `W` or `W*`, by its bounds.
     pub clips: Vec<PageRect>,
     /// Part of the page was not read: it has more entries, operators, nested forms or saved
-    /// graphics states than the reader follows, or a form that could not be decoded whole.
+    /// graphics states than the reader follows, more decoded form or page content, or content that
+    /// could not be decoded.
     pub truncated: bool,
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PathPaint {
     pub rect: PageRect,
     pub fill: bool,
@@ -60,6 +68,7 @@ pub struct PathPaint {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextPaint {
     /// The text position at the operator. Glyph advances are not applied, so operators that
     /// follow one another without moving the text position share it.
@@ -73,6 +82,7 @@ pub struct TextPaint {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error(transparent)]
     Open(#[from] crate::read::OpenError),
@@ -94,7 +104,8 @@ pub fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, Er
         if page.is_some_and(|n| n != i) {
             continue;
         }
-        let trim = p.raw().get::<PdfRect>(TRIM_BOX).unwrap_or_else(|| p.crop_box());
+        // A TrimBox without area is no TrimBox, as the page model reads MediaBox and CropBox.
+        let trim = p.raw().get::<PdfRect>(TRIM_BOX).filter(|r| r.width().abs() > 0.0 && r.height().abs() > 0.0).unwrap_or_else(|| p.crop_box());
         let quarter_turns = match p.rotation() {
             Rotation::None => 0,
             Rotation::Horizontal => 1,
@@ -102,9 +113,27 @@ pub fn inspect(bytes: &[u8], page: Option<usize>) -> Result<Vec<PageContent>, Er
             Rotation::FlippedHorizontal => 3,
         };
         let space = PageSpace { trim, quarter_turns, unit: f64::from(p.user_unit()) };
-        let mut walker = Walker { space, content: PageContent::default(), stack: vec![State::default()], path: None, clip_next: false, ops: 0 };
+        let mut walker = Walker {
+            space,
+            content: PageContent::default(),
+            stack: vec![State::default()],
+            path: None,
+            clip_next: false,
+            ops: 0,
+            form_bytes: MAX_PAGE_FORM_BYTES,
+        };
         walker.content.size = space.size();
-        walker.run(&mut p.typed_operations(), p.resources(), &pdf, 0);
+        // The content reader says when a stream failed to decode or was cut short; the page's
+        // decoded stream would leave that out.
+        let mut reader = p.content_reader();
+        let mut data = Vec::new();
+        let mut room = MAX_PAGE_BYTES.min(1 << 20);
+        while room > 0 && reader.read_into(&mut data, room) > 0 {
+            room = MAX_PAGE_BYTES.saturating_sub(data.len()).min(1 << 20);
+        }
+        let cut = reader.truncated() || data.len() >= MAX_PAGE_BYTES;
+        walker.run(&mut TypedIter::new(&data), p.resources(), &pdf, 0);
+        walker.content.truncated |= cut;
         out.push(walker.content);
     }
     Ok(out)
@@ -222,6 +251,8 @@ struct Walker {
     clip_next: bool,
     /// Operators read so far on the page.
     ops: usize,
+    /// Decoded form bytes the page may still read.
+    form_bytes: usize,
 }
 
 impl Walker {
@@ -325,12 +356,14 @@ impl Walker {
         if dict.get::<Name<'_>>(SUBTYPE).as_deref() != Some(FORM) {
             return;
         }
-        let data = match stream.decoded_within(MAX_FORM_BYTES) {
-            Ok(data) if depth < MAX_FORM_DEPTH => data,
-            _ => {
-                self.content.truncated = true;
-                return;
-            }
+        let max = MAX_FORM_BYTES.min(self.form_bytes);
+        if depth >= MAX_FORM_DEPTH || max == 0 {
+            self.content.truncated = true;
+            return;
+        }
+        let Ok(data) = stream.decoded_within(max) else {
+            self.content.truncated = true;
+            return;
         };
         let matrix = Matrix(dict.get::<[f64; 6]>(MATRIX).unwrap_or(Matrix::IDENTITY.0));
         let own = dict.contains_key(RESOURCES).then(|| dict.get::<Dict<'_>>(RESOURCES).unwrap_or_default());
@@ -348,10 +381,13 @@ impl Walker {
         }
         self.stack.push(saved);
         let (path, clip_next) = (self.path.take(), std::mem::take(&mut self.clip_next));
-        self.run(&mut TypedIter::new(&data), &inner, pdf, depth + 1);
+        // A form without filters comes back whole, whatever its length.
+        let body = data.get(..max).unwrap_or(&data);
+        self.form_bytes = self.form_bytes.saturating_sub(body.len());
+        self.run(&mut TypedIter::new(body), &inner, pdf, depth + 1);
         self.stack.truncate(self.stack.len() - 1);
         (self.path, self.clip_next) = (path, clip_next);
-        if data.len() >= MAX_FORM_BYTES {
+        if data.len() >= max {
             self.content.truncated = true;
         }
     }

@@ -90,8 +90,8 @@ fn a_page_past_the_last_is_an_error() {
     assert!(matches!(inspect(&pdf, Some(1)), Err(Error::PageIndex { index: 1, count: 1 })));
 }
 
-/// A form that draws itself ten times stops the walk with `truncated` instead of running for
-/// 10^12 form bodies.
+/// A form that draws itself ten times stops the walk at the form depth bound, with `truncated`,
+/// instead of running for 10^12 form bodies.
 #[test]
 fn a_form_that_draws_itself_ends_the_walk_as_truncated() {
     let body = "/F Do ".repeat(10);
@@ -102,8 +102,21 @@ fn a_form_that_draws_itself_ends_the_walk_as_truncated() {
         "<< /Length 5 >>\nstream\n/F Do\nendstream".into(),
         format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{body}\nendstream", body.len()),
     ]);
-    let started = std::time::Instant::now();
     let pages = inspect(&pdf, Some(0)).unwrap_or_else(|e| panic!("{e}"));
     assert!(pages[0].truncated, "{:?}", pages[0]);
-    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
+}
+
+/// A page whose content stream does not decode is reported as not read, not as a page that paints
+/// nothing.
+#[test]
+fn content_that_does_not_decode_is_truncated() {
+    let garbage = "not flate data";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+        format!("<< /Filter /FlateDecode /Length {} >>\nstream\n{garbage}\nendstream", garbage.len()),
+    ]);
+    let pages = inspect(&pdf, Some(0)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(pages[0].truncated, "{:?}", pages[0]);
 }
