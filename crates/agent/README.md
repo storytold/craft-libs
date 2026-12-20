@@ -17,8 +17,9 @@ tools. First copied from FigCraft's in-app agent.
   optional look at the result after a turn that changed it (`Review`). A read-only set can offer
   tools of its own that only that mode lists (`ReadOnly::with_extra`).
 - An app whose tools wait for its window themselves (they post work to the UI thread and wait for
-  the answer) answers the bridge from a thread of its own with `Bridge::serve_wait`, and an app that
-  saves the conversation in a file of its own keeps the program's session with `Agent::resume`.
+  the answer) answers the bridge from a thread of its own with `Bridge::serve_wait` (the panel hands
+  its bridge over with `AgentPanelState::take_bridge`), and an app that saves the conversation in a
+  file of its own keeps the program's session with `Agent::resume`.
 
 ## How a turn runs
 
