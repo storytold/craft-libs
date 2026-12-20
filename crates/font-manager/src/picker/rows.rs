@@ -506,7 +506,7 @@ fn summary_count(cx: &mut Cx<'_, FontPicker<'_>>, wanted: Option<(usize, usize)>
     let wait = SUMMARY_PAUSE - (now - typing.summary_at);
     if loading && wait > 0.0 && typing.summary_count.is_some() && wanted.is_some() {
         let shown = typing.summary_count;
-        cx.response.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, wait);
         return shown;
     }
     typing.summary_count = wanted;
