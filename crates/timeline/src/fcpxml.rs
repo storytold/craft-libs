@@ -1555,16 +1555,24 @@ impl Exp<'_, '_> {
         let mut out = Vec::new();
         for (i, el) in els.iter().enumerate() {
             let Some(id) = el.clip else { continue };
-            let adjacent = els[..i].last().filter(|prev| prev.end == el.start).and_then(|prev| prev.clip);
-            for tr in track.transitions.iter().filter(|tr| tr.to == Some(id) && (tr.from.is_none() || tr.from == adjacent)) {
+            // Import infers both endpoints from the surrounding elements. A one-sided fade
+            // therefore needs a gap or the edge of the storyline on its open side.
+            let prev = els[..i].last();
+            let next = els.get(i + 1);
+            for tr in track.transitions.iter().filter(|tr| tr.to == Some(id)) {
+                if tr.from != prev.and_then(|p| p.clip) || (tr.from.is_some() && prev.is_some_and(|p| p.end != el.start)) {
+                    continue;
+                }
                 out.push((i, self.transition_xml(tr, tc0, rate)));
             }
-            for tr in track.transitions.iter().filter(|tr| tr.from == Some(id) && tr.to.is_none()) {
-                out.push((i + 1, self.transition_xml(tr, tc0, rate)));
+            if next.is_none_or(|n| n.clip.is_none()) {
+                for tr in track.transitions.iter().filter(|tr| tr.from == Some(id) && tr.to.is_none()) {
+                    out.push((i + 1, self.transition_xml(tr, tc0, rate)));
+                }
             }
         }
         for _ in out.len()..track.transitions.len() {
-            self.report.warn_limited(self.report_limit, "a V1 transition with a missing or non-adjacent clip was dropped");
+            self.report.warn_limited(self.report_limit, "a V1 transition whose endpoints do not match the surrounding clips was dropped");
         }
         out
     }

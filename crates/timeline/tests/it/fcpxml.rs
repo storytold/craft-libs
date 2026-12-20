@@ -572,6 +572,48 @@ fn secondary_transitions_cannot_use_a_generator_replaced_by_a_gap() {
 }
 
 #[trial]
+fn primary_fades_at_a_shared_cut_are_reported_instead_of_joining_both_clips() {
+    let r = FrameRate::FPS_29_97;
+    let v1 = (TrackKind::Video, 0);
+    for fade_in in [false, true] {
+        let mut p = Project::new("One-sided fade at a cut");
+        let m = media(&mut p, "one.mov", true, false, r);
+        let s = sequence(&mut p, "Cut", r, true);
+        let a = clip(&mut p, s, v1.0, v1.1, m, 0..60, 0);
+        let b = clip(&mut p, s, v1.0, v1.1, m, 60..120, 80);
+        let expected = structure(&p, s, v1.0);
+        if fade_in {
+            transition(&mut p, s, v1, "dip_to_black", (None, Some(b)), 60..70, TransitionAlign::StartAtCut);
+        } else {
+            transition(&mut p, s, v1, "dip_to_black", (Some(a), None), 50..60, TransitionAlign::EndAtCut);
+        }
+
+        let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
+        let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
+        assert_eq!(structure(&imp.project, only_seq(&imp), v1.0), expected);
+        assert!(report.mentions("V1 transition"), "{report}");
+    }
+}
+
+#[trial]
+fn primary_fades_at_boundaries_and_on_both_sides_of_a_gap_roundtrip() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("Fades around a gap");
+    let m = media(&mut p, "one.mov", true, false, r);
+    let s = sequence(&mut p, "Cut", r, true);
+    let v1 = (TrackKind::Video, 0);
+    for start in [0, 90] {
+        let id = clip(&mut p, s, v1.0, v1.1, m, start..start + 60, 40);
+        transition(&mut p, s, v1, "dip_to_black", (None, Some(id)), start..start + 10, TransitionAlign::StartAtCut);
+        transition(&mut p, s, v1, "dip_to_black", (Some(id), None), start + 50..start + 60, TransitionAlign::EndAtCut);
+    }
+    let (bytes, report) = export(&p, s, Format::Fcpxml, &xopts()).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let (imp, _) = import(&bytes, Format::Fcpxml, None).unwrap();
+    assert_eq!(structure(&imp.project, only_seq(&imp), v1.0), structure(&p, s, v1.0));
+}
+
+#[trial]
 fn primary_placeholders_drop_only_transitions_that_need_them() {
     let r = FrameRate::FPS_29_97;
     let mut p = Project::new("Primary placeholders");

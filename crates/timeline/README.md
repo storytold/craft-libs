@@ -41,6 +41,15 @@ AAF and OMF are in `craft-aaf`.
 
 Feature `xml`: the XML formats, on craft-xml. Feature `otio`: OpenTimelineIO, on serde_json.
 
+FCPXML export drops and reports a one-sided V1 fade at a cut between two clips. Fades at
+storyline boundaries and next to gaps keep their single endpoint.
+
+Older versions of `craft-timeline` can omit inner clips when reading deeply nested compounds
+with V2+ transitions. This can happen across FCPXML 1.9–1.11 with 32 consecutive compound
+references, each in a secondary storyline.
+If import reports a nesting limit, keep the original file and reopen it with the updated reader.
+Re-exporting the partial edit cannot recover omitted clips.
+
 ## Specifications
 
 Written from public descriptions only: SMPTE ST 12-1 (timecode); the CMX 3600 EDL format as
