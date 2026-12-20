@@ -454,7 +454,7 @@ fn a_positive_tiny_zoom_is_visible_in_the_fractional_zoom_field() {
 }
 
 #[trial]
-fn the_zoom_range_message_formats_the_exact_percent_endpoint() {
+fn the_zoom_range_message_displays_accepted_percent_endpoints() {
     use craft_behavior::Codec;
     let (mut fixture, kept) = focused(false, false);
     fixture.frame(vec![Event::Paste("80..2".to_owned())]);
@@ -462,12 +462,18 @@ fn the_zoom_range_message_formats_the_exact_percent_endpoint() {
     fixture.settle();
     let mut invalid = kept.invalid.borrow().clone().expect("the cut entry reports its range");
     invalid.low = 0.00095;
+    invalid.high = 0.00096;
     let mut message = Fixture::new(move |ui| {
         let env = Env::of(ui);
-        let number = env.units().zoom_codec().format(&Some(invalid.low));
-        assert!(number == "0.0009" || number == "0,0009", "{number}");
         let shown = invalid.message(&env);
-        assert!(shown.contains(&number), "{shown}");
+        let codec = env.units().zoom_codec();
+        for value in [invalid.low, invalid.high] {
+            let endpoint = env.format().percent_value(value, 5);
+            assert!(shown.contains(&endpoint), "{shown}");
+            let number = env.format().number_ungrouped(value, 5);
+            let parsed = codec.parse(&number, &None).unwrap().unwrap();
+            assert!((invalid.low..=invalid.high).contains(&parsed), "{number}");
+        }
     });
     message.settle();
 }
