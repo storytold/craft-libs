@@ -3480,6 +3480,27 @@ fn drop_cap_options_round_trip() {
     );
 }
 
+/// The framed drop-cap paragraph carries `w:keepNext` so it stays with the paragraph that follows
+/// it across a page break; the tail paragraph does not inherit it, and reading the document back
+/// does not leak `keep_next` onto the merged paragraph.
+#[test]
+fn drop_cap_frame_sets_keep_next() {
+    let mut p = Paragraph::with_text("Once upon a time", CharProps::default());
+    p.props.drop_cap = Some(3);
+    let bytes = craft_docx::write(&doc_with(vec![p])).expect("write");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    let ps: Vec<&str> = xml.split("<w:p>").skip(1).map(|s| s.split("</w:p>").next().unwrap()).collect();
+    assert_eq!(ps.len(), 2, "expected framed drop-cap paragraph and tail paragraph: {xml}");
+    assert!(ps[0].contains("<w:keepNext/>"), "drop-cap frame must set w:keepNext: {}", ps[0]);
+    assert!(!ps[1].contains("w:keepNext"), "tail paragraph must not have w:keepNext: {}", ps[1]);
+    let r = craft_docx::read(&bytes).expect("read");
+    let got = paras(&r);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].props.keep_next, None, "keep_next from frame must not leak onto merged paragraph");
+}
+
 /// `word/settings.xml` of a saved package.
 fn settings_part(bytes: &[u8]) -> String {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
