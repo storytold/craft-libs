@@ -25,7 +25,7 @@ fn per_language_lists_and_ignored_words_decide_before_the_dictionary() {
     assert!(!craft_proof::user_dictionary().contains(&word.to_string()), "the all-languages user dictionary is unchanged");
 
     // A removed word is misspelled even though the dictionary knows it, and never suggested.
-    assert!(craft_proof::remove_word_in(&gb, "the"));
+    assert!(craft_proof::mark_misspelled_in(&gb, "the"));
     assert!(!craft_proof::is_correct_in("the", ProofLang::EnGb));
     assert!(craft_proof::without_user_words(|| craft_proof::is_correct_in("the", ProofLang::EnGb)), "the dictionary alone still knows it");
     assert!(!craft_proof::suggest_in("thw", 10, ProofLang::EnGb).iter().any(|s| s == "the"));
@@ -55,7 +55,7 @@ fn list_lookups_fold_apostrophes_keep_run_tags_and_ignore_per_language() {
     // A typographic apostrophe in the text matches an entry written with `'`.
     assert!(craft_proof::add_word_in(&gb, "zqx'neill"));
     assert!(craft_proof::is_correct_in("Zqx\u{2019}neill", ProofLang::EnGb));
-    assert!(craft_proof::remove_word_in(&gb, "don't"));
+    assert!(craft_proof::mark_misspelled_in(&gb, "don't"));
     assert!(!craft_proof::is_correct_in("don\u{2019}t", ProofLang::EnGb));
     assert!(craft_proof::forget_word_in(&gb, "don't"));
 
@@ -95,7 +95,7 @@ fn a_dictionary_pair_loads_and_merges_another_process_words() {
     assert_eq!(craft_proof::removed_words_in(&list), ["gamma"]);
 
     // This process moves `beta` to the removed words while another one adds `delta`.
-    assert!(craft_proof::remove_word_in(&list, "beta"));
+    assert!(craft_proof::mark_misspelled_in(&list, "beta"));
     std::fs::write(&path, "alfa\nbeta\ndelta\n").unwrap();
     craft_proof::save_user_list(&list).unwrap();
     let (added, removed) = (lines(&path), lines(&removed_file));

@@ -147,7 +147,7 @@ pub(crate) use user_dict::in_user_dictionary;
 pub use user_dict::{
     ALL_LANGUAGES, DictionaryLock, LockOutcome, MAX_CUSTOM_WORD_CHARS, UserList, add_word, add_word_in, added_words_in, custom_word, dictionary_lock,
     drop_user_list, forget_word_in, ignore_word, ignore_word_in, ignored_words, is_dictionary_read_only, load_user_dictionary, load_user_list,
-    lock_dictionary, lock_file, remove_word, remove_word_in, removed_words_file, removed_words_in, save_user_dictionary, save_user_list,
+    lock_dictionary, lock_file, mark_misspelled_in, remove_word, removed_words_file, removed_words_in, save_user_dictionary, save_user_list,
     unignore_word, unlock_dictionary, user_dictionary, user_lists, without_user_words,
 };
 
@@ -431,7 +431,7 @@ pub fn is_correct_with(word: &str, opts: &Options) -> bool {
 }
 
 /// Spelling suggestions for a misspelled word (best first, at most `max`).
-/// A word the user removed for English ([`remove_word_in`]) is never suggested.
+/// A word the user marked misspelled for English ([`mark_misspelled_in`]) is never suggested.
 pub fn suggest(word: &str, max: usize) -> Vec<String> {
     let mut out = english::suggest(word, max, ProofLang::En);
     out.retain(|s| user_dict::user_verdict(s, ProofLang::En) != Some(false));
@@ -741,7 +741,7 @@ pub fn is_correct_in_with(word: &str, lang: ProofLang, opts: &Options) -> bool {
 
 /// Spelling suggestions for a word misspelled in `lang` (best first, at most `max`), composed
 /// (`composed`) like the dictionaries' words.
-/// A word the user removed for `lang` ([`remove_word_in`]) is never suggested.
+/// A word the user marked misspelled for `lang` ([`mark_misspelled_in`]) is never suggested.
 pub fn suggest_in(word: &str, max: usize, lang: ProofLang) -> Vec<String> {
     let word = &*composed(word);
     let mut out = if lang.is_english() {

@@ -232,10 +232,10 @@ pub fn add_word_in(list: &UserList, w: &str) -> bool {
     put_in(list, w, false)
 }
 
-/// Add `w` to the removed words of `list` (it is misspelled even where the dictionary knows it),
-/// taking it off its added words. A word [`custom_word`] refuses isn't added. Returns whether the
-/// list changed.
-pub fn remove_word_in(list: &UserList, w: &str) -> bool {
+/// Mark `w` misspelled in `list`: put it on the list's removed words (it is misspelled even where
+/// the dictionary knows it), taking it off its added words. A word [`custom_word`] refuses isn't
+/// put on. Returns whether the list changed.
+pub fn mark_misspelled_in(list: &UserList, w: &str) -> bool {
     put_in(list, w, true)
 }
 
@@ -880,7 +880,7 @@ mod tests {
 
         let list = UserList::new("en", Some(&path));
         load_user_list(&list).unwrap();
-        assert!(remove_word_in(&list, "maple"));
+        assert!(mark_misspelled_in(&list, "maple"));
         assert!(add_word_in(&list, "mint"));
         for (max_bytes, max_words) in [(MAX_CUSTOM_FILE_BYTES, 1), (added.len() as u64, MAX_CUSTOM_WORDS)] {
             let error = save_user_list_bounded(&list, max_bytes, max_words).unwrap_err();
