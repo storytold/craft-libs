@@ -352,11 +352,16 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
 pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
     use unicode_normalization::char::is_combining_mark;
 
-    // A joiner inside an Indic conjunct is part of the word, as in [`word_breaks_in`].
-    let indic = crate::indic::Script::of(lang.built_in()).is_some();
     let mut chars = run.chars();
-    if !chars.next()?.is_alphabetic() || !chars.all(|c| c.is_alphabetic() || is_combining_mark(c) || (indic && crate::indic::is_joiner(c))) {
+    if !chars.next()?.is_alphabetic() {
         return None;
+    }
+    // An Indic language's run is a word of its script, joiners in its conjuncts included, as in
+    // [`word_breaks_in`]; any other run there (a Latin word) is not the pack's to break.
+    match crate::indic::Script::of(lang.built_in()) {
+        Some(script) if !run.chars().all(|c| script.is_letter(c)) => return None,
+        None if !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) => return None,
+        _ => {}
     }
     let patterns = crate::packs::hyphenation(lang)?;
     let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
