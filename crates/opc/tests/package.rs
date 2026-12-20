@@ -549,6 +549,31 @@ fn a_part_running_past_its_source_is_not_copied() {
     assert!(out.finish_to(Cursor::new(Vec::new()), &mut from).is_err());
 }
 
+/// Two names for one stored payload are copied at most once between them, so a save copies no
+/// more than its source holds, each source part counted once; one part may still be copied under
+/// two names.
+#[test]
+fn two_names_for_one_payload_are_not_both_copied() {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    w.start_file("ppt/media/media1.mp4", stored).unwrap();
+    w.write_all(&[5; 4096]).unwrap();
+    w.shallow_copy_file("ppt/media/media1.mp4", "ppt/media/media2.mp4").unwrap();
+    let source = w.finish().unwrap().into_inner();
+    let mut from = SeekablePackage::open(Cursor::new(&source), &LIMITS, INDEX).unwrap();
+    assert!(from.read("ppt/media/media2.mp4").unwrap().is_some(), "the alias is a part");
+    let mut out = PackageOut::default();
+    out.copy("ppt/media/a.mp4", "video/mp4", "ppt/media/media1.mp4");
+    out.copy("ppt/media/b.mp4", "video/mp4", "ppt/media/media2.mp4");
+    assert!(out.finish_to(Cursor::new(Vec::new()), &mut from).is_err());
+    let mut from = SeekablePackage::open(Cursor::new(&source), &LIMITS, INDEX).unwrap();
+    let mut out = PackageOut::default();
+    out.copy("ppt/media/a.mp4", "video/mp4", "ppt/media/media1.mp4");
+    out.copy("ppt/media/b.mp4", "video/mp4", "ppt/media/media1.mp4");
+    let written = out.finish_to(Cursor::new(Vec::new()), &mut from).unwrap().into_inner();
+    assert_eq!(Package::open(&written, &LIMITS).unwrap().get("ppt/media/b.mp4"), Some(&[5u8; 4096][..]));
+}
+
 /// A second part under a name already added is left out, and its content type with it: the part
 /// that is kept keeps the type it was added with.
 #[test]

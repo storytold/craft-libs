@@ -259,7 +259,9 @@ impl PackageOut {
     /// each part added by [`PackageOut::copy`] copied from `source` as it is stored. Only the
     /// parts added in memory are held in memory. Returns the destination.
     ///
-    /// A part `source` doesn't have, or whose stored bytes run past its end, is an error. Write
+    /// A part `source` doesn't have, whose stored bytes run past its end, or whose stored bytes
+    /// overlap those of another part already copied (two names for one payload) is an error, so
+    /// the parts copied, each source part counted once, are never larger than `source`. Write
     /// to a new file and replace the old one once this succeeds: `source` must stay readable, and
     /// unchanged, until it returns.
     pub fn finish_to<W: Write + Seek, R: Read + Seek>(self, destination: W, source: &mut SeekablePackage<R>) -> Result<W, Error> {

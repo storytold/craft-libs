@@ -148,7 +148,10 @@ impl<W: Write + Seek> Writer<W> {
     /// its central directory record gives them (`zip` rebuilds both headers from that record, so a
     /// field only the source's local header carries is not copied, and a ZIP64 field is written
     /// anew). The checksum is not verified while copying. The entry's stored bytes must lie within
-    /// the source archive.
+    /// the source archive, and must not overlap those of another entry already copied from it
+    /// (two names for one payload, or overlapping entries): so what is copied out of one source,
+    /// counting each entry once, is never more than its length. The same entry may be copied
+    /// again; a caller copying entries it doesn't control should not.
     ///
     /// A name the archive already has, a name with traversal components, and an index with no
     /// entry ([`crate::SeekableArchive::virtual_entry_name`]) are errors. Discard the writer after a

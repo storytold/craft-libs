@@ -13,7 +13,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   central directory record; the checksum is not verified while copying. `finish` refuses a package with copied parts, and a part the source doesn't
   have is an error.
 - `craft_zip::Writer::copy_from(&mut source, index, name)` copies an entry of a `SeekableArchive` as it is stored,
-  after checking its stored bytes lie within the source archive.
+  after checking its stored bytes lie within the source archive and don't overlap those of another entry already
+  copied from it (two names for one payload), so what is copied out of one source, each entry counted once, is never
+  more than its length.
 
 ### craft-opc, craft-zip: read a package from a file, and a stored part in place
 

@@ -1,7 +1,7 @@
 //! Checks and streaming reader for seekable ZIP archives.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::entry::{has_traversal_component, has_traversal_component_bytes};
@@ -71,6 +71,9 @@ pub struct SeekableArchive<R: Read + Seek> {
     /// The archive's length in bytes, taken when it was opened: [`Self::stored_range`] stays
     /// within it.
     archive_len: u64,
+    /// The data ranges of the entries copied out so far ([`crate::Writer::copy_from`]): start to
+    /// end and entry index, so no two entries copy the same bytes.
+    copied: BTreeMap<u64, (u64, usize)>,
 }
 
 const CENTRAL_HEADER: [u8; 4] = *b"PK\x01\x02";
@@ -148,7 +151,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
         } else {
             (zip, Vec::new())
         };
-        Ok(Self { zip, budget: Budget::new("archive", limits.max_total_bytes), duplicate_names, archive_len })
+        Ok(Self { zip, budget: Budget::new("archive", limits.max_total_bytes), duplicate_names, archive_len, copied: BTreeMap::new() })
     }
 
     /// The number of distinct entry names.
@@ -313,7 +316,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
 
     /// The entry at `index` as stored, for [`crate::Writer::copy_from`]: its name as
     /// [`Self::virtual_entry_name`] gives it, and the entry, once its stored bytes are checked to
-    /// lie within the archive. `Ok(None)` when it has no such name.
+    /// lie within the archive and not to overlap those of another entry copied before. `Ok(None)`
+    /// when it has no such name.
     pub(crate) fn raw_entry(&mut self, index: usize) -> Result<Option<RawEntry<'_, R>>, Error> {
         let Some(name) = self.virtual_entry_name(index)? else {
             return Ok(None);
@@ -321,11 +325,31 @@ impl<R: Read + Seek> SeekableArchive<R> {
         let archive_len = self.archive_len;
         let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
         let start = file.data_start().ok_or_else(|| Error::Entry { name: name.clone(), msg: "no data offset".into() })?;
-        let end = start.checked_add(file.compressed_size()).filter(|end| *end <= archive_len);
-        if end.is_none() {
+        let Some(end) = start.checked_add(file.compressed_size()).filter(|end| *end <= archive_len) else {
             return Err(Error::Entry { name, msg: format!("stored bytes run past the archive's {archive_len} bytes") });
-        }
+        };
+        drop(file);
+        self.claim_copy(index, start, end).map_err(|msg| Error::Entry { name: name.clone(), msg })?;
+        let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
         Ok(Some((name, file)))
+    }
+
+    /// Notes that entry `index`'s data, `start..end`, is being copied, or why not: another entry
+    /// already copied shares some of those bytes (two names for one payload, or overlapping
+    /// entries), which would write them twice. The same entry may be copied again.
+    fn claim_copy(&mut self, index: usize, start: u64, end: u64) -> Result<(), String> {
+        if start == end {
+            return Ok(());
+        }
+        let before = self.copied.range(..end).next_back().filter(|(_, (e, _))| *e > start);
+        match before {
+            Some((_, (_, other))) if *other == index => Ok(()),
+            Some((_, (_, other))) => Err(format!("its stored bytes overlap those of entry {other}, already copied")),
+            None => {
+                self.copied.insert(start, (end, index));
+                Ok(())
+            }
+        }
     }
 
     /// Do two entries' compressed data ranges overlap?
