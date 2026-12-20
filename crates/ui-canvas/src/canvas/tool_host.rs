@@ -746,6 +746,8 @@ pub(super) fn space_held(ctx: &Context) -> bool {
 struct InToolPass(Option<ToolPass>);
 
 impl EnvValue for InToolPass {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InToolPass(None)
     }

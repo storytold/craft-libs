@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a point inside a thin curved wall
+
+- `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
+  a wall of 1. It returned `None`, so Live Paint gave the wall no sources and `FaceMerger` fell back to uniting the
+  faces.
+- `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
+  the shape.
+
+### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
+
+- On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
+  family up by name, and fontconfig sorted every installed font for each lookup, so a first scan took minutes with tens
+  of thousands of fonts.
+- New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
+  of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
+
 ### craft-layers: a panel without the effects badge and disclosure
 
 - `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
@@ -1382,8 +1398,8 @@ Breaking (migrate as shown):
   the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
   itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
   is refused when the job is prepared; the scan then reports them as unconfirmed, with its source as the device's
-  default, since they may still change before the scan; and a scan folder path past the system limit is refused before
-  the driver starts.
+  default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
+  device on its own; and a scan folder path past the system limit is refused before the driver starts.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
   scanner's settings or probing its resolutions, such as the device being busy, is reported instead of
   "unsupported" when no setting survives; a page size and orientation

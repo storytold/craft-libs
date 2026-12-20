@@ -306,6 +306,9 @@ impl SaneJob {
         // starts no rest. Once one starts, the feeder's included, it ends as a job does.
         let mut lease = Some(guard::lease(&self.device)?.before_sending());
         let mut notes = Vec::new();
+        // Whether the job itself ended cleanly: every page arrived and no stop was asked. What the scan then says of
+        // settings it could not confirm is advice about the pages, and starts no rest.
+        let mut clean = false;
         let SaneJob { args, glass, feeder, source, deskew, dpi, hardware, device } = self;
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
@@ -321,12 +324,14 @@ impl SaneJob {
             }
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
             let scan = attempt.run_started(spool_root, command(), &cancelled, &report, &mut lease, &mut notes)?;
+            clean = scan.warning.is_none() && !cancelled();
             Ok(confirmed(scan, &hardware, dpi, cancelled()))
         });
-        // A feeder attempt's folder note stays when the glass scan follows it.
+        // A feeder attempt's folder note stays when the glass scan follows it, and keeps the job from ending cleanly.
+        clean &= notes.is_empty();
         let result = with_notes(result, notes);
         if let Some(lease) = lease {
-            lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+            lease.ended(clean && result.is_ok());
         }
         result
     }
@@ -1349,6 +1354,38 @@ mod tests {
             assert_eq!(actual.source == Source::DeviceDefault, hardware.source, "{hardware:?}");
         }
         assert!(confirmed(scanned(None), &Hardware::default(), 300, false).warning.is_none());
+    }
+
+    #[test]
+    fn a_note_on_settings_the_scan_could_not_confirm_does_not_make_the_device_rest() {
+        for (n, hardware) in [
+            Hardware { source: true, ..Hardware::default() },
+            Hardware { colour: true, ..Hardware::default() },
+            Hardware { size: true, ..Hardware::default() },
+            Hardware { deskew: Some("--swdeskew".into()), ..Hardware::default() },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let device = format!("sane-test-{}-{n}", line!());
+            let job = SaneJob {
+                args: vec![],
+                glass: None,
+                feeder: false,
+                source: Source::Glass,
+                deskew: Deskew::NotAsked,
+                dpi: 300,
+                hardware: hardware.clone(),
+                device: device.clone(),
+            };
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"]);
+            let scan = job.acquire_with(once(cmd), || false, |_| {}).expect("the scan");
+            assert!(scan.warning.is_some(), "{hardware:?}: the note is missing");
+            let next = guard::lease(&device);
+            assert!(next.is_ok(), "{hardware:?}: a scan that ended cleanly made the device rest: {:?}", next.err());
+            next.unwrap().unused();
+        }
     }
 
     #[test]
