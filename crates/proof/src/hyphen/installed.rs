@@ -31,14 +31,16 @@ const MAX_LANGUAGES: usize = 256;
 type Loaded = Result<Arc<Patterns>, String>;
 
 struct State {
-    /// The files found, each with its locale; the first folder's file wins for a locale.
+    /// Bumped by every reload and preference change, so a choice computed before one isn't kept.
+    generation: u64,
+    /// The files found, each with its locale, in folder order.
     files: Option<Vec<(PathBuf, String)>>,
     loaded: BTreeMap<PathBuf, Loaded>,
     /// Each language's file, once looked up (`None`: no file serves it).
     chosen: BTreeMap<ProofLang, Option<(PathBuf, Arc<Patterns>)>>,
 }
 
-static STATE: RwLock<State> = RwLock::new(State { files: None, loaded: BTreeMap::new(), chosen: BTreeMap::new() });
+static STATE: RwLock<State> = RwLock::new(State { generation: 0, files: None, loaded: BTreeMap::new(), chosen: BTreeMap::new() });
 
 fn write() -> RwLockWriteGuard<'static, State> {
     STATE.write().unwrap_or_else(PoisonError::into_inner)
@@ -47,14 +49,18 @@ fn write() -> RwLockWriteGuard<'static, State> {
 /// Forget the files found and read (the dictionaries folder changed).
 pub(crate) fn reload() {
     let mut s = write();
+    s.generation = s.generation.wrapping_add(1);
     s.files = None;
     s.loaded.clear();
     s.chosen.clear();
 }
 
-/// Forget which file serves each language (a preference changed).
+/// Forget which file serves each language and the files read (a preference changed).
 pub(crate) fn forget_choices() {
-    write().chosen.clear();
+    let mut s = write();
+    s.generation = s.generation.wrapping_add(1);
+    s.loaded.clear();
+    s.chosen.clear();
 }
 
 /// The lower-case locale tag in a hyphenation dictionary's file name: `hyph_de_CH.dic` gives
@@ -73,7 +79,7 @@ fn scan() -> Vec<(PathBuf, String)> {
         for name in names {
             let Some(locale) = locale_of(&name) else { continue };
             let file = dir.join(&name);
-            if out.iter().any(|(_, l)| *l == locale) || !file.is_file() {
+            if !file.is_file() {
                 continue;
             }
             out.push((file, locale));
@@ -126,30 +132,41 @@ pub(crate) fn locales_for(lang: ProofLang) -> Vec<String> {
     out
 }
 
-/// The files that could serve `lang`, best first.
+/// The files that could serve `lang`, best first: by locale (`sv-se`, then `sv`), each
+/// locale's in folder order.
 pub(crate) fn files_for(lang: ProofLang) -> Vec<PathBuf> {
     let files = files(&mut write());
-    locales_for(lang).iter().filter_map(|tag| files.iter().find(|(_, l)| l == tag).map(|(f, _)| f.clone())).collect()
+    locales_for(lang).iter().flat_map(|tag| files.iter().filter(move |(_, l)| l == tag).map(|(f, _)| f.clone())).collect()
 }
 
 /// The file serving `lang` and its patterns: the preferred one ([`crate::prefer_dictionary`]),
 /// else (also when the preferred one can't be read) the first that reads; `None` when none does,
-/// or a Language pack or the built-in data is preferred.
+/// when the built-in data is preferred, or when a Language pack is preferred and a pack's
+/// patterns load.
 pub(crate) fn chosen(lang: ProofLang) -> Option<(PathBuf, Arc<Patterns>)> {
-    if let Some(c) = STATE.read().unwrap_or_else(PoisonError::into_inner).chosen.get(&lang) {
-        return c.clone();
-    }
+    let generation = {
+        let s = STATE.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(c) = s.chosen.get(&lang) {
+            return c.clone();
+        }
+        s.generation
+    };
     let preference = crate::choice::hyphenation_preference(lang);
+    let pack_serves = matches!(preference, Some(crate::choice::Preference::Pack(_))) && crate::packs::hyphenation(lang).is_some();
     let candidates = files_for(lang);
     let mut s = write();
     let found = match preference {
+        Some(crate::choice::Preference::BuiltIn) => None,
+        _ if pack_serves => None,
         Some(crate::choice::Preference::File(file)) if candidates.contains(&file) => {
             let preferred = load(&mut s, &file).ok().map(|p| (file, p));
             preferred.or_else(|| candidates.into_iter().find_map(|f| load(&mut s, &f).ok().map(|p| (f, p))))
         }
-        Some(crate::choice::Preference::Pack(_) | crate::choice::Preference::BuiltIn) => None,
         _ => candidates.into_iter().find_map(|f| load(&mut s, &f).ok().map(|p| (f, p))),
     };
+    if s.generation != generation {
+        return found;
+    }
     if s.chosen.len() >= MAX_LANGUAGES {
         s.chosen.clear();
     }

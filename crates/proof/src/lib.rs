@@ -377,8 +377,18 @@ const UNINTERNED: &str = "a Hunspell dictionary";
 
 /// Is `word` spelled correctly in the run's proofing language? A language without a dictionary
 /// can't be checked, so every word counts as correct (no red underlines for it).
+///
+/// The user's word lists of the run's own tag (`pl-PL`) are asked first, then those of each
+/// shorter tag ([`UserList`]).
 pub fn is_correct_for(word: &str, lang: Option<&str>) -> bool {
-    is_correct_in(word, ProofLang::from_tag(lang))
+    let proof_lang = ProofLang::from_tag(lang);
+    if let Some(tag) = lang.filter(|t| !t.trim().is_empty())
+        && let Some(verdict) = user_dict::user_verdict_for_tag(&composed(word), tag)
+        && proof_lang.is_proofed()
+    {
+        return verdict;
+    }
+    is_correct_in(word, proof_lang)
 }
 
 /// Is `word` spelled correctly? Numbers, single letters, ALL-CAPS acronyms, URLs and words with
@@ -421,8 +431,11 @@ pub fn is_correct_with(word: &str, opts: &Options) -> bool {
 }
 
 /// Spelling suggestions for a misspelled word (best first, at most `max`).
+/// A word the user removed for English ([`remove_word_in`]) is never suggested.
 pub fn suggest(word: &str, max: usize) -> Vec<String> {
-    english::suggest(word, max, ProofLang::En)
+    let mut out = english::suggest(word, max, ProofLang::En);
+    out.retain(|s| user_dict::user_verdict(s, ProofLang::En) != Some(false));
+    out
 }
 
 /// `w` (lower case) in the case of `word`: all capitals, an initial capital, or as it is.

@@ -51,9 +51,12 @@ impl Patterns {
     /// and nonstandard patterns (`ss1/=s,1,2`) are left out: the patterns give plain break points.
     ///
     /// # Errors
-    /// The unsupported character set, bytes that aren't text in it, a pattern this reader can't
-    /// hold, or a file without patterns.
+    /// A file over 64 MiB, the unsupported character set, bytes that aren't text in it, a
+    /// pattern this reader can't hold, or a file without patterns.
     pub fn from_libhyphen(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() as u64 > crate::hunspell::MAX_FILE {
+            return Err(format!("larger than {} bytes", crate::hunspell::MAX_FILE));
+        }
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let (first, rest) = match bytes.iter().position(|&b| b == b'\n') {
             Some(i) => (bytes.get(..i).unwrap_or_default(), bytes.get(i + 1..).unwrap_or_default()),

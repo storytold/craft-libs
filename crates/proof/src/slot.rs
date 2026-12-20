@@ -134,6 +134,13 @@ impl<D: Dictionary> DictSlot<D> {
     }
 
     fn load_installed(&self) -> D {
+        // A chosen dictionary that can't be read leaves the automatic choice to load.
+        if let Some((aff, dic)) = crate::hunspell::preferred(self.names) {
+            match D::load(&aff, &dic).and_then(|d| if d.is_empty() { Err("dictionary contains no words".into()) } else { Ok(d) }) {
+                Ok(dictionary) => return crate::hunspell::note_load(self.name(), &dic, Ok(dictionary)).unwrap_or_default(),
+                Err(error) => log::warn!("{} spelling: the chosen dictionary: {error}", self.english),
+            }
+        }
         self.load_from(crate::hunspell::find(self.names), crate::data::PACKS)
     }
 
@@ -205,7 +212,7 @@ impl<D: Dictionary> DictSlot<D> {
         if self.read().in_memory {
             return None;
         }
-        crate::hunspell::find(self.names).map(|(_, dic)| dic)
+        crate::hunspell::preferred(self.names).or_else(|| crate::hunspell::find(self.names)).map(|(_, dic)| dic)
     }
 
     /// Is a dictionary available (spelling is checked)?

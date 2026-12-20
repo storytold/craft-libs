@@ -16,7 +16,10 @@ pub fn hyphen_opportunities_including_all_caps(word: &str, lim: &Limits, lang: P
 
 /// Select patterns for the language and return source-relative insertion opportunities.
 fn opportunities_in(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> Vec<Opportunity> {
-    let Some(patterns) = crate::packs::hyphenation(lang).filter(|p| p.has_nonstandard()) else {
+    // A hyphenation dictionary in the dictionaries folder serves the language before any pack,
+    // as in the point lookup (`installed_patterns`); its patterns are plain points.
+    let pack = if super::installed::chosen(lang).is_some() { None } else { crate::packs::hyphenation(lang) };
+    let Some(patterns) = pack.filter(|p| p.has_nonstandard()) else {
         return points_with_caps(word, lim, lang, all_caps).into_iter().map(|at| Opportunity { at, suffix: "".into() }).collect();
     };
     opportunities_with(word, lim, lang, &patterns, all_caps)

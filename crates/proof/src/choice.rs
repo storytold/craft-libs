@@ -113,12 +113,13 @@ fn stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Where the file `dic` was found.
+/// Where the file `dic` was found: a dictionaries folder first (it may lie inside the packs
+/// folder), then a Language pack, else the system.
 fn source_of(dic: &Path, folders: &[PathBuf]) -> DictionarySource {
-    if crate::packs::packs_dir().is_some_and(|d| dic.starts_with(d)) {
-        DictionarySource::Pack
-    } else if dic.parent().is_some_and(|p| folders.iter().any(|f| f == p)) {
+    if dic.parent().is_some_and(|p| folders.iter().any(|f| f == p)) {
         DictionarySource::Folder
+    } else if crate::packs::packs_dir().is_some_and(|d| dic.starts_with(d)) {
+        DictionarySource::Pack
     } else {
         DictionarySource::System
     }
@@ -126,6 +127,10 @@ fn source_of(dic: &Path, folders: &[PathBuf]) -> DictionarySource {
 
 fn file_candidate(kind: DictionaryKind, file: PathBuf, folders: &[PathBuf]) -> Candidate {
     let source = source_of(&file, folders);
+    candidate(kind, file, source)
+}
+
+fn candidate(kind: DictionaryKind, file: PathBuf, source: DictionarySource) -> Candidate {
     let name = match source {
         DictionarySource::Pack => file.parent().map(stem_of_dir).unwrap_or_default(),
         _ => stem(&file),
@@ -148,7 +153,7 @@ fn built_in(kind: DictionaryKind, name: &str) -> Candidate {
 pub fn dictionary_candidates(lang: ProofLang) -> Vec<Candidate> {
     let folders = crate::hunspell::user_dirs();
     let mut out = spelling_candidates(lang, &folders);
-    out.extend(hyphenation_candidates(lang, &folders));
+    out.extend(hyphenation_candidates(lang));
     out
 }
 
@@ -159,7 +164,8 @@ fn spelling_candidates(lang: ProofLang, folders: &[PathBuf]) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     if lang.is_english() {
         let in_folders = crate::hunspell::user_candidates(&refs);
-        let elsewhere: Vec<Candidate> = crate::hunspell::candidates_exact(&refs)
+        // Australian English's British fallback is among them, as in the automatic choice.
+        let elsewhere: Vec<Candidate> = crate::english::exact_candidates(lang, crate::hunspell::candidates_exact)
             .into_iter()
             .filter(|(_, dic)| !in_folders.iter().any(|(_, d)| d == dic))
             .map(|(_, dic)| file_candidate(kind, dic, folders))
@@ -186,12 +192,13 @@ fn spelling_candidates(lang: ProofLang, folders: &[PathBuf]) -> Vec<Candidate> {
     out
 }
 
-fn hyphenation_candidates(lang: ProofLang, folders: &[PathBuf]) -> Vec<Candidate> {
+fn hyphenation_candidates(lang: ProofLang) -> Vec<Candidate> {
     let kind = DictionaryKind::Hyphenation;
     if lang.is_english() {
         return vec![built_in(kind, "English")];
     }
-    let mut out: Vec<Candidate> = crate::hyphen::hyphenation_files_for(lang).into_iter().map(|f| file_candidate(kind, f, folders)).collect();
+    let mut out: Vec<Candidate> =
+        crate::hyphen::hyphenation_files_for(lang).into_iter().map(|f| candidate(kind, f, DictionarySource::Folder)).collect();
     out.extend(crate::packs::hyphenation_dirs(lang).into_iter().map(|dir| Candidate {
         id: dir.display().to_string(),
         kind,

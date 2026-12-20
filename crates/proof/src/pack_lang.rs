@@ -297,10 +297,20 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let names = names(locale);
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let key = names.first().map_or("", String::as_str);
+    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    // A chosen dictionary that can't be read leaves the automatic choice to load.
+    if let Some((aff, dic)) = crate::hunspell::preferred(&refs) {
+        match crate::hunspell::load(&aff, &dic).and_then(|d| if d.is_empty() { Err("dictionary contains no words".into()) } else { Ok(d) }) {
+            Ok(d) => {
+                let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
+                return (Arc::new(crate::hunspell::note_load(key, &dic, Ok(d)).unwrap_or_default()), Some(dic), bytes);
+            }
+            Err(e) => log::warn!("{locale} spelling: the chosen dictionary: {e}"),
+        }
+    }
     let Some((aff, dic)) = crate::hunspell::find(&refs) else {
         return embedded_dictionary(crate::data::PACKS, &names, key).unwrap_or_else(|| (Arc::default(), None, 0));
     };
-    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
     match crate::hunspell::note_load(key, &dic, crate::hunspell::load(&aff, &dic)) {
         Ok(d) => (Arc::new(d), Some(dic), bytes),

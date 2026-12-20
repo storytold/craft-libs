@@ -44,6 +44,27 @@ fn per_language_lists_and_ignored_words_decide_before_the_dictionary() {
     assert!(craft_proof::custom_word(&format!("{long}~~")).is_some(), "tildes don't count toward the length");
     assert!(craft_proof::custom_word("~~~").is_none());
 
+    assert!(craft_proof::drop_user_list(&gb));
+    assert!(!craft_proof::is_correct_in(word, ProofLang::EnGb));
+}
+
+#[test]
+fn list_lookups_fold_apostrophes_keep_run_tags_and_ignore_per_language() {
+    // A list of its own (another file), so the test beside it can't drop it mid-test.
+    let gb = UserList::new("en-GB", Some(Path::new("proof-apostrophe-test.txt")));
+    // A typographic apostrophe in the text matches an entry written with `'`.
+    assert!(craft_proof::add_word_in(&gb, "zqx'neill"));
+    assert!(craft_proof::is_correct_in("Zqx\u{2019}neill", ProofLang::EnGb));
+    assert!(craft_proof::remove_word_in(&gb, "don't"));
+    assert!(!craft_proof::is_correct_in("don\u{2019}t", ProofLang::EnGb));
+    assert!(craft_proof::forget_word_in(&gb, "don't"));
+
+    // A run's own tag picks its list even where the proofing language has no such region.
+    let nz = UserList::new("en-NZ", None);
+    assert!(craft_proof::add_word_in(&nz, "zqxkiwiword"));
+    assert!(craft_proof::is_correct_for("zqxkiwiword", Some("en-NZ")) && !craft_proof::is_correct_for("zqxkiwiword", Some("en-US")));
+    assert!(craft_proof::drop_user_list(&nz));
+
     // Ignore All per language; the all-languages Ignore All of old callers stays as it was.
     let ignored = "zqxignorant";
     craft_proof::ignore_word_in("en-gb", ignored);
@@ -54,7 +75,6 @@ fn per_language_lists_and_ignored_words_decide_before_the_dictionary() {
     assert!(!craft_proof::is_correct_in(ignored, ProofLang::EnGb), "no longer ignored");
 
     assert!(craft_proof::drop_user_list(&gb));
-    assert!(!craft_proof::is_correct_in(word, ProofLang::EnGb));
 }
 
 #[test]
@@ -123,6 +143,13 @@ fn a_held_dictionary_lock_is_reported_and_never_broken() {
 
     assert!(craft_proof::unlock_dictionary(&ours).unwrap());
     assert!(craft_proof::dictionary_lock(&ours).is_none());
+
+    // A lock file replaced by another process's is no longer ours: it is reported and kept.
+    assert_eq!(craft_proof::lock_dictionary(&ours, "Test App").unwrap(), LockOutcome::Locked);
+    std::fs::write(craft_proof::lock_file(&ours), held).unwrap();
+    assert!(matches!(craft_proof::lock_dictionary(&ours, "Test App").unwrap(), LockOutcome::HeldBy(_)));
+    assert!(!craft_proof::unlock_dictionary(&ours).unwrap());
+    assert_eq!(std::fs::read_to_string(craft_proof::lock_file(&ours)).unwrap(), held);
 }
 
 fn chrono_now() -> i64 {
@@ -158,11 +185,16 @@ fn folder_hyphenation_files_come_first_and_a_language_can_choose_its_dictionary(
     std::fs::write(dir.path().join("hyph_en_US.dic"), "UTF-8\nb1a\n").unwrap();
     std::fs::write(dir.path().join("sv_SE.aff"), "SET UTF-8\n").unwrap();
     std::fs::write(dir.path().join("sv_SE.dic"), "1\nbabababa\n").unwrap();
+    std::fs::write(dir.path().join("sv.aff"), "SET KOI8-U\n").unwrap();
+    std::fs::write(dir.path().join("sv.dic"), "1\nbabababa\n").unwrap();
     craft_proof::set_dictionaries_folder(Some(dir.path().to_path_buf()));
 
     let after = craft_proof::hyphen::word_breaks_in(word, swedish).0;
     assert!(after.contains(&3) && after != before, "the folder file's breaks are used: {before:?} then {after:?}");
     assert!(craft_proof::hyphen::installed_run_breaks(word, swedish).is_some_and(|b| b.contains(&3)));
+    let limits = craft_proof::hyphen::Limits { min_word: 1, after_first: 1, before_last: 1, capitalized: true };
+    let opportunities: Vec<usize> = craft_proof::hyphen::hyphen_opportunities_in(word, &limits, swedish).iter().map(|o| o.at).collect();
+    assert_eq!(opportunities, craft_proof::hyphen::hyphen_points_in(word, &limits, swedish), "both hyphenation paths use the folder file");
     assert_eq!(craft_proof::hyphen::hyphenation_file(swedish).as_deref(), Some(hyph.as_path()));
     assert!(craft_proof::hyphen::hyphenation_file(ProofLang::En).is_none(), "English keeps its bundled hyphenation");
     let installed = craft_proof::hyphen::installed_hyphenation();
@@ -183,6 +215,10 @@ fn folder_hyphenation_files_come_first_and_a_language_can_choose_its_dictionary(
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Spelling, Some(&spelling.id)).unwrap();
     assert_eq!(craft_proof::preferred_dictionary(swedish, DictionaryKind::Spelling).as_deref(), Some(spelling.id.as_str()));
     assert_eq!(craft_proof::pack_dictionary_file(swedish), spelling.file);
+    // A chosen dictionary that can't be read leaves the automatic one in use.
+    let unreadable = candidates.iter().find(|c| c.kind == DictionaryKind::Spelling && c.name == "sv").expect("the folder's sv pair");
+    craft_proof::prefer_dictionary(swedish, DictionaryKind::Spelling, Some(&unreadable.id)).unwrap();
+    assert_eq!(craft_proof::pack_dictionary_file(swedish), spelling.file, "the chosen KOI8-U pair can't be read");
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Hyphenation, Some(&hyphenation.id)).unwrap();
     assert_eq!(craft_proof::hyphen::word_breaks_in(word, swedish).0, after);
     craft_proof::prefer_dictionary(swedish, DictionaryKind::Spelling, None).unwrap();
