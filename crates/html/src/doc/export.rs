@@ -356,7 +356,17 @@ fn block_paragraph_spacing(p: &Para, depth: usize, spaced: bool) -> Option<Spaci
 
 /// A paragraph's ` style="…"` attribute: alignment, selected spacing, page break and shading.
 fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
-    let mut attrs = if p.rtl { " dir=\"rtl\"".to_string() } else { String::new() };
+    para_attrs_in(p, spacing, false)
+}
+
+/// [`para_attrs`] for a paragraph inside an element that reads right to left (`inherited_rtl`):
+/// a left-to-right paragraph there needs its own `dir="ltr"`, since it would otherwise inherit.
+fn para_attrs_in(p: &Para, spacing: Option<&Spacing>, inherited_rtl: bool) -> String {
+    let mut attrs = match (p.rtl, inherited_rtl) {
+        (true, _) => " dir=\"rtl\"".to_string(),
+        (false, true) => " dir=\"ltr\"".to_string(),
+        (false, false) => String::new(),
+    };
     let mut css: Vec<String> = Vec::new();
     if let Some(a) = align_css(p.align, p.rtl) {
         css.push(a.to_string());
@@ -380,8 +390,13 @@ fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
 
 /// A paragraph, heading or rule as HTML.
 fn para_html(p: &Para, spacing: Option<&Spacing>) -> String {
+    para_html_in(p, spacing, false)
+}
+
+/// [`para_html`] for a paragraph inside an element that reads right to left (`inherited_rtl`).
+fn para_html_in(p: &Para, spacing: Option<&Spacing>, inherited_rtl: bool) -> String {
     let body = inlines_html(&p.inlines);
-    let attrs = para_attrs(p, spacing);
+    let attrs = para_attrs_in(p, spacing, inherited_rtl);
     match p.kind {
         Kind::Heading(n) => format!("<h{n}{attrs}>{body}</h{n}>", n = n.clamp(1, 6)),
         Kind::Title => format!("<h1{attrs}>{body}</h1>"),
@@ -553,7 +568,9 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.item_open) {
                             break;
                         }
-                        out.push_str(&para_html(q, None));
+                        // The paragraph sits in its item and inherits the item's direction.
+                        let item_rtl = stack.last().is_some_and(|s| s.item_rtl);
+                        out.push_str(&para_html_in(q, None, item_rtl));
                         i += 1;
                         continue;
                     };

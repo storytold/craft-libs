@@ -53,6 +53,19 @@ fn left_to_right_over_a_right_to_left_style_stays_left_to_right() {
     assert_eq!(resolved_directions(&import(&export(&d).unwrap()).unwrap()), [true, false, false], "export and reimport");
 }
 
+/// A list item's further paragraph has its own direction in ODF (the item carries none): a left to
+/// right one under a right to left item, and the reverse, keep theirs through export and reimport.
+#[test]
+fn a_list_items_further_paragraph_keeps_its_own_direction() {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb"/></style:style></office:automatic-styles><office:body><office:text><text:list><text:list-item><text:p text:style-name="P1">שלום</text:p><text:p>Left to right</text:p></text:list-item></text:list><text:list><text:list-item><text:p>Item</text:p><text:p text:style-name="P1">עולם</text:p></text:list-item></text:list></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, None)).unwrap();
+    assert_eq!(resolved_directions(&d), [true, false, false, true], "import");
+    d.kept.clear();
+    assert_eq!(resolved_directions(&import(&export(&d).unwrap()).unwrap()), [true, false, false, true], "export and reimport");
+}
+
 #[test]
 fn right_to_left_heading_style_survives_import_and_reexport() {
     let styles = format!(

@@ -366,6 +366,30 @@ fn left_to_right_list_items_can_nest_inside_right_to_left_items() {
 }
 
 #[test]
+fn a_list_items_further_paragraph_keeps_its_own_direction_in_the_item() {
+    // The continuation is written inside the item's `<li>`, so it inherits the item's direction
+    // unless it says otherwise: an LTR paragraph under an RTL item needs `dir="ltr"`.
+    let export_item = |item_rtl: bool, cont_rtl: bool| {
+        let mut one = Para { rtl: item_rtl, list: Some(model::ListInfo::default()), ..Default::default() };
+        one.push_text("One", &Fmt::default());
+        let mut cont = Para { rtl: cont_rtl, item: Some(0), ..Default::default() };
+        cont.push_text("Cont", &Fmt::default());
+        let flow = Flow { blocks: vec![FBlock::Para(one), FBlock::Para(cont)], meta: Meta::default() };
+        let html = export(&model::to_doc(&flow));
+        let item =
+            html.split("<li").skip(1).find(|s| s.starts_with([' ', '>'])).and_then(|s| s.split("</li>").next()).unwrap_or_default().to_string();
+        let back = parse(&html);
+        let item_back = back.blocks.iter().find_map(|b| if let FBlock::Para(p) = b { p.list.map(|_| p.rtl) } else { None });
+        assert_eq!(item_back, Some(item_rtl), "the item keeps its direction: {html}");
+        item
+    };
+    assert_eq!(export_item(true, false), r#" dir="rtl">One<p dir="ltr">Cont</p>"#);
+    assert_eq!(export_item(false, true), r#">One<p dir="rtl">Cont</p>"#);
+    assert_eq!(export_item(true, true), r#" dir="rtl">One<p dir="rtl">Cont</p>"#);
+    assert_eq!(export_item(false, false), ">One<p>Cont</p>");
+}
+
+#[test]
 fn rtl_direction_survives_export_in_single_paragraph_cells_and_code() {
     // A cell with one RTL paragraph and a run of code paragraphs keep their direction.
     let flow = parse(
