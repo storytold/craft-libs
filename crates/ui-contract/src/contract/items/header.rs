@@ -12,7 +12,7 @@ use crate::contract::{
     Collection, Common, Component, Cx, DragPreview, DropMark, DropTarget, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, WordSetCx as _,
 };
-use crate::primitives::{DataMode, DataWidth, PaintShape};
+use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
 use crate::primitives::{IconSpec, TextRun, has_icon};
 use crate::runtime::access::items::{HeaderCell, report_header};
 use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
@@ -403,9 +403,9 @@ impl Header {
         })
     }
 
-    /// Each column's alignment and whether its figures are tabular, in display order.
-    pub(super) fn aligns(&self) -> Vec<(ColumnKey, ColumnAlign, bool)> {
-        self.specs.iter().map(|spec| (spec.key.clone(), spec.align, spec.tabular)).collect()
+    /// Each column's alignment, whether its figures are tabular, and how its text is cut, in display order.
+    pub(super) fn aligns(&self) -> Vec<(ColumnKey, ColumnAlign, bool, Wrap)> {
+        self.specs.iter().map(|spec| (spec.key.clone(), spec.align, spec.tabular, spec.elide)).collect()
     }
 
     /// The toggle columns that have a key, with the key.

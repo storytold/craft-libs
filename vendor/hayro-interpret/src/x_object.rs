@@ -112,6 +112,38 @@ impl<'a> FormXObject<'a> {
     }
 }
 
+/// Craft patch (viewport cull): whether `stream`, drawn by `Do` now, paints nothing `context` can show,
+/// so it can be skipped before it is decoded. A form paints only inside its `/BBox` under its
+/// `/Matrix` (ISO 32000-2 §8.10.1) and an image only inside the unit square (§8.9.5.2); either,
+/// mapped to device space and widened by a pixel for anti-aliased edges, must miss the area in
+/// force. A box that can't be read or has no finite device position is kept, as is anything
+/// that is neither a form nor an image.
+pub(crate) fn outside_view(stream: &Stream<'_>, context: &Context<'_>) -> bool {
+    let dict = stream.dict();
+    let (local, placed) = match dict.get::<Name<'_>>(SUBTYPE).as_deref() {
+        Some(IMAGE) => (Rect::new(0.0, 0.0, 1.0, 1.0), Affine::IDENTITY),
+        Some(FORM) => {
+            // Read as `FormXObject::new` reads it, so both agree on a box past `f32`'s range.
+            let Some([x0, y0, x1, y1]) = dict.get::<[f32; 4]>(BBOX).map(|b| b.map(f64::from)) else {
+                return false;
+            };
+            let matrix = dict.get::<[f64; 6]>(MATRIX).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            (Rect::new(x0, y0, x1, y1).abs(), Affine::new(matrix))
+        }
+        _ => return false,
+    };
+    let device = (context.get().ctm * placed).transform_rect_bbox(local).inflate(1.0, 1.0);
+    let view = context.bbox();
+    let finite = [device.x0, device.y0, device.x1, device.y1, view.x0, view.y0, view.x1, view.y1]
+        .iter()
+        .all(|v| v.is_finite());
+    finite
+        && (device.x1 < view.x0
+            || device.x0 > view.x1
+            || device.y1 < view.y0
+            || device.y0 > view.y1)
+}
+
 pub(crate) fn draw_xobject<'a>(
     x_object: &XObject<'a>,
     resources: &Resources<'a>,
@@ -729,14 +761,16 @@ impl<'a> ImageXObject<'a> {
 
         // PdfCraft patch: decode once per `DecodedImageKey`; tiles and scales share it.
         let Some(cache) = &self.decoded_cache else {
-            return decode_raster(self, target_dimension);
+            return decode_raster(self, target_dimension, &mut false);
         };
-        cache.get_or_insert_with(
+        cache.get_or_insert_with_retryable_failure(
             self.decode_key(cache, false, target_dimension),
             MAX_DECODED_IMAGE_BYTES,
             decoded_raster_size,
             &self.warning_sink,
-            |sink| decode_raster(&self.reporting_to(sink), target_dimension),
+            |sink, retryable_failure| {
+                decode_raster(&self.reporting_to(sink), target_dimension, retryable_failure)
+            },
         )
     }
 
@@ -1211,6 +1245,7 @@ fn decode_mask(
 fn decode_raster(
     obj: &ImageXObject<'_>,
     target_dimension: Option<(u32, u32)>,
+    retryable_failure: &mut bool,
 ) -> Option<DecodedRaster> {
     let mut ctx = decode_context(obj, target_dimension)?;
     let mut height = ctx.height;
@@ -1256,7 +1291,30 @@ fn decode_raster(
     let mut matte_alpha = None;
 
     let mut rgb_moved = false;
-    let image_data = if ctx.bits_per_component == 8
+    let image_data = if ctx.bits_per_component == 1
+        && ctx.color_space.is_device_gray()
+        && obj.transfer_function.is_none()
+        && !obj.has_mask()
+        && (is_default_decode || is_inverted_default_decode)
+        && let Some(rows) = complete_bilevel_rows(&ctx.decoded.data, ctx.width, height)
+    {
+        // Craft patch: complete, unmasked DeviceGray rows already have the two output levels.
+        // Keep one decoded byte per pixel instead of expanding to components and then RGB.
+        let Some(data) = unpack_bilevel_gray(rows, ctx.width, height, is_inverted_default_decode)
+        else {
+            *retryable_failure = true;
+            (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+            return None;
+        };
+        Some(ImageData::Luma(LumaData {
+            data,
+            width: ctx.width,
+            height,
+            interpolate: obj.interpolate,
+            one_bit,
+            scale_factors: ctx.scale_factors,
+        }))
+    } else if ctx.bits_per_component == 8
         && !matte_in_source
         && ctx.color_space.supports_u8()
         && obj.transfer_function.is_none()
@@ -1479,6 +1537,46 @@ fn decode_raster(
     }
 
     Some(DecodedRaster { image, alpha })
+}
+
+/// The complete one-bit rows, if present. Short sample streams still take the general decoder's
+/// padding path.
+fn complete_bilevel_rows(data: &[u8], width: u32, height: u32) -> Option<&[u8]> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    data.get(..width.div_ceil(8).checked_mul(height)?)
+}
+
+/// Expand complete one-bit gray rows, ignoring each row's padding bits.
+fn unpack_bilevel_gray(rows: &[u8], width: u32, height: u32, inverted: bool) -> Option<Vec<u8>> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    let stride = width.div_ceil(8);
+    let mut gray = Vec::new();
+    let capacity = width.checked_mul(height)?;
+    // A capacity overflow produces an allocation error without attempting an allocation.
+    #[cfg(test)]
+    let capacity = if FAIL_BILEVEL_RESERVATION.with(|fail| fail.replace(false)) {
+        usize::MAX
+    } else {
+        capacity
+    };
+    gray.try_reserve_exact(capacity).ok()?;
+    let invert = u8::from(inverted);
+    for row in rows.chunks_exact(stride) {
+        for col in 0..width {
+            gray.push((((row[col / 8] >> (7 - col % 8)) & 1) ^ invert) * 255);
+        }
+    }
+    Some(gray)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_BILEVEL_RESERVATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Craft patch (flatten): the image's samples in its own space's inks (see
@@ -2203,6 +2301,74 @@ mod tests {
             out
         }
 
+        /// Exercise a failed reservation followed by two decodes of the same cached image.
+        fn packed_gray_attempts() -> (
+            Vec<crate::InterpreterWarning>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            usize,
+        ) {
+            use super::super::FAIL_BILEVEL_RESERVATION;
+            use crate::cache::DecodedImageCache;
+            use std::sync::Mutex;
+
+            let pdf = pdf(&[stream(
+                "/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1",
+                &[0xaf, 0x51],
+            )]);
+            let stream = pdf
+                .xref()
+                .get::<Stream<'_>>(ObjectIdentifier::new(1, 0))
+                .expect("image");
+            let warnings = Arc::new(Mutex::new(Vec::new()));
+            let sink: WarningSinkFn = {
+                let warnings = warnings.clone();
+                Arc::new(move |warning| warnings.lock().unwrap().push(warning))
+            };
+            let cache = Cache::new();
+            let decoded = DecodedImageCache::new();
+            let image = ImageXObject::new(
+                &stream,
+                |_| None,
+                &sink,
+                None,
+                &cache,
+                Some(&decoded),
+                false,
+                None,
+                None,
+            )
+            .expect("image object");
+            FAIL_BILEVEL_RESERVATION.with(|fail| fail.set(true));
+            assert!(image.decoded_raster(None).is_none());
+            let first_warnings = warnings.lock().unwrap().clone();
+            let gray = || image.decoded_raster(None).map(|image| match image.image {
+                ImageData::Luma(luma) => luma.data,
+                ImageData::Rgb(_) => panic!("expected grayscale data"),
+            });
+            let retried = gray();
+            let cached = gray();
+            (first_warnings, retried, cached, decoded.decodes())
+        }
+
+        #[test]
+        fn packed_gray_allocation_failure_reports_image_omission() {
+            let (warnings, _, _, _) = packed_gray_attempts();
+            assert!(matches!(
+                warnings.as_slice(),
+                [crate::InterpreterWarning::ImageDecodeFailure]
+            ));
+        }
+
+        #[test]
+        fn packed_gray_allocation_failure_retries_then_caches() {
+            let (_, retried, cached, decodes) = packed_gray_attempts();
+            let expected = vec![255, 0, 255, 0, 0, 255, 0, 255];
+            assert_eq!(retried, Some(expected.clone()));
+            assert_eq!(cached, Some(expected));
+            assert_eq!(decodes, 2);
+        }
+
         /// The RGB that object 1 of `objects`, an image, decodes to.
         fn decode(objects: &[Vec<u8>]) -> Vec<u8> {
             let pdf = pdf(objects);
@@ -2210,7 +2376,7 @@ mod tests {
             let sink: WarningSinkFn = Arc::new(|_| {});
             let cache = Cache::new();
             let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
-            match decode_raster(&image, None).expect("decoded").image {
+            match decode_raster(&image, None, &mut false).expect("decoded").image {
                 ImageData::Rgb(rgb) => rgb.data,
                 ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
             }
@@ -2389,7 +2555,7 @@ mod tests {
             let cache = Cache::new();
             let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
             let plate = Plate { ink: Ink::Black, overprint: false, simulation: None, spots_as_process };
-            match decode_raster(&image.for_plate(&plate), None).expect("decoded").image {
+            match decode_raster(&image.for_plate(&plate), None, &mut false).expect("decoded").image {
                 ImageData::Rgb(rgb) => rgb.data,
                 ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
             }

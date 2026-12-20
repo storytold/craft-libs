@@ -447,7 +447,8 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.fixture.hold(Modifiers::SHIFT);
         }
         rig.press(c);
-        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide.
+        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide (with the
+        // option; a Shift press does not glide).
         rig.fixture.hold(Modifiers::NONE);
         let to = c + egui::vec2(120.0, 0.0);
         rig.drag_to(c, to, 8, FRAME);
@@ -458,7 +459,12 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.tick(FRAME, Vec::new());
         }
         let pans = rig.pans.borrow().clone();
-        assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
+        if shift {
+            // A Shift flick does not glide, as in the reference application (photocraft#16007).
+            assert_eq!(pans.len(), dragged, "a Shift flick does not glide (option {option})");
+        } else {
+            assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
+        }
         assert!(pans.iter().all(|(_, all)| *all == expected), "scroll all is {expected}: {pans:?}");
         // The pans are document distances: together they are how far the view centre moved, against the pointer.
         let sum = pans.iter().fold(DocVec::ZERO, |sum, (delta, _)| sum + *delta);

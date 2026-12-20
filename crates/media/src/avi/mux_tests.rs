@@ -175,6 +175,33 @@ fn codec_descriptions_pick_their_fourcc() {
 }
 
 #[test]
+fn cinepak_description_keeps_an_avi_palette_and_codec_extradata_separate() {
+    let mut palette = vec![0; 768];
+    palette[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    let p = crate::CodecParams::new(crate::CodecId::Cinepak).with_size(8, 4).with_palette(palette.clone()).with_extradata([9, 8, 7]);
+    let spec = VideoSpec::for_codec(&p, 25, 1).expect("cinepak");
+    assert_eq!((spec.format.bit_count, spec.format.colors_used, spec.format.size_image), (8, 256, 32));
+    assert_eq!(&spec.format.extra[..4], &[3, 2, 1, 0]);
+    assert_eq!(&spec.format.extra[1024..], &[9, 8, 7]);
+
+    let mut writer = AviWriter::new(Cursor::new(Vec::new()), vec![StreamSpec::Video(spec)], MuxOptions::default()).expect("writer");
+    writer.write_chunk(0, &[1, 2], true).expect("chunk");
+    let bytes = writer.finish().expect("finish").into_inner();
+    let file = open(&bytes).expect("open");
+    let roundtrip = file.streams[0].codec_params();
+    assert_eq!(roundtrip.palette.as_deref(), Some(&palette[..]));
+    assert_eq!(roundtrip.extradata, [9, 8, 7]);
+}
+
+#[test]
+fn cinepak_without_a_palette_keeps_the_24_bit_header() {
+    let p = crate::CodecParams::new(crate::CodecId::Cinepak).with_size(8, 4).with_extradata([9, 8, 7]);
+    let spec = VideoSpec::for_codec(&p, 25, 1).expect("cinepak");
+    assert_eq!((spec.format.bit_count, spec.format.colors_used, spec.format.size_image), (24, 0, 96));
+    assert_eq!(spec.format.extra, [9, 8, 7]);
+}
+
+#[test]
 fn bad_input_is_an_error() {
     let new = |streams: Vec<StreamSpec>, opts| AviWriter::new(Cursor::new(Vec::new()), streams, opts).err();
     let d = MuxOptions::default();

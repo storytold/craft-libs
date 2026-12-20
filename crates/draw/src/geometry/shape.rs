@@ -184,24 +184,45 @@ pub struct BoxRule {
     pub fixed: Option<(f64, f64)>,
     /// A width to height ratio: the largest box of this ratio inside the dragged one, from the press.
     pub ratio: Option<(f64, f64)>,
-    /// The box keeps the drag's fractions instead of landing on whole pixels (Photoshop's Align Edges off).
-    pub keep_fractions: bool,
+    /// How the box lands on the pixel grid.
+    pub pixels: BoxPixels,
 }
 
-/// The box a drag from `start` to `end` draws under `rule`, in whole pixels unless `keep_fractions`, or `None`
-/// when a side is under [`MIN_SIDE`].
+/// How a box drag puts its box on the pixel grid ([`BoxRule::pixels`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BoxPixels {
+    /// The top left and the size each round to the nearest whole pixel (PhotoCraft's `[x, y, w, h]` rounding).
+    #[default]
+    Nearest,
+    /// The box grows to the whole pixels around it: the left and top edges round down, the right and bottom edges
+    /// up, and an edge within [`ON_PIXEL`] of a whole pixel stays on it (Photoshop's Snap Vector Tools and
+    /// Transforms to Pixel Grid). A square, fixed-size or ratio box rounds as [`Nearest`](Self::Nearest), which keeps
+    /// its proportion.
+    Outward,
+    /// The box keeps the drag's fractions (Photoshop's Align Edges off).
+    Exact,
+}
+
+/// How close to a whole pixel, in document units, an edge counts as on it for [`BoxPixels::Outward`]: a point
+/// mapped from the screen and back carries float error that must not push it out a whole pixel.
+pub const ON_PIXEL: f64 = 1e-3;
+
+/// The box a drag from `start` to `end` draws under `rule`, on the pixel grid as `rule.pixels` says, or `None` when a
+/// side is under [`MIN_SIDE`].
 ///
 /// - `fixed` (both sides finite and above 0): that size at the release; `square` and `ratio` do not apply.
 /// - `square`: both sides take the drag's shorter extent, each keeping its direction.
 /// - `ratio` (both parts finite and above 0): the largest box of that ratio inside the (squared) drag.
 /// - `from_centre`: `start` is the centre; the box is twice the extent.
-/// - The top left and the size round to whole pixels, as PhotoCraft rounds `[x, y, w, h]`; with `keep_fractions`
-///   they stay as dragged, and a side under [`MIN_SIDE`] still draws nothing.
+/// - `pixels`: the top left and the size round to whole pixels, as PhotoCraft rounds `[x, y, w, h]` ([`BoxPixels`]);
+///   with [`BoxPixels::Exact`] they stay as dragged, and a side under [`MIN_SIDE`] still draws nothing.
 pub fn box_drag(start: Point, end: Point, rule: BoxRule) -> Option<Rect> {
     // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs `drag_box` (⇧: `m = w.abs().min(h.abs())` with the
     // signs kept, #13222; ⌥: origin `start - (w, h)`, size doubled; the Rectangle gear's Fixed Size and
     // Proportional, #13343), `shape_geometry` (`[x0.min(x0 + w).round(), …, w.abs().round(), …]`;
     // `rect[2] < 1.0 || rect[3] < 1.0` draws nothing).
+    let constrained = rule.square || rule.fixed.and_then(positive).is_some() || rule.ratio.and_then(positive).is_some();
     let (x0, y0, w, h) = if let Some((fw, fh)) = rule.fixed.and_then(positive) {
         // From Center with Fixed Size is not measured: the size is centred on the release.
         if rule.from_centre { (end.x - fw / 2.0, end.y - fh / 2.0, fw, fh) } else { (end.x, end.y, fw, fh) }
@@ -218,8 +239,22 @@ pub fn box_drag(start: Point, end: Point, rule: BoxRule) -> Option<Rect> {
         if rule.from_centre { (start.x - w, start.y - h, w * 2.0, h * 2.0) } else { (start.x, start.y, w, h) }
     };
     let (x, y, w, h) = (x0.min(x0 + w), y0.min(y0 + h), w.abs(), h.abs());
-    let (x, y, w, h) = if rule.keep_fractions { (x, y, w, h) } else { (x.round(), y.round(), w.round(), h.round()) };
-    (w >= MIN_SIDE && h >= MIN_SIDE).then(|| Rect::new(x, y, x + w, y + h))
+    let rect = match rule.pixels {
+        BoxPixels::Exact => Rect::new(x, y, x + w, y + h),
+        BoxPixels::Outward if !constrained => {
+            Rect::new(outward(x, f64::floor), outward(y, f64::floor), outward(x + w, f64::ceil), outward(y + h, f64::ceil))
+        }
+        BoxPixels::Nearest | BoxPixels::Outward => {
+            let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
+            Rect::new(x, y, x + w, y + h)
+        }
+    };
+    (rect.width() >= MIN_SIDE && rect.height() >= MIN_SIDE).then_some(rect)
+}
+
+/// `edge` on the whole pixel `round` takes it to, or the nearest whole pixel when it is within [`ON_PIXEL`] of one.
+fn outward(edge: f64, round: fn(f64) -> f64) -> f64 {
+    if (edge - edge.round()).abs() <= ON_PIXEL { edge.round() } else { round(edge) }
 }
 
 /// `pair` when both parts are finite and above 0 (a gear field that is not empty).

@@ -488,6 +488,16 @@ fn offer_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents
         .filter(|rec| rec.stop.keys.owner != OwnerClass::Text || rec.stop.keys.is_document_editor() || focus::is_canvas_member(ctx, rec))
         .map(|rec| (rec.stop.id, rec.stop.keys.chrome_key || focus::is_canvas_member(ctx, &rec)));
     let mut window = intents_of(ctx, None, rtl);
+    // With nothing focused, a layer on top that takes the window's Escape (`UnfocusedEscape::Layer`) has it before any
+    // reader here: the Cancel is held back as if taken and stays routed for the layer's dismissal.
+    let withheld: Vec<usize> = if focus::focused_rec(ctx).is_none() && crate::runtime::overlay::top_takes_unfocused_escape(ctx) {
+        window.items.iter().enumerate().filter(|(_, (item, taken))| !taken && item.same_kind(&Intent::Cancel)).map(|(at, _)| at).collect()
+    } else {
+        Vec::new()
+    };
+    for at in &withheld {
+        window.items[*at].1 = true;
+    }
     // The focused stop's leftover Escape, and a focused canvas's leftover Enter, stay in its slot until taken: a canvas
     // routes Enter to its tool and leaves the rest to the scopes around it, as it does Escape.
     let mut lent = Vec::new();
@@ -508,6 +518,9 @@ fn offer_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents
         {
             current(ctx, |stage| take_from(stage, Some(id), &intent));
         }
+    }
+    for at in withheld {
+        window.items[at].1 = false;
     }
     if taken {
         settle(ctx, None, &window);
@@ -548,13 +561,19 @@ pub(crate) fn lend(ctx: &Context, arena: Id, to: Id) -> Lent {
         return lent;
     }
     let window = focus::focused_rec(ctx).is_none();
+    // A layer on top that takes the window's Escape (`UnfocusedEscape::Layer`) keeps it from the session too.
+    let keeps_cancel = window && crate::runtime::overlay::top_takes_unfocused_escape(ctx);
     current(ctx, |stage| {
         let sources = [Some(Some(arena)), window.then_some(None)];
         let (mut moved, mut nudge) = (Vec::new(), None);
         for from in sources.into_iter().flatten() {
             let Some(routed) = stage.routed.get_mut(&from) else { continue };
             routed.items.retain(|item| {
-                let lends = matches!(item.intent, Intent::Submit | Intent::Cancel);
+                let lends = match item.intent {
+                    Intent::Submit => true,
+                    Intent::Cancel => !(from.is_none() && keeps_cancel),
+                    _ => false,
+                };
                 if lends {
                     moved.push(item.clone());
                     lent.items.push((from, item.intent.clone()));
@@ -715,6 +734,22 @@ pub(crate) fn take_every_escape(ctx: &Context) -> bool {
         stage.claimed.retain(|(_, chord, _)| chord.key != Key::Escape);
         taken || stage.claimed.len() != before
     })
+}
+
+/// A modal opened in this pass, after the key stage routed the pass's input: that input reaches nothing beneath it.
+/// The keys, edits, pastes, claimed chords and AccessKit requests routed to components that have not read them yet
+/// are taken; the focus a Focus request moved goes into the modal when it first shows.
+pub(crate) fn take_routed_input(ctx: &Context) {
+    if crate::runtime::measure::active(ctx) {
+        return;
+    }
+    current(ctx, |stage| {
+        stage.routed.clear();
+        stage.claimed.clear();
+        stage.activated.clear();
+        stage.pasted = None;
+        stage.queued_edits.clear();
+    });
 }
 
 /// What an untaken Escape does in a scope: `None` when no Escape arrived or a component took it. One scope

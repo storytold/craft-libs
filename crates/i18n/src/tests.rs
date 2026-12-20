@@ -403,3 +403,37 @@ fn extensions_and_private_use_do_not_set_script_or_region() {
         assert_eq!(direction(tag), dir, "{tag}");
     }
 }
+
+/// Build the example separately so a workspace build cannot supply browser features.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "requires the wasm32-unknown-unknown target"]
+fn standalone_wasm_locale_defaults() {
+    let target = craft_testkit::TempDir::new("standalone-locale").unwrap();
+    let status = std::process::Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", "--locked", "-p", "craft-i18n", "--no-default-features", "--example", "standalone_locale"])
+        .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
+        .arg(target.path())
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .status()
+        .unwrap();
+    assert!(status.success(), "building the standalone locale example failed");
+
+    let bytes = std::fs::read(target.path().join("wasm32-unknown-unknown/debug/examples/standalone_locale.wasm")).unwrap();
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &bytes[..]).unwrap();
+    let imports: Vec<_> = module.imports().map(|i| (i.module(), i.name())).collect();
+    assert!(imports.is_empty(), "unexpected host imports: {imports:?}");
+    let mut store = wasmi::Store::new(&engine, ());
+    let instance = wasmi::Linker::new(&engine).instantiate_and_start(&mut store, &module).unwrap();
+    let main = instance.get_typed_func::<(i32, i32), i32>(&store, "main").unwrap();
+    match main.call(&mut store, (0, 0)).unwrap() {
+        0 => {}
+        1 => panic!("the test catalog must offer French"),
+        2 => panic!("the system language should default to English"),
+        3 => panic!("the system region should match the empty locale tag"),
+        4 => panic!("local time should be UTC"),
+        code => panic!("unexpected exit code {code}"),
+    }
+}
