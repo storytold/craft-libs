@@ -10,6 +10,9 @@ pub mod foundations;
 // The mock editor window.
 pub mod mock;
 
+// The mock apps of the other shell types.
+pub mod mock_apps;
+
 /// The gallery window's default size, in points.
 pub const WINDOW: [f32; 2] = [1280.0, 800.0];
 
@@ -46,12 +49,10 @@ fn crates() -> Vec<(&'static str, Registered)> {
     crates.push(("craft-table", craft_table::ui::testing::register));
     #[cfg(feature = "text")]
     crates.push(("craft-text", craft_text::testing::register));
-    #[cfg(feature = "theme-editor")]
-    crates.push(("craft-theme-editor", craft_theme_editor::testing::register));
-    #[cfg(feature = "theme-store")]
-    crates.push(("craft-theme-store", craft_theme_store::ui::register));
     #[cfg(feature = "timeline")]
     crates.push(("craft-timeline", craft_timeline::testing::register));
+    #[cfg(feature = "audio")]
+    crates.push(("craft-audio", craft_audio::testing::register));
     // These do not build for the web, so their stories are in the native gallery only.
     #[cfg(all(feature = "dialogs", not(target_arch = "wasm32")))]
     crates.push(("craft-dialogs", craft_dialogs::testing::register));

@@ -139,6 +139,25 @@ fn rows_are_listed_top_first_and_closed_groups_hide_their_layers() {
     assert_eq!(rig.order(&all), all);
 }
 
+/// A filter copied into its own insertion slot is still a copy when Alt goes up
+/// before the deferred delivery pass.
+#[trial]
+fn a_filter_copy_keeps_the_release_modifier_after_alt_goes_up() {
+    let mut rig = rig();
+    rig.tree.borrow_mut().layers[5].effects_open = true;
+    rig.fixture.idle(3);
+    let row = rig.row("Gaussian Blur").rect;
+    let from = row.center();
+    let to = Pos2::new(from.x, row.top() + row.height() * 0.2);
+    rig.seen.borrow_mut().clear();
+    rig.fixture.drag_hold_at(from, Vec2::new(0.0, row.height()));
+    rig.fixture.hold(egui::Modifiers::ALT).frame(vec![pointer::moved(to)]).idle(1);
+    assert!(craft_ui::runtime::drag::mark(rig.fixture.ctx()).is_some(), "Alt accepts the own-slot copy");
+    rig.fixture.frame_held(vec![pointer::release(to)]);
+    rig.fixture.hold(egui::Modifiers::NONE).idle(2);
+    assert_eq!(rig.drops(), [Landing::SubRows(6, SubRowGroup::SmartFilters, 0, 0, true)]);
+}
+
 /// A Smart Filter moves within its own object, with the slot counted after taking it out; effects keep their order.
 #[trial]
 fn smart_filters_reorder_within_their_object_and_effects_keep_their_order() {

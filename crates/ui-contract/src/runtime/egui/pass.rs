@@ -33,6 +33,7 @@ pub(crate) fn root_frame_nr(ctx: &Context) -> u64 {
 
 /// The viewport whose pass is running.
 #[doc(hidden)]
+#[inline]
 pub fn current_viewport(ctx: &Context) -> ViewportId {
     match frame::running(ctx) {
         Some(facts) => facts.viewport,
