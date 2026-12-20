@@ -633,6 +633,12 @@ fn a_least_size_layer_left_near_the_edge_moves_inward_when_the_window_narrows() 
     let fitted = shown.get();
     assert!(fitted.width() >= LEAST.x - SLACK, "it keeps its least width: {fitted:?}");
     assert!(fitted.right() <= narrow + SLACK, "it shows inside the narrowed window ({narrow}): {fitted:?}");
+    // A window narrower than its least width caps it at the window.
+    let narrower = LEAST.x - 60.0;
+    frames.window(Vec2::new(narrower, 700.0));
+    frames.idle(4, &mut show);
+    let capped = shown.get();
+    assert!(capped.left() >= -SLACK && capped.right() <= narrower + SLACK, "it shows inside the window ({narrower}): {capped:?}");
 }
 
 /// Under right to left a centred layer that resizes from its start edge holds its right edge and resizes by its left
