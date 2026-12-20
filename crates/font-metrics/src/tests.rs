@@ -67,7 +67,11 @@ fn unknown_cycles_and_inconsistent_triples_are_atomic_errors() {
     assert!(matches!(resolve(&base, &derived_cycle), Err(Error::Cycle(_, _))));
     let three = BTreeMap::from([(
         "A".into(),
-        Links { advance: Some(Link::new("B", Metric::Advance)), left: Some(Link::new("B", Metric::Left)), right: Some(Link::new("B", Metric::Right)) },
+        Links {
+            advance: Some(Link::new("B", Metric::Advance)),
+            left: Some(Link::new("B", Metric::Left)),
+            right: Some(Link::new("B", Metric::Right)),
+        },
     )]);
     assert_eq!(resolve(&base, &three), Err(Error::Inconsistent("A".into())));
     assert_eq!(base["A"], spacing(600, 50, 50));

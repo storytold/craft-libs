@@ -141,7 +141,8 @@ pub fn resolve(measured: &BTreeMap<String, Spacing>, links: &BTreeMap<String, Li
             return Err(Error::InvalidSpacing(glyph.clone()));
         }
         let links = links.get(glyph);
-        let (advance, left, right) = (links.and_then(|l| l.advance.as_ref()), links.and_then(|l| l.left.as_ref()), links.and_then(|l| l.right.as_ref()));
+        let (advance, left, right) =
+            (links.and_then(|l| l.advance.as_ref()), links.and_then(|l| l.left.as_ref()), links.and_then(|l| l.right.as_ref()));
         let (a, l, r) = ((glyph.as_str(), Metric::Advance), (glyph.as_str(), Metric::Left), (glyph.as_str(), Metric::Right));
         let mut ae = linked_or(advance, spacing.advance);
         let mut le = linked_or(left, spacing.left);
@@ -174,7 +175,8 @@ pub fn resolve(measured: &BTreeMap<String, Spacing>, links: &BTreeMap<String, Li
     }
     let mut values = BTreeMap::new();
     while let Some(key) = ready.pop_front() {
-        let value = expressions.get(&key).and_then(|expression| expression.evaluate(&values)).ok_or_else(|| Error::InvalidLink(key.0.to_owned(), key.1))?;
+        let value =
+            expressions.get(&key).and_then(|expression| expression.evaluate(&values)).ok_or_else(|| Error::InvalidLink(key.0.to_owned(), key.1))?;
         values.insert(key, value);
         for dependent in dependents.get(&key).into_iter().flatten() {
             if let Some(count) = remaining.get_mut(dependent) {
