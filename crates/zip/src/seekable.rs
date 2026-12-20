@@ -298,7 +298,10 @@ impl<R: Read + Seek> SeekableArchive<R> {
 
     /// Where the bytes of the entry at `index` lie in the archive, when it has a
     /// [`Self::virtual_entry_name`] and is stored as it is: not compressed and not encrypted.
-    /// `None` for any other entry, which has to be read through [`Self::open_entry_index`].
+    /// `None` for any other entry, which has to be read through [`Self::read_virtual_index`]
+    /// (into memory, under its limits): [`Self::open_entry_index`] streams an entry but applies
+    /// the ordinary name rules, which refuse a legacy name with a leading `/` or `\` that this
+    /// accepts.
     ///
     /// The range is read in place, so nothing is charged to [`Self::budget`] and the entry's
     /// CRC-32 is not checked: a reader of the range gets the archive's bytes, whatever they are.
