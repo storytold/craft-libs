@@ -9,14 +9,19 @@ pub const RESERVED_PREFIX: &str = "craft.";
 
 const MAX_LEN: usize = 64;
 
+/// The form [`check_form`] accepts, as a regular expression: the one every id type shares.
+pub(crate) fn form_pattern() -> String {
+    format!("^[a-z0-9][a-z0-9._-]{{1,{}}}$", MAX_LEN - 1)
+}
+
 /// A theme's stable identity: `[a-z0-9][a-z0-9._-]{1,63}`.
 ///
 /// Renaming a theme keeps its id. Selections and per-app choices refer to themes only by id.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
 pub struct ThemeId(Arc<str>);
 
 /// Why an id is not valid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum IdError {
     /// Shorter than 2 or longer than 64 bytes.
     Length,
@@ -66,52 +71,69 @@ fn check_user(s: &str) -> Result<(), IdError> {
     }
 }
 
-/// The id of an icon pack a theme names: the same form as a [`ThemeId`]. `craft.` ids are the built-in sets
-/// (`craft.lucide`, `craft.phosphor`, `craft.carbon`, `craft.tabler`); other ids name packs in the suite library.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct IconPackId(Arc<str>);
+/// An id type for a set a theme names by id (an icon pack, an app-icon set): the same form as a [`ThemeId`], with
+/// `craft.` ids reserved for built-in sets and other ids naming files in the suite library.
+macro_rules! set_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
+        pub struct $name(Arc<str>);
 
-impl IconPackId {
-    /// Checks the form only, as a theme file does: a well-formed id that names no installed pack draws the default
-    /// icons.
-    pub fn parse(s: &str) -> Result<Self, IdError> {
-        check_form(s)?;
-        Ok(IconPackId(Arc::from(s)))
-    }
+        impl $name {
+            /// Checks the form only, as a theme file does: a well-formed id that names no installed set falls back to
+            /// the default drawings.
+            pub fn parse(s: &str) -> Result<Self, IdError> {
+                check_form(s)?;
+                Ok($name(Arc::from(s)))
+            }
 
-    /// [`IconPackId::parse`], refusing the reserved `craft.` prefix and Windows device names: for packs users create
-    /// or import, whose ids become file names.
-    pub fn parse_user(s: &str) -> Result<Self, IdError> {
-        check_user(s)?;
-        Ok(IconPackId(Arc::from(s)))
-    }
+            /// [`parse`](Self::parse), refusing the reserved `craft.` prefix and Windows device names: for sets users
+            /// create or import, whose ids become file names.
+            pub fn parse_user(s: &str) -> Result<Self, IdError> {
+                check_user(s)?;
+                Ok($name(Arc::from(s)))
+            }
 
-    /// The id as text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+            /// The id as text.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
 
-    /// True for the built-in sets' `craft.` ids.
-    pub fn is_builtin(&self) -> bool {
-        self.0.starts_with(RESERVED_PREFIX)
-    }
+            /// True for ids in the reserved `craft.` namespace.
+            pub fn is_builtin(&self) -> bool {
+                self.0.starts_with(RESERVED_PREFIX)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(&*self.0, f)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
 }
 
-impl fmt::Debug for IconPackId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.0, f)
-    }
-}
+set_id!(
+    /// The id of an icon pack a theme names. `craft.` ids are the built-in sets (`craft.lucide`, `craft.phosphor`,
+    /// `craft.carbon`, `craft.tabler`); other ids name packs in the suite library.
+    IconPackId
+);
 
-impl fmt::Display for IconPackId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+set_id!(
+    /// The id of an app-icon set a theme names: app icons keyed by app id, apart from the in-app icon pack. No
+    /// built-in set exists, so a `craft.` id names nothing and every app shows its shipped icon.
+    AppIconSetId
+);
 
 /// An app's stable identity, the key of a theme's per-app overrides: the same form as a
 /// [`ThemeId`], `[a-z0-9][a-z0-9._-]{1,63}`, without the reserved prefix or device-name rules.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
 pub struct AppId(Arc<str>);
 
 impl AppId {
@@ -125,6 +147,43 @@ impl AppId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The app's display name when it is a suite app, else its id.
+    pub fn display_name(&self) -> String {
+        suite_app_name(self).map_or_else(|| self.0.to_string(), str::to_owned)
+    }
+}
+
+/// The suite's apps: the public Craft apps that have or will have a framework UI, as `(id, display name)`. The one
+/// list every app picker, scope list and app-icon list reads.
+pub const SUITE_APPS: [(&str, &str); 16] = [
+    ("photocraft", "PhotoCraft"),
+    ("filmcraft", "FilmCraft"),
+    ("pdfcraft", "PDFCraft"),
+    ("deckcraft", "DeckCraft"),
+    ("lightcraft", "LightCraft"),
+    ("materialcraft", "MaterialCraft"),
+    ("vectorcraft", "VectorCraft"),
+    ("wordcraft", "WordCraft"),
+    ("designcraft", "DesignCraft"),
+    ("cadcraft", "CADCraft"),
+    ("effectcraft", "EffectCraft"),
+    ("figcraft", "FigCraft"),
+    ("gridcraft", "GridCraft"),
+    ("soundcraft", "SoundCraft"),
+    ("texturecraft", "TextureCraft"),
+    ("themecraft", "ThemeCraft"),
+];
+
+/// The suite's apps with their display names, in [`SUITE_APPS`] order.
+pub fn suite_apps() -> Vec<(AppId, &'static str)> {
+    // `suite_apps_parse_and_are_unique` checks the ids' form.
+    SUITE_APPS.iter().map(|(id, name)| (AppId(Arc::from(*id)), *name)).collect()
+}
+
+/// The display name of the suite app `id`, if it is one.
+pub fn suite_app_name(id: &AppId) -> Option<&'static str> {
+    SUITE_APPS.iter().find(|(app, _)| *app == id.as_str()).map(|(_, name)| *name)
 }
 
 impl fmt::Debug for AppId {
@@ -156,6 +215,27 @@ impl ThemeId {
     /// For the crate's own constants, which are valid by construction (a test checks each).
     pub(crate) fn from_static(s: &'static str) -> Self {
         ThemeId(Arc::from(s))
+    }
+
+    /// The id of a theme named `name`: lowercase ASCII letters and digits, every other run one `-`, at most 64 bytes.
+    /// It has no `.`, so it is never a built-in's `craft.` id; a name the id rules refuse as it stands (a Windows device
+    /// name) gets `-theme`. `None` when the name has no letter or digit.
+    pub fn slug(name: &str) -> Option<ThemeId> {
+        const MAX_ID: usize = 64;
+        let mut slug = String::new();
+        for c in name.chars().flat_map(char::to_lowercase) {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        slug.truncate(MAX_ID);
+        let slug = slug.trim_end_matches('-');
+        if slug.is_empty() {
+            return None;
+        }
+        ThemeId::parse_user(slug).or_else(|_| ThemeId::parse_user(&format!("{slug}-theme"))).ok()
     }
 
     /// The id of the suite's default theme ([`SUITE_DEFAULT`]).
@@ -218,9 +298,33 @@ impl<'de> serde::Deserialize<'de> for ThemeId {
     }
 }
 
+impl serde::Serialize for AppId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AppId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        AppId::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suite_apps_parse_and_are_unique() {
+        let apps = suite_apps();
+        for (id, _) in &apps {
+            assert_eq!(AppId::parse(id.as_str()).as_ref(), Ok(id));
+        }
+        let ids: std::collections::BTreeSet<_> = apps.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(ids.len(), SUITE_APPS.len());
+        assert_eq!(suite_app_name(&AppId::parse("pdfcraft").unwrap()), Some("PDFCraft"));
+    }
 
     #[test]
     fn windows_device_names_are_refused_for_user_ids() {

@@ -1,5 +1,6 @@
 //! The label on a smart guide distance (photocraft#19847): an opaque square fill with one pixel left out at each corner
-//! and nothing antialiased, and tabular figures, so labels with as many digits are as wide.
+//! and nothing antialiased, and tabular figures, so labels with as many digits are as wide; the text sits further from
+//! the left edge than from the right, as the reference application's does.
 
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, CanvasView};
@@ -185,4 +186,53 @@ fn a_notch_more_than_half_a_label_of_odd_pixel_height_keeps_every_edge_on_a_pixe
         }
     }
     assert!(odd > 0, "some label is an odd number of pixels tall, at most twice the notch");
+}
+
+/// The text of each label `labels` paints at 1x, 1 px/pt, in their order: the label's bounds and the bounds of the
+/// text's ink (each glyph's drawn rect).
+fn label_texts(labels: &[&'static str]) -> Vec<(Rect, Rect)> {
+    let mut fixture = ToolFixture::with_view("Document", Labels(labels.to_vec()), view_at(1.0), |_, _| {});
+    let shapes = fixture.fixture().frame_shapes();
+    let mut inks: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) => {
+                let mut ink = Rect::NOTHING;
+                for row in &text.galley.rows {
+                    for glyph in row.glyphs.iter().filter(|glyph| !glyph.uv_rect.is_nothing()) {
+                        let at = text.pos + row.pos.to_vec2() + glyph.pos.to_vec2() + glyph.uv_rect.offset;
+                        ink = ink.union(Rect::from_min_size(egui::pos2(at.x.round(), at.y.round()), glyph.uv_rect.size));
+                    }
+                }
+                Some(ink)
+            }
+            _ => None,
+        })
+        .collect();
+    inks.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
+    let fills = label_fills(labels, 1.0, 1.0);
+    assert_eq!(inks.len(), fills.len(), "one text per label: {inks:?}");
+    fills.iter().map(|(parts, _)| bounds(parts)).zip(inks).collect()
+}
+
+/// The reference application's widths at 100 %: 32, 38, 43 and 49 px for one to four digits. PhotoCraft's interface
+/// face has slightly wider figures, so a label may be a pixel wider, never narrower and never more.
+#[trial]
+fn labels_are_as_wide_as_the_reference_applications_to_a_pixel() {
+    let labels = ["5 px", "40 px", "600 px", "2150 px"];
+    for ((label, reference), (bounds, _)) in labels.iter().zip([32.0_f32, 38.0, 43.0, 49.0]).zip(label_texts(&labels)) {
+        let width = bounds.width();
+        assert!((reference..=reference + 1.0).contains(&width), "{label} is {width} px wide, the reference application's {reference}");
+    }
+}
+
+/// The text of a 3-digit label: its ink starts 8 px right of the label's left edge, further in than it ends from the
+/// right edge, and the digit tops are 6 px below the label's top edge (the reference application's).
+#[trial]
+fn a_labels_text_starts_further_from_the_left_edge_than_it_ends_from_the_right() {
+    let [(label, ink)] = label_texts(&["600 px"]).try_into().expect("one label");
+    let (left, right, top) = (ink.min.x - label.min.x, label.max.x - ink.max.x, ink.min.y - label.min.y);
+    assert_eq!(left, 8.0, "the ink starts 8 px in: label {label:?}, ink {ink:?}");
+    assert!(left > right, "the ink is nearer the right edge ({right} px) than the left ({left} px)");
+    assert_eq!(top, 6.0, "the digit tops are 6 px below the top edge: label {label:?}, ink {ink:?}");
 }

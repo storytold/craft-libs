@@ -79,13 +79,17 @@ pub struct Measure {
     /// An equal gap ([`Measure::gap`]): open arrowheads in place of end caps, the label beside the line instead of
     /// on it.
     pub gap: bool,
+    /// Open arrowheads in place of the end caps at `a` and at `b`, pointing at that end
+    /// ([`Measure::with_start_arrowhead`], [`Measure::with_end_arrowhead`]).
+    start_arrowhead: bool,
+    end_arrowhead: bool,
 }
 
 impl Measure {
     /// The distance from `a` to `b`, labelled in the canvas's ruler units (`24 px`) along the axis it runs more
     /// along.
     pub fn new(a: Point, b: Point) -> Self {
-        Self { a, b, label: None, gap: false }
+        Self { a, b, label: None, gap: false, start_arrowhead: false, end_arrowhead: false }
     }
 
     /// The line across an equal gap of a move ([`SnapTargets::equal_gaps`](craft_behavior::geometry::SnapTargets::equal_gaps)),
@@ -93,7 +97,22 @@ impl Measure {
     /// screen, left of one that runs down it.
     pub fn gap(gap: &EqualGap) -> Self {
         let (a, b) = gap.ends();
-        Self { a, b, label: None, gap: true }
+        Self { a, b, label: None, gap: true, start_arrowhead: false, end_arrowhead: false }
+    }
+
+    /// The same distance with an open arrowhead in place of the end cap at `a`, its tip on `a`, pointing at it: a
+    /// distance that runs to the canvas edge there.
+    #[must_use]
+    pub fn with_start_arrowhead(mut self) -> Self {
+        self.start_arrowhead = true;
+        self
+    }
+
+    /// The same distance with an open arrowhead in place of the end cap at `b`, its tip on `b`, pointing at it.
+    #[must_use]
+    pub fn with_end_arrowhead(mut self) -> Self {
+        self.end_arrowhead = true;
+        self
     }
 
     /// The same distance labelled `label`.
@@ -135,8 +154,12 @@ pub struct SmartGuidesStyle {
     cap: f32,
     /// The legs of an equal gap's arrowheads, at 45 degrees to the line.
     head: f32,
-    /// Around a distance's label.
-    pad: Vec2,
+    /// How deep an arrowhead at a distance's end is, and half as wide: its legs at 45 degrees to the line.
+    end_head: f32,
+    /// Around a distance's label text: left of it, right of it, and above and below it.
+    pad_start: f32,
+    pad_end: f32,
+    pad_y: f32,
     /// From an equal gap's line to its label.
     beside: f32,
     /// The least height of a distance's label.
@@ -172,6 +195,10 @@ pub struct SmartGuides<'a> {
     /// The document bounds of the object being moved, drawn as an outline under the lines.
     #[prop]
     bounds: Option<DocRect>,
+    /// The guides of the canvas that publishes `space`, shown by the canvas itself over its body from outside it (its
+    /// body's snapped lines).
+    #[prop(name = "on_canvas", vis = "pub(crate)")]
+    space: Option<CanvasSpace>,
 }
 
 impl<'a> SmartGuides<'a> {
@@ -196,7 +223,7 @@ impl<'a> SmartGuides<'a> {
 
     /// Shows `lines` and `measures`; both are in document coordinates.
     pub fn new(lines: &'a [SmartLine], measures: &'a [Measure]) -> Self {
-        SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None }
+        SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None, space: None }
     }
 }
 
@@ -290,16 +317,20 @@ pub(crate) fn paint_measures(
             let along = (b - a).normalized();
             if !measure.gap {
                 let cap = Vec2::new(-along.y, along.x) * (style.cap / 2.0);
-                for end in [a, b] {
-                    painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
+                let heads = [measure.start_arrowhead, measure.end_arrowhead].map(|head| head && along != Vec2::ZERO);
+                for (end, head) in [a, b].into_iter().zip(heads) {
+                    if !head {
+                        painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
+                    }
                 }
+                painter.painter.extend(arrowheads(&line, a, b, heads, style.end_head, ppp));
             } else if along != Vec2::ZERO {
-                painter.painter.extend(arrowheads(&line, a, b, style.head, ppp));
+                painter.painter.extend(arrowheads(&line, a, b, [true; 2], style.head * std::f32::consts::FRAC_1_SQRT_2, ppp));
             }
             let text = measure.text(&rulers, numbers);
             let run = TextRun::spans(vec![Span::new(text.as_str()).tabular()]).role(TypeRole::Caption).size_scale(style.text_scale).color(ink);
             let layout = draw.layout(&run, f32::INFINITY);
-            let size = layout.size() + 2.0 * style.pad;
+            let size = layout.size() + Vec2::new(style.pad_start + style.pad_end, 2.0 * style.pad_y);
             let middle = a.lerp(b, 0.5);
             let pill = if !measure.gap {
                 label_rect(middle, size, style, ppp)
@@ -311,15 +342,15 @@ pub(crate) fn paint_measures(
             for part in notched(pill, style.notch, ppp) {
                 painter.painter.rect_filled(part, 0.0, fill);
             }
-            let at: Pos2 = pill.center() - layout.size() / 2.0;
-            draw.galley(at, &layout);
+            draw.galley(Pos2::new(pill.min.x + style.pad_start, pill.center().y - layout.size().y / 2.0), &layout);
         }
     });
 }
 
-/// The open heads of an arrow from `a` to `b` drawn as `line`: at each end two legs `leg` points long at 45 degrees
-/// to the line, their tip on the end and on the line as [`Rule::shapes`] snaps it, pointing outwards.
-fn arrowheads(line: &RuleLook, a: Pos2, b: Pos2, leg: f32, ppp: f32) -> Vec<egui::Shape> {
+/// The open heads of an arrow from `a` to `b` drawn as `line`, at the ends `ends` marks (`a`, `b`): two legs at 45
+/// degrees to the line, each reaching `reach` points along it and as far across, their tip on the end and on the line
+/// as [`Rule::shapes`] snaps it, pointing outwards.
+fn arrowheads(line: &RuleLook, a: Pos2, b: Pos2, ends: [bool; 2], reach: f32, ppp: f32) -> Vec<egui::Shape> {
     let ppp = ppp.max(f32::EPSILON);
     let physical = line.width.pixels(ppp);
     // Across the line, where `Rule::shapes` puts it: an odd physical width on a pixel centre, an even one on an edge.
@@ -329,9 +360,8 @@ fn arrowheads(line: &RuleLook, a: Pos2, b: Pos2, leg: f32, ppp: f32) -> Vec<egui
     let along = (b - a).normalized();
     let across = Vec2::new(-along.y, along.x);
     let stroke = egui::Stroke::new(physical / ppp, line.color);
-    let reach = leg * std::f32::consts::FRAC_1_SQRT_2;
     let mut shapes = Vec::new();
-    for (tip, inward) in [(on_line(a), along), (on_line(b), -along)] {
+    for ((tip, inward), _) in [(on_line(a), along), (on_line(b), -along)].into_iter().zip(ends).filter(|(_, end)| *end) {
         for side in [across, -across] {
             shapes.push(egui::Shape::line_segment([tip, tip + (inward + side) * reach], stroke));
         }
@@ -359,15 +389,18 @@ impl Component for SmartGuides<'_> {
         SmartGuidesStyle {
             metrics: Metrics::new(),
             smart: cx.color(tokens.color.data.magenta),
-            bounds: cx.color(tokens.color.accent.solid),
-            ink_dark: cx.color(tokens.color.text.on_strong),
+            bounds: cx.color(tokens.color.overlay.line),
+            ink_dark: cx.color(tokens.color.text.on_picture),
             ink_light: cx.color(tokens.color.text.normal),
             width: tokens.stroke.thin,
             dash: tokens.stroke.dash,
             gap: tokens.stroke.dash_gap,
             cap: tokens.space.gap.tight,
             head: tokens.space.gap.inline,
-            pad: Vec2::new(tokens.space.pad.control, tokens.space.gap.tight),
+            end_head: tokens.space.gap.inline,
+            pad_start: tokens.size.tag.pad_start,
+            pad_end: tokens.size.tag.pad_end,
+            pad_y: tokens.space.gap.tight,
             beside: tokens.space.gap.item + tokens.stroke.thin,
             label_height: tokens.size.control.sm,
             label_gap: tokens.space.gap.item,
@@ -385,7 +418,7 @@ impl Component for SmartGuides<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(space) = canvas_space(&cx.env) else { return };
+        let Some(space) = self.space.or_else(|| canvas_space(&cx.env)) else { return };
         let painter = ui.content_painter(cx);
         self.paint_in(&painter, &space, &painter.style_cx(), ui.env);
     }

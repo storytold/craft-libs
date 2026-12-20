@@ -38,7 +38,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_ui::text::NumberField;
 use egui::{Rect, Response, Ui, Vec2, pos2, vec2};
 
@@ -738,7 +738,7 @@ impl ParagraphDialog {
         ];
         let tabs = &tabs[..if self.tabs.is_some() { 4 } else { 3 }];
         let source = keyed(tabs, |tab: &(ParagraphTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-        let strip = TabStrip::new(words.title.clone()).kind(TabKind::Text).shown(self.tab).natural_height(true);
+        let strip = TabStrip::new(words.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).natural_height(true);
         let out = strip
             .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())));
         for event in out.response.events {
@@ -1114,6 +1114,10 @@ impl StackDialog for ParagraphDialog {
         }
         let answer = self.answer(false);
         self.settle(answer)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

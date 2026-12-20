@@ -1,5 +1,6 @@
 //! [`ArtboardTool`]: the Artboard tool on the tool host. The boards' bodies and handles are the
-//! [`ArtboardOverlay`](super::ArtboardOverlay)'s parts, so the tool gets only the presses on the pasteboard.
+//! [`ArtboardOverlay`](super::ArtboardOverlay)'s parts, so the tool gets only the presses on the pasteboard, and under
+//! [`ArtboardRules::move_by_label`] the ones inside a board off its content.
 
 use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Boards, KeyAct, key_events, label, overlaps};
 use crate::geometry::artboard::drawn_rect;
@@ -18,6 +19,8 @@ use egui::Pos2;
 ///
 /// - A drag on the pasteboard draws a board ([`drawn_rect`]); a drag under the click slop (3 screen points) draws
 ///   nothing. Esc cancels the drag; Cmd held is the app's momentary Move tool (`ToolHost::momentary`).
+/// - Under [`ArtboardRules::move_by_label`] a press inside a board off its [`content`](ArtboardItem::content) reports
+///   `HandOff` and keeps the press open with nothing more to do, so the app's move tool, made current, takes its drag.
 /// - Illustrator's rules add: Shift-drag on the pasteboard is a marquee that selects the boards it touches, a click on
 ///   an object outside the boards reports `FitObject`, Esc with no drag reports `Leave`.
 /// - With the canvas focused and no board part focused, the arrows, Delete and Enter act on the selection by the same
@@ -27,7 +30,7 @@ use egui::Pos2;
 ///   other boards, the canvas centre), and the tool hands the host the lines the overlay reported for a board it moves
 ///   ([`overlay_snapped`](Self::overlay_snapped)). The host draws them with View > Show > Smart Guides on.
 ///
-/// Paint: the drag preview, a medium accent line.
+/// Paint: the drag preview, a medium line in the canvas line colour (`overlay.line`).
 #[derive(Debug, Default)]
 pub struct ArtboardTool {
     items: Vec<ArtboardItem>,
@@ -126,6 +129,19 @@ impl ArtboardTool {
         self.rules.multi_select
     }
 
+    /// Under [`ArtboardRules::move_by_label`], the topmost board a press is inside off its content, and the press in
+    /// document space (unsnapped).
+    fn handed_off(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<(usize, Point)> {
+        if !self.rules.move_by_label {
+            return None;
+        }
+        let at = cx.space()?.view.to_doc(pointer.pos);
+        let index = (0..self.items.len()).rev().find(|&i| self.items[i].rect.abs().contains(at))?;
+        let board = self.items[index].rect.abs();
+        let on_content = self.items[index].content.iter().any(|content| content.abs().intersect(board).contains(at));
+        (!on_content).then_some((index, at))
+    }
+
     /// The board a drag draws now: past the slop and at least a pixel wide and tall.
     fn drawn(drag: &Drag, slop: f32, pointer: Pos2) -> Option<Rect> {
         let rect = drawn_rect(drag.start, drag.at);
@@ -156,6 +172,12 @@ impl CanvasTool for ArtboardTool {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        if let Some((index, at)) = self.handed_off(pointer, cx) {
+            self.drag = None;
+            self.events.push(ArtboardEvent::HandOff { index, at, mods: pointer.mods });
+            // Claimed, not Done: the press stays open, so its drag and release reach the tool the app makes current.
+            return ToolAction::Claimed;
+        }
         let Some(at) = Self::point(pointer, cx) else { return ToolAction::Ignored };
         let marquee = self.marquee() && pointer.mods.shift;
         let run = if marquee {
@@ -256,7 +278,7 @@ impl CanvasTool for ArtboardTool {
         let rect = if drag.run.is_some() { drawn_rect(drag.start, drag.at) } else { Rect::from_points(drag.start, drag.at) };
         if pointer_moved(drag) {
             let quad = space.view.quad(rect.abs()).to_vec();
-            draw.stroke(&PaintShape::Polygon(quad), StrokeWidth::Medium, style.color(style.tokens.color.accent.solid));
+            draw.stroke(&PaintShape::Polygon(quad), StrokeWidth::Medium, style.color(style.tokens.color.overlay.line));
         }
     }
 
