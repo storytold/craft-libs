@@ -33,3 +33,7 @@ serde_json = { workspace = true }
 base64 = "0.23"
 # The endpoint's bearer token, from the operating system's secure random source.
 getrandom = "0.4"
+
+[dev-dependencies]
+# The panel's render test shows it in the UI test fixture and reads its accessibility tree.
+craft-ui = { workspace = true, features = ["testing"] }

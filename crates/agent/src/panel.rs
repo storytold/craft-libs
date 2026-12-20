@@ -1,1 +1,885 @@
-//! The chat panel (feature `ui`).
+//! The chat panel: the conversation with the agent, the agent and model pickers, the approval
+//! cards and the composer.
+//!
+//! The app keeps an [`AgentPanelState`] beside its window (it owns the agent thread and the bridge),
+//! calls [`AgentPanelState::serve`] every frame with its [`AgentTools`] and the agent folders, and
+//! shows the panel with [`AgentPanel`] where it docks it:
+//!
+//! ```ignore
+//! state.serve(ui.ctx(), &mut tools, &roots);
+//! let out = AgentPanel::new(&mut state).show(ui, &mut tools);
+//! for card in out.cards {
+//!     app.show_card(card); // what a tool result asked to show (`Shown::App`)
+//! }
+//! ```
+//!
+//! Every word goes through [`AgentWords`]; colours, sizes and type come from the components'
+//! theme tokens. Tab reaches the pickers, New chat, the answers (as selectable text), the approval
+//! cards' Allow and Deny, the composer and Send or Stop. The end of a turn, an error and an
+//! approval request are announced through the live region.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+
+use craft_theme::variant::Tone;
+use craft_ui::buttons::Button;
+use craft_ui::choice::Checkbox;
+use craft_ui::contract::{Bind, Entry as Choice, FieldLayout, NoValue, Outcome, Pattern, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::{Shade, Spinner, Text};
+use craft_ui::form::Field;
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft_ui::pickers::Select;
+use craft_ui::primitives::SubmitKey;
+use craft_ui::runtime::access::{Politeness, announce};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::TypeRole;
+use craft_ui::text::{SelectableText, TextField};
+use egui::{Response, Ui};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::bridge::{self, Bridge};
+use crate::tools::{AgentContext, AgentTools, Shown};
+use crate::{ChatEvent, CliKind, Connection, Permission, Roots, Status, Usage, Worker};
+
+craft_ui::words! {
+    /// The agent panel's words, English by default. `{program}` is a command-line agent's name
+    /// (Claude Code, Codex, OpenCode), `{command}` a command to type in a terminal, `{title}` a tool
+    /// card's title, `{tool}` a tool's name, `{reason}` why it asks and `{error}` what went wrong.
+    #[non_exhaustive]
+    pub struct AgentWords {
+        title: "agent.title" = "Agent";
+        program: "agent.program" = "Agent program";
+        model: "agent.model" = "Model";
+        default_model: "agent.defaultModel" = "Default model";
+        new_chat: "agent.newChat" = "New chat";
+        ask_first: "agent.askFirst" = "Ask before actions outside the document";
+        message: "agent.message" = "Message to the agent";
+        placeholder: "agent.placeholder" = "Ask the agent to work on this document";
+        send: "agent.send" = "Send";
+        stop: "agent.stop" = "Stop";
+        you: "agent.you" = "You";
+        answer: "agent.answer" = "Agent answer";
+        code: "agent.code" = "Code";
+        working: "agent.working" = "Working…";
+        finished: "agent.finished" = "The agent finished.";
+        stopped: "agent.stopped" = "Stopped.";
+        failed: template "agent.failed" = "The agent stopped with an error: {error}";
+        allow: "agent.allow" = "Allow";
+        deny: "agent.deny" = "Deny";
+        asks: template "agent.asks" = "The agent asks to run {tool}: it {reason}.";
+        tool_running: template "agent.toolRunning" = "{title}: running";
+        tool_done: template "agent.toolDone" = "{title}: done";
+        tool_failed: template "agent.toolFailed" = "{title}: failed";
+        checking: "agent.checking" = "Looking for the agent programs on this computer…";
+        missing: template "agent.missing" = "{program} is not installed on this computer. Install it in a terminal with: {command}";
+        signed_out: template "agent.signedOut" = "{program} is not signed in. Sign in in a terminal with: {command}";
+        unsupported: "agent.unsupported" = "Agent programs run only in the desktop app.";
+        empty: template "agent.empty" = "Ask the agent to work on the open document. It runs {program} with your own sign-in.";
+        read_only: "agent.readOnly" = "The agent only reads now: it does not change the document.";
+        try_again: "agent.tryAgain" = "Try again";
+        thread_ended: "agent.threadEnded" = "The agent stopped unexpectedly. Start a new chat to go on.";
+        usage: template "agent.usage" = "{input} tokens in, {output} out";
+    }
+}
+
+/// How a tool card's call went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ToolState {
+    Running,
+    Ok,
+    Failed,
+}
+
+/// One line of the conversation, as it is saved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Entry {
+    /// What the person sent.
+    User(String),
+    /// The agent's answer, streamed.
+    Assistant(String),
+    /// A tool call: its title, a one-line summary of its result and how it went.
+    Tool { title: String, summary: String, state: ToolState },
+    /// A remark of the panel's own ("Stopped.").
+    Note(String),
+    /// A turn that failed: the program is missing or signed out, or it reported an error.
+    Error(String),
+    /// Code a tool result showed whole.
+    Code { language: String, code: String },
+}
+
+/// A call waiting for the person's Allow.
+struct Approval {
+    name: String,
+    reason: String,
+    detail: String,
+    reply: Sender<bool>,
+}
+
+/// The saved transcript of one conversation.
+#[derive(Serialize, Deserialize)]
+struct TranscriptFile {
+    version: u32,
+    entries: Vec<Entry>,
+    #[serde(default)]
+    connection: Connection,
+}
+
+/// The installed programs, as last checked.
+type StatusCheck = Receiver<Vec<(CliKind, Status)>>;
+
+/// The panel's state, kept by the app beside its window between frames.
+pub struct AgentPanelState {
+    context: Arc<dyn AgentContext>,
+    connection: Connection,
+    permission: Permission,
+    entries: Vec<Entry>,
+    draft: String,
+    running: bool,
+    approvals: Vec<Approval>,
+    statuses: HashMap<CliKind, Status>,
+    checking: Option<StatusCheck>,
+    models: Vec<String>,
+    worker: Option<Worker>,
+    bridge: Option<Bridge>,
+    /// The folder the conversation is saved in (`transcript.json` and `session.json`), or none.
+    folder: Option<PathBuf>,
+    read_only: bool,
+    usage: Usage,
+    /// What tool results asked the app to show, until it takes them.
+    cards: Vec<Value>,
+    /// What the live region says next, set while events are applied (outside drawing).
+    say: Vec<(String, Politeness)>,
+    /// The agent thread ended on its own (a panic): said once.
+    thread_ended: bool,
+}
+
+impl AgentPanelState {
+    /// The panel of an app described by `context`, running Claude Code with its default model until
+    /// the person picks another.
+    pub fn new(context: Arc<dyn AgentContext>) -> Self {
+        Self {
+            context,
+            connection: Connection::default(),
+            permission: Permission::Ask,
+            entries: Vec::new(),
+            draft: String::new(),
+            running: false,
+            approvals: Vec::new(),
+            statuses: HashMap::new(),
+            checking: None,
+            models: CliKind::ClaudeCode.models().iter().map(|m| (*m).to_string()).collect(),
+            worker: None,
+            bridge: None,
+            folder: None,
+            read_only: false,
+            usage: Usage::default(),
+            cards: Vec::new(),
+            say: Vec::new(),
+            thread_ended: false,
+        }
+    }
+
+    /// The conversation so far.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Whether a turn is running.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The program and model the next turn runs.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// How many calls wait for the person's Allow.
+    pub fn waiting_approvals(&self) -> usize {
+        self.approvals.len()
+    }
+
+    /// Run `connection` from the next turn on; another program starts a new conversation there.
+    pub fn set_connection(&mut self, connection: Connection) {
+        if connection.kind != self.connection.kind {
+            self.models = crate::models(connection.kind);
+            self.check_programs();
+        }
+        if let Some(w) = &self.worker {
+            let _ = w.set_connection(connection.clone());
+        }
+        self.connection = connection;
+    }
+
+    /// Ask before what the app names, or run everything at once (still inside the agent folders).
+    pub fn set_permission(&mut self, permission: Permission) {
+        self.permission = permission;
+        if let Some(w) = &self.worker {
+            w.set_permission(permission);
+        }
+    }
+
+    pub fn permission(&self) -> Permission {
+        self.permission
+    }
+
+    /// The app's read-only mode on or off: the next turn gets the read-only tool set.
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+        if let Some(w) = &self.worker {
+            w.set_read_only(on);
+        }
+    }
+
+    /// Save the conversation in `folder` from now on (the document's chat), reading back the one
+    /// saved there; `None` keeps it in memory only.
+    pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        self.save();
+        self.folder = folder;
+        self.entries.clear();
+        self.usage = Usage::default();
+        if let Some(path) = self.transcript_path()
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            match serde_json::from_slice::<TranscriptFile>(&bytes) {
+                Ok(file) if file.version == 1 => {
+                    self.entries = file.entries;
+                    self.connection = file.connection;
+                }
+                Ok(_) => log::warn!("the saved chat was written by another version"),
+                Err(e) => log::warn!("the saved chat is damaged: {e}"),
+            }
+        }
+        if let Some(w) = &self.worker {
+            let _ = w.set_history(self.session_path());
+        }
+    }
+
+    fn transcript_path(&self) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.join("transcript.json"))
+    }
+
+    fn session_path(&self) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.join("session.json"))
+    }
+
+    /// Save the transcript, when the conversation has a folder.
+    pub fn save(&self) {
+        let Some(path) = self.transcript_path() else { return };
+        let file = TranscriptFile { version: 1, entries: self.entries.clone(), connection: self.connection.clone() };
+        match serde_json::to_vec(&file) {
+            Ok(bytes) => {
+                if let Err(e) = crate::write_private(&path, &bytes) {
+                    log::warn!("{e}");
+                }
+            }
+            Err(e) => log::warn!("can't encode the chat: {e}"),
+        }
+    }
+
+    /// Look for the programs again (off the UI thread); the panel shows what it finds.
+    pub fn check_programs(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("craft-agent-check".into()).spawn(move || {
+            let found: Vec<(CliKind, Status)> = CliKind::ALL.iter().map(|k| (*k, crate::status(*k))).collect();
+            let _ = tx.send(found);
+        });
+        if spawned.is_ok() {
+            self.checking = Some(rx);
+        }
+    }
+
+    /// What the panel knows of `kind`'s program; `None` while it was not looked for.
+    pub fn status(&self, kind: CliKind) -> Option<&Status> {
+        self.statuses.get(&kind)
+    }
+
+    /// Run the agent's waiting tool calls with `tools`, each confined to `roots` (the agent
+    /// folders), and take in what the agent reported. Call it every frame, the panel shown or not.
+    pub fn serve(&mut self, ctx: &egui::Context, tools: &mut dyn AgentTools, roots: &Roots) {
+        if let Some(rx) = &self.checking {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.statuses = found.into_iter().collect();
+                    self.checking = None;
+                }
+                Err(TryRecvError::Disconnected) => self.checking = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(bridge) = &self.bridge {
+            bridge.serve(tools, roots);
+        }
+        let mut events = Vec::new();
+        if let Some(w) = &self.worker {
+            while let Ok(e) = w.events.try_recv() {
+                events.push(e);
+            }
+        }
+        for e in events {
+            self.apply(e);
+        }
+        if let Some(w) = &self.worker
+            && !w.alive()
+            && !self.thread_ended
+        {
+            self.thread_ended = true;
+            self.running = false;
+            self.deny_all();
+        }
+        for (text, politeness) in self.say.drain(..) {
+            announce(ctx, text, politeness);
+        }
+    }
+
+    /// Apply one event from the agent thread.
+    fn apply(&mut self, event: ChatEvent) {
+        let words = AgentWords::default();
+        match event {
+            ChatEvent::Text(t) => {
+                if let Some(Entry::Assistant(text)) = self.entries.last_mut() {
+                    text.push_str(&t);
+                } else {
+                    self.entries.push(Entry::Assistant(t));
+                }
+            }
+            ChatEvent::ToolStart { name, args, .. } => {
+                self.drop_empty_answer();
+                let title = self.context.tool_title(&name, &args);
+                self.entries.push(Entry::Tool { title, summary: String::new(), state: ToolState::Running });
+            }
+            ChatEvent::ToolEnd { ok, title, text, .. } => {
+                let state = if ok { ToolState::Ok } else { ToolState::Failed };
+                let running = self.entries.iter().rposition(|e| matches!(e, Entry::Tool { state: ToolState::Running, .. }));
+                match running.and_then(|i| self.entries.get_mut(i)) {
+                    Some(Entry::Tool { state: s, summary, title: t, .. }) => {
+                        *s = state;
+                        *summary = text;
+                        if !title.is_empty() {
+                            *t = title;
+                        }
+                    }
+                    _ => self.entries.push(Entry::Tool { title, summary: text, state }),
+                }
+            }
+            ChatEvent::Permission { name, args, reason, reply, .. } => {
+                self.say.push((words.asks.fill(&[("tool", &name), ("reason", &reason)]), Politeness::Assertive));
+                self.approvals.push(Approval { name, reason, detail: crate::approval_detail(&args), reply });
+            }
+            ChatEvent::Shown(Shown::Code { language, code }) => self.entries.push(Entry::Code { language, code }),
+            ChatEvent::Shown(Shown::App(card)) => self.cards.push(card),
+            ChatEvent::Usage(u) => self.usage = u,
+            ChatEvent::Error(e) => {
+                self.drop_empty_answer();
+                self.say.push((words.failed.fill(&[("error", &e)]), Politeness::Assertive));
+                self.entries.push(Entry::Error(e));
+                self.running = false;
+            }
+            ChatEvent::Done { stopped } => {
+                let failed = matches!(self.entries.last(), Some(Entry::Error(_)));
+                self.running = false;
+                self.drop_empty_answer();
+                // A tool still running when the turn ended did not finish.
+                for e in &mut self.entries {
+                    if let Entry::Tool { state: s @ ToolState::Running, .. } = e {
+                        *s = ToolState::Failed;
+                    }
+                }
+                // Calls still waiting can't be answered any more.
+                self.deny_all();
+                if stopped {
+                    self.entries.push(Entry::Note(words.stopped.as_str().to_owned()));
+                    self.say.push((words.stopped.as_str().to_owned(), Politeness::Polite));
+                } else if !failed {
+                    self.say.push((words.finished.as_str().to_owned(), Politeness::Polite));
+                }
+                self.save();
+            }
+        }
+    }
+
+    fn drop_empty_answer(&mut self) {
+        if matches!(self.entries.last(), Some(Entry::Assistant(t)) if t.trim().is_empty()) {
+            self.entries.pop();
+        }
+    }
+
+    /// Send `text` as the next request, with the app's document summary `context` before it. Starts
+    /// the agent thread on the first request. Refused while a turn runs or for empty text.
+    pub fn send(&mut self, ctx: &egui::Context, text: &str, context: Option<String>) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("there is nothing to send".into());
+        }
+        if self.running {
+            return Err("the agent is still working on the last request".into());
+        }
+        if self.worker.as_ref().is_none_or(|w| !w.alive()) {
+            self.start(ctx);
+        }
+        let worker = self.worker.as_ref().ok_or_else(|| "the agent could not start".to_string())?;
+        worker.send_turn(text.to_string(), context, Vec::new(), self.read_only)?;
+        self.entries.push(Entry::User(text.to_string()));
+        self.running = true;
+        self.thread_ended = false;
+        Ok(())
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let wake: Arc<dyn Fn() + Send + Sync> = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let (bridge, remote) = bridge::pair(wake.clone());
+        let worker = Worker::spawn(self.connection.clone(), self.context.clone(), remote, wake);
+        worker.set_permission(self.permission);
+        worker.set_read_only(self.read_only);
+        let _ = worker.set_history(self.session_path());
+        self.bridge = Some(bridge);
+        self.worker = Some(worker);
+    }
+
+    /// Stop the running turn (the program is ended) and deny what waits for an Allow.
+    pub fn stop(&mut self) {
+        if let Some(w) = &self.worker {
+            w.stop();
+        }
+        self.deny_all();
+    }
+
+    /// Start a new conversation: the transcript and the program's conversation are forgotten.
+    pub fn new_chat(&mut self) {
+        self.stop();
+        self.entries.clear();
+        self.usage = Usage::default();
+        if let Some(w) = &self.worker {
+            let _ = w.clear();
+        }
+        self.save();
+    }
+
+    /// Answer the call waiting at `index`: run it (`allow`) or refuse it.
+    pub fn answer(&mut self, index: usize, allow: bool) {
+        if index < self.approvals.len() {
+            let a = self.approvals.remove(index);
+            let _ = a.reply.send(allow);
+        }
+    }
+
+    fn deny_all(&mut self) {
+        for a in self.approvals.drain(..) {
+            let _ = a.reply.send(false);
+        }
+    }
+
+    /// The cards tool results asked the app to show ([`Shown::App`]), taken out.
+    pub fn take_cards(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.cards)
+    }
+}
+
+impl Drop for AgentPanelState {
+    fn drop(&mut self) {
+        self.deny_all();
+        self.save();
+    }
+}
+
+/// What the panel did this pass.
+#[derive(Debug)]
+#[non_exhaustive]
+#[must_use]
+pub struct AgentPanelOutput {
+    /// The panel's response.
+    pub response: Response,
+    /// The cards tool results asked the app to show since the last pass ([`Shown::App`]).
+    pub cards: Vec<Value>,
+    /// A request was sent this pass.
+    pub sent: bool,
+}
+
+impl Outcome for AgentPanelOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// The agent panel over an [`AgentPanelState`]: from the top, the agent program and model pickers,
+/// New chat and the Ask-first switch; the conversation (scrolling, kept at its end as it grows):
+/// the person's requests, the agent's answers as selectable text, a card per tool call whose state
+/// reads in words ("…: done"), code blocks, errors with Try again, the approval cards with Allow and
+/// Deny, and Working… while a turn runs; then the composer (Enter sends, Shift+Enter breaks the
+/// line) with Send, or Stop while a turn runs.
+#[derive(Pattern)]
+pub struct AgentPanel<'a> {
+    label: Label,
+    state: &'a mut AgentPanelState,
+}
+
+impl<'a> AgentPanel<'a> {
+    pub fn new(state: &'a mut AgentPanelState) -> Self {
+        AgentPanel { label: Label::Empty, state }
+    }
+
+    /// Shows the panel; `tools` gives the document summary a request carries.
+    pub fn show(self, ui: &mut Ui, tools: &mut dyn AgentTools) -> AgentPanelOutput {
+        let AgentPanel { label, state } = self;
+        let words = Env::of(ui).words::<AgentWords>();
+        let label = if matches!(label, Label::Empty) { words.title.clone() } else { label };
+        if state.statuses.is_empty() && state.checking.is_none() {
+            state.check_programs();
+        }
+        let mut sent = false;
+        let shown = Stack::new().label(label).fill().show(ui, |ui, _| {
+            header(ui, state, &words);
+            Stack::new().label(words.title.clone()).fill().scroll(Scroll::vertical().anchored_end()).show(ui, |ui, _| {
+                conversation(ui, state, &words);
+            });
+            sent = composer(ui, state, &words, tools);
+        });
+        AgentPanelOutput { response: shown.output, cards: state.take_cards(), sent }
+    }
+}
+
+/// The pickers, New chat and the Ask-first switch.
+fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
+    let programs: Vec<Choice<CliKind>> = CliKind::ALL.iter().map(|k| Choice::new(*k, Label::from(k.label().to_string()))).collect();
+    let mut models: Vec<Choice<String>> = vec![Choice::new(String::new(), words.default_model.clone())];
+    models.extend(state.models.iter().map(|m| Choice::new(m.clone(), Label::from(m.clone()))));
+    let kind = state.connection.kind;
+    let model = state.connection.model.clone();
+    let mut picked_kind = None;
+    let mut picked_model = None;
+    let mut new_chat = false;
+    Row::new().show(ui, |ui, _| {
+        picked_kind = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui).value().copied();
+        if models.len() > 1 {
+            picked_model = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui).value().cloned();
+        }
+        new_chat = Button::new(words.new_chat.clone()).enabled(!state.entries.is_empty()).show(ui).clicked();
+    });
+    let ask = state.permission == Permission::Ask;
+    let mut toggled = None;
+    Field::new(words.ask_first.clone()).id_salt("ask").layout(FieldLayout::After).show(ui, |ui, _| {
+        toggled = Checkbox::new(Bind::given(ask)).show(ui).events.landed().copied();
+    });
+    if let Some(kind) = picked_kind.filter(|k| *k != state.connection.kind) {
+        state.set_connection(Connection::new(kind, ""));
+    } else if let Some(model) = picked_model.filter(|m| *m != state.connection.model) {
+        state.set_connection(Connection::new(state.connection.kind, model));
+    }
+    if let Some(ask) = toggled.filter(|a| *a != (state.permission == Permission::Ask)) {
+        state.set_permission(if ask { Permission::Ask } else { Permission::Auto });
+    }
+    if new_chat {
+        state.new_chat();
+    }
+    if state.read_only {
+        Notice::new(Tone::Neutral, words.read_only.clone()).layout(NoticeLayout::Inline).show(ui);
+    }
+}
+
+/// The conversation, the approval cards and Working….
+fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
+    program_notice(ui, state, words);
+    if state.entries.is_empty() && !state.running {
+        Text::new(words.empty.fill(&[("program", state.connection.kind.label())])).shade(Shade::Muted).show(ui);
+    }
+    let agent = state.context.agent_name();
+    let last_error = state.entries.iter().rposition(|e| matches!(e, Entry::Error(_)));
+    let mut retry = false;
+    for (i, entry) in state.entries.iter().enumerate() {
+        match entry {
+            Entry::User(text) => {
+                Text::new(words.you.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                SelectableText::new(words.you.clone(), text).multiline().show(ui);
+            }
+            Entry::Assistant(text) => {
+                if !text.trim().is_empty() {
+                    Text::new(Label::from(agent.clone())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    SelectableText::new(words.answer.clone(), text).multiline().show(ui);
+                }
+            }
+            Entry::Tool { title, summary, state: s } => {
+                let line = match s {
+                    ToolState::Running => words.tool_running.fill(&[("title", title)]),
+                    ToolState::Ok => words.tool_done.fill(&[("title", title)]),
+                    ToolState::Failed => words.tool_failed.fill(&[("title", title)]),
+                };
+                let mut text = Text::new(Label::from(line)).role(TypeRole::Caption);
+                if *s == ToolState::Failed {
+                    text = text.tone(Tone::Bad);
+                }
+                text.show(ui);
+                if !summary.is_empty() {
+                    Text::new(Label::from(summary.clone())).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                }
+            }
+            Entry::Note(text) => {
+                Text::new(Label::from(text.clone())).shade(Shade::Faint).show(ui);
+            }
+            Entry::Code { code, .. } => {
+                SelectableText::new(words.code.clone(), code).multiline().mono().show(ui);
+            }
+            Entry::Error(text) => {
+                let mut notice = Notice::new(Tone::Bad, Label::from(text.clone())).layout(NoticeLayout::Inline);
+                let can_retry = Some(i) == last_error && !state.running && last_request(&state.entries[..i]).is_some();
+                if can_retry {
+                    notice = notice.action(NoticeAction::new(words.try_again.clone()));
+                }
+                retry |= notice.show(ui).action == Some(0) && can_retry;
+            }
+        }
+    }
+    let mut answered = None;
+    for (i, a) in state.approvals.iter().enumerate() {
+        let message = words.asks.fill(&[("tool", &a.name), ("reason", &a.reason)]);
+        let mut notice = Notice::new(Tone::Warn, Label::from(message))
+            .layout(NoticeLayout::Inline)
+            .action(NoticeAction::new(words.allow.clone()))
+            .action(NoticeAction::new(words.deny.clone()));
+        if !a.detail.is_empty() {
+            notice = notice.lines([Label::from(a.detail.clone())]);
+        }
+        match notice.show(ui).action {
+            Some(0) => answered = Some((i, true)),
+            Some(1) => answered = Some((i, false)),
+            _ => {}
+        }
+    }
+    if state.running {
+        Row::new().show(ui, |ui, _| {
+            Spinner::new().show(ui);
+            Text::new(words.working.clone()).shade(Shade::Muted).show(ui);
+        });
+    }
+    if state.thread_ended {
+        Notice::new(Tone::Bad, words.thread_ended.clone()).layout(NoticeLayout::Inline).show(ui);
+    }
+    if state.usage != Usage::default() {
+        let line = words.usage.fill(&[("input", &state.usage.input.to_string()), ("output", &state.usage.output.to_string())]);
+        Text::new(Label::from(line)).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+    }
+    if let Some((i, allow)) = answered {
+        state.answer(i, allow);
+    }
+    if retry && let Some(text) = last_request(&state.entries).map(str::to_string) {
+        state.draft = text;
+    }
+}
+
+/// What the person sent last in `entries`, for Try again.
+fn last_request(entries: &[Entry]) -> Option<&str> {
+    entries.iter().rev().find_map(|e| if let Entry::User(t) = e { Some(t.as_str()) } else { None })
+}
+
+/// Where the chosen program stands, when it can't run a turn now.
+fn program_notice(ui: &mut Ui, state: &AgentPanelState, words: &AgentWords) {
+    let kind = state.connection.kind;
+    let (tone, text) = match state.statuses.get(&kind) {
+        None if state.checking.is_some() => (Tone::Neutral, words.checking.as_str().to_owned()),
+        Some(Status::Missing) => (Tone::Warn, words.missing.fill(&[("program", kind.label()), ("command", kind.install_command(cfg!(windows)))])),
+        Some(Status::SignedOut(_)) => (Tone::Warn, words.signed_out.fill(&[("program", kind.label()), ("command", kind.login_command())])),
+        Some(Status::Unsupported) => (Tone::Warn, words.unsupported.as_str().to_owned()),
+        _ => return,
+    };
+    Notice::new(tone, Label::from(text)).layout(NoticeLayout::Inline).show(ui);
+}
+
+/// The composer and Send or Stop; whether a request was sent.
+fn composer(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords, tools: &mut dyn AgentTools) -> bool {
+    let running = state.running;
+    let field = TextField::new(words.message.clone(), Bind::bound(&mut state.draft))
+        .placeholder(words.placeholder.clone())
+        .lines(2)
+        .max_lines(8)
+        .wraps()
+        .submits()
+        .submit_key(SubmitKey::Enter)
+        .sizing(Sizing::FillWidth)
+        .show(ui);
+    let submitted = field.submitted;
+    let mut send = false;
+    let mut stop = false;
+    Row::new().show(ui, |ui, _| {
+        if running {
+            stop = Button::new(words.stop.clone()).show(ui).clicked();
+        } else {
+            send = Button::new(words.send.clone()).enabled(!state.draft.trim().is_empty()).show(ui).clicked();
+        }
+    });
+    if stop {
+        state.stop();
+        return false;
+    }
+    if (send || submitted) && !running && !state.draft.trim().is_empty() {
+        let text = std::mem::take(&mut state.draft);
+        let context = tools.context();
+        if let Err(e) = state.send(ui.ctx(), &text, context) {
+            state.draft = text;
+            state.entries.push(Entry::Error(e));
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct App;
+
+    impl AgentContext for App {
+        fn app_id(&self) -> &str {
+            "sample"
+        }
+        fn app_name(&self) -> &str {
+            "Sample"
+        }
+        fn instructions(&self) -> String {
+            "rules".into()
+        }
+        fn approval(&self, _tool: &str, _args: &Value) -> Option<String> {
+            None
+        }
+        fn tool_title(&self, tool: &str, _args: &Value) -> String {
+            format!("Run {tool}")
+        }
+    }
+
+    fn state() -> AgentPanelState {
+        AgentPanelState::new(Arc::new(App))
+    }
+
+    #[test]
+    fn a_turn_reads_as_answer_cards_and_an_end() {
+        let mut s = state();
+        s.entries.push(Entry::User("make it blue".into()));
+        s.running = true;
+        s.apply(ChatEvent::Text("On it.".into()));
+        s.apply(ChatEvent::Text(" Done soon.".into()));
+        s.apply(ChatEvent::ToolStart { id: "1".into(), name: "fill".into(), args: json!({}) });
+        s.apply(ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "filled".into() });
+        s.apply(ChatEvent::ToolStart { id: "2".into(), name: "save".into(), args: json!({}) });
+        s.apply(ChatEvent::Done { stopped: false });
+        assert!(!s.running());
+        assert_eq!(s.entries()[1], Entry::Assistant("On it. Done soon.".into()), "streamed text joins one answer");
+        assert!(matches!(&s.entries()[2], Entry::Tool { title, state: ToolState::Ok, summary } if title == "Run fill" && summary == "filled"));
+        assert!(matches!(&s.entries()[3], Entry::Tool { state: ToolState::Failed, .. }), "a call the turn's end cut off did not finish");
+        assert!(s.say.iter().any(|(t, _)| t.contains("finished")), "the end is announced");
+    }
+
+    #[test]
+    fn stop_denies_what_waits_and_an_error_is_announced() {
+        let mut s = state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission {
+            id: "1".into(),
+            name: "save_file".into(),
+            args: json!({"path": "a.png"}),
+            reason: "writes a file".into(),
+            reply: tx,
+        });
+        assert_eq!(s.waiting_approvals(), 1);
+        assert!(s.say.iter().any(|(t, p)| t.contains("save_file") && *p == Politeness::Assertive), "an approval request is announced at once");
+        s.stop();
+        assert_eq!(rx.recv().ok(), Some(false), "a stopped turn's call is denied, not left waiting");
+        assert_eq!(s.waiting_approvals(), 0);
+        s.apply(ChatEvent::Error("Codex is not installed".into()));
+        s.apply(ChatEvent::Done { stopped: false });
+        assert!(matches!(s.entries().last(), Some(Entry::Error(_))));
+        assert!(!s.say.iter().any(|(t, _)| t.contains("finished")), "a failed turn is not announced as finished");
+    }
+
+    #[test]
+    fn an_allowed_call_is_answered_once_and_the_transcript_round_trips() {
+        let mut s = state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission { id: "1".into(), name: "open".into(), args: json!({}), reason: "reads a file".into(), reply: tx });
+        s.answer(0, true);
+        s.answer(0, true);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![true]);
+        let dir = std::env::temp_dir().join(format!("craft-agent-panel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.set_folder(Some(dir.clone()));
+        s.entries.push(Entry::User("hello".into()));
+        s.connection = Connection::new(CliKind::Codex, "");
+        s.save();
+        let mut t = state();
+        t.set_folder(Some(dir.clone()));
+        assert_eq!(t.entries(), s.entries());
+        assert_eq!(t.connection().kind, CliKind::Codex);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct NoTools;
+
+    impl AgentTools for NoTools {
+        fn tools(&mut self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> crate::ToolResult {
+            crate::ToolResult::error("no tools here")
+        }
+    }
+
+    #[test]
+    fn the_panel_names_its_controls_and_a_deny_click_answers_the_agent() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut s = state();
+        // Found already: the test starts no program.
+        s.statuses = CliKind::ALL.iter().map(|k| (*k, Status::Ready(PathBuf::from(k.program())))).collect();
+        s.entries = vec![
+            Entry::User("make the title bigger".into()),
+            Entry::Assistant("Done: the title is 48 points now.".into()),
+            Entry::Tool { title: "Set text size".into(), summary: "1 layer".into(), state: ToolState::Ok },
+            Entry::Code { language: "json".into(), code: "{}".into() },
+            Entry::Error("Codex: usage limit reached".into()),
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission {
+            id: "1".into(),
+            name: "save_file".into(),
+            args: json!({"path": "a.png"}),
+            reason: "writes a file".into(),
+            reply: tx,
+        });
+        let shared = Rc::new(RefCell::new(s));
+        let panel = shared.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = AgentPanel::new(&mut panel.borrow_mut()).show(ui, &mut NoTools);
+        });
+        fixture.room(egui::vec2(420.0, 900.0)).settle();
+        for name in ["Agent program", "New chat", "Allow", "Deny", "Message to the agent", "Send", "Try again"] {
+            assert!(fixture.by_label(name).is_some(), "{name} is in the accessibility tree");
+        }
+        assert!(fixture.tree().is_disabled_key(fixture.by_label("Send").map(|t| t.node).expect("Send")), "nothing typed: Send is off");
+        let deny = fixture.by_label("Deny").expect("Deny");
+        fixture.click(&deny).settle();
+        assert_eq!(rx.try_recv().ok(), Some(false), "Deny refused the call");
+        assert_eq!(shared.borrow().waiting_approvals(), 0);
+        assert!(fixture.by_label("Allow").is_none(), "the answered card is gone");
+    }
+
+    #[test]
+    fn an_empty_request_and_one_during_a_turn_are_refused() {
+        let ctx = egui::Context::default();
+        let mut s = state();
+        assert!(s.send(&ctx, "   ", None).is_err());
+        s.running = true;
+        assert!(s.send(&ctx, "again", None).is_err());
+        assert!(s.entries().is_empty(), "nothing was sent");
+    }
+}

@@ -1,0 +1,47 @@
+# craft-agent
+
+The in-app agent window every Craft app can show: the person's own command-line agent (Claude
+Code, Codex or OpenCode, signed in with their own plan) works on the open document with the app's
+tools. First copied from FigCraft's in-app agent.
+
+## What the app supplies
+
+- `AgentTools`, on the UI thread: `tools()` lists the app's tools as MCP definitions, `call(name,
+  args, roots)` runs one confined to the agent folders `roots` (a `craft_mcp::roots::Roots`), and
+  `context()` is the document summary each request carries. The roots are an argument of every
+  call: the app passes its agent folders (`agent_folders`), as its `<app>-cli mcp` entry point
+  confines an outside agent.
+- `AgentContext`, read on the agent's threads: the app's id and name, its instructions for the
+  agent, which calls need the person's Allow (`approval`), which change the document
+  (`mutating`), card titles, built-in skills, an optional read-only tool set (`ReadOnly`) and an
+  optional look at the result after a turn that changed it (`Review`).
+
+## How a turn runs
+
+`Worker` owns the conversation on a thread of its own. A turn starts the program once,
+non-interactively, with only the app's tools: Claude Code with `--strict-mcp-config`, `--tools ""`,
+`--allowedTools mcp__<app>` and `--disable-slash-commands`; Codex in its read-only sandbox, the
+app's server under a name of its own (`<app>_app`); OpenCode with an agent of the app's that has
+only the app's tools. The program reaches the tools over a loopback MCP endpoint (`mcp_http`) on
+127.0.0.1 that refuses requests without the bearer token handed to the child, any `Origin` header
+and any `Host` that is not loopback. Each call passes Stop, the read-only refusal and the Ask/Auto
+gate (`Permission`), then runs in the window through the `bridge`. The next turn resumes the
+program's conversation by the session id it reported; Stop ends the program (on Windows the whole
+process tree of a `.cmd` launcher).
+
+The programs' JSON event streams are read as hostile input: a line is at most `cli::MAX_LINE`
+bytes (a longer one is passed over), a line that is not JSON is ignored, and counts that overflow
+saturate.
+
+## The panel (`ui`)
+
+`panel::AgentPanelState` (kept by the app) and `panel::AgentPanel` (a craft-ui pattern): the agent
+program and model pickers, New chat, the Ask-first switch, the transcript with tool cards, code
+blocks, errors with Try again and approval cards with Allow and Deny, Working… while a turn runs,
+and the composer with Send or Stop. Its words are `panel::AgentWords` (`agent.*`). The end of a
+turn, an error and an approval request are announced through the live region.
+
+## Not here yet
+
+The API-key providers (an Anthropic and an OpenAI-compatible client, with keys) stay in FigCraft
+for now. On the web (`wasm32`) the crate builds and every turn answers `UNSUPPORTED`.

@@ -156,6 +156,7 @@ impl Agent {
 
     /// Codex skips the added instructions on resume, so each resumed request states the mode; other
     /// programs get a reminder when their last known mode differs.
+    #[cfg(not(target_arch = "wasm32"))]
     fn request(&self, prompt: &str, resumed: bool) -> String {
         let read_only = self.turn_read_only.load(Ordering::Relaxed);
         let Some(set) = self.context.read_only() else { return prompt.to_string() };
@@ -168,6 +169,7 @@ impl Agent {
     }
 
     /// The app's instructions for this turn, with the read-only note while it reads only.
+    #[cfg(not(target_arch = "wasm32"))]
     fn system(&self) -> String {
         let rules = self.context.instructions();
         match self.context.read_only() {
@@ -311,6 +313,7 @@ struct HistoryFile {
 }
 
 /// The first line of a tool's text, at most 160 characters, for its card.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn summarize(text: &str) -> String {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     let mut s: String = first.chars().take(160).collect();
