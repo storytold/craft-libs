@@ -2,7 +2,7 @@
 
 The suite's font store: the font indexes of every source, exact lookup of a missing font, verified installs into the one folder every app's font catalog reads ([`craft-font-catalog`](../font-catalog/README.md)'s `font_store_dir`), and, per family at the user's request, copies in the OS user font folder so that every other program can use it.
 
-The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-font-index) (format 1.x), designed by @kntrttm for photocraft#1135 and #2453. Every font file and licence in an index has a size and a sha256, and only families under a licence that allows redistribution (OFL, Apache 2.0, Ubuntu Font Licence) are listed.
+The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-font-index) (format 1.x), designed by @kntrttm for photocraft#1135 and #2453. Every font file and licence in an index has a size and a sha256, and only families under a licence that allows redistribution are listed: OFL, Apache 2.0 and the Ubuntu Font Licence, and from format 1.3 also MIT, CC0, CC-BY, Bitstream Vera and DejaVu (`LICENSES`). A built-in source may list others its curators accepted; their value is kept as written. A user's or a host's index only lists `LICENSES`; a family under another is left out with a warning.
 
 ## Sources
 
@@ -10,6 +10,7 @@ The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-
 |---|---|---|---|
 | Google Fonts | `google/fonts` | yes | [google/fonts](https://github.com/google/fonts) at the commit the index records |
 | Noto | `notofonts` | yes | [notofonts](https://github.com/notofonts) repositories at the commits and release tags the index records (the full CJK fonts from noto-cjk, and script families, widths and UI variants Google Fonts lacks) |
+| Craft Fonts | `artcraft-fonts` | yes | the font files' own repositories and release archives, as listed by [craft-font-mirror](https://github.com/storytold/craft-font-mirror) at the commit the index records; its URL templates try the Craft Fonts file service (`fonts.artcraft.build`, by sha256) first, then jsDelivr, then raw GitHub |
 | An index the user adds | `user:<host>/<id>` | never | wherever its URL templates point (https only) |
 | An index the build's host gives | `host:<id>` | never | wherever its URL templates point (https only) |
 
@@ -42,11 +43,12 @@ An index may list a single file, so a host that hands over one face at a time ne
 | Optional preview service | Off unless set: craft-libs has no default address. `CRAFT_FONT_PREVIEW_URL`, else the `preview_service` field of `settings.json` (`FontStore::set_preview_service`, user only, `Error::NotAllowed` for an agent), else the host's default (`FontStore::with_default_preview_service`), which is never saved, so clearing the setting brings it back and other apps sharing the store don't see it. `FontStore::preview_service()` returns the one in effect and `preview_service_source()` says whether it is `Env`, `Saved`, `Default` or `None`; the variable's name is `PREVIEW_SERVICE_ENV`. A `settings.json` that exists but can't be read or parsed means no saved service and no host default. Installs and `legal_text` try the service's mirror only for curated families (the built-in sources, `Family::is_curated`), so the hashes of files from sources the user added are never sent to it. https only; http is accepted only for the addresses `127.0.0.1` and `::1`, never for a host name, which a resolver can point off the machine. A trailing slash is dropped. Example: `CRAFT_FONT_PREVIEW_URL=https://fonts.example.com`. |
 | Previews setting | `previews` in `settings.json`, on by default: `FontStore::previews_enabled()`, `set_previews_enabled(bool)` (user only, `Error::NotAllowed` for an agent). The app fetches previews from a set service only while it is on; installs ignore it. |
 | Preview client | `preview`: subset keys and URLs (`PreviewKey`, `Codepoints`, `SampleHash`), the disk cache (`DiskCache`, least recently used out past 50 MB) and the pool that fetches and decodes WOFF2 subsets on threads of its own (`Previews`). The pool reads the service, the previews setting, the client and the cache folder through `PreviewStore`, which the font manager's `Installer` builds on. It requests nothing without a service or with previews off; cached subsets still load. |
+| Web font decoding | `decode_woff` and `decode_woff2` convert web font bytes to OpenType data; `decode_woff2_bounded` takes the size limit from the caller. All three functions are available on native and wasm32 targets. |
 | Craft apps only setting | `craft_apps_only` in `settings.json`, off by default: `FontStore::craft_apps_only()`, `set_craft_apps_only(bool)` (user only, `Error::NotAllowed` for an agent). It is the default for families with no choice of their own (`available_to_all` below): while it is off, craft-font-manager copies each family it installs into the OS user font folder. The setting only records the choice; installed families keep theirs. |
 | Mirror first | With a service set, an install requests `<service>/v1/files/<sha256>` for each font file and `<service>/v1/licences/<sha256>` for a licence (when the index gives its sha256) before the index's URLs. The size and sha256 checks are the same, and a response that fails them moves on to the next URL. |
 | One HTTP client | `Client`: ureq with rustls and the webpki roots, HTTPS only (plain http only to `127.0.0.1` or `::1`, following no redirects, for a preview service run locally), no cookies, `User-Agent: craft-font-store/<version>`. Timeouts: 15 s to connect, 30 s to the response headers, 10 minutes per file. |
 
-A file's URLs come from its source's URL templates, best first. Both built-in sources use `https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}`, then `https://raw.githubusercontent.com/{repo}/{ref}/{path}`. The store tries the next URL after any failure: a network error, an HTTP error (jsDelivr answers 403 for files over 20 MB, such as the Noto Serif CJK fonts), or bytes that don't verify.
+A file's URLs come from URL templates, best first: the file's own `file_urls`, else its family's, else its source's (entry and family templates are format 1.3). A template names `{path}`, `{repo}` and `{ref}`, or `{sha256}` (format 1.3), filled with the file's sha256, so a source can list a mirror by hash first (`https://fonts.artcraft.build/v1/files/{sha256}`). Google Fonts and Noto use `https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}`, then `https://raw.githubusercontent.com/{repo}/{ref}/{path}`. The store tries the next URL after any failure: a network error, an HTTP error (jsDelivr answers 403 for files over 20 MB, such as the Noto Serif CJK fonts), or bytes that don't verify.
 
 ## The index
 
@@ -54,24 +56,49 @@ A file's URLs come from its source's URL templates, best first. Both built-in so
 
 | Call | What it does |
 |---|---|
-| `Index::bundled()` (feature `bundled-index`) | The pinned built-in indexes compiled in: about 620 KB gzipped, no request. |
+| `Index::bundled()` (feature `bundled-index`) | The pinned built-in indexes compiled in: about 2 MB gzipped, no request. |
 | `FontStore::offline_indexes()` (feature `bundled-index`) | The bundled indexes and the user's sources as last fetched. |
 | `FontStore::cached_indexes(&PINNED_INDEX)` | The indexes the last `fetch_indexes` saved, when its `sources.json` is the pin's and every built-in index matches it, with the user's sources. |
 | `FontStore::fetch_indexes(&PINNED_INDEX, &cancel)` | Downloads `sources.json`, every gzipped index it lists and every user source, checks them and saves them. An index that fails is reported in `Index::problems()`; the others load. Needs the network on. |
 | `Index::from_bytes(bytes)`, `Index::from_user_bytes(bytes, url)`, `Index::from_host_bytes(bytes, id)` | One index file, JSON or gzipped JSON. |
 | `Index::merge(indexes)` | One index of several. |
 
-Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
+Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates that name `{path}` or `{sha256}` and no placeholder in the host, https archive URLs with a relative member, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
 
 | Call | What it gives |
 |---|---|
 | `index.sources()`, `index.source_of(family)` | Each source's name, homepage, curated flag, commit, and families or files left out with why (a licence, or in a host's index a font collection). |
 | `family.source`, `family.is_curated()` | The family's source ID, and whether that source is curated. |
-| `index.file_urls(family, file)`, `index.license_urls(family)` | The URLs to try, best first. |
+| `index.file_urls(family, file)`, `index.license_urls(family)`, `index.notice_urls(family)`, `index.text_file_urls(family, file)` | The URLs to try, best first. |
+| `family.license_spdx`, `family.extra_files`, `file.archive` | Format 1.3: the licence as an SPDX expression, other text files that come with the fonts (`kind` `fontlog`, `authors`), located like the licence, and the archive a file is in (`url`, `sha256`, optional `size`, `member`). A file in an archive has only the URLs of templates without `{path}`; in a host's index it needs at least one, since a host's consumers fetch by URL only. `FontStore::download_files` gets files without installing them, from their archive too. |
 | `family.tags`, `family.copyright`, `family.reserved_names`, `family.notice_file`, `family.upstream` | Format 1.2: design traits, the copyright notice, the Reserved Font Names (a client that modifies a font renames it when there are any), an Apache family's `NOTICE` file and where the family is developed. Absent in a 1.1 index: empty or `None`. |
 | `file.instances`, `file.list_instance` | Format 1.2: a variable font's named instances, and the position of the one a font list shows (`None`: the default instance). |
 | `index.samples()`, `index.sample(script)` | Format 1.2: the default preview text of each script. When sources have one for the same script, the first source's wins. |
 | `index.sample_text(family, file)` | The file's preview text: its own `sample_text`, else the sample of its `sample_script`, else of the family's `sample_script`. |
+
+## Signed index records
+
+The index repository publishes a signed record for each change: `index-pin.json` names a commit and the sha256 of its `sources.json`, with `issued` (Unix seconds at signing) as its serial and `reader`, the index format a client needs. Its signature envelope `index-pin.json.sig` holds raw SLH-DSA-SHA2-128s (FIPS 205) signatures over the exact bytes, verified with RustCrypto `slh-dsa`. Formats: `docs/signing.md` in storytold/craft-font-index.
+
+| Call | What it does |
+|---|---|
+| `Trust::compiled()` | The compiled-in public keys (`assets/`): the CI key that signs routine records and the root key, held offline by the maintainers, that signs key lists and emergency records. |
+| `trust.verify_record(bytes, sig, keys, now)` | Checks the signature, then the record: this repository, 40-hex commit, 64-hex sha256, a `reader` with major 1 and minor at most `READER_MINOR`, and `issued` at most `MAX_AHEAD` (1 day) ahead of `now`. |
+| `trust.verify_key_list(bytes, sig)` | Checks a root-signed `index-keys.json`: its `serial`, `pin_floor` and the CI signers that replace the compiled-in ones. |
+| `SignedIndex::accept_record`, `accept_key_list` | The rollback rules: a record needs an `issued` above the floor (the bundled record's, the key list's `pin_floor` and the accepted record's); a key list needs a higher `serial`, and drops an accepted record its signers no longer cover. |
+| `FontStore::signed_index(&trust)`, `save_record`, `save_key_list` | The accepted record and key list in `indexes/`, each saved with its signature in one file (`index-pin.json.saved`, `index-keys.json.saved`) so a crash leaves the old pair or the new one, and verified again on every read; a saved file that can't be read is reported. Only a newer file replaces a saved one, under the store lock, so every app on the store folder shares them. |
+
+A signer is a set of keys; a file is signed by it when every one of its keys has a valid signature. The required keys come from the compiled-in keys or the accepted key list, never from the envelope, so taking a signature out can't weaken the check; signatures by an unknown algorithm or key are ignored. Every failure is a `SignedError` with a reason. `SignedIndex` and `Trust` fetch nothing: the records are passed in. The store fetches them as below.
+
+### Following the latest record
+
+| Call | Does |
+|---|---|
+| `store.current_indexes(&trust)` | The built-in font list without a request: the accepted record's indexes from the cache, else the bundled ones (feature `bundled-index`), with the user's sources as last fetched. `Index::issued()` is the record's date. |
+| `store.refresh_indexes(&trust, &cancel)` | The user's Refresh: asks now, and fetches the user's sources. |
+| `store.update_indexes(&trust, &cancel)` | The same, but only when the last successful check is `CHECK_INTERVAL` (24 h) old; else `current_indexes`. |
+
+Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask the preview service (`<service>/v1/index-pin.json` and `.sig`, and `index-keys.json`) first, then the index repository's latest GitHub release; a record and signature that don't match are fetched once more. The first record that verifies and is newer than the one in use wins; its `sources.json` and indexes are downloaded at its commit only when the cache lacks them, checked down the sha chain, and the record is saved last. Nothing is replaced unless everything checks out. Each failure is a `SourceProblem` in `Index::problems()` with a `ProblemKind` a host words in its own language: `Unreachable` (the list in use is dated `Index::issued()`), `NotVerified`, `Rollback`, `NeedsNewerApp`, `Incomplete`. `fetch_indexes(&IndexPin)` stays for a service that mirrors one pinned commit.
 
 ## Exact matches only
 
@@ -82,6 +109,12 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | `index.find_postscript(name)` | The PostScript name, case included. A name that families of different names share is `Unavailable::Ambiguous`; look it up in the document's family with `Family::face_by_postscript`. |
 
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
+
+## Listing collection faces
+
+`list_collection_faces(bytes)` lists the physical faces of a TTC or OTC in file order. Each entry gives its zero-based face index, readable family and style names with typographic names preferred, a flag for incomplete names, and the indicated TrueType or OpenType CFF outline format when present. The result describes the file's faces without installing them or expanding named variable instances.
+
+The reader rejects malformed face directories and collections beyond its byte, face-count or record-work limits. Apps can use the returned index to open a selected face. The listing does not perform a structural preflight of every glyph.
 
 ## Installing
 
@@ -99,11 +132,11 @@ store.install_face(&index, face, &cancel, &mut |p| println!("{} of {} bytes", p.
 
 `install_family` installs every file of a family; `install_face` one file and the licence. Each file is:
 
-1. downloaded (at most its index size), with progress and cancellation;
+1. downloaded (at most its index size), with progress and cancellation. A file in an archive (format 1.3) that no URL gives comes from the archive: it is downloaded once per install (at most its `size`, else 512 MiB), checked against its sha256 (and every file's declared `size` for it), and the member unpacked through `craft-zip`, refused when the archive has two entries of one name or entries sharing their bytes, or when the member is a folder, a link, outside the archive or over the file's size. The archives an install keeps stay within 512 MiB together: one that would pass it drops the others, which are downloaded again if a later file needs them;
 2. checked: its size, its sha256, then that every face in it parses and has outlines (`verify_font`);
 3. saved under `.staging/` as `<name>.part`, which no font scan picks up.
 
-The licence file (`OFL.txt`, `LICENSE`) is checked against its size and sha256 and goes beside the fonts. For a format 1.0 index, which has no sha256 for it, only its size is checked (1 MiB at most).
+The licence file (`OFL.txt`, `LICENSE`) is checked against its size and sha256, from its archive when it has one, and goes beside the fonts. For a format 1.0 index, which has no sha256 for it, only its size is checked (1 MiB at most).
 
 When every file has passed, the store takes `.lock`, moves the files into the family's folder and writes `manifest.json` (written atomically through `craft-atomic`). If a move or the manifest fails, the files moved so far are taken back out and replaced files are restored. A failed or cancelled install leaves nothing behind. Files already installed with the same sha256 aren't downloaded again.
 
@@ -277,8 +310,8 @@ A crash leaves nothing the store loses track of:
 
 ## Web
 
-The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face` and `IndexPin` build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
+The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face`, `IndexPin` and the signed record checks build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
 
 ## Tests
 
-`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.
+`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. The follow tests (`src/store/follow/tests.rs`) serve signed fixture records (`tests/it/signed/follow/`) from that server. The signed-record tests (`tests/it/signed.rs`) verify signatures OpenSSL made: fixtures from `tests/it/signed/make-fixtures.sh` (signing in a debug build takes seconds per signature) and the cross-verification vector of storytold/craft-font-index in `tests/it/vectors/`. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.

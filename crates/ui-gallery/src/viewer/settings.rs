@@ -3,7 +3,7 @@
 use super::appearance::{CONTRASTS, DENSITIES, DIRECTIONS, MODES, MOTIONS, SCALES, SETS, TEXT_SIZES, theme_named};
 use super::catalog::Catalog;
 use super::layout;
-use super::state::{Preview, Viewer, Workspace};
+use super::state::Viewer;
 use craft_settings::Settings;
 use craft_ui::runtime::env::RootEnv;
 use serde::{Deserialize, Serialize};
@@ -33,10 +33,6 @@ pub struct GallerySettings {
     pub scale: String,
     /// The layout direction.
     pub direction: String,
-    /// The workspace the dock shows: `components` or `theme`.
-    pub workspace: String,
-    /// What the theme workspace's preview shows: `app` or `components`.
-    pub preview: String,
     /// The slug of the level the Overview shows; empty when none is chosen.
     pub level: String,
     /// The name of the story each component's card shows, by the component's registered type name.
@@ -47,11 +43,9 @@ pub struct GallerySettings {
     pub selected: String,
     /// The slugs of the levels that are open in the tree.
     pub open_levels: Vec<String>,
-    /// The components workspace's dock layout, as `layout::save` writes it. Its own field and its own text, so a layout
-    /// this build cannot read costs only the layout.
+    /// The dock layout, as `layout::save` writes it. Its own field and its own text, so a layout this build cannot read
+    /// costs only the layout.
     pub dock: String,
-    /// The theme workspace's dock layout, as `layout::save` writes it.
-    pub theme_dock: String,
 }
 
 impl Settings for GallerySettings {
@@ -74,15 +68,12 @@ impl GallerySettings {
             motion: MOTIONS.name(env.motion).to_owned(),
             scale: SCALES.name(env.scale).to_owned(),
             direction: DIRECTIONS.name(env.direction).to_owned(),
-            workspace: workspace_name(viewer.workspace).to_owned(),
-            preview: preview_name(viewer.preview).to_owned(),
             level: (*browser.level).clone(),
             stories: browser.story_of.iter().map(|(component, story)| ((*component).to_owned(), (*story).to_owned())).collect(),
             filter: (*browser.filter).clone(),
             selected: viewer.selected_type().unwrap_or_default().to_owned(),
             open_levels: viewer.open_levels(),
             dock: layout::save(&viewer.dock),
-            theme_dock: layout::save(&viewer.theme_dock),
         }
     }
 
@@ -100,16 +91,6 @@ impl GallerySettings {
         env.direction = DIRECTIONS.parse(&self.direction).unwrap_or(default.direction);
     }
 
-    /// The workspace these settings show; the components workspace when the name is unknown.
-    pub fn workspace(&self) -> Workspace {
-        if self.workspace == workspace_name(Workspace::Theme) { Workspace::Theme } else { Workspace::Components }
-    }
-
-    /// The preview these settings show; the app when the name is unknown.
-    pub fn preview(&self) -> Preview {
-        if self.preview == preview_name(Preview::Components) { Preview::Components } else { Preview::App }
-    }
-
     /// The story each component shows, for the components and stories `catalog` has.
     pub fn story_of(&self, catalog: &Catalog) -> HashMap<&'static str, &'static str> {
         let mut shown = HashMap::new();
@@ -120,19 +101,5 @@ impl GallerySettings {
             }
         }
         shown
-    }
-}
-
-fn workspace_name(workspace: Workspace) -> &'static str {
-    match workspace {
-        Workspace::Components => "components",
-        Workspace::Theme => "theme",
-    }
-}
-
-fn preview_name(preview: Preview) -> &'static str {
-    match preview {
-        Preview::App => "app",
-        Preview::Components => "components",
     }
 }

@@ -105,7 +105,8 @@ pub struct WorkSlice {
 impl WorkSlice {
     /// Whether there is time for another unit of work: the clock is before the slice's end. A
     /// manual clock that doesn't move never ends the slice, so a test advances it (past the
-    /// budget to end the slice) to step a job.
+    /// budget to end the slice) to step a job. On `wasm32-unknown-unknown` without `js`, the real
+    /// clock also stands still. Bound the work separately because a positive budget never expires.
     pub fn more(&self, clock: &Clock) -> bool {
         clock.now() < self.until
     }

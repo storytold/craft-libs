@@ -62,6 +62,33 @@ fn an_overlay_bar_takes_no_room_lies_in_the_end_padding_and_shows_only_under_the
     }
 }
 
+/// The bar of a container with `Scroll::clear` stands that far inside the container's end edge, and paints nothing in
+/// the strip it keeps clear.
+#[trial]
+fn an_overlay_bar_keeps_clear_of_the_containers_edge() {
+    const CLEAR: f32 = 3.0;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let seen = RefCell::new(Seen::default());
+        let scroll = Scroll::vertical().overlay().at_rest().clear(CLEAR);
+        let mut show = |ui: &mut Ui| with_env(ui, |o| o.direction = Some(direction), |ui| overlay(ui, &seen, scroll));
+        let mut frames = Frames::new();
+        frames.frame(vec![pointer::moved(AWAY)], &mut show);
+        frames.idle(4, &mut show);
+        let mut band = end_band(direction, seen.borrow().rect);
+        let strip = match direction {
+            Direction::Rtl => band.split_left_right_at_x(AT.min.x + CLEAR).0,
+            _ => band.split_left_right_at_x(AT.max.x - CLEAR).1,
+        };
+        match direction {
+            Direction::Rtl => band.min.x = strip.max.x,
+            _ => band.max.x = strip.min.x,
+        }
+        let shapes = frames.frame_shapes(&mut show);
+        assert!(paints_in(&shapes, band), "{direction:?}: the bar shows in the rest of the padding: {band:?}");
+        assert!(!paints_in(&shapes, strip), "{direction:?}: the strip along the edge stays clear: {strip:?}");
+    }
+}
+
 #[trial]
 fn an_overlay_bar_at_rest_shows_in_the_end_padding_while_the_pointer_is_away() {
     for direction in [Direction::Ltr, Direction::Rtl] {

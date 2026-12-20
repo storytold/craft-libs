@@ -50,7 +50,7 @@ impl Component for ChartSheet<'_> {
         let data = |token| DataColor::new(cx.color(token).egui());
         ChartSheetStyle {
             metrics: craft_behavior::Metrics::new(),
-            series: [color.accent.solid, color.status.good.solid, color.status.warn.solid, color.status.bad.solid].map(data),
+            series: [color.accent.indicator, color.status.good.solid, color.status.warn.solid, color.status.bad.solid].map(data),
             axis: data(color.line.border),
             gap: data(color.surface.raised),
         }

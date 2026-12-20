@@ -8,6 +8,11 @@ rust-version.workspace = true
 description = "Runtime, contract, components, patterns and shell of the craft UI library, on egui"
 autotests = false
 
+# The components-index test reads docs/components-index.md and hands the workspace root to
+# `components_index`, which reads crates/behavior/src.
+[package.metadata.craft]
+reads = ["."]
+
 [lib]
 # Every test lives in the `it` integration binary, so `cargo test` builds the library once.
 test = false

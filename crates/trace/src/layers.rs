@@ -1381,9 +1381,9 @@ pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + 
 #[cfg(not(target_arch = "wasm32"))]
 std::thread_local! {
     /// Whether this thread is already a worker of a group: a group started inside each worker
-    /// would ask for `available_parallelism` threads again (cores² in all), and `Scope::spawn`
-    /// panics when the host refuses a thread. A layer that runs inline (the outer call found one
-    /// core's worth of work) still gets a full group for its components.
+    /// would ask for `available_parallelism` threads again (cores² in all), more than a host may
+    /// allow. A layer that runs inline (the outer call found one core's worth of work) still gets
+    /// a full group for its components.
     static IN_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1396,20 +1396,27 @@ pub(crate) fn parallel_map_at_most<T: Sync, R: Send>(at_a_time: usize, items: &[
     }
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        // A thread the host refuses is left out: the workers that started take its items, and
+        // with none started this thread works through them (#5732).
         let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                s.spawn(|| {
-                    IN_WORKER.set(true);
-                    let mut mine = vec![];
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        mine.push((i, f(item)));
-                    }
-                    mine
-                })
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .spawn_scoped(s, || {
+                        IN_WORKER.set(true);
+                        let mut mine = vec![];
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(i) else { break };
+                            mine.push((i, f(item)));
+                        }
+                        mine
+                    })
+                    .ok()
             })
             .collect();
+        if workers.is_empty() {
+            return items.iter().map(&f).enumerate().collect();
+        }
         // A worker's panic goes on in this thread, as if it had run here (the engine's guard
         // reports it).
         workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
@@ -1804,5 +1811,29 @@ mod tests {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let seen = ids.lock().map(|s| s.len()).unwrap_or(0);
         assert!(seen >= 1 && seen <= cores + 1, "{seen} threads for {cores} cores");
+    }
+
+    /// A host that refuses every thread still gets every result, worked out on the calling thread
+    /// (#5732). A 64 TiB stack, read once per process, is more than a host has room for next to
+    /// the harness's own test thread, so the work runs in a fresh copy of the test binary.
+    #[test]
+    fn a_host_that_refuses_threads_still_gets_every_result() {
+        const CHILD: &str = "CRAFT_TRACE_REFUSED_THREADS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "layers::tests::a_host_that_refuses_threads_still_gets_every_result", "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env("RUST_MIN_STACK", (1u64 << 46).to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success() && stdout.contains("every result verified"), "{stdout}\n{stderr}");
+            return;
+        }
+        let refused = std::thread::Builder::new().spawn(|| ()).is_err();
+        let items: Vec<usize> = (0..64).collect();
+        assert_eq!(parallel_map(&items, |i| i * 2), items.iter().map(|i| i * 2).collect::<Vec<_>>());
+        println!("every result verified (threads refused: {refused})");
     }
 }
