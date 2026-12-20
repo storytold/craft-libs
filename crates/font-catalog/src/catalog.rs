@@ -499,10 +499,7 @@ fn wws_faces<'a>(cands: impl IntoIterator<Item = (usize, &'a Face)>, name: &str)
     if key.is_empty() {
         return Vec::new();
     }
-    cands
-        .into_iter()
-        .filter_map(|(i, f)| f.keys.wws.as_ref().filter(|(family, _)| *family == key).map(|(_, style)| (i, style.as_str())))
-        .collect()
+    cands.into_iter().filter_map(|(i, f)| f.keys.wws.as_ref().filter(|(family, _)| *family == key).map(|(_, style)| (i, style.as_str()))).collect()
 }
 
 /// How many changes of the family set the history keeps ([`Catalog::changes_since`]).

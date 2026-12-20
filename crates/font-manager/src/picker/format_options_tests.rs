@@ -10,10 +10,10 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_font_manager::Catalog;
 use craft_font_manager::craft_font_catalog::{Limits, Source};
 use craft_font_manager::missing::{DocumentFont, FontStatus, document_fonts, document_fonts_in};
 use craft_font_manager::picker::{FontPicker, FontPickerSettings, FontPreviewSize, FormatMarks};
-use craft_font_manager::Catalog;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Room, trial};
 
@@ -167,7 +167,8 @@ fn format_icons_name_each_format_and_draw_each_differently() {
             .iter()
             .filter_map(|(_, shape)| match shape {
                 egui::Shape::Mesh(mesh) if row.contains(mesh.calc_bounds().center()) => {
-                    let (lo, hi) = mesh.vertices.iter().fold((egui::pos2(1.0, 1.0), egui::pos2(0.0, 0.0)), |(lo, hi), v| (lo.min(v.uv), hi.max(v.uv)));
+                    let (lo, hi) =
+                        mesh.vertices.iter().fold((egui::pos2(1.0, 1.0), egui::pos2(0.0, 0.0)), |(lo, hi), v| (lo.min(v.uv), hi.max(v.uv)));
                     Some(format!("{:?} {:.4} {:.4} {:.4} {:.4}", mesh.texture_id, lo.x, lo.y, hi.x, hi.y))
                 }
                 _ => None,

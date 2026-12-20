@@ -34,8 +34,8 @@ use super::rank::{
 };
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
-    FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, FormatMarks, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
+    FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, FormatMarks, Grade, HostFontGroup, HostFontKind, HostFontRow,
+    IndicFontPreset, POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -1634,7 +1634,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // A query typed and deleted again is no typed name: the family row is a row pick.
         // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
         // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
-        picker.picked_style = if typed_family { None } else { row_style(catalog, &infos, drafting && !query.trim().is_empty(), row_clicked, family, style) };
+        picker.picked_style =
+            if typed_family { None } else { row_style(catalog, &infos, drafting && !query.trim().is_empty(), row_clicked, family, style) };
         picker.style_row_picked = style.is_some() && !typed_family;
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query

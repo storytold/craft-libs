@@ -525,14 +525,7 @@ fn sort_dedup(v: &mut Vec<String>) {
 
 /// The faces `font` (face `index` of its file) offers: the face itself, then the named instances
 /// of a variable font. Empty when it has no family name.
-pub(crate) fn font_faces(
-    font: &skrifa::FontRef<'_>,
-    outlines: Outlines,
-    color: bool,
-    index: u32,
-    path: Option<&Path>,
-    source: Source,
-) -> Vec<Face> {
+pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, color: bool, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
     let Some(family) = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME]) else { return vec![] };
     let style = name(font, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into());
     let typo_family = localized(font, StringId::TYPOGRAPHIC_FAMILY_NAME);

@@ -45,7 +45,8 @@ pub mod system;
 mod visual_order;
 
 pub use catalog::{
-    Catalog, CatalogView, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, ScopeId, Watch, is_private_family, read_faces, read_single_face,
+    Catalog, CatalogView, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, ScopeId, Watch, is_private_family, read_faces,
+    read_single_face,
 };
 pub use embedding::{SubsetEmbedding, subset_embedding};
 pub use env::{FontEnv, Os, font_dirs, font_store_dir, office_font_dirs};
@@ -58,7 +59,9 @@ pub use line_break::settle_line_break;
 pub use metric::metric_family_candidates;
 pub use outline::{FontOutline, GlyphPen, OutlineError};
 pub use plan_cache::ShapePlanCache;
-pub use scan::{FaceInfo, LocalizedName, Outlines, Source, format_suffix, is_font_file, split_format_suffix, style_italic, style_weight, style_width};
+pub use scan::{
+    FaceInfo, LocalizedName, Outlines, Source, format_suffix, is_font_file, split_format_suffix, style_italic, style_weight, style_width,
+};
 pub use segments::SegmentBoundary;
 pub use shape::{RunGlyph, RunInput, ShapeRunError, shape_run};
 pub use visual_order::{VisualGlyph, visual_order};
