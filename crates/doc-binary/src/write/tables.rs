@@ -22,6 +22,7 @@ const T_TABLE_BORDERS: u16 = 0xD613;
 const T_TABLE_WIDTH: u16 = 0xF614;
 const T_VERT_MERGE: u16 = 0xD62B;
 const T_VERT_ALIGN: u16 = 0xD62C;
+const T_CELL_PADDING: u16 = 0xD632;
 const T_CELL_PADDING_DEFAULT: u16 = 0xD634;
 const T_CELL_WIDTH: u16 = 0xD635;
 
@@ -165,6 +166,15 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             op.extend_from_slice(&(twips(widths.get(ci).copied().unwrap_or(0.0)) as u16).to_le_bytes());
         }
         g.var(T_CELL_WIDTH, &op);
+        // The cell's own margins, a CSSAOperand per side it sets.
+        let own = cell.props.margins.map(|m| m.map(Some)).or(cell.props.partial_margins).unwrap_or_default();
+        for (side, v) in [1u8, 2, 4, 8].into_iter().zip(own) {
+            if let Some(v) = v {
+                let mut op = vec![i, i + 1, side, 3];
+                op.extend_from_slice(&(twips(v.max(0.0)) as u16).to_le_bytes());
+                g.var(T_CELL_PADDING, &op);
+            }
+        }
         match cell.props.vmerge {
             VMerge::Restart => g.var(T_VERT_MERGE, &[i, 3]),
             VMerge::Continue => g.var(T_VERT_MERGE, &[i, 1]),

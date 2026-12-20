@@ -45,6 +45,10 @@ const T_VERT_ALIGN: u16 = 0xD62C;
 const T_SET_SHD: u16 = 0xD62D;
 const T_CANT_SPLIT: u16 = 0x3466;
 const T_CELL_WIDTH: u16 = 0xD635;
+/// `sprmTCellPadding` / `sprmTCellPaddingDefault`: a CSSAOperand giving some sides' padding for
+/// a cell range, or for every cell of the row.
+const T_CELL_PADDING: u16 = 0xD632;
+const T_CELL_PADDING_DEFAULT: u16 = 0xD634;
 
 /// Most grid columns we build from a `sprmTDefTable` (the model's own cap is 63; one more
 /// edge is fine but merged rows can sum spans slightly over, so clamp when assembling).
@@ -80,6 +84,14 @@ pub(crate) struct RowInfo {
     widths: Vec<(u8, f32)>,
     width_pcts: Vec<(u8, f32)>,
     valign: Vec<(u8, VAlign)>,
+    /// The row's default cell padding (top, left, bottom, right), points; sides it doesn't set
+    /// stay `None`.
+    default_padding: [Option<f32>; 4],
+    /// Half the space between cells (`sprmTDxaGapHalf`), points: the left and right padding
+    /// when `sprmTCellPaddingDefault` leaves them out.
+    gap_half: Option<f32>,
+    /// Per-cell padding overrides, side by side as `default_padding`.
+    padding: Vec<(u8, [Option<f32>; 4])>,
     fmt_rev: Option<u32>,
     old: Option<Box<RowInfo>>,
 }
@@ -89,6 +101,25 @@ impl RowInfo {
     /// Does the mark belong to a table: inside one, ending a row, or ending a cell?
     pub(crate) fn is_table(&self) -> bool {
         self.in_table || self.ttp || self.cell_mark
+    }
+
+    /// Apply a `sprmTCellPadding` (or, with `default`, a `sprmTCellPaddingDefault`) operand.
+    fn set_padding(&mut self, default: bool, operand: &[u8]) {
+        let Some((a, b, sides, w)) = cssa(operand) else { return };
+        if default {
+            set_sides(&mut self.default_padding, sides, w);
+            return;
+        }
+        for c in a..b.min(MAX_COLS as u8) {
+            match self.padding.iter_mut().find(|(k, _)| *k == c) {
+                Some(slot) => set_sides(&mut slot.1, sides, w),
+                None => {
+                    let mut p = [None; 4];
+                    set_sides(&mut p, sides, w);
+                    self.padding.push((c, p));
+                }
+            }
+        }
     }
 
     /// The row height from `sprmTDyaRowHeight`, for tests.
@@ -112,7 +143,19 @@ impl RowInfo {
     /// How many per-cell overrides the row keeps, for tests.
     #[cfg(test)]
     pub(crate) fn overrides(&self) -> usize {
-        self.vmerge.len() + self.shading.len() + self.widths.len() + self.width_pcts.len() + self.valign.len() + self.merges.len()
+        self.vmerge.len()
+            + self.shading.len()
+            + self.widths.len()
+            + self.width_pcts.len()
+            + self.valign.len()
+            + self.merges.len()
+            + self.padding.len()
+    }
+
+    /// The row's default padding and cell `i`'s own (top, left, bottom, right), for tests.
+    #[cfg(test)]
+    pub(crate) fn padding_of(&self, i: u8) -> ([Option<f32>; 4], Option<[Option<f32>; 4]>) {
+        (self.default_padding, self.padding.iter().find(|(k, _)| *k == i).map(|(_, p)| *p))
     }
 
     /// The width percentage cell `i` ends up with, for tests.
@@ -263,6 +306,7 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
                     }
                 }
             }
+            T_CELL_PADDING | T_CELL_PADDING_DEFAULT => r.set_padding(prl.op == T_CELL_PADDING_DEFAULT, prl.operand),
             T_VERT_ALIGN => {
                 if let [_, a, b, va, ..] = prl.operand {
                     let v = match va {
@@ -278,6 +322,7 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             _ => {}
         }
     }
+    r.gap_half = gap_half.map(|g| (g as f32 / 20.0).clamp(0.0, 1584.0));
     // The table indent is the row origin minus half the cell gap.
     if let Some(l) = dxa_left {
         let gap = gap_half.unwrap_or(0) as f32 / 20.0;
@@ -342,6 +387,13 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
         if let Some((_, v)) = info.valign.iter().rfind(|(k, _)| *k == i) {
             props.valign = Some(*v);
+        }
+        if let Some((_, sides)) = info.padding.iter().find(|(k, _)| *k == i) {
+            if let [Some(t), Some(l), Some(b), Some(r)] = *sides {
+                props.margins = Some([t, l, b, r]);
+            } else if sides.iter().any(Option::is_some) {
+                props.partial_margins = Some(*sides);
+            }
         }
     }
     fn row_props_of(info: &RowInfo) -> RowProps {
@@ -514,6 +566,13 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 old_indent.get_or_insert(old_info.indent);
             }
         }
+        if props.cell_margins.is_none() && info.default_padding.iter().any(Option::is_some) {
+            // Sides the default padding leaves out: no space above or below the text, and
+            // half the cell gap beside it.
+            let [t, l, b, r] = info.default_padding;
+            let gap = info.gap_half.unwrap_or(0.0);
+            props.cell_margins = Some([t.unwrap_or(0.0), l.unwrap_or(gap), b.unwrap_or(0.0), r.unwrap_or(gap)]);
+        }
         if info.cell_mark {
             // A row-end (TTP) mark terminates the row. Word writes rows as N content
             // cells each ended by their own cell mark, followed by an empty row-end mark
@@ -606,6 +665,24 @@ fn shd80_rgb(b: &[u8]) -> Option<Rgb> {
         return None;
     }
     fmt::ico(if ipat == 1 { fore as u8 } else { back as u8 })
+}
+
+/// A CSSAOperand: cb, itcFirst, itcLim, grfbrc (top 1, left 2, bottom 4, right 8), ftsWidth,
+/// wWidth. Only twip widths (ftsWidth 3) give a padding; others say nothing.
+fn cssa(operand: &[u8]) -> Option<(u8, u8, u8, f32)> {
+    match operand {
+        [_, a, b, sides, 3, w0, w1, ..] => Some((*a, *b, *sides, (u16::from_le_bytes([*w0, *w1]) as f32 / 20.0).min(1584.0))),
+        _ => None,
+    }
+}
+
+/// Set the sides (top, left, bottom, right) a CSSA's `grfbrc` names to `w`.
+fn set_sides(slots: &mut [Option<f32>; 4], sides: u8, w: f32) {
+    for (i, slot) in slots.iter_mut().enumerate() {
+        if sides & (1 << i) != 0 {
+            *slot = Some(w);
+        }
+    }
 }
 
 fn u16_of(p: &Prl) -> Option<u16> {

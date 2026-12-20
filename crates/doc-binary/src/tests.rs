@@ -2912,6 +2912,26 @@ fn word97_shd80_clear_fill_shows_its_background() {
 }
 
 #[test]
+fn cell_padding_sprms_set_the_sides_they_name() {
+    // storytold/wordcraft#7304. CSSAOperand: itcFirst, itcLim, grfbrc (top 1, left 2, bottom
+    // 4, right 8), ftsWidth (3 = twips), wWidth.
+    let cssa = |a: u8, b: u8, sides: u8, fts: u8, w: u16| [vec![a, b, sides, fts], w.to_le_bytes().to_vec()].concat();
+    let papx = [
+        sprm_cb(0xD634, &cssa(0, 2, 1 | 2, 3, 240)),
+        sprm_cb(0xD632, &cssa(1, 2, 1, 3, 360)),
+        sprm_cb(0xD632, &cssa(1, 2, 2, 3, 480)),
+        // A width that isn't in twips says nothing.
+        sprm_cb(0xD632, &cssa(1, 2, 8, 0, 999)),
+    ]
+    .concat();
+    let row = crate::table::decode(&papx);
+    let (defaults, own) = row.padding_of(1);
+    assert_eq!(defaults, [Some(12.0), Some(12.0), None, None]);
+    assert_eq!(own, Some([Some(18.0), Some(24.0), None, None]));
+    assert_eq!(row.padding_of(0).1, None, "the override stays in its cell range");
+}
+
+#[test]
 fn shd_arrays_keep_to_their_cell_ranges() {
     // sprmTDefTableShd and sprmTDefTableShdRaw cover cells 0-21; their 2nd and 3rd forms
     // cover 22-43 and 44-62. An over-long first array must not reach cell 22.

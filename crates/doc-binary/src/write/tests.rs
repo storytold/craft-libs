@@ -216,6 +216,31 @@ fn tables_round_trip() {
 }
 
 #[test]
+fn table_and_cell_margins_round_trip() {
+    // storytold/wordcraft#7304: the table's default cell margins and one cell's own margins.
+    let mut own = cell("right");
+    own.props.margins = Some([18.0, 24.0, 0.0, 12.0]);
+    let mut top_only = cell("top only");
+    top_only.props.partial_margins = Some([Some(3.0), None, None, None]);
+    let t = Table {
+        props: TableProps { cell_margins: Some([12.0, 12.0, 0.0, 12.0]), ..Default::default() },
+        grid: vec![100.0, 100.0, 100.0],
+        rows: vec![Row { props: RowProps::default(), cells: vec![cell("left"), own, top_only], controls: Default::default() }],
+        controls: Default::default(),
+    };
+    let mut d = Document::new();
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("After"))];
+    let r = round(&d);
+    let t = r.body[0].as_table().expect("a table");
+    assert_eq!(t.props.cell_margins, Some([12.0, 12.0, 0.0, 12.0]));
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[0].props.margins, None);
+    assert_eq!(cells[0].props.partial_margins, None);
+    assert_eq!(cells[1].props.margins, Some([18.0, 24.0, 0.0, 12.0]));
+    assert_eq!(cells[2].props.partial_margins, Some([Some(3.0), None, None, None]));
+}
+
+#[test]
 fn sections_headers_and_footers_round_trip() {
     let mut d = Document::new();
     let h1 = d.add_part(PartKind::Header, vec![para_block(para("First header"))]);
