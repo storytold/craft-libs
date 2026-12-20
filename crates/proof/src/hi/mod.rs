@@ -42,7 +42,8 @@ pub fn has_dictionary() -> bool {
 /// Is `word` spelled correctly in Hindi? Numbers (ASCII or Devanagari digits), single letters,
 /// short words with digits and words in other scripts are accepted, and so is every word when no
 /// Hindi dictionary is installed. A nukta letter matches the dictionary however either spells it
-/// (`ज़`, U+095B, or `ज` and the nukta).
+/// (`ज़`, U+095B, or `ज` and the nukta), and a loanword's nukta on `क ख ग ज फ` may be written or
+/// left out (`ज़मीन`, `जमीन`), whichever way the dictionary lists the word.
 pub fn is_correct(word: &str) -> bool {
     is_correct_with(&dictionary(), word)
 }
@@ -140,6 +141,36 @@ mod tests {
             assert!(crate::is_correct_in(w, crate::ProofLang::Hi), "{w:?}");
         }
         assert!(!crate::is_correct_in("ज\u{093C}मीनन", crate::ProofLang::Hi));
+        test_dict::install();
+    }
+
+    /// A loanword's nukta (`क़ ख़ ग़ ज़ फ़`) may be written or left out, whichever way the
+    /// dictionary lists the word, in text as well; `ड़` and `ढ़` keep theirs, and a forbidden
+    /// spelling stays wrong.
+    #[test]
+    fn loanword_nukta_is_optional() {
+        // जरा listed plain, मज़ा with ज and the nukta, बाग़ with the precomposed ग़ (U+095A),
+        // इज़्ज़त with two nuktas.
+        let dic = "5\nजरा\nमज\u{093C}ा\nबा\u{095A}\nइज\u{093C}्ज\u{093C}त\nपढ\u{093C}ना\n";
+        let d = AffixDict::from_hunspell("SET UTF-8\n", dic, &[]).unwrap();
+        for w in ["ज\u{093C}रा", "\u{095B}रा", "मजा", "म\u{095B}ा", "बाग", "बाग\u{093C}", "इज्जत", "इज\u{093C}्जत", "ज\u{093C}रा-मजा"]
+        {
+            assert!(is_correct_with(&d, w), "{w:?}");
+        }
+        for w in ["पढना", "ज\u{093C}राा", "बागग"] {
+            assert!(!is_correct_with(&d, w), "{w:?}");
+        }
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "4\nजरा\nज\u{093C}रा/F\nमज\u{093C}ा\nमजा/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}रा"));
+        assert!(!is_correct_with(&d, "मजा"));
+        // Forbidden with the precomposed ज़ (U+095B) is forbidden typed as ज and the nukta too.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nजरा\n\u{095B}रा/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}रा"));
+        crate::hold_dictionary_tests();
+        install_dictionary("SET UTF-8\n", dic).unwrap();
+        let text = "ज\u{093C}रा मजा बाग।";
+        let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Hi)]);
+        assert!(issues.is_empty(), "{issues:?}");
         test_dict::install();
     }
 

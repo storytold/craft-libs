@@ -1,14 +1,19 @@
 //! What the proofing of a language written in Devanagari (Hindi now) needs to know about the
 //! script, for the shared checks ([`crate::script_checks`]): its letters (as the akshara rules
-//! classify them, [`crate::indic::Script::Devanagari`]), its digits and the two spellings of its
-//! nukta letters.
+//! classify them, [`crate::indic::Script::Devanagari`]), its digits and the other spellings of
+//! its nukta letters.
 
 use crate::indic;
 use crate::script_checks::Script;
 
 /// Devanagari for the shared checks.
-pub(crate) const SCRIPT: Script =
-    Script { in_words: is_letter, is_letter, is_digit: is_devanagari_digit, variant: Some(nukta_variant as fn(&str) -> Option<String>) };
+pub(crate) const SCRIPT: Script = Script {
+    in_words: is_letter,
+    is_letter,
+    is_digit: is_devanagari_digit,
+    variants: nukta_spellings,
+    same_spelling: Some(nukta_variant as fn(&str) -> Option<String>),
+};
 
 fn is_letter(c: char) -> bool {
     indic::Script::Devanagari.is_letter(c)
@@ -34,6 +39,69 @@ const NUKTA_LETTERS: [(char, char); 8] = [
 
 /// The nukta sign (U+093C).
 const NUKTA: char = '\u{093C}';
+
+/// The consonants whose nukta marks a sound of a loanword (`क़ ख़ ग़ ज़ फ़`, from Persian, Arabic
+/// or English). Hindi writes these words with or without the nukta, and a dictionary lists some
+/// one way and some the other. `ड़` and `ढ़` are not among them: they are sounds of their own, and
+/// `पढना` for `पढ़ना` is a misspelling.
+const LOAN_LETTERS: [char; 5] = ['\u{0915}', '\u{0916}', '\u{0917}', '\u{091C}', '\u{092B}'];
+
+/// Most loan letters in a word whose nukta is tried on and off: each one doubles the lookups.
+const MAX_LOAN_LETTERS: usize = 4;
+
+/// The other spellings of `w` a dictionary may list: its nukta letters spelled the other way
+/// ([`nukta_variant`]), then, for a word with at most [`MAX_LOAN_LETTERS`] of `क ख ग ज फ`, each
+/// way of writing those with and without the nukta (`ज़मीन` for `जमीन` and the other way round),
+/// each also with its nukta letters spelled the other way.
+pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
+    let mut out: Vec<String> = nukta_variant(w).into_iter().collect();
+    let plain: Vec<char> = without_loan_nukta(w).as_deref().unwrap_or(w).chars().collect();
+    let loan = plain.iter().filter(|c| LOAN_LETTERS.contains(c)).count();
+    if loan == 0 || loan > MAX_LOAN_LETTERS {
+        return out;
+    }
+    for with_nukta in 0..1u32 << loan {
+        let mut s = String::with_capacity(w.len() + loan * NUKTA.len_utf8());
+        let mut i = 0;
+        for &c in &plain {
+            s.push(c);
+            if LOAN_LETTERS.contains(&c) {
+                if with_nukta & (1 << i) != 0 {
+                    s.push(NUKTA);
+                }
+                i += 1;
+            }
+        }
+        for s in nukta_variant(&s).into_iter().chain([s]) {
+            if s != w && !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// `w` with the nukta taken off `क ख ग ज फ` (spelled either way), if it has one there: the
+/// spelling of a loanword without its nukta.
+pub(crate) fn without_loan_nukta(w: &str) -> Option<String> {
+    let mut out = String::with_capacity(w.len());
+    let mut changed = false;
+    let mut chars = w.chars().peekable();
+    while let Some(c) = chars.next() {
+        let base = NUKTA_LETTERS.iter().find(|&&(_, p)| p == c).map_or(c, |&(base, _)| base);
+        if !LOAN_LETTERS.contains(&base) {
+            out.push(c);
+            continue;
+        }
+        out.push(base);
+        changed |= base != c;
+        if chars.peek() == Some(&NUKTA) {
+            chars.next();
+            changed = true;
+        }
+    }
+    changed.then_some(out)
+}
 
 /// `w` with its nukta letters spelled the other way, if it has any: precomposed ones (`क़`,
 /// U+0958) as consonant and nukta (`क` + `़`), else consonant-and-nukta pairs precomposed.

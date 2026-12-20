@@ -1,5 +1,6 @@
 //! Hindi suggestions: the shared ranking ([`crate::affix_suggest`]) with the installed
-//! dictionary's own MAP/REP/TRY/KEY tables and nothing Hindi hard-coded.
+//! dictionary's own MAP/REP/TRY/KEY tables. The one Hindi rule is that a loanword's nukta may
+//! be left out ([`suggest_in`]).
 
 use crate::affix::AffixDict;
 use crate::affix_suggest::Tuning;
@@ -9,9 +10,39 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
     suggest_in(&super::dictionary(), word, max)
 }
 
-/// [`suggest`] against a given dictionary.
+/// [`suggest`] against a given dictionary. A word with a nukta on `क ख ग ज फ` is corrected as
+/// written without it first ([`crate::devanagari::without_loan_nukta`]), for a dictionary that
+/// lists the loanword so, then as typed, for one that lists it with the nukta. The word as typed
+/// is never offered.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
-    crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT)
+    // The shared search trims its input, so the typed word is left out as trimmed.
+    let word = word.trim();
+    // The shared search takes only one word of bounded length; so does the plain spelling.
+    let one_word = !word.contains(char::is_whitespace) && word.chars().count() <= crate::affix_suggest::MAX_LETTERS;
+    let Some(plain) = crate::devanagari::without_loan_nukta(word).filter(|_| one_word) else {
+        return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
+    };
+    let mut out: Vec<String> = Vec::new();
+    let add = |out: &mut Vec<String>, s: String| {
+        if out.len() < max && s != word && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    // The plain spelling itself comes first when the dictionary offers it, as shown (`OCONV`, as
+    // the shared search's results are). Each search asks for one more, since the word as typed,
+    // which OCONV or REP can give back, is left out.
+    if d.can_suggest_cased(&plain, &plain) {
+        add(&mut out, d.output(&plain).into_owned());
+    }
+    for s in crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT) {
+        add(&mut out, s);
+    }
+    if out.len() < max {
+        for s in crate::affix_suggest::suggest_in(d, word, max.saturating_add(1), &Tuning::DEFAULT) {
+            add(&mut out, s);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -42,6 +73,26 @@ mod tests {
             assert!(res.len() <= 6, "{word}: got {} suggestions", res.len());
             assert!(!res.contains(&"zqप्रतिबंधित".to_string()), "{word}: {res:?}");
             assert!(res.iter().all(|s| !s.is_empty() && crate::hi::is_correct(s)), "{word}: {res:?}");
+        }
+    }
+
+    /// A misspelled loanword with a nukta gets the dictionary's spelling without it first, and
+    /// one the dictionary lists with the nukta still gets that; the word as typed is never offered.
+    #[test]
+    fn loanword_nukta_misspellings_get_the_listed_spelling() {
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "3\nइज्जतदार\nजरा\nमज\u{093C}ा\n", &[]).unwrap();
+        // Two nuktas and a slip are too far apart for the shared search alone.
+        assert_eq!(suggest_in(&d, "इज\u{093C}्ज\u{093C}तदारर", 8).first().map(String::as_str), Some("इज्जतदार"));
+        assert_eq!(suggest_in(&d, " ज\u{093C}रा ", 1), ["जरा"]);
+        assert!(suggest_in(&d, "मज\u{093C}ाा", 8).contains(&"मज\u{093C}ा".into()));
+        assert!(suggest_in(&d, "ज\u{093C}राा", 0).is_empty());
+        // Only for one word, as the shared search.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nजरा मजा\n", &[]).unwrap();
+        assert!(suggest_in(&d, "ज\u{093C}रा मजा", 8).is_empty());
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ज ज\u{093C}\n", "2\nजरा\nज\u{093C}रा\n", &[]).unwrap();
+        for max in [1, 8] {
+            let s = suggest_in(&d, "ज\u{093C}रा", max);
+            assert!(s.len() <= max && !s.contains(&"ज\u{093C}रा".into()), "{max}: {s:?}");
         }
     }
 

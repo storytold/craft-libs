@@ -82,7 +82,12 @@ fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
 /// in it but the digits, and a word with a nukta is also tried without it ([`without_nukta`]).
 pub(crate) const SCRIPT: Script =
-    Script { in_words: is_gujarati_char, is_letter, is_digit: is_gujarati_digit, variant: Some(without_nukta as fn(&str) -> Option<String>) };
+    Script { in_words: is_gujarati_char, is_letter, is_digit: is_gujarati_digit, variants: nukta_spellings, same_spelling: None };
+
+/// [`without_nukta`] as the shared checks take it.
+fn nukta_spellings(w: &str) -> Vec<String> {
+    without_nukta(w).into_iter().collect()
+}
 
 /// The nukta sign (U+0ABC).
 const NUKTA: char = '\u{0ABC}';
