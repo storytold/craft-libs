@@ -154,10 +154,7 @@ fn invalid_topology_regions_and_coordinate_ranges_are_rejected() {
 
 #[test]
 fn multiple_region_operands_interpolate_together() -> Result<(), String> {
-    let regions = [
-        vec![AxisRegion { start: 0, peak: 8192, end: 16384 }],
-        vec![AxisRegion { start: 8192, peak: 16384, end: 16384 }],
-    ];
+    let regions = [vec![AxisRegion { start: 0, peak: 8192, end: 16384 }], vec![AxisRegion { start: 8192, peak: 16384, end: 16384 }]];
     let mut variable = glyph();
     let mut second = variable.variations[0].clone();
     second.region = 1;
