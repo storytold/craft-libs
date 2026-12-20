@@ -1994,6 +1994,26 @@ mod tests {
         }
     }
 
+    /// A subpath drawn twice over passes its piece's ends on the way. It still goes whole, and a
+    /// piece that goes round only once still leaves the other round.
+    #[test]
+    fn cut_out_takes_the_whole_of_a_subpath_that_traces_itself_again() {
+        let to = |pts: &[(f64, f64)], closed| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), closed);
+        let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let twice = [square, square].concat();
+        let there_and_back = [(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (100.0, 0.0)];
+        for (path, rounds) in [(to(&twice, true), 2.0), (to(&there_and_back, false), 3.0)] {
+            let length = PathData::single(path.clone()).length();
+            for piece in [path.clone(), SubPath { anchors: path.anchors.iter().rev().copied().collect(), closed: path.closed }] {
+                let rest = crate::cut_out(&PathData::single(path.clone()), &piece, false, 0.03).expect("the whole subpath");
+                assert!(rest.is_empty(), "{rest:?}");
+            }
+            let once = if path.closed { to(&square, true) } else { to(&there_and_back[..2], false) };
+            let rest = crate::cut_out(&PathData::single(path), &once, false, 0.03).expect("one round");
+            assert!((rest.length() - length * (1.0 - 1.0 / rounds)).abs() < 0.1, "{rest:?}");
+        }
+    }
+
     /// A loop of one curve, closed by a segment with no length, goes whole: that segment is not left.
     #[test]
     fn cut_out_takes_a_whole_loop_of_one_curve() {
