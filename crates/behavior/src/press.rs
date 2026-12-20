@@ -845,6 +845,7 @@ impl<T: Copy> PressMachine<T> {
                                 _ => false,
                             };
                             let sense = if capture_only && !clicks { pick.sense - Sense::CLICK } else { pick.sense };
+                            let sense = if capture_only && sense.contains(Sense::PRIMARY_DRAG_ONLY) { sense - Sense::DRAG } else { sense };
                             (pick, sense, clicks)
                         })
                         .filter(|(_, sense, clicks)| match button {
@@ -990,6 +991,22 @@ mod tests {
 
     fn press(x: f32, time: f64) -> PointerEvent {
         PointerEvent::pressed(pos2(x, 0.0), time, 1)
+    }
+
+    #[test]
+    fn primary_only_drag_leaves_the_middle_press_free_for_a_canvas_pan() {
+        let drag = Sense::CLICK | Sense::DRAG;
+        let primary = drag | Sense::PRIMARY_DRAG_ONLY;
+        let middle = PointerEvent::pressed_by(PointerButton::Middle, pos2(0.0, 0.0), 1.0, 1);
+        let mut machine = PressMachine::new();
+        assert!(pass(&mut machine, &[middle], primary).target.is_none());
+        let moved = PointerEvent::moved(pos2(40.0, 0.0), None);
+        pass(&mut machine, &[press(0.0, 2.0)], primary);
+        assert!(matches!(pass(&mut machine, &[moved], primary).phase, Some(PressPhase::DragStart { .. })));
+
+        let mut thumb = PressMachine::new();
+        pass(&mut thumb, &[middle], drag);
+        assert!(matches!(pass(&mut thumb, &[moved], drag).phase, Some(PressPhase::DragStart { .. })));
     }
 
     #[test]

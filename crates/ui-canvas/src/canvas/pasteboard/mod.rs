@@ -467,7 +467,7 @@ impl Component for Pasteboard<'_> {
         for (at, page) in self.pages.iter().enumerate() {
             let Some(size) = self.name_sizes[at] else { continue };
             cx.part(NAME.at(at as u64), name_rect(&space.view, page, cx.style.name_gap, size))
-                .sense(if self.drags_names { Sense::CLICK | Sense::DRAG } else { Sense::CLICK })
+                .sense(if self.drags_names { Sense::CLICK | Sense::DRAG | Sense::PRIMARY_DRAG_ONLY } else { Sense::CLICK })
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .pointer_only("the application's artboard list selects the same page");
         }
