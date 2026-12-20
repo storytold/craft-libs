@@ -570,8 +570,22 @@ pub enum ScrollBarRest {
     /// pointer.
     #[default]
     Thin,
+    /// No bar until the pointer is over it.
+    Hidden,
     /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
     Solid,
+}
+
+/// Where the vertical bar of a padded scroll body stands. An app sets it for a panel (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarPlace {
+    /// At the end of the rows' own room, inside the padding.
+    #[default]
+    Rows,
+    /// At the panel's edge, in the padding past the rows, a hair slimmer.
+    Edge,
 }
 
 /// How thick an app's docked scroll bars ([`ScrollBarKind::Docked`](super::ScrollBarKind)) are. An app sets it once at

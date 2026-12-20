@@ -26,6 +26,8 @@ use egui::{Rect, Vec2, pos2, vec2};
 const SEGMENT: PartKey = PartKey::new("segment");
 /// The one button a folded strip shows.
 const FOLD: PartKey = PartKey::new("fold");
+/// How far a word's segment stands inside the box a strip of words shares, in points.
+const BOX_INSET: f32 = 2.0;
 
 /// The style of a segmented row.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -44,6 +46,10 @@ pub struct SegmentedStyle {
     glyph: f32,
     /// The dot on the folded strip's icon button while a value is picked.
     marker: MarkerStyle,
+    /// The box a strip of words shares, its fill and edge: under [`ActiveLook::Tint`].
+    shared_box: Option<(crate::style::StyleColor, crate::style::StyleColor)>,
+    /// The corners of that box.
+    box_radius: egui::CornerRadius,
 }
 
 /// A row of segments over one value. A `Mixed` binding picks none.
@@ -154,6 +160,11 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         let mut segments = self.segments().peekable();
         let icons_only = segments.peek().is_some() && segments.all(|(_, entry)| entry.icon_spec().is_some());
         if icons_only { style.icon_gap } else { style.gap }
+    }
+
+    /// Whether the segments stand in one box: a strip of words on one line, under a look that has it.
+    fn boxed(&self, style: &SegmentedStyle) -> bool {
+        style.shared_box.is_some() && self.segments().all(|(_, entry)| entry.icon_spec().is_none())
     }
 
     /// Whether a `Fold` strip folds in `room`: its one line, `gap` between the segments `wants` wide, is wider. Measure
@@ -272,6 +283,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             height: control.height,
             glyph: cx.segment_control().icon,
             marker: MarkerStyle::of(cx),
+            shared_box: (cx.env::<ActiveLook>() == ActiveLook::Tint)
+                .then(|| (cx.color(cx.tokens.color.surface.sunken), cx.color(cx.tokens.color.line.control_edge))),
+            box_radius: UiTokens::corner(cx.tokens.shape.radius.control),
         }
     }
 
@@ -307,6 +321,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     /// icon or one cut to its line, its label as the fallback. A `Fold` strip whose line `rect` does not hold is one
     /// button that toggles the menu of the entries.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let boxed = self.boxed(cx.style);
         let (gap, between, rtl) = (cx.style.gap, self.segment_gap(cx.style), cx.flow.is_rtl());
         let wants = self.widths(cx);
         if self.folds(&wants, rect.width(), between) {
@@ -328,6 +343,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         let current = self.position_of(cx.value());
         for (slot, (at, entry)) in self.segments().enumerate() {
             let cell = placement.rect(slot, rect, gap, rtl);
+            let cell = if boxed { cell.shrink(BOX_INSET) } else { cell };
             let mut part = cx.part(Self::part(at), cell);
             let named = entry.icon_spec().is_some() || cell.width() < placement.wants[slot] - 0.5;
             let tip = match (entry.why_disabled(), entry.description_text()) {
@@ -418,6 +434,11 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
                 paint_marker_on(&ui.draw(), glyph, cx.flow.is_rtl(), &cx.style.marker);
             }
             return;
+        }
+        if let Some((fill, edge)) = cx.style.shared_box.filter(|_| self.boxed(cx.style)) {
+            let shape = PaintShape::Rect(cx.content_rect, cx.style.box_radius);
+            ui.draw().fill(&shape, fill);
+            ui.draw().stroke(&shape, crate::primitives::StrokeWidth::Thin, edge);
         }
         for (at, entry) in self.segments() {
             ui.face(Self::part(at), Self::face(entry));
@@ -518,7 +539,8 @@ impl Component for Segment {
         let (selected, selected_hover, on_ink) = match own.unwrap_or_else(|| cx.env::<ActiveLook>()) {
             ActiveLook::Accent => (c(colors.state.selected), c(colors.state.selected_hover), c(colors.text.on_selected)),
             ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Bare => (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal)),
-            ActiveLook::Control => (c(colors.surface.control), c(colors.surface.control), c(colors.text.normal)),
+            ActiveLook::Tint if key.icon_only => (c(face::tint_fill(cx.tokens)), c(face::tint_fill(cx.tokens)), c(colors.text.normal)),
+            ActiveLook::Control | ActiveLook::Tint => (c(colors.surface.control), c(colors.surface.control), c(colors.text.normal)),
             ActiveLook::Solid => (c(colors.accent.fill), c(colors.accent.fill_hover), c(colors.text.on_accent_fill)),
             ActiveLook::Inverted => (c(colors.surface.inverse), c(colors.surface.inverse), c(colors.text.on_inverse)),
         };

@@ -98,6 +98,7 @@
         "status.bad.solid": "#e0554a",
         "status.warn.solid": "#e0b040",
         "surface.canvas": "#272b31",
+        "text.disabled": "#878a90",
         "text.faint": "#525966",
         "text.muted": "#434955"
       },
@@ -105,6 +106,7 @@
         "status.bad.solid": "#e0554a",
         "status.warn.solid": "#e0b040",
         "surface.canvas": "#272b31",
+        "text.disabled": "#7c8087",
         "text.faint": "#a9b0bc",
         "text.muted": "#bfc6d1"
       }

@@ -21,8 +21,8 @@ pub use detail_text::{DetailText, DetailTextStyle};
 pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberEnter, NumberField, NumberFit, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper,
-    NumberStyle, NumberValue, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert, StepArrows, UnitPlacement,
+    InlineInk, NamedOr, NumberEnter, NumberField, NumberFit, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision,
+    NumberStepper, NumberStyle, NumberValue, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert, StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;

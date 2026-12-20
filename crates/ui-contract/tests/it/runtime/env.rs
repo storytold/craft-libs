@@ -674,3 +674,16 @@ fn a_sign_unit_follows_the_sign_spacing() {
         assert_eq!(SignSpacing::Spaced.suffix("×"), SignSpacing::Attached.suffix("×"), "a factor's sign stands against its number either way");
     });
 }
+
+/// A scope's text size reaches its text roles and ends with the scope
+#[trial]
+fn a_scopes_text_size_changes_only_its_own_text() {
+    Frames::new().frame(vec![], |ui| {
+        let size = |ui: &egui::Ui| Env::of(ui).tokens.typography.body.size;
+        let outside = size(ui);
+        let larger = |overrides: &mut craft_ui::runtime::env::Overrides| overrides.text_size = Some(craft_theme::TextSize::Large);
+        let inside = with_env(ui, larger, |ui| size(ui));
+        assert!(inside > outside, "{inside} in the scope, {outside} around it");
+        assert_eq!(size(ui), outside, "the scope leaves the text around it alone");
+    });
+}

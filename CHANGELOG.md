@@ -120,6 +120,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
 
+### craft-ui: a quiet accent
+
+Opt-in looks for an app whose accent stays on edges and tints. Every default stays as it was.
+
+- `ActiveLook::Tint`: a button that is on lies on a tint of the accent with its glyph in the normal ink, a `Segmented`
+  strip of words shares one box, and a switch that is off rests on the control fill.
+- `IconButtonShape::Bare`: an icon button with no fill under the pointer; its faint glyph brightens instead.
+- `InlineInk::Normal`: the number on a row reads in the row's own ink.
+- `ScrollBarRest::Hidden`: no scroll bar until the pointer is over it.
+- `ScrollBarPlace::Edge`: the scroll bar stands at the panel's edge, in the padding beside the rows.
+- `Overrides::text_size`: the text-size step of a scope.
+- TextureCraft's disabled text stands halfway between the text and the panel.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

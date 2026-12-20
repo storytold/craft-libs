@@ -152,6 +152,18 @@ pub enum NumberFit {
     Value,
 }
 
+/// The ink of a number that reads as text on its row (`FieldLook::Inline`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum InlineInk {
+    /// `accent.text`, so the number reads as one that can be edited.
+    #[default]
+    Accent,
+    /// The row's own text colour.
+    Normal,
+}
+
 /// How many decimals a number field without a codec, fixed or maximum decimals of its own shows. An app sets it once
 /// at its root (`RootEnv::values`); the default is the standard precision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -892,7 +904,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         let inline = self.field_look == super::FieldLook::Inline;
         self.options.tabular = inline;
-        self.options.ink = inline.then_some(Ink::Accent);
+        self.options.ink = (inline && env.get::<InlineInk>() == InlineInk::Accent).then_some(Ink::Accent);
         self.options.inline = inline;
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
