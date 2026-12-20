@@ -469,11 +469,19 @@ impl<'a> PageResolver<'a> {
             return None;
         }
         let (sep, fold) = (self.sep?, self.rules.ignore_case);
-        // Only splits whose name and number both fit the longest ones are tried, so a part full of
-        // separators folds and hashes a few prefixes, not every one.
-        let from = t.len().saturating_sub(sep.len_utf8().saturating_add(self.number_limit));
-        let mut splits = t.match_indices(sep).skip_while(|(i, _)| *i < from).take_while(|(i, _)| *i <= self.group_names.limit);
-        splits.find_map(|(i, _)| {
+        // Only the separators where the name and number both fit the longest ones are searched, so
+        // a part full of separators, or each prefix of a dash-heavy part, costs a few lookups.
+        let mut from = t.len().saturating_sub(sep.len_utf8().saturating_add(self.number_limit));
+        let mut to = t.len().min(self.group_names.limit.saturating_add(sep.len_utf8()));
+        while !t.is_char_boundary(from) {
+            from += 1;
+        }
+        while !t.is_char_boundary(to) {
+            to += 1;
+        }
+        let window = t.get(from..to)?;
+        let mut splits = window.match_indices(sep).map(|(i, _)| from + i).take_while(|i| *i <= self.group_names.limit);
+        splits.find_map(|i| {
             let (name, number) = t.split_at(i);
             let g = self.groups.get(*self.group_names.get(name, fold)?)?;
             let offset = *g.numbers.get(number.strip_prefix(sep)?, fold)?;

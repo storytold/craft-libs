@@ -209,6 +209,7 @@ fn hostile_ranges_stay_bounded() {
     let long_name = [group(&"A".repeat(50_000), 0, &["1"])];
     let long_name = PageNames { labels: &[], groups: &long_name };
     assert!(select_pages_with(1, Some(&format!("{}!", ":".repeat(50_000))), long_name, &rules, Subset::All, false).is_err());
+    assert!(select_pages_with(1, Some(&format!("{}!", "-:".repeat(25_000))), long_name, &rules, Subset::All, false).is_err());
     assert_eq!(select_pages_with(1, Some(&format!("{}:1", "a".repeat(50_000))), long_name, &rules, Subset::All, false).unwrap(), [0]);
     for t in &long {
         let _ = select_pages_with(many_labels.len(), Some(t), crowded, &rules, Subset::All, false);
