@@ -30,16 +30,37 @@ struct Spec {
     /// Named instances: style and `wght`; the font gets a `wght` axis from 100 to 900, default 400.
     instances: Vec<(&'static str, f64)>,
     outlines: bool,
+    /// Further tables, each four zero bytes: `CFF ` for CFF outlines (with `outlines` off), colour tables.
+    tables: Vec<[u8; 4]>,
+    /// The PostScript name, else `<family>-<style>` without spaces.
+    postscript: Option<&'static str>,
+    /// WWS family and style (name IDs 21 and 22).
+    wws: Option<(&'static str, &'static str)>,
 }
 
 fn spec(family: &'static str, style: &'static str, weight: u16) -> Spec {
-    Spec { family, style, legacy: None, ja: None, legacy_ja: None, weight, width: 5, italic: false, fs_type: 0, instances: vec![], outlines: true }
+    Spec {
+        family,
+        style,
+        legacy: None,
+        ja: None,
+        legacy_ja: None,
+        weight,
+        width: 5,
+        italic: false,
+        fs_type: 0,
+        instances: vec![],
+        outlines: true,
+        tables: vec![],
+        postscript: None,
+        wws: None,
+    }
 }
 
 fn font(s: &Spec) -> Vec<u8> {
     let mut records = Vec::new();
     let mut add = |lang: u16, id: u16, text: String| records.push(NameRecord::new(3, 1, lang, NameId::new(id), text.into()));
-    let ps = format!("{}-{}", s.family.replace(' ', ""), s.style.replace(' ', ""));
+    let ps = s.postscript.map_or_else(|| format!("{}-{}", s.family.replace(' ', ""), s.style.replace(' ', "")), str::to_owned);
     match s.legacy {
         Some((family, style)) => {
             add(0x409, 1, family.into());
@@ -59,6 +80,10 @@ fn font(s: &Spec) -> Vec<u8> {
     }
     if let Some(ja) = s.legacy_ja {
         add(0x411, 1, ja.into());
+    }
+    if let Some((family, style)) = s.wws {
+        add(0x409, 21, family.into());
+        add(0x409, 22, style.into());
     }
     let mut instances = Vec::new();
     for (next_id, (style, wght)) in (256..).zip(&s.instances) {
@@ -96,6 +121,9 @@ fn font(s: &Spec) -> Vec<u8> {
     }
     if s.outlines {
         builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    }
+    for tag in &s.tables {
+        builder.add_raw(Tag::new(tag), vec![0u8; 4]);
     }
     builder.build()
 }
@@ -1880,4 +1908,133 @@ fn a_damaged_collection_gives_a_whole_face_or_an_error() {
     }
     let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
     assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
+}
+
+/// A face is a colour face when it has a `COLR`, `SVG `, `CBDT` or `sbix` table, read from a scanned file's table
+/// directory and from an added font's data alike.
+#[test]
+fn colour_tables_mark_a_face_as_colour() {
+    let root = temp("colour");
+    let dir = root.join("usr/share/fonts/colour");
+    let fixtures = [("Colour COLR", *b"COLR"), ("Colour SVG", *b"SVG "), ("Colour CBDT", *b"CBDT"), ("Colour sbix", *b"sbix")];
+    for (family, tag) in fixtures {
+        write(&dir.join(format!("{family}.ttf")), font(&Spec { tables: vec![tag], ..spec(family, "Regular", 400) }));
+    }
+    write(&dir.join("Plain.ttf"), font(&spec("Plain Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let added = Spec { tables: vec![*b"sbix"], ..spec("Added Colour", "Regular", 400) };
+    cat.add_bytes(font(&added), Source::User, &Limits::default()).unwrap();
+    cat.add_bytes(font(&spec("Added Plain", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let colour: HashSet<String> = cat.faces().iter().filter(|f| f.color).map(|f| f.family.clone()).collect();
+    let expected: HashSet<String> = fixtures.iter().map(|(family, _)| family.to_string()).chain(["Added Colour".to_string()]).collect();
+    assert_eq!(colour, expected);
+    assert!(cat.resolve("Plain Sans", "Regular").is_some_and(|(f, _)| !f.color));
+}
+
+/// `"F (TT)"` and `"F (OTF)"` pick the family's faces of that technology; T1 takes any, and a suffix the family has
+/// no faces of falls back to the whole family. A PostScript name with a suffix works the same way.
+#[test]
+fn a_format_suffix_picks_the_familys_faces_of_that_technology() {
+    let root = temp("suffix");
+    let dir = root.join("usr/share/fonts/suffix");
+    let cff = |s: Spec| Spec { outlines: false, tables: vec![*b"CFF "], ..s };
+    write(&dir.join("Dual-TT.ttf"), font(&Spec { postscript: Some("DualSansTT-Regular"), ..spec("Dual Sans", "Regular", 400) }));
+    write(&dir.join("Dual-CFF.otf"), font(&cff(spec("Dual Sans", "Regular", 400))));
+    write(&dir.join("Mono.otf"), font(&cff(spec("Mono Sans", "Regular", 400))));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let faces = cat.styles("Dual Sans");
+    assert_eq!(faces.len(), 2);
+    assert_ne!(faces[0].outlines, faces[1].outlines);
+    let outlines = |name: &str| cat.resolve(name, "Regular").map(|(f, _)| f.outlines);
+    for face in &faces {
+        let suffix = format_suffix(face);
+        assert_eq!(outlines(&format!("Dual Sans ({suffix})")), Some(face.outlines));
+        assert_eq!(cat.by_postscript_name(&format!("DualSans-Regular ({suffix})")).map(|f| f.outlines), Some(face.outlines));
+    }
+    assert_eq!(outlines("Dual Sans (ttf)"), outlines("Dual Sans (TT)"));
+    assert!(outlines("Dual Sans (t1)").is_some());
+    assert_eq!(cat.resolve("Mono Sans (TT)", "Regular").map(|(f, _)| f.family), Some("Mono Sans".into()));
+}
+
+/// The WWS and format suffix rules come after every older rule: with faces added whose WWS names are another face's
+/// family, legacy or PostScript name, and a family whose own name ends in a suffix, every name that resolved resolves to
+/// the same face.
+#[test]
+fn names_that_resolve_keep_their_face_beside_wws_and_suffixed_names() {
+    let root = temp("keep");
+    let cat = system(&root);
+    let names = [
+        ("TEST SANS", "bold"),
+        ("Test Sans", ""),
+        ("Test Sans", "Semibold"),
+        ("Test Sans", "Bold Italic"),
+        ("Test Sans", "Book Condensed"),
+        ("Test Sans Light", "Regular"),
+        ("Test Gothic W3", "Regular"),
+        ("テストゴシック", "W3"),
+        ("Test Sans Bold", ""),
+        ("TestSans-Bold", "Regular"),
+        ("Test Variable", "Thin"),
+        ("Host Serif", "Bold"),
+        ("Store Face", "Regular"),
+    ];
+    let resolve_all = || names.map(|(name, style)| cat.resolve(name, style).map(|(f, m)| (f.family, f.style, f.path, m)));
+    let before = resolve_all();
+    assert!(before.iter().all(Option::is_some));
+    let added = [
+        Spec { wws: Some(("Test Sans", "Bold")), ..spec("Clash Sans", "Bold", 700) },
+        Spec { wws: Some(("Test Sans Light", "Regular")), ..spec("Clash Sans", "Light", 300) },
+        Spec { wws: Some(("TestSans-Bold", "Regular")), ..spec("Clash Sans", "Black", 900) },
+        Spec { outlines: false, tables: vec![*b"CFF "], ..spec("Test Sans (TT)", "Regular", 400) },
+    ];
+    for s in &added {
+        cat.add_bytes(font(s), Source::User, &Limits::default()).unwrap();
+    }
+    assert_eq!(resolve_all(), before);
+    assert_eq!(cat.resolve("Test Sans (TT)", "Regular").map(|(f, _)| f.family), Some("Test Sans (TT)".into()));
+}
+
+/// A WWS family with its WWS style (name IDs 21 and 22) finds the face, where no older rule knows the name.
+#[test]
+fn a_wws_family_and_style_resolve_to_their_face() {
+    let cat = Catalog::new(linux_env(&temp("wws"))).with_font_service(false);
+    let faces = [
+        Spec { width: 3, wws: Some(("Wide Sans Condensed", "Bold")), ..spec("Wide Sans", "Bold Condensed", 700) },
+        Spec { width: 3, wws: Some(("Wide Sans Condensed", "Book")), ..spec("Wide Sans", "Book Condensed", 400) },
+        spec("Wide Sans", "Bold", 700),
+    ];
+    for s in &faces {
+        cat.add_bytes(font(s), Source::User, &Limits::default()).unwrap();
+    }
+    let found = |name: &str, style: &str| cat.resolve(name, style).map(|(f, m)| (f.style, m));
+    assert_eq!(found("Wide Sans Condensed", "Bold"), Some(("Bold Condensed".into(), Match::Exact)));
+    assert_eq!(found("Wide Sans Condensed", "Book"), Some(("Book Condensed".into(), Match::Exact)));
+}
+
+/// Empty, very long and out-of-bounds WWS names (name IDs 21 and 22) scan without a panic, and the faces are listed.
+#[test]
+fn damaged_wws_names_scan_and_are_listed() {
+    let long = utf16(&"W".repeat(30_000));
+    let mut past_end = raw_name_font(&[(3, 1, 0x409, 1, utf16("Hostile Past")), (3, 1, 0x409, 21, utf16("W")), (3, 1, 0x409, 22, utf16("W"))]);
+    // The lengths of the name ID 21 and 22 records run past the end of the `name` table.
+    let tables = usize::from(u16::from_be_bytes([past_end[4], past_end[5]]));
+    let dir = (0..tables).map(|t| 12 + 16 * t).find(|at| &past_end[*at..*at + 4] == b"name").unwrap();
+    let name = u32::from_be_bytes(past_end[dir + 8..dir + 12].try_into().unwrap()) as usize;
+    for record in [1, 2] {
+        let at = name + 6 + 12 * record + 8;
+        past_end[at..at + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+    }
+    let fonts = [
+        raw_name_font(&[(3, 1, 0x409, 1, utf16("Hostile Empty")), (3, 1, 0x409, 21, vec![]), (3, 1, 0x409, 22, vec![])]),
+        raw_name_font(&[(3, 1, 0x409, 1, utf16("Hostile Long")), (3, 1, 0x409, 21, long.clone()), (3, 1, 0x409, 22, long)]),
+        past_end,
+    ];
+    let cat = Catalog::new(linux_env(&temp("hostile-wws"))).with_font_service(false);
+    for data in fonts {
+        cat.add_bytes(data, Source::User, &Limits::default()).unwrap();
+    }
+    let listed = cat.listed_families();
+    for family in ["Hostile Empty", "Hostile Long", "Hostile Past"] {
+        assert!(listed.iter().any(|f| f == family), "{family} is listed");
+    }
 }

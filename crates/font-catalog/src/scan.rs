@@ -59,6 +59,44 @@ impl Outlines {
     }
 }
 
+/// Whether a face that has the tables `has` reports draws colour glyphs: it has a `COLR`, `SVG `,
+/// `CBDT` or `sbix` table.
+pub(crate) fn has_color_tables(has: impl Fn(&[u8; 4]) -> bool) -> bool {
+    [b"COLR", b"SVG ", b"CBDT", b"sbix"].into_iter().any(has)
+}
+
+/// The suffix that tells a face's technology apart from a same-named family's other faces: `"TT"`
+/// for TrueType outlines, `"OTF"` for `CFF `, `CFF2` and `VARC` outlines (`"<family> (TT)"`).
+pub fn format_suffix(face: &FaceInfo) -> &'static str {
+    match face.outlines {
+        Outlines::TrueType => "TT",
+        Outlines::Cff | Outlines::Cff2 | Outlines::Composite => "OTF",
+    }
+}
+
+/// The family and the format suffix of a name that ends in one in parentheses
+/// (`"Minion Pro (OTF)"` gives `("Minion Pro", "OTF")`). The suffix is TT, TTF, TTC, OTF or T1 in
+/// any case, and comes back in upper case. `None` when the name has no such suffix or nothing
+/// before it.
+pub fn split_format_suffix(name: &str) -> Option<(&str, &str)> {
+    let rest = name.trim_end().strip_suffix(')')?;
+    let open = rest.rfind('(')?;
+    let inner = rest.get(open + 1..)?.trim();
+    let suffix = ["TT", "TTF", "TTC", "OTF", "T1"].into_iter().find(|s| s.eq_ignore_ascii_case(inner))?;
+    let base = rest.get(..open)?.trim_end();
+    (!base.is_empty()).then_some((base, suffix))
+}
+
+/// Whether `face` is of the technology a suffix from [`split_format_suffix`] names: TrueType for
+/// TT, TTF and TTC, the others for OTF, any for T1.
+pub(crate) fn has_technology(face: &FaceInfo, suffix: &str) -> bool {
+    match suffix {
+        "T1" => true,
+        "OTF" => format_suffix(face) == "OTF",
+        _ => format_suffix(face) == "TT",
+    }
+}
+
 /// One face of an installed or added font: one face of a file, or one named instance of a
 /// variable font.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +132,14 @@ pub struct FaceInfo {
     pub variable: bool,
     /// The kind of outlines the face draws.
     pub outlines: Outlines,
+    /// The face has colour glyphs: a `COLR`, `SVG `, `CBDT` or `sbix` table.
+    pub color: bool,
+    /// The WWS family (name ID 21) when it differs from [`FaceInfo::family`] (`Test Sans
+    /// Condensed` in the family `Test Sans`); `None` for a named instance.
+    pub wws_family: Option<String>,
+    /// The WWS style (name ID 22) when it differs from [`FaceInfo::style`] (`Bold` beside the style
+    /// `Bold Condensed`); `None` for a named instance.
+    pub wws_style: Option<String>,
     /// The OS/2 `fsType` embedding permissions (0 without an OS/2 table).
     pub fs_type: u16,
     /// The OS/2 code page bits (`ulCodePageRange1`, `ulCodePageRange2`).
@@ -187,6 +233,9 @@ pub(crate) struct Keys {
     pub legacy: Vec<(String, String)>,
     pub full_names: Vec<String>,
     pub postscript: Vec<String>,
+    /// The WWS family and style, when the font has a WWS family of its own ([`FaceInfo::wws_family`]); the style is
+    /// the face's style when the font names no WWS style.
+    pub wws: Option<(String, String)>,
 }
 
 const MAX_AXES: usize = 64;
@@ -467,7 +516,14 @@ fn sort_dedup(v: &mut Vec<String>) {
 
 /// The faces `font` (face `index` of its file) offers: the face itself, then the named instances
 /// of a variable font. Empty when it has no family name.
-pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
+pub(crate) fn font_faces(
+    font: &skrifa::FontRef<'_>,
+    outlines: Outlines,
+    color: bool,
+    index: u32,
+    path: Option<&Path>,
+    source: Source,
+) -> Vec<Face> {
     let Some(family) = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME]) else { return vec![] };
     let style = name(font, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into());
     let typo_family = localized(font, StringId::TYPOGRAPHIC_FAMILY_NAME);
@@ -545,6 +601,8 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         .flatten()
         .filter(|f| *f != family)
         .map(|f| (f, name(font, &[StringId::SUBFAMILY_NAME])));
+    let (wws_family, wws_style) = wws_names(font, &family, &style);
+    let wws = wws_family.as_deref().map(|f| (norm(f), norm(wws_style.as_deref().unwrap_or(&style)))).filter(|(f, _)| !f.is_empty());
 
     let info = FaceInfo {
         family: family.clone(),
@@ -560,6 +618,9 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         variations: vec![],
         variable: !axes.is_empty(),
         outlines,
+        color,
+        wws_family,
+        wws_style,
         fs_type,
         code_pages,
         weight_class,
@@ -574,9 +635,17 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         indexed_stamp: IndexedStamp::default(),
         hidden: false,
     };
-    let mut keys = Keys { families, styles, legacy, full_names, postscript };
+    let mut keys = Keys { families, styles, legacy, full_names, postscript, wws };
     let instances = named_instances(font, &info, &mut keys);
     std::iter::once(Face { info, keys }).chain(instances).collect()
+}
+
+/// The face's WWS family and style as [`FaceInfo`] reports them: each when it differs from the
+/// typographic name.
+fn wws_names(font: &skrifa::FontRef<'_>, family: &str, style: &str) -> (Option<String>, Option<String>) {
+    let wws_family = name(font, &[StringId::WWS_FAMILY_NAME]).filter(|f| f != family);
+    let wws_style = name(font, &[StringId::WWS_SUBFAMILY_NAME]).filter(|s| s != style);
+    (wws_family, wws_style)
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -637,9 +706,11 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             width,
             italic,
             variations: tags.iter().copied().zip(coords.iter().copied()).collect(),
+            wws_family: None,
+            wws_style: None,
             ..face.clone()
         };
-        let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
+        let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript, wws: None };
         out.push(Face { info, keys });
     }
     sort_dedup(&mut keys.styles);
@@ -661,7 +732,10 @@ pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, sourc
     (0..face_count(data).min(max_faces))
         .filter_map(|i| Some((i, skrifa::FontRef::from_index(data, i).ok()?)))
         .filter_map(|(i, f)| Some((i, Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some())?, f)))
-        .flat_map(|(i, outlines, f)| font_faces(&f, outlines, i, path, source))
+        .flat_map(|(i, outlines, f)| {
+            let color = has_color_tables(|t| f.table_data(skrifa::Tag::new(t)).is_some());
+            font_faces(&f, outlines, color, i, path, source)
+        })
         .collect()
 }
 
@@ -764,6 +838,7 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             let records = read_at(u64::from(start) + 12, tables * 16)?;
             let records: Vec<&[u8]> = records.as_chunks::<16>().0.iter().map(|r| r.as_slice()).collect();
             let outlines = Outlines::of(|t| records.iter().any(|r| r.starts_with(t)))?;
+            let color = has_color_tables(|t| records.iter().any(|r| r.starts_with(t)));
             let mut table = |tag: &[u8; 4]| -> Option<Vec<u8>> {
                 let rec = records.iter().find(|r| r.starts_with(tag))?;
                 let (offset, len) = (be32(rec, 8)?, be32(rec, 12)?);
@@ -781,7 +856,7 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             }
             let refs: Vec<(&[u8; 4], &[u8])> = tables.iter().map(|(t, d)| (*t, d.as_slice())).collect();
             let font = sfnt_of(&refs)?;
-            Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source))
+            Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, color, index, Some(path), source))
         })
         .flatten()
         .map(|mut face| {

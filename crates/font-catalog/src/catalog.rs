@@ -321,7 +321,59 @@ impl Index {
         self.by_family.get(&self.face(i)?.info.family.to_ascii_lowercase()).map(Vec::as_slice)
     }
 
+    /// The face for `name` in `style`: the name rules ([`Index::resolve_by_name`]), then, for a name they find nothing
+    /// for, a WWS family, then a name with a format suffix.
     fn resolve(&self, name: &str, style: &str) -> Option<(usize, Match)> {
+        self.resolve_by_name(name, style).or_else(|| self.resolve_wws(name, style)).or_else(|| self.resolve_suffixed(name, style))
+    }
+
+    /// A WWS family (name ID 21) with its WWS style: the face of that WWS style, else the nearest of the WWS family's
+    /// faces.
+    fn resolve_wws(&self, name: &str, style: &str) -> Option<(usize, Match)> {
+        let faces = wws_faces(self.faces.iter().enumerate(), name);
+        let ns = style_key(style);
+        if let Some((i, _)) = faces.iter().find(|(_, s)| *s == ns) {
+            return Some((*i, Match::Exact));
+        }
+        let faces: Vec<usize> = faces.iter().map(|(i, _)| *i).collect();
+        self.pick_style(&faces, style).map(|(i, _)| (i, Match::NearestStyle))
+    }
+
+    /// A name with a format suffix (`F (OTF)`): a family's faces of that technology, else the whole family; a name of
+    /// some other kind, resolved without the suffix, then its family's face of that technology in its style.
+    fn resolve_suffixed(&self, name: &str, style: &str) -> Option<(usize, Match)> {
+        let (base, suffix) = scan::split_format_suffix(name)?;
+        if let Some(faces) = self.family_of(base) {
+            let same = of_technology(faces.iter().filter_map(|i| Some((*i, &self.face(*i)?.info))), suffix);
+            return self.pick_style(if same.is_empty() { faces } else { same.as_slice() }, style);
+        }
+        let (i, matched) = self.resolve_by_name(base, style).or_else(|| self.resolve_wws(base, style))?;
+        let (j, picked) = self.with_technology(i, suffix);
+        Some((j, if picked == Match::Exact { matched } else { Match::NearestStyle }))
+    }
+
+    /// Face `i`, or when it isn't of the technology `suffix` names, its family's face of that technology in its style
+    /// (else the nearest), and how that matched; face `i` when the family has none.
+    fn with_technology(&self, i: usize, suffix: &str) -> (usize, Match) {
+        let Some(face) = self.face(i) else { return (i, Match::Exact) };
+        if scan::has_technology(&face.info, suffix) {
+            return (i, Match::Exact);
+        }
+        let family = self.by_family.get(&face.info.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
+        let same = of_technology(family.iter().filter_map(|j| Some((*j, &self.face(*j)?.info))), suffix);
+        self.pick_style(&same, &face.info.style).unwrap_or((i, Match::Exact))
+    }
+
+    /// The face a PostScript name with a format suffix names: the face of the name without it, or its family's face
+    /// of that technology ([`Index::with_technology`]).
+    fn postscript_suffixed(&self, name: &str) -> Option<usize> {
+        let (base, suffix) = scan::split_format_suffix(name)?;
+        let i = *self.postscript.get(&norm(base))?;
+        Some(self.with_technology(i, suffix).0)
+    }
+
+    /// The face for `name` in `style` by a family, legacy family, full or PostScript name.
+    fn resolve_by_name(&self, name: &str, style: &str) -> Option<(usize, Match)> {
         if let Some(faces) = self.family_of(name) {
             return self.pick_style(faces, style);
         }
@@ -369,6 +421,23 @@ impl Index {
             })
             .map(|(i, _)| (*i, Match::NearestStyle))
     }
+}
+
+/// The faces of `cands` of the technology a format suffix names ([`scan::has_technology`]).
+fn of_technology<'a>(cands: impl IntoIterator<Item = (usize, &'a FaceInfo)>, suffix: &str) -> Vec<usize> {
+    cands.into_iter().filter(|(_, f)| scan::has_technology(f, suffix)).map(|(i, _)| i).collect()
+}
+
+/// The faces of `cands` whose WWS family is `name`, each with its normalized WWS style.
+fn wws_faces<'a>(cands: impl IntoIterator<Item = (usize, &'a Face)>, name: &str) -> Vec<(usize, &'a str)> {
+    let key = norm(name);
+    if key.is_empty() {
+        return Vec::new();
+    }
+    cands
+        .into_iter()
+        .filter_map(|(i, f)| f.keys.wws.as_ref().filter(|(family, _)| *family == key).map(|(_, style)| (i, style.as_str())))
+        .collect()
 }
 
 /// How many changes of the family set the history keeps ([`Catalog::changes_since`]).
@@ -1294,6 +1363,9 @@ impl Catalog {
     /// legacy style), a full name or a PostScript name (which name one face; `style` is then
     /// ignored). Within the family, `style` matches by name; otherwise the nearest weight wins,
     /// italic differing counting as 1000, then the nearest width. An empty style is `Regular`.
+    /// A name none of these find is tried as a WWS family with its WWS style (name IDs 21 and 22),
+    /// then as a name with a format suffix (`Minion Pro (OTF)`, [`crate::split_format_suffix`]):
+    /// the family's faces of that technology, else the whole family.
     /// `None` when nothing has that name.
     pub fn resolve(&self, name: &str, style: &str) -> Option<(FaceInfo, Match)> {
         let index = self.snapshot();
@@ -1302,10 +1374,12 @@ impl Catalog {
     }
 
     /// The face with this PostScript name (a named instance's too), ignoring case and everything
-    /// but letters and digits.
+    /// but letters and digits. A name no face has, with a format suffix (`MinionPro-Regular (TT)`,
+    /// [`crate::split_format_suffix`]), names the face of the name without it, or that face's
+    /// family's face of that technology in its style.
     pub fn by_postscript_name(&self, name: &str) -> Option<FaceInfo> {
         let index = self.snapshot();
-        let i = *index.postscript.get(&norm(name))?;
+        let i = index.postscript.get(&norm(name)).copied().or_else(|| index.postscript_suffixed(name))?;
         index.face(i).map(|f| f.info.clone())
     }
 
