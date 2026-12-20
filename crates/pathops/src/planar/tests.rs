@@ -1461,6 +1461,113 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// Cutting a long run out of an outline with many segments looks along the outline a fixed number of
+/// times, however many segments the run has.
+#[test]
+fn cut_out_work_grows_with_the_outline_not_its_square() {
+    let zigzag = |n: usize| (0..n).map(|i| (i as f64, (i % 2) as f64 * 5.0)).collect::<Vec<_>>();
+    let work = |n: usize| {
+        let path = PathData::single(poly(&zigzag(n), false));
+        let piece = poly(&zigzag(n)[1..n - 1], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3).expect("on the zigzag").subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// The long diagonals of a hatch drawn in one stroke have bounds that nearly all overlap. Each is
+/// compared with the few others near it, not with every one whose bounds hold the point.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_diagonal_hatch() {
+    let work = |n: usize| {
+        let step = 1000.0 / n as f64;
+        let hatch: Vec<_> = (0..n).map(|i| (i as f64 * step + (i % 2) as f64 * 1000.0, (i % 2) as f64 * 1000.0)).collect();
+        let path = PathData::single(poly(&hatch, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&hatch[1..n - 1], false), false, 1e-3).expect("on the hatch");
+        assert_eq!(rest.subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(201), work(801));
+    assert!(large <= small * 10, "{small} then {large} for four times the segments");
+}
+
+/// The segments of a level or nearly level line are not cut into thousands of pieces the size of the
+/// lookup grid's cells, which have almost no height there.
+#[test]
+fn cut_out_splits_the_segments_of_a_nearly_level_line_into_few_pieces() {
+    for height in [0.0, 0.002, 0.1] {
+        let line: Vec<_> = (0..101).map(|i| (i as f64 * 10.0, (i % 2) as f64 * height)).collect();
+        let path = PathData::single(poly(&line, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&line[1..100], false), false, 1e-3).expect("on the line");
+        assert_eq!(rest.subpaths.len(), 2);
+        let work = work_done() - started;
+        // 64 pieces for each of the path and the piece, the cells those are filed under, and lookups.
+        assert!(work < 100 * 400, "{height} high: {work} for 100 segments");
+    }
+}
+
+#[test]
+fn cut_out_work_is_bounded_when_the_outline_retraces_itself() {
+    let work = |n: usize| {
+        // The ends match, but every run between them includes the retraced line.
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let path = PathData::single(poly(&points, false));
+        let piece = poly(&[(-10.0, 0.0), (110.0, 0.0)], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3), None);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// Every segment of a piece that runs back and forth over one level line crosses the whole lookup
+/// grid. Neither filing them nor comparing the path with them takes each with every other.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_piece_that_retraces_itself() {
+    let work = |n: usize| {
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let line = poly(&points, false);
+        let started = work_done();
+        assert!(cut_out(&PathData::single(line.clone()), &line, false, 1e-3).expect("the whole line").is_empty());
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 8, "{small} then {large} for four times the segments");
+}
+
+#[test]
+fn rect_index_tests_an_item_once_and_stops_at_the_first_that_passes() {
+    use std::cell::RefCell;
+    // Three lines along the same 10 cells, and one past the end of what a lookup reaches.
+    let line = |x0: f64, x1: f64| PathSeg::Line(kurbo::Line::new((x0, 0.0), (x1, 0.0)));
+    let items: Vec<_> = [line(0.0, 1000.0), line(0.0, 1000.0), line(0.0, 1000.0), line(1000.0, 1010.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| (s.bounding_box(), (s, k)))
+        .collect();
+    let index = RectIndex::with_footprint(items, |r, (s, _), cell| segment_footprint(r, s, cell));
+    let tested = |pass: &[usize]| {
+        let seen = RefCell::new(Vec::new());
+        let found = index.any_at(Point::new(500.0, 0.0), 300.0, |(_, k)| {
+            seen.borrow_mut().push(*k);
+            pass.contains(k)
+        });
+        (found, seen.into_inner())
+    };
+    assert_eq!(tested(&[]), (false, vec![0, 1, 2]));
+    assert_eq!(tested(&[1]), (true, vec![0, 1]));
+    assert_eq!(tested(&[3]), (false, vec![0, 1, 2]), "the line out of reach is not tested");
+}
+
 #[test]
 fn run_around_stops_at_the_stops_either_side() {
     // A lone square's edge is its whole outline; with its corners as stops, a point by any side

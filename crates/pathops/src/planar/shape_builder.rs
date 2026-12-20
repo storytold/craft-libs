@@ -1,4 +1,5 @@
-use super::map::build;
+use super::index::{RectIndex, segment_footprint};
+use super::map::{build, filled_faces};
 use super::*;
 
 /// Most segments the Shape Builder sweeps into its planar map (open paths as edges, the gaps closed
@@ -58,7 +59,9 @@ pub fn has_open_path(shapes: &[Shape]) -> bool {
 ///
 /// Closed paths bound regions with their filled areas, as in [`regions`](crate::regions), and the
 /// gaps they enclose that nothing fills are regions too (empty `sources`), such as the middle of
-/// four circles that touch (#1691). Open paths (the caller closes the ones whose fill should count)
+/// four circles that touch (#1691). Where a non-zero path crosses itself or its subpaths overlap,
+/// its own outline bounds regions too, wherever its winding changes: a five-pointed star drawn in
+/// one stroke has six (vectorcraft#12847). Open paths (the caller closes the ones whose fill should count)
 /// are cutting edges: a line across a shape splits it, lines around an area enclose a region
 /// nothing fills, and each path with no closed subpath comes back cut wherever another path meets
 /// it, as pieces keyed by its index in `shapes`. Outlines are cut the same way. With more than
@@ -177,13 +180,20 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
     // The bridges split filled faces too: a near-tangent circle inside a larger
     // one divides its annulus even though the larger circle fills that space.
-    let regions = if has_open || bridged {
-        faces
+    let filled = if has_open || bridged {
+        None
     } else {
-        // The filled areas from their arrangement, whose faces merge exactly, then the gaps.
-        let mut regions = crate::pathfinder::regions_capped(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or_default();
-        regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
-        regions
+        // Where an outline crosses itself its edges run through filled areas too.
+        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).or_else(|| filled_faces(&inputs, precision))
+    };
+    let regions = match filled {
+        // The filled areas, then the gaps.
+        Some(mut regions) => {
+            regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
+            regions
+        }
+        // Open paths and bridges cut the filled areas.
+        None => faces,
     };
     let arrangement = BuilderArrangement {
         regions,
@@ -228,7 +238,8 @@ pub fn encloses_area(sp: &SubPath) -> bool {
 
 /// `path` without `piece`, a run along one of its subpaths between two points (a Shape Builder
 /// edge): a closed subpath opens there, an open one splits in two (or loses an end), and a piece
-/// that runs all the way round takes its subpath. With `fill_closes`, open subpaths that enclose an
+/// that runs all the way round takes its subpath. Where the subpath crosses itself, only the pass
+/// the piece runs along goes, so the loop of one curve can be cut out of it. With `fill_closes`, open subpaths that enclose an
 /// area ([`encloses_area`]) run on round an invisible closing edge, as the Shape Builder sees a
 /// filled path: a piece may run over it, and it never comes back as a visible segment. None when
 /// the piece doesn't lie on `path` within `tol`.
@@ -240,15 +251,15 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
     // A point well inside the piece: the middle of its longest segment.
     let arclen = |k: usize| kurbo::ParamCurveArclen::arclen(&piece.segment(k), 1e-3);
     let mid = (0..n).map(|k| (arclen(k), k)).max_by(|x, y| x.0.total_cmp(&y.0)).map(|(_, k)| piece.segment(k).eval(0.5))?;
-    let (a, b) = (piece.anchors.first()?.p, piece.anchors.last()?.p);
+    let a = piece.anchors.first()?.p;
+    let b = if piece.closed { a } else { piece.anchors.last()?.p };
     let mut bp = BezPath::new();
     piece.to_bezpath_into(&mut bp);
-    if bp.perimeter(1e-6) <= tol {
+    let length = bp.perimeter(1e-6);
+    if length <= tol {
         // A speck (where paths touch): there's nothing to cut.
         return None;
     }
-    // A piece that ends where it starts runs all the way round.
-    let whole = piece.closed || a.distance(b) <= tol;
     // Each subpath as the piece may run along it: round its closing edge when it has one.
     let ring = |sp: &SubPath| SubPath { anchors: sp.anchors.clone(), closed: sp.closed || (fill_closes && encloses_area(sp)) };
     let (si, geom, um) = path
@@ -264,17 +275,80 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
         .map(|(i, g, u, _)| (i, g, u))?;
     let len = geom.segment_count() as f64;
     let real = path.subpaths.get(si)?.segment_count() as f64;
-    let at = |p: Point| nearest_u(&geom, p).filter(|(_, d)| *d <= tol).map(|(u, _)| u);
+    // Where the piece runs: from a point a little way in from each of its ends, whose order round
+    // `mid` gives the way it runs, on out to the end itself.
+    let inner = |k: usize, t: f64| nearest_u(&geom, piece.segment(k).eval(t)).filter(|(_, d)| *d <= tol).map(|(u, _)| u);
+    let fwd = |from: f64, to: f64| if geom.closed { (to - from).rem_euclid(len) } else { to - from };
+    // The parameter the run starts at, and how far on it ends (at most once round a ring).
+    let run = |((p0, i0), (p1, i1)): ((Point, f64), (Point, f64))| {
+        let (before, after) = (run_end(&geom, p0, i0, false, tol)?, run_end(&geom, p1, i1, true, tol)?);
+        Some((before, (i0 - before) + fwd(i0, i1) + (after - i1))).filter(|(_, on)| *on >= 0.0)
+    };
+    // A closed piece of one curve has a closing segment with no length.
+    let long = |k: &usize| arclen(*k) > 1e-9;
+    let (head, tail) = ((0..n).find(long)?, (0..n).rev().find(long)?);
+    // Where the subpath touches itself, another run can join the same ends: the one to cut lies on
+    // the piece. Compare points on every segment with nearby segments of the other run.
+    let index = |sp: &SubPath| {
+        let segs = (0..sp.segment_count()).map(|k| PathSeg::Cubic(sp.segment(k))).map(|seg| (kurbo::Shape::bounding_box(&seg), seg));
+        RectIndex::with_footprint(segs.collect(), |r, seg, cell| {
+            // The cells of a nearly level or upright run have almost no height or width. A segment
+            // crosses few of them along it, so it is cut into 64 pieces at most.
+            let footprint = segment_footprint(r, seg, cell.max(r.width().max(r.height()) / 64.0));
+            #[cfg(test)]
+            super::index::note_work(footprint.len());
+            footprint
+        })
+    };
+    let piece_index = index(piece);
+    let follows = |sp: &SubPath, other: &RectIndex<PathSeg>| {
+        use kurbo::ParamCurveNearest;
+        let near = |p: Point| other.any_at(p, 2.0 * tol, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= 2.0 * tol);
+        (0..sp.segment_count()).all(|k| [0.25, 0.5, 0.75].into_iter().all(|t| near(sp.segment(k).eval(t))))
+    };
+    let fits = |(from, on): (f64, f64)| {
+        let from = if geom.closed { from.rem_euclid(len) } else { from };
+        let Some(candidate) = span(&geom, from, from + on.min(len)) else { return false };
+        let mut bp = BezPath::new();
+        candidate.to_bezpath_into(&mut bp);
+        let along = bp.perimeter(1e-6);
+        // Allow for both endpoint offsets and refitting the curves.
+        (along - length).abs() <= 2.0 * tol + 0.01 * length && follows(&candidate, &piece_index) && follows(piece, &index(&candidate))
+    };
+    let mut found = None;
+    for (s, t) in [(0.25, 0.75), (0.1, 0.9), (0.4, 0.6)] {
+        let (Some(ia), Some(ib)) = (inner(head, s), inner(tail, t)) else { continue };
+        let onward = if geom.closed { fwd(ia, um) <= fwd(ia, ib) } else { ia <= ib };
+        let mut ways = [((a, ia), (b, ib)), ((b, ib), (a, ia))];
+        if !onward {
+            ways.reverse();
+        }
+        if let Some(r) = ways.into_iter().filter_map(run).find(|&r| fits(r)) {
+            found = Some(r);
+            break;
+        }
+    }
+    if found.is_none() {
+        use kurbo::ParamCurveNearest;
+        use std::iter;
+        // Search both ways from the middle, including other passes through it.
+        // Leave the piece uncut if no run fits within the retracing limit.
+        const MAX_PASSES: usize = 16;
+        let passes = (0..geom.segment_count())
+            .filter(|&k| geom.segment(k).nearest(mid, 1e-9).distance_sq.sqrt() <= tol)
+            .take(MAX_PASSES)
+            .flat_map(|k| [run_end(&geom, mid, k as f64, true, tol), run_end(&geom, mid, k as f64 + 1.0, false, tol)])
+            .flatten();
+        found = iter::once(um).chain(passes).flat_map(|u| [((a, u), (b, u)), ((b, u), (a, u))]).filter_map(run).find(|&r| fits(r));
+    }
+    let (before, on) = found?;
     // The parameter spans of `geom` that stay (unrolled past the end of a ring).
-    let keep: Vec<(f64, f64)> = if whole {
-        Vec::new()
-    } else if geom.closed {
-        let (ua, ub) = (at(a)?, at(b)?);
-        let fwd = |from: f64, to: f64| (to - from).rem_euclid(len);
-        // The piece runs from one end through `mid` to the other; what stays runs on round.
-        let (start, end) = if fwd(ua, um) <= fwd(ua, ub) { (ub, ua) } else { (ua, ub) };
-        let rest = fwd(start, end);
-        if rest <= 1e-9 || len - rest <= 1e-9 {
+    let keep: Vec<(f64, f64)> = if geom.closed {
+        // What stays runs on round from the piece's far end. A piece that goes all the way round
+        // leaves nothing.
+        let start = (before + on).rem_euclid(len);
+        let rest = len - on;
+        if rest <= 1e-9 {
             Vec::new()
         } else {
             // Where the ring closes with an invisible edge (`real..len`), what stays stops at it.
@@ -282,17 +356,95 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
             parts.iter().map(|&(lo, hi)| (start.max(lo), (start + rest).min(hi))).filter(|(x, y)| y - x > 1e-9).collect()
         }
     } else {
-        let (ua, ub) = (at(a)?, at(b)?);
-        let (lo, hi) = (ua.min(ub), ua.max(ub));
-        if !(lo - 1e-9..=hi + 1e-9).contains(&um) {
-            return None;
-        }
-        [(0.0, lo), (hi, len)].into_iter().filter(|(x, y)| y - x > 1e-9).collect()
+        [(0.0, before), (before + on, len)].into_iter().filter(|(x, y)| y - x > 1e-9).collect()
     };
     let mut subpaths: Vec<SubPath> = path.subpaths.iter().take(si).cloned().collect();
-    subpaths.extend(keep.into_iter().filter_map(|(u0, u1)| span(&geom, u0, u1)).map(|sp| snap_ends(sp, [a, b], tol)));
+    // A closing segment with no length is nothing to keep.
+    let has_length = |sp: &SubPath| (0..sp.segment_count()).any(|k| kurbo::ParamCurveArclen::arclen(&sp.segment(k), 1e-3) > 1e-9);
+    subpaths.extend(keep.into_iter().filter_map(|(u0, u1)| span(&geom, u0, u1)).filter(has_length).map(|sp| snap_ends(sp, [a, b], tol)));
     subpaths.extend(path.subpaths.iter().skip(si + 1).cloned());
     Some(PathData::new(subpaths))
+}
+
+/// Where a run along `sp` that ends at `p` ends: the closest parameter on the first pass of `sp`
+/// within `tol` of `p` going from `from`, a point of the run, on (`ahead`) or back, unrolled past
+/// the ends of a closed `sp`. `sp` passes `p` more than once where it crosses itself. None when it
+/// doesn't pass there.
+fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f64> {
+    use kurbo::ParamCurveNearest;
+    let n = sp.segment_count() as isize;
+    let first = (from.floor() as isize).clamp(0, n - 1);
+    let turns = match (sp.closed, ahead) {
+        (true, _) => n,
+        (false, true) => n - 1 - first,
+        (false, false) => first,
+    };
+    let mut best = None;
+    let mut best_distance = f64::INFINITY;
+    for step in 0..=turns {
+        #[cfg(test)]
+        super::index::note_work(1);
+        let k = if ahead { first + step } else { first - step };
+        let (mut lo, mut hi) = (k as f64, k as f64 + 1.0);
+        match (step, ahead) {
+            (0, true) => lo = from,
+            (0, false) => hi = from,
+            // Back on the segment it set out from, up to there.
+            (s, true) if s == n => hi = from + n as f64,
+            (s, false) if s == n => lo = from - n as f64,
+            _ => {}
+        }
+        let seg = sp.segment(k.rem_euclid(n) as usize);
+        // Once a pass is found, continue only across joints within `tol` of `p`.
+        if best.is_some() && seg.eval(if ahead { 0.0 } else { 1.0 }).distance(p) > tol {
+            break;
+        }
+        // One curve can pass `p` twice, so look again before each pass found.
+        let mut found = None;
+        while hi - lo > 1e-12 {
+            let near = seg.subsegment(lo - k as f64..hi - k as f64).nearest(p, 1e-9);
+            if near.distance_sq.sqrt() > tol {
+                break;
+            }
+            let u = lo + near.t * (hi - lo);
+            // A straight segment slows to a stop at its ends, where the parameter found is rough:
+            // the joint itself counts when it is as near.
+            let joint = u.round();
+            let at_joint =
+                (u - joint).abs() < 1e-3 && (lo..=hi).contains(&joint) && seg.eval(joint - k as f64).distance(p) <= near.distance_sq.sqrt() + 1e-9;
+            let u = if at_joint { joint } else { u };
+            found = Some(u);
+            let mut step = 1e-9;
+            let clear = |u: f64| seg.eval(u - k as f64).distance(p) > 2.0 * tol;
+            if ahead {
+                while u - step > lo && !clear(u - step) {
+                    step *= 2.0;
+                }
+                hi = u - step;
+            } else {
+                while u + step < hi && !clear(u + step) {
+                    step *= 2.0;
+                }
+                lo = u + step;
+            }
+        }
+        // Follow the first pass across adjacent segments while they get closer to `p`.
+        if let Some(u) = found {
+            let distance = seg.eval(u - k as f64).distance(p);
+            if distance >= best_distance {
+                // Two anchors at one place: the pass goes on after the segment between them.
+                if kurbo::ParamCurveArclen::arclen(&seg, 1e-3) <= 1e-9 {
+                    continue;
+                }
+                break;
+            }
+            best = Some(u);
+            best_distance = distance;
+        } else if best.is_some() {
+            break;
+        }
+    }
+    best
 }
 
 /// The run of `piece` (a Shape Builder edge or line piece) around the point of it nearest `at`,

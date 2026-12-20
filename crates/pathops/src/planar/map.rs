@@ -40,6 +40,12 @@ pub(crate) fn map(shapes: &[Shape], cover: bool) -> Option<Map> {
     map_with(shapes, cover, DEFAULT_PRECISION)
 }
 
+/// [`map`] with the inputs that cover each sliver, of only the edges that can bound a region one of
+/// `shapes` (all closed) fills: the map the regions of [`filled_faces`] are faces of.
+pub(crate) fn filled_map(shapes: &[Shape]) -> Option<Map> {
+    map_capped(shapes, true, DEFAULT_PRECISION, usize::MAX, true, &mut false)
+}
+
 /// [`map`] whose faces and pieces are refit to `precision`, and whose slivers thinner than it are dropped.
 pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<Map> {
     map_within(shapes, cover, precision, usize::MAX).ok().flatten()
@@ -49,11 +55,13 @@ pub(super) fn map_with(shapes: &[Shape], cover: bool, precision: f64) -> Option<
 /// or the inputs exceed the sweep's work budget.
 pub(super) fn map_within(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize) -> Result<Option<Map>, TooManyPieces> {
     let mut capped = false;
-    let map = map_capped(shapes, cover, precision, max_edges, &mut capped);
+    let map = map_capped(shapes, cover, precision, max_edges, false, &mut capped);
     if capped { Err(TooManyPieces) } else { Ok(map) }
 }
 
-fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, capped: &mut bool) -> Option<Map> {
+/// With `fills_only`, which needs closed shapes, the map has only the edges that can bound a region
+/// one of them fills ([`Crossings::bounds_fill`]).
+fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, fills_only: bool, capped: &mut bool) -> Option<Map> {
     let mut inputs: Vec<(BezPath, usize)> = Vec::new();
     for (i, s) in shapes.iter().enumerate() {
         let mut bp = BezPath::new();
@@ -82,7 +90,7 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, c
         return None;
     }
     let tidy = Tidy::keeping(precision, inputs.iter().map(|p| &p.0));
-    let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, capped)?;
+    let (points, edges) = sweep_graph(&inputs, eps, precision, max_edges, fills_only.then_some(shapes), capped)?;
     let nv = points.len();
 
     // Half-edges leaving each vertex, sorted by direction; walking a face, the next half-edge is
@@ -201,7 +209,14 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, c
     Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, anchors, snap })
 }
 
-fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges: usize, capped: &mut bool) -> Option<(Vec<Point>, Vec<Edge>)> {
+fn sweep_graph(
+    inputs: &[(BezPath, usize)],
+    eps: f64,
+    precision: f64,
+    max_edges: usize,
+    fills: Option<&[Shape]>,
+    capped: &mut bool,
+) -> Option<(Vec<Point>, Vec<Edge>)> {
     // The sweep can panic on rare near-degenerate input; that must never take the app down.
     let sweep =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<Crossings>::from_paths(inputs.iter().map(|(p, i)| (p, *i)), eps)));
@@ -236,6 +251,10 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
     };
     let mut pieces: Vec<(Vec<Seg>, [usize; 2])> = Vec::new();
     for idx in top.segment_indices() {
+        let half = idx.first_half();
+        if fills.is_some_and(|shapes| !top.winding_clockwise(half).bounds_fill(top.winding_counter_clockwise(half), shapes)) {
+            continue;
+        }
         let segs: Vec<Seg> = positions[idx].path.segments().map(to_seg).collect();
         let ends = [vertex_id(top.point(idx.first_half()).to_kurbo()), vertex_id(top.point(idx.second_half()).to_kurbo())];
         if !segs.is_empty() && ends[0] != ends[1] {
@@ -456,15 +475,26 @@ pub(super) fn build(shapes: &[Shape], precision: f64, art_count: usize) -> Resul
 /// Faces, edges and the open paths' pieces under another path, as [`build`] gives them.
 pub(super) type Built = (Vec<Region>, Vec<Shape>, Vec<Shape>);
 
-fn build_from(m: &Map, shapes: &[Shape], precision: f64, art_count: usize) -> Option<Built> {
-    let Map { edges, around, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
+/// The faces that one of `shapes` (all closed) fills, split where a path crosses itself but not
+/// along edges that make no difference to any fill, such as a pair of subpaths on top of each other
+/// in an even-odd path. `None` when the map can't be built within [`build`]'s limits.
+pub(super) fn filled_faces(shapes: &[Shape], precision: f64) -> Option<Vec<Region>> {
+    let m = map_capped(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES, true, &mut false)?;
+    let mut faces = face_regions(&m, shapes, precision);
+    faces.retain(|f| !f.sources.is_empty());
+    Some(faces)
+}
+
+/// The faces of `m`, the map of `shapes`, each with the inputs whose fill covers it.
+fn face_regions(m: &Map, shapes: &[Shape], precision: f64) -> Vec<Region> {
+    let Map { edges, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
     let snap = *snap;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
     let subpath = |cycle: &[usize]| {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(edges, h)).collect();
         segs_to_subpath(&tidy_segments(segs, true, tidy), true)
     };
-    let regions = faces
+    faces
         .iter()
         .zip(face_holes)
         .filter_map(|((cycle, _, _), hs)| {
@@ -479,7 +509,13 @@ fn build_from(m: &Map, shapes: &[Shape], precision: f64, art_count: usize) -> Op
                     .unwrap_or_default();
             Some(Region { path, sources })
         })
-        .collect();
+        .collect()
+}
+
+fn build_from(m: &Map, shapes: &[Shape], precision: f64, art_count: usize) -> Option<Built> {
+    let Map { edges, around, tidy, anchors, snap, .. } = m;
+    let snap = *snap;
+    let regions = face_regions(m, shapes, precision);
 
     // Edges: chains of segments through vertices where nothing else meets.
     let to_shapes = |chains: Vec<(Vec<Seg>, bool, usize)>| -> Vec<Shape> {
