@@ -1502,7 +1502,7 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
             // A canvas control on the canvas's `UnderControls` layer paints there, under the controls shown before it;
             // its parts keep their show order for presses.
             let under = p.facts.canvas_control && p.resolved.canvas_layer == super::CanvasLayer::UnderControls;
-            let underlay = under.then(|| env.values.get::<super::CanvasUnderlay>().0).flatten();
+            let underlay = under.then(|| env.get::<super::CanvasUnderlay>().0).flatten();
             let first = underlay.map(|_| crate::primitives::PaintSlot::reserve(ui.painter()));
             e.paint(ui, env);
             if let (Some(first), Some(underlay)) = (first, underlay) {

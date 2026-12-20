@@ -311,6 +311,18 @@ impl PartialEq for NumberCodec {
     }
 }
 
+/// Keep the configured zoom precision, adding places only when a positive fractional zoom would
+/// otherwise round to zero. A whole-percent display keeps its explicit precision.
+pub fn zoom_display_decimals(value: f64, decimals: usize) -> usize {
+    if decimals == 0 || !value.is_finite() || value <= 0.0 {
+        return decimals;
+    }
+    let unit = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+    // Near the half-unit boundary, binary multiplication and fixed decimal formatting can round differently.
+    let shows_zero = value < unit && format!("{value:.decimals$}").bytes().all(|byte| matches!(byte, b'0' | b'.'));
+    if shows_zero { decimals.max((-value.log10()).ceil() as usize) } else { decimals }
+}
+
 /// The decimal places a step needs to be written exactly: 2 for 0.25, 3 for 0.001, 0 for a whole step. A step with
 /// no finite decimal form within `MAX_STEP_DECIMALS` places gets that many.
 pub fn decimals_for_step(step: f64) -> usize {
@@ -695,7 +707,7 @@ impl Codec for NumberCodec {
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
         let truncate = self.truncate_display.filter(|_| number.is_finite());
-        let places = truncate.unwrap_or(self.decimals);
+        let places = truncate.unwrap_or_else(|| if self.zoom { zoom_display_decimals(*number, self.decimals) } else { self.decimals });
         let written = if truncate.is_some() {
             // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
             let plain = number.to_string();
@@ -906,6 +918,22 @@ mod tests {
         assert_eq!(one.format(&Some(-0.04)), "0");
         assert_eq!(one.format(&Some(-0.06)), "-0.1");
         assert_eq!(NumberCodec::new(Reader::new(), 1).fixed().format(&Some(-0.04)), "0.0");
+    }
+
+    #[test]
+    fn fractional_zoom_codec_never_rounds_a_positive_tiny_zoom_to_zero() {
+        let zoom = NumberCodec::new(Reader::new(), 2).zoom_typing();
+        assert_eq!(zoom.format(&Some(0.004)), "0.004");
+        assert_eq!(zoom.format(&Some(0.0004)), "0.0004");
+        assert_eq!(zoom.parse(&zoom.format(&Some(0.0004)), &None), Ok(Some(0.0004)));
+        assert_eq!(zoom.format(&Some(0.005)), "0.01");
+        let precise = NumberCodec::new(Reader::new(), 6).zoom_typing();
+        let half = 0.5 * 10f64.powi(-6);
+        assert_eq!(precise.format(&Some(half)), "0.0000005");
+        assert_eq!(zoom.format(&Some(66.6667)), "66.67");
+        assert_eq!(zoom.format(&Some(0.0)), "0");
+        assert_eq!(NumberCodec::new(Reader::new(), 0).zoom_typing().format(&Some(0.004)), "0");
+        assert_eq!(NumberCodec::new(Reader::new(), 2).format(&Some(0.004)), "0");
     }
 
     /// A zoom field lets through the digits its reader reads, in any script, and reads them as ASCII digits.

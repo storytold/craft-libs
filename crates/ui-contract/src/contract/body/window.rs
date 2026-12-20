@@ -267,6 +267,26 @@ impl Limits {
         Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds }
     }
 
+    /// A remembered fitting float can be shown below its minimum when the room is too small.
+    /// Only lower the floor on axes where resting placement has actually fitted the clamped saved size.
+    fn for_layer(mut self, overlay: &crate::contract::Overlay, placement: &Placement, shown: Rect) -> Limits {
+        if fits_saved_size(overlay)
+            && overlay.placed.is_none()
+            && overlay.placed_at.is_none()
+            && placement.pos.is_some()
+            && let Some(size) = placement.size
+        {
+            let clamped = overlay.size_limits.clamp(Vec2::from(size));
+            if shown.width() < clamped.x {
+                self.min.x = self.min.x.min(shown.width());
+            }
+            if shown.height() < clamped.y {
+                self.min.y = self.min.y.min(shown.height());
+            }
+        }
+        self
+    }
+
     /// `rect` moved by `delta`, kept inside the bounds.
     fn moved(&self, rect: Rect, delta: Vec2) -> Rect {
         kept_in(rect.translate(delta), self.bounds)
@@ -287,6 +307,10 @@ impl Limits {
         let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, self.bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
         Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
     }
+}
+
+fn fits_saved_size(overlay: &crate::contract::Overlay) -> bool {
+    overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_))
 }
 
 /// The edge or corner the grip with direction (`dx`, `dy`) of `GRIPS` sits on.
@@ -448,8 +472,8 @@ impl BodyHooks<'_> {
         let current = slot.read();
         // Read through the stage, which holds the slot from here on.
         let retained = slot.retained_side();
-        let fit_saved_size =
-            overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_));
+        let fit_saved_size = fits_saved_size(overlay);
+        let limits = limits.for_layer(overlay, &current, rect);
         // A layer that keeps where the user left it in this opening resizes from the rect it shows, which the room may
         // have clamped below its saved size.
         let size_from_displayed = fit_saved_size || (overlay.fit == OverlayFit::Resizable && keeps_drop(overlay));
@@ -596,9 +620,8 @@ impl BodyHooks<'_> {
         let current = slot.read();
         // An opted-in fitting float, and a grip drag on a layer that keeps where it was left in this opening, start from
         // the host's displayed size; a move still leaves the remembered size unchanged below.
-        let shown = if (overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)))
-            || (grip.is_some() && keeps_drop(overlay))
-        {
+        let fit_saved_size = fits_saved_size(overlay);
+        let shown = if fit_saved_size || (grip.is_some() && keeps_drop(overlay)) {
             rect
         } else {
             Rect::from_min_size(rect.min, current.rect_over(rect).size())
@@ -626,6 +649,7 @@ impl BodyHooks<'_> {
             self.mode.pressed = None;
         }
         let Some(began) = self.mode.began else { return };
+        let limits = limits.for_layer(overlay, &self.mode.restore, began);
         let (dx, dy, _) = grip.map_or((0, 0, CursorIcon::Grab), |index| GRIPS[index]);
         let kind = if grip.is_some() { PlacementKind::Size(edge_of(dx, dy)) } else { PlacementKind::Move };
         let next = match pos {
@@ -640,9 +664,11 @@ impl BodyHooks<'_> {
             self.reports.push(change(began, GesturePhase::Begin));
         }
         self.reports.push(change(next, if gesture == GesturePhase::Begin { GesturePhase::Update } else { gesture }));
-        // A move leaves a content-sized layer its size; a resize fixes both.
+        // A move leaves a content-sized layer its size; a resize fixes both once it changes the displayed geometry.
+        // A fitted grip held at its starting rect must not replace the remembered placement.
         slot.write(match (gesture, grip) {
             (GesturePhase::Cancel, _) => self.mode.restore.clone(),
+            (_, Some(_)) if fit_saved_size && next == began && current == self.mode.restore => current,
             (_, Some(_)) => Placement::at(next),
             (_, None) => Placement { pos: Some(next.min.into()), size: current.size },
         });

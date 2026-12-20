@@ -3,6 +3,8 @@
 
 use craft_behavior::{Selection, SelectionChange};
 use craft_pages::ui::{PageList, PageListEvent, PageListRow};
+use craft_ui::runtime::commands::{CommandState, EditCommands};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
@@ -94,27 +96,32 @@ fn a_rename_left_open_does_not_carry_over_to_another_document() {
 }
 
 /// Cmd/Ctrl+A with the rows focused picks every row by default. With `select_all` off it is the app's Select All:
-/// the list picks no rows and reports no selection, so the app decides what it selects, and the arrow keys still
-/// move the active row.
+/// the list picks no rows and reports no selection, the app's command runs, so the app decides what it selects, and the
+/// arrow keys still move the active row.
 #[trial]
 fn select_all_off_leaves_cmd_a_with_the_app() {
-    let selections = |on: bool| {
+    // The selections the list reports and the runs of the app's command, for one Cmd/Ctrl+A.
+    let select_all = |on: bool| {
         let mut rig = rig_selecting(two_rows, on);
+        rig.fixture.command_state(EditCommands::SelectAll, CommandState::new());
         let back = rig.fixture.by_label("Back").expect("the second row shows");
         rig.fixture.click(&back);
         rig.fixture.idle(2);
         rig.seen.borrow_mut().clear();
+        take_output(rig.fixture.ctx());
         rig.fixture.key(Key::A, Modifiers::COMMAND);
         rig.fixture.idle(2);
+        let fired = take_output(rig.fixture.ctx()).fired;
+        let runs = fired.iter().filter(|fired| fired.command == EditCommands::SelectAll.into() && fired.target.is_none()).count();
         let events = std::mem::take(&mut *rig.seen.borrow_mut());
         rig.fixture.key(Key::ArrowUp, Modifiers::NONE);
         rig.fixture.idle(2);
         let after = std::mem::take(&mut *rig.seen.borrow_mut());
         assert!(after.iter().any(|event| matches!(event, PageListEvent::Go(0))), "CONTROL: the rows have the keys: {after:?}");
-        events.into_iter().filter(|event| matches!(event, PageListEvent::Selection(_))).count()
+        (events.into_iter().filter(|event| matches!(event, PageListEvent::Selection(_))).count(), runs)
     };
-    assert_eq!(selections(true), 1, "CONTROL: by default Cmd/Ctrl+A picks every row");
-    assert_eq!(selections(false), 0, "with select_all off Cmd/Ctrl+A picks no rows");
+    assert_eq!(select_all(true), (1, 0), "CONTROL: by default Cmd/Ctrl+A picks every row and the app's Select All does not run");
+    assert_eq!(select_all(false), (0, 1), "with select_all off Cmd/Ctrl+A picks no rows and runs the app's Select All");
 }
 
 /// A list scrolled down in one document shows another document's list from its own position, the top.
