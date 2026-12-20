@@ -580,7 +580,13 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     } else if paint.checker {
         cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
-    textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
+    // The filled paper rect tessellates with rounding and feathering; the textured quad is hard.
+    // At the bottom (and by alignment at other edges) the paper can extend a device pixel past
+    // the quad, showing as a paper line along the picture's edge. Stretch the picture over that
+    // pixel: edge texels repeat invisibly, and transparent edge texels stay transparent, so the
+    // paper still shows through them.
+    let texture_rect = if paint.paper.is_some() { target.expand(1.0 / cx.pixels_per_point()) } else { target };
+    textures::paint(&cx.painter, texture.id, texture_rect, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
 }
 
 /// The part `fit` (fractions of `outer`, 0 to 1) of the uv rect `outer`.
