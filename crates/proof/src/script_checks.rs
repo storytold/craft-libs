@@ -20,8 +20,8 @@ pub(crate) struct Script {
     /// [`crate::devanagari::nukta_spellings`]), none when it has no other.
     pub(crate) variants: fn(&str) -> Vec<String>,
     /// The same spelling of a word in other characters (Devanagari's precomposed nukta letters,
-    /// [`crate::devanagari::nukta_variant`]): a dictionary that forbids it forbids the word.
-    pub(crate) same_spelling: Option<fn(&str) -> Option<String>>,
+    /// [`crate::devanagari::nukta_forms`]): a dictionary that forbids one forbids the word.
+    pub(crate) same_spelling: fn(&str) -> Vec<String>,
 }
 
 /// Is `word` spelled correctly against `d`, the dictionary of a language written in `script`?
@@ -63,9 +63,10 @@ pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
 }
 
 /// Does the dictionary forbid `w` ([`forbidden`]) or the same spelling in other characters
-/// ([`Script::same_spelling`])?
+/// ([`Script::same_spelling`]), as typed or without its joiners?
 fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
-    forbidden(d, w) || script.same_spelling.and_then(|same| same(w)).is_some_and(|s| forbidden(d, &s))
+    let same = |x: &str| (script.same_spelling)(x).iter().any(|s| forbidden(d, s));
+    forbidden(d, w) || same(w) || (w.contains(crate::indic::is_joiner) && same(&w.replace(crate::indic::is_joiner, "")))
 }
 
 /// Is one word (no hyphens) in the dictionary or the user dictionary, spelled as it is or, when

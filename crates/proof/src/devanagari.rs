@@ -7,13 +7,8 @@ use crate::indic;
 use crate::script_checks::Script;
 
 /// Devanagari for the shared checks.
-pub(crate) const SCRIPT: Script = Script {
-    in_words: is_letter,
-    is_letter,
-    is_digit: is_devanagari_digit,
-    variants: nukta_spellings,
-    same_spelling: Some(nukta_variant as fn(&str) -> Option<String>),
-};
+pub(crate) const SCRIPT: Script =
+    Script { in_words: is_letter, is_letter, is_digit: is_devanagari_digit, variants: nukta_spellings, same_spelling: nukta_forms };
 
 fn is_letter(c: char) -> bool {
     indic::Script::Devanagari.is_letter(c)
@@ -49,12 +44,57 @@ const LOAN_LETTERS: [char; 5] = ['\u{0915}', '\u{0916}', '\u{0917}', '\u{091C}',
 /// Most loan letters in a word whose nukta is tried on and off: each one doubles the lookups.
 const MAX_LOAN_LETTERS: usize = 4;
 
-/// The other spellings of `w` a dictionary may list: its nukta letters spelled the other way
-/// ([`nukta_variant`]), then, for a word with at most [`MAX_LOAN_LETTERS`] of `क ख ग ज फ`, each
+/// Most nukta letters in a word whose two forms are mixed in every way ([`nukta_forms`]).
+const MAX_MIXED_NUKTA_LETTERS: usize = 4;
+
+/// `w` in the other characters a dictionary may list it in: each of its nukta letters
+/// precomposed (`ज़`, U+095B) or as consonant and nukta, in every mix, for a word with at most
+/// [`MAX_MIXED_NUKTA_LETTERS`] of them; for more, only all one way or all the other
+/// ([`nukta_variant`]). Not `w` itself.
+pub(crate) fn nukta_forms(w: &str) -> Vec<String> {
+    // The word with every nukta letter as consonant and nukta, and where those letters are.
+    let mut split: Vec<char> = Vec::with_capacity(w.len());
+    for c in w.chars() {
+        match NUKTA_LETTERS.iter().find(|&&(_, p)| p == c) {
+            Some(&(base, _)) => split.extend([base, NUKTA]),
+            None => split.push(c),
+        }
+    }
+    let at: Vec<usize> =
+        (0..split.len()).filter(|&i| split.get(i + 1) == Some(&NUKTA) && NUKTA_LETTERS.iter().any(|&(b, _)| Some(&b) == split.get(i))).collect();
+    if at.len() > MAX_MIXED_NUKTA_LETTERS {
+        return nukta_variant(w).into_iter().chain(nukta_variant(&split.iter().collect::<String>())).filter(|s| s != w).collect();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for precomposed in 0..1u32 << at.len() {
+        let mut s = String::with_capacity(w.len() + at.len() * NUKTA.len_utf8());
+        let mut i = 0;
+        while let Some(&c) = split.get(i) {
+            let n = at.iter().position(|&a| a == i);
+            match (n, NUKTA_LETTERS.iter().find(|&&(b, _)| b == c)) {
+                (Some(n), Some(&(_, p))) if precomposed & (1 << n) != 0 => {
+                    s.push(p);
+                    i += 2;
+                }
+                _ => {
+                    s.push(c);
+                    i += 1;
+                }
+            }
+        }
+        if s != w && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// The other spellings of `w` a dictionary may list: its nukta letters in the other characters
+/// ([`nukta_forms`]), then, for a word with at most [`MAX_LOAN_LETTERS`] of `क ख ग ज फ`, each
 /// way of writing those with and without the nukta (`ज़मीन` for `जमीन` and the other way round),
-/// each also with its nukta letters spelled the other way.
+/// each also in those other characters.
 pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
-    let mut out: Vec<String> = nukta_variant(w).into_iter().collect();
+    let mut out: Vec<String> = nukta_forms(w);
     let plain: Vec<char> = without_loan_nukta(w).as_deref().unwrap_or(w).chars().collect();
     let loan = plain.iter().filter(|c| LOAN_LETTERS.contains(c)).count();
     if loan == 0 || loan > MAX_LOAN_LETTERS {
@@ -72,7 +112,7 @@ pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
                 i += 1;
             }
         }
-        for s in nukta_variant(&s).into_iter().chain([s]) {
+        for s in nukta_forms(&s).into_iter().chain([s]) {
             if s != w && !out.contains(&s) {
                 out.push(s);
             }

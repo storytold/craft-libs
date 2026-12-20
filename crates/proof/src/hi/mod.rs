@@ -166,6 +166,13 @@ mod tests {
         // Forbidden with the precomposed ज़ (U+095B) is forbidden typed as ज and the nukta too.
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nजरा\n\u{095B}रा/F\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ज\u{093C}रा"));
+        // Also typed with a joiner, and in a mix of the two forms.
+        assert!(!is_correct_with(&d, "ज\u{200D}\u{093C}रा"));
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nइज्जत\nइ\u{095B}्ज\u{093C}त/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "इज\u{093C}्ज\u{093C}त"));
+        // A dictionary that lists a word in a mix of the two forms knows it without the nukta.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nइ\u{095B}्ज\u{093C}त\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "इज्जत"));
         crate::hold_dictionary_tests();
         install_dictionary("SET UTF-8\n", dic).unwrap();
         let text = "ज\u{093C}रा मजा बाग।";
