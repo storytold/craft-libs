@@ -199,8 +199,8 @@ pub(crate) struct Facts {
     pub(crate) clips_whole_scroll_members: bool,
     /// The run mapped a whole scroll member from a different layer into its viewport.
     reads_cross_layer_map: bool,
-    /// Geometry types read through the inherited environment.
-    pub(crate) app_values: Vec<TypeId>,
+    /// The types of the values keyed when read that the run read.
+    pub(crate) app_values: crate::runtime::layout_memory::AppValueReads,
     /// The command scope instances that registered in the run (`commands::register_instance`): a command queued for one
     /// is taken only by a run, so a replay waits until the queue holds none.
     pub(crate) instances: Vec<egui::Id>,
@@ -396,7 +396,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             }
             outer.facts.clips_whole_scroll_members |= open.facts.clips_whole_scroll_members;
             outer.facts.reads_cross_layer_map |= open.facts.reads_cross_layer_map;
-            outer.facts.read_app_values(open.facts.app_values.iter().copied());
+            outer.facts.read_app_values(&open.facts.app_values);
             outer.facts.instances.extend(open.facts.instances.iter().copied());
             outer.facts.overlays.extend(open.facts.overlays.iter().copied());
             outer.facts.layers.extend(open.facts.layers.iter().copied());
@@ -520,12 +520,8 @@ impl Record {
 }
 
 impl Facts {
-    fn read_app_values(&mut self, reads: impl IntoIterator<Item = TypeId>) {
-        for ty in reads {
-            if !self.app_values.contains(&ty) {
-                self.app_values.push(ty);
-            }
-        }
+    fn read_app_values(&mut self, reads: &[TypeId]) {
+        crate::runtime::layout_memory::extend_app_value_reads(&mut self.app_values, reads);
     }
 
     /// Whether the run these facts are of still holds at `now`, after the values `edited` changed in the frame: nothing
@@ -596,7 +592,7 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         }
         facts.clips_whole_scroll_members |= record.facts.clips_whole_scroll_members;
         facts.reads_cross_layer_map |= record.facts.reads_cross_layer_map;
-        facts.read_app_values(record.facts.app_values.iter().copied());
+        facts.read_app_values(&record.facts.app_values);
         facts.wake = min_wake(facts.wake, record.facts.wake);
         facts.opens_bar |= record.facts.opens_bar;
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
@@ -765,7 +761,7 @@ pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
     if reads.is_empty() {
         return;
     }
-    with_open(ctx, |facts| facts.read_app_values(reads.iter().copied()));
+    with_open(ctx, |facts| facts.read_app_values(reads));
     if frame::running(ctx).is_some() && (crate::runtime::layout_memory::handing_app_values() || crate::runtime::measure::active(ctx)) {
         crate::runtime::layout_memory::note_app_values(ctx, reads);
     }

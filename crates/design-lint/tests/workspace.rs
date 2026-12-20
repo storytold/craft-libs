@@ -76,3 +76,54 @@ fn ci_reads_cover_the_checked_paths() {
     let missing: Vec<String> = checked.iter().filter(|c| !reads.iter().any(|r| c.starts_with(r))).map(|c| c.display().to_string()).collect();
     assert!(missing.is_empty(), "add these paths to crates/design-lint/Cargo.toml's [package.metadata.craft] reads:\n{}", missing.join("\n"));
 }
+
+/// The structure CLI counts allowances in the repository's standard config even when the
+/// caller does not request the broader workspace rules with `--config`.
+#[test]
+fn structure_without_explicit_config_counts_root_allowances() {
+    use std::fs;
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("craft-structure-root-config-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"sample\"\nversion = \"0.0.0\"\nedition = \"2024\"\n").unwrap();
+    fs::write(root.join("src/lib.rs"), "").unwrap();
+    let lint = craft_testkit::bin_path!("craft-design-lint");
+    let run = |config: Option<&Path>| {
+        let mut command = Command::new(&lint);
+        command.current_dir(std::env::temp_dir()).arg("structure").arg("--root").arg(&root);
+        if let Some(config) = config {
+            command.arg("--config").arg(config);
+        }
+        let out = command.output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let no_config = run(None);
+    let exceptions = root.join("design/exceptions/sample");
+    fs::create_dir_all(&exceptions).unwrap();
+    fs::write(
+        exceptions.join("trial.toml"),
+        "config_version = 1\n[[exception]]\nname = \"trial-room\"\nkind = \"exempt\"\nrule = \"literal-size\"\npath = \"src/lib.rs\"\nreason = \"The fixture's recorded room allowance.\"\ncount = 1\n",
+    )
+    .unwrap();
+    let stale = run(None);
+    let config = root.join("design-lint.toml");
+    fs::write(
+        &config,
+        "[lint]\npaths = [\"src\"]\n[[exempt]]\npath = \"src/lib.rs\"\nrules = [\"literal-size\"]\nreason = \"The fixture's recorded room allowance.\"\n",
+    )
+    .unwrap();
+    let implicit = run(None);
+    let explicit = run(Some(&config));
+    fs::write(&config, "[lint\n").unwrap();
+    let malformed = run(None);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(no_config.0, Some(0), "{}", no_config.1);
+    assert_eq!(stale.0, Some(1), "{}", stale.1);
+    assert!(stale.1.contains("error[exception/stale]") && stale.1.contains("trial-room"), "{}", stale.1);
+    assert_eq!(explicit.0, Some(0), "{}", explicit.1);
+    assert_eq!(implicit.0, Some(0), "{}", implicit.1);
+    assert_eq!(malformed.0, Some(2), "{}", malformed.2);
+    assert!(malformed.2.contains("design-lint.toml"), "{}", malformed.2);
+}

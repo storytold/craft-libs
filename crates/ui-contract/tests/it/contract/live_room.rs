@@ -4,7 +4,7 @@
 use craft_host::target::WindowState;
 use craft_ui::InstallSpec;
 use craft_ui::contract::{LiveRoom, MemoView, Show as _};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, EnvValue, with_env};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
 use craft_window::system::NoWindows;
@@ -58,6 +58,57 @@ fn a_live_room_reads_the_shell_and_keyboard_layout_of_its_pass() {
     let (seen, runs) = frame(true, false);
     assert!(!runs.contains(&MemoRun::Ran), "the view replays while only the keyboard layout changes: {runs:?}");
     assert_eq!(seen, Some(1), "the content reads the keyboard layout of its pass");
+}
+
+/// An app value a memoized view keys on only where it read it.
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
+struct Marker(u32);
+
+impl EnvValue for Marker {
+    const KEYED_WHEN_READ: bool = true;
+
+    fn root() -> Self {
+        Marker(0)
+    }
+}
+
+/// The room of the app value trial.
+fn marker_room() -> LiveRoom {
+    LiveRoom::new("app value trial room")
+}
+
+/// A memoized view that leaves the app value trial's room and reads no app value itself.
+fn leave_marker_room(_: &mut (), ui: &mut Ui) {
+    let _ = marker_room().reserve(ui, read_marker);
+}
+
+/// The app value trial's content: the marker its scope has.
+fn read_marker(ui: &mut Ui) -> u32 {
+    Block::new(vec2(32.0, 20.0)).show(ui);
+    Env::of(ui).view().get::<Marker>().0
+}
+
+/// The content of a live room has the app values of the scope around the view that left the room, also one that the
+/// scope sets after the view's last run and that only views that read it key on.
+#[trial]
+fn a_live_room_has_an_app_value_its_scope_sets_later() {
+    let mut frames = Frames::new();
+    for marker in [None, None, None, Some(1), Some(1), Some(2), None] {
+        let mut seen = None;
+        frames.frame(vec![], |ui| {
+            with_env(
+                ui,
+                |scope| {
+                    if let Some(marker) = marker {
+                        scope.values.set(Marker(marker));
+                    }
+                },
+                |ui| MemoView::new("app value trial", (), leave_marker_room).show(ui),
+            );
+            seen = marker_room().show(ui, read_marker);
+        });
+        assert_eq!(seen, Some(marker.unwrap_or(0)), "the scope sets {marker:?}");
+    }
 }
 
 /// The room of the narrowing trial.
