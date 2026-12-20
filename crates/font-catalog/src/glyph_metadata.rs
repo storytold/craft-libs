@@ -100,24 +100,24 @@ pub fn glyph_cids(bytes: &[u8], index: u32) -> Option<Vec<Option<u16>>> {
 pub fn glyph_name(bytes: &[u8], index: u32, gid: u32) -> Option<String> {
     let font = FontRef::from_index(bytes, index).ok()?;
     if let Ok(post) = font.post()
-        && post.num_names() != 0
+        && let Some(name) = u16::try_from(gid).ok().and_then(|id| post.glyph_name(GlyphId16::new(id))).filter(|s| !s.is_empty())
     {
-        return u16::try_from(gid).ok().and_then(|id| post.glyph_name(GlyphId16::new(id))).filter(|s| !s.is_empty()).map(str::to_owned);
+        return Some(name.to_owned());
     }
     let cff = cff1(&font).filter(|c| !c.is_cid())?;
     let sid = cff.charset()?.string_id(GlyphId::new(gid))?;
     cff_glyph_name(cff.string(sid)?).map(str::to_owned)
 }
 
-/// Borrowed PostScript glyph-name table parsed in one linear pass over `post` or name-keyed
+/// Borrowed PostScript glyph-name table parsed in one linear pass over `post` and name-keyed
 /// `CFF `. Looking up any GID is O(1) and allocates nothing.
 pub fn glyph_names(bytes: &[u8], index: u32) -> GlyphNames<'_> {
-    let Ok(font) = FontRef::from_index(bytes, index) else { return GlyphNames(GlyphNamesInner::None) };
-    if let Ok(post) = font.post()
-        && post.num_names() != 0
-    {
-        match post.version() {
-            Version16Dot16::VERSION_1_0 => return GlyphNames(GlyphNamesInner::PostV1),
+    let Ok(font) = FontRef::from_index(bytes, index) else {
+        return GlyphNames { post: PostNames::None, cff: None };
+    };
+    let post = match font.post() {
+        Ok(post) if post.num_names() != 0 => match post.version() {
+            Version16Dot16::VERSION_1_0 => PostNames::V1,
             Version16Dot16::VERSION_2_0 => {
                 let indices = post.glyph_name_index().unwrap_or_default();
                 // Only decode up to the highest custom index referenced; u16 indices bound this to <= 65_278.
@@ -130,46 +130,55 @@ pub fn glyph_names(bytes: &[u8], index: u32) -> GlyphNames<'_> {
                         .map(|sd| sd.iter().take(max_custom).map(|r| r.ok().map(|s| s.as_str()).filter(|s| !s.is_empty())).collect())
                         .unwrap_or_default()
                 };
-                return GlyphNames(GlyphNamesInner::PostV2 { indices, custom });
+                PostNames::V2 { indices, custom }
             }
-            _ => {}
-        }
-    }
-    if let Some(cff) = cff1(&font).filter(|c| !c.is_cid())
-        && let Some(charset) = cff.charset()
-    {
-        return GlyphNames(GlyphNamesInner::Cff { cff, sids: cff_charset_sids(&charset) });
-    }
-    GlyphNames(GlyphNamesInner::None)
+            _ => PostNames::None,
+        },
+        _ => PostNames::None,
+    };
+    let cff = cff1(&font).filter(|c| !c.is_cid()).and_then(|cff| cff.charset().map(|charset| CffNames { sids: cff_charset_sids(&charset), cff }));
+    GlyphNames { post, cff }
 }
 
-/// Borrowed PostScript glyph-name table parsed in one linear pass over `post` or name-keyed `CFF `.
-pub struct GlyphNames<'a>(GlyphNamesInner<'a>);
+/// Borrowed PostScript glyph-name table parsed in one linear pass over `post` and name-keyed
+/// `CFF `.
+pub struct GlyphNames<'a> {
+    post: PostNames<'a>,
+    cff: Option<CffNames<'a>>,
+}
 
-enum GlyphNamesInner<'a> {
+enum PostNames<'a> {
     None,
-    PostV1,
-    PostV2 { indices: &'a [BigEndian<u16>], custom: Vec<Option<&'a str>> },
-    Cff { cff: CffFontRef<'a>, sids: Vec<Option<Sid>> },
+    V1,
+    V2 { indices: &'a [BigEndian<u16>], custom: Vec<Option<&'a str>> },
+}
+
+struct CffNames<'a> {
+    cff: CffFontRef<'a>,
+    sids: Vec<Option<Sid>>,
 }
 
 impl<'a> GlyphNames<'a> {
-    /// PostScript glyph name of `gid`, or `None` when the font supplies no non-empty name for it.
+    /// PostScript glyph name of `gid`, or `None` when neither `post` nor name-keyed `CFF `
+    /// supplies a non-empty name for it.
     pub fn get(&self, gid: u32) -> Option<&'a str> {
         let gid = usize::from(u16::try_from(gid).ok()?);
-        match &self.0 {
-            GlyphNamesInner::None => None,
-            GlyphNamesInner::PostV1 => DEFAULT_GLYPH_NAMES.get(gid).copied().filter(|s| !s.is_empty()),
-            GlyphNamesInner::PostV2 { indices, custom } => {
-                let idx = usize::from(indices.get(gid)?.get());
+        let post_name = match &self.post {
+            PostNames::None => None,
+            PostNames::V1 => DEFAULT_GLYPH_NAMES.get(gid).copied().filter(|s| !s.is_empty()),
+            PostNames::V2 { indices, custom } => indices.get(gid).and_then(|idx| {
+                let idx = usize::from(idx.get());
                 if idx < DEFAULT_GLYPH_NAMES.len() {
                     DEFAULT_GLYPH_NAMES.get(idx).copied().filter(|s| !s.is_empty())
                 } else {
                     custom.get(idx - DEFAULT_GLYPH_NAMES.len()).copied().flatten()
                 }
-            }
-            GlyphNamesInner::Cff { cff, sids } => cff_glyph_name(cff.string(sids.get(gid).copied().flatten()?)?),
-        }
+            }),
+        };
+        post_name.or_else(|| {
+            let cff = self.cff.as_ref()?;
+            cff_glyph_name(cff.cff.string(cff.sids.get(gid).copied().flatten()?)?)
+        })
     }
 }
 
@@ -236,7 +245,7 @@ mod tests {
         out.extend_from_slice(&v.to_be_bytes());
     }
 
-    fn cid_cff_font(num_glyphs: u16, charset: &[u8]) -> Vec<u8> {
+    fn cid_cff_table(num_glyphs: u16, charset: &[u8]) -> Vec<u8> {
         let name_idx = cff_index(&[b"SyntheticCID"]);
         let str_idx = cff_index(&[b"Adobe", b"Identity"]);
         let gsubr_idx = cff_index(&[]);
@@ -286,10 +295,14 @@ mod tests {
         cff.extend_from_slice(&cs_idx);
         cff.extend_from_slice(&fda_idx);
         cff.extend_from_slice(&fd_select);
-        font_with_tables(&[(b"CFF ", &cff), (b"post", &post_v3())])
+        cff
     }
 
-    fn name_cff_font(num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Vec<u8> {
+    fn cid_cff_font(num_glyphs: u16, charset: &[u8]) -> Vec<u8> {
+        font_with_tables(&[(b"CFF ", &cid_cff_table(num_glyphs, charset)), (b"post", &post_v3())])
+    }
+
+    fn name_cff_table(num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Vec<u8> {
         let name_idx = cff_index(&[b"SyntheticCFF"]);
         let str_idx = cff_index(strings);
         let gsubr_idx = cff_index(&[]);
@@ -320,7 +333,11 @@ mod tests {
         cff.extend_from_slice(&gsubr_idx);
         cff.extend_from_slice(charset);
         cff.extend_from_slice(&cs_idx);
-        font_with_tables(&[(b"CFF ", &cff), (b"post", &post_v3())])
+        cff
+    }
+
+    fn name_cff_font(num_glyphs: u16, strings: &[&[u8]], charset: &[u8]) -> Vec<u8> {
+        font_with_tables(&[(b"CFF ", &name_cff_table(num_glyphs, strings, charset)), (b"post", &post_v3())])
     }
 
     #[test]
@@ -437,5 +454,52 @@ mod tests {
             assert_eq!(cids[4], None);
             assert_eq!(cids[5], Some(10));
         }
+    }
+
+    #[test]
+    fn post_falls_back_to_name_keyed_cff_per_glyph() {
+        let huge = vec![b'x'; 300];
+        let mut charset = vec![0u8];
+        for sid in 391u16..=396 {
+            charset.extend_from_slice(&sid.to_be_bytes());
+        }
+        let cff = name_cff_table(7, &[b"cff.shadowed", b"cff.from_empty", b"cff.from_bad", b"cff.from_oob", b"cff.past_post", &huge], &charset);
+        // post v2 covers GIDs 0..=4; GID 1 has a valid post name, GIDs 2..=4 have empty/malformed/OOB entries,
+        // and GIDs 5..=6 lie past post's glyphNameIndex table.
+        let post = post_v2(&[0, 258, 259, 260, 261], &[b"post.wins", b"", b"\xffbad"]);
+        let hybrid_v2 = font_with_tables(&[(b"CFF ", &cff), (b"post", &post)]);
+        let names = glyph_names(&hybrid_v2, 0);
+        for gid in 0..=7u32 {
+            assert_eq!(names.get(gid), glyph_name(&hybrid_v2, 0, gid).as_deref(), "hybrid post v2 mismatch at GID {gid}");
+        }
+        assert_eq!(names.get(1), Some("post.wins"));
+        assert_eq!(names.get(2), Some("cff.from_empty"));
+        assert_eq!(names.get(3), Some("cff.from_bad"));
+        assert_eq!(names.get(4), Some("cff.from_oob"));
+        assert_eq!(names.get(5), Some("cff.past_post"));
+        assert_eq!(names.get(6), None);
+
+        // post v1 covers GIDs 0..258; GID 36 keeps post v1 ("A"), while GIDs >= 258 fall back to CFF.
+        let mut fmt2 = vec![2u8];
+        for (first, n_left) in [(1u16, 256u16), (391, 1)] {
+            fmt2.extend_from_slice(&first.to_be_bytes());
+            fmt2.extend_from_slice(&n_left.to_be_bytes());
+        }
+        let cff_v1 = name_cff_table(260, &[b"cff.v1_258", b"cff.v1_259"], &fmt2);
+        let hybrid_v1 = font_with_tables(&[(b"CFF ", &cff_v1), (b"post", &post_v1())]);
+        let v1_names = glyph_names(&hybrid_v1, 0);
+        for gid in [0u32, 36, 257, 258, 259, 260] {
+            assert_eq!(v1_names.get(gid), glyph_name(&hybrid_v1, 0, gid).as_deref(), "hybrid post v1 mismatch at GID {gid}");
+        }
+        assert_eq!(v1_names.get(36), Some("A"));
+        assert_eq!(v1_names.get(258), Some("cff.v1_258"));
+        assert_eq!(v1_names.get(259), Some("cff.v1_259"));
+
+        // An empty post v2 entry must never fall back into a CID-keyed CFF table.
+        let mut cid_charset = vec![0u8];
+        cid_charset.extend_from_slice(&34u16.to_be_bytes());
+        let cid_hybrid = font_with_tables(&[(b"CFF ", &cid_cff_table(2, &cid_charset)), (b"post", &post_v2(&[0, 258], &[b""]))]);
+        assert_eq!(glyph_name(&cid_hybrid, 0, 1), None);
+        assert_eq!(glyph_names(&cid_hybrid, 0).get(1), None);
     }
 }
