@@ -138,7 +138,8 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
         .o("descr", (!s.descr.is_empty()).then_some(s.descr.as_str()))
         .t("hidden", s.hidden)
         .o("title", (!s.title.is_empty()).then_some(s.title.as_str()));
-    if s.click.is_none() && s.hover.is_none() && !s.decorative {
+    let exts = dml::kept_ext_elements(s.raw_ext.as_deref());
+    if s.click.is_none() && s.hover.is_none() && !s.decorative && exts.is_empty() {
         w.tag("p:cNvPr").list(a).empty();
         return;
     }
@@ -149,11 +150,16 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     if let Some(h) = &s.hover {
         dml::hyperlink(w, &mut Snk(x, o), "a:hlinkHover", h);
     }
-    if s.decorative {
+    if s.decorative || !exts.is_empty() {
         w.open("a:extLst", &[]);
-        w.tag("a:ext").attr("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}").open();
-        w.tag("adec:decorative").attr("xmlns:adec", "http://schemas.microsoft.com/office/drawing/2017/decorative").attr("val", "1").empty();
-        w.close();
+        if s.decorative {
+            w.tag("a:ext").attr("uri", crate::DECORATIVE_EXT_URI).open();
+            w.tag("adec:decorative").attr("xmlns:adec", "http://schemas.microsoft.com/office/drawing/2017/decorative").attr("val", "1").empty();
+            w.close();
+        }
+        for e in &exts {
+            w.raw(e);
+        }
         w.close();
     }
     w.close();
@@ -742,6 +748,7 @@ fn table(w: &mut Writer, x: &mut Exp, o: &mut Out, t: &Table) {
         dml::fill(w, &mut Snk(x, o), f);
     }
     w.leaf("a:tableStyleId", &[], &guid);
+    dml::kept_ext_list(w, &dml::kept_ext_elements(t.raw_ext.as_deref()));
     w.close();
     w.open("a:tblGrid", &[]);
     for c in &t.cols {
