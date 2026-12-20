@@ -102,7 +102,8 @@ pub(crate) fn member(ui: &Ui, id: Id, rect: Rect, enabled: bool, view: MemberVie
 fn member_on(ctx: &egui::Context, layer_id: LayerId, clip: Rect, id: Id, rect: Rect, enabled: bool, view: MemberView) -> Response {
     let mut flags = Flags::empty();
     let hovered = enabled && view.hovered;
-    // egui gives the interaction position through the pass the press ends in.
+    // egui gives the interaction position through the pass the press ends in. A hover position goes through
+    // `Cx::hover_pos`, which marks what reads it as following the pointer.
     let mine = enabled && (view.press.pressed || view.press.drag_stopped || view.press.clicked);
     if enabled {
         flags |= Flags::ENABLED;
@@ -117,7 +118,7 @@ fn member_on(ctx: &egui::Context, layer_id: LayerId, clip: Rect, id: Id, rect: R
         rect,
         interact_rect: rect.intersect(clip),
         sense: egui::Sense::hover(),
-        interact_pointer_pos_or_nan: if hovered || mine { view.pointer.unwrap_or(Pos2::NAN) } else { Pos2::NAN },
+        interact_pointer_pos_or_nan: if mine { view.pointer.unwrap_or(Pos2::NAN) } else { Pos2::NAN },
         intrinsic_size_or_nan: Vec2::NAN,
         flags,
     };
@@ -125,12 +126,25 @@ fn member_on(ctx: &egui::Context, layer_id: LayerId, clip: Rect, id: Id, rect: R
     response
 }
 
+/// Clears a root's `Response` enabled flag when its component is disabled or inert, so the returned response tells the
+/// truth: `enabled()` is false and egui's disabled-hover hooks apply. The root's own egui widget stays registered as
+/// enabled, so a disabled button with a reason can still take keyboard focus and explain itself. Calling egui's
+/// `Response::interact` on this response is not supported: it registers the id again from this flag, as disabled, and
+/// the root loses that focus. Add senses through the component instead.
+pub(crate) fn restrict_enabled(response: &mut Response, enabled: bool) {
+    if !enabled {
+        response.flags.remove(Flags::ENABLED);
+    }
+}
+
 /// Sets the hover of a root's `Response` from what lies under the pointer (`pointer::Under`), in place of egui's: egui
 /// reports a widget that senses a click hovered only where it is egui's click winner, and a root's widget senses the
 /// clicks of its parts and members. `hovered`: a shape of the root's arena shows hover; `contains`: one lies under the
 /// pointer, on top or not.
 pub(crate) fn hover_flags(response: &mut Response, hovered: bool, contains: bool) {
-    response.flags.set(Flags::HOVERED, hovered);
+    // egui's own rule: a disabled response is never hovered, whatever lies under it. Containment still reports, and the
+    // arena's own hover fact is untouched: this is only what the returned `Response` says.
+    response.flags.set(Flags::HOVERED, hovered && response.enabled());
     response.flags.set(Flags::CONTAINS_POINTER, contains);
 }
 

@@ -38,7 +38,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_ui::text::NumberField;
 use egui::{Rect, Response, Ui, Vec2, pos2, vec2};
 
@@ -76,6 +76,7 @@ craft_ui::words! {
         preview: "paragraphDialog.preview" = "Preview";
         tabs: "paragraphDialog.tabs" = "Tabs…";
         at_least: "paragraphDialog.atLeast" = "At least";
+        auto: "paragraphDialog.auto" = "Auto";
         sample: "paragraphDialog.sample" = "Sample Text";
         out_of_range: template "paragraphDialog.outOfRange" = "{field} must be from {min} to {max}";
         indents_and_spacing: "paragraphDialog.tabIndents" = "Indents and Spacing";
@@ -154,6 +155,8 @@ pub enum SpacingKind {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum LineSpacing {
+    /// The font's own line height; it replaces the `Multiple(0.0)` sentinel.
+    Auto,
     /// A multiple of single spacing: Single is 1, 1.5 lines 1.5, Double 2, Multiple any other.
     Multiple(f32),
     /// A fixed distance, points.
@@ -311,6 +314,7 @@ pub struct ParagraphAnswer {
 /// - Keys: Enter is OK, Esc Cancel.
 #[derive(craft_ui::contract::Pattern)]
 pub struct ParagraphDialog {
+    key: Option<String>,
     format: ParagraphFormat,
     unit: DocUnit,
     word: bool,
@@ -328,9 +332,17 @@ pub struct ParagraphDialog {
 }
 
 impl ParagraphDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// A dialog editing `format`, with lengths in inches.
     pub fn new(format: ParagraphFormat) -> Self {
         ParagraphDialog {
+            key: None,
             opened: format.clone(),
             format,
             unit: DocUnit::new(UnitKind::Inches, UnitKind::POINTS_PER_INCH),
@@ -410,6 +422,7 @@ const CANCEL: usize = 1;
 /// The entries of Line spacing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinePreset {
+    Auto,
     Single,
     OneAndHalf,
     Double,
@@ -421,6 +434,7 @@ enum LinePreset {
 impl LinePreset {
     fn of(spacing: LineSpacing) -> Self {
         match spacing {
+            LineSpacing::Auto => LinePreset::Auto,
             LineSpacing::Multiple(1.0) => LinePreset::Single,
             LineSpacing::Multiple(1.5) => LinePreset::OneAndHalf,
             LineSpacing::Multiple(2.0) => LinePreset::Double,
@@ -432,9 +446,11 @@ impl LinePreset {
 
     /// The spacing choosing this entry gives when `current` was set.
     fn choose(self, current: Option<LineSpacing>) -> LineSpacing {
-        let at = current.map(at_value);
+        // An Auto current has no amount, so the fallbacks apply.
+        let at = current.and_then(at_value);
         let distance = at.filter(|x| *x > MULTIPLE_LIMIT).unwrap_or(DEFAULT_DISTANCE);
         match self {
+            LinePreset::Auto => LineSpacing::Auto,
             LinePreset::Single => LineSpacing::Multiple(1.0),
             LinePreset::OneAndHalf => LineSpacing::Multiple(1.5),
             LinePreset::Double => LineSpacing::Multiple(2.0),
@@ -457,20 +473,25 @@ fn spacing_bounds(kind: SpacingKind) -> (f32, f32) {
 /// The bounds of At for a line spacing, in lines or points.
 fn at_bounds(spacing: LineSpacing) -> (f32, f32) {
     match spacing {
+        // Auto has no At: the bounds of no spacing.
+        LineSpacing::Auto => (0.0, MAX_POINTS),
         LineSpacing::Multiple(_) => (MIN_MULTIPLE, MAX_MULTIPLE),
         LineSpacing::Exactly(_) => (MIN_EXACT, MAX_POINTS),
         LineSpacing::AtLeast(_) => (0.0, MAX_POINTS),
     }
 }
 
-fn at_value(spacing: LineSpacing) -> f32 {
+/// The amount At shows for a line spacing; Auto has none.
+fn at_value(spacing: LineSpacing) -> Option<f32> {
     match spacing {
-        LineSpacing::Multiple(x) | LineSpacing::Exactly(x) | LineSpacing::AtLeast(x) => x,
+        LineSpacing::Auto => None,
+        LineSpacing::Multiple(x) | LineSpacing::Exactly(x) | LineSpacing::AtLeast(x) => Some(x),
     }
 }
 
 fn with_at(spacing: LineSpacing, at: f32) -> LineSpacing {
     match spacing {
+        LineSpacing::Auto => LineSpacing::Auto,
         LineSpacing::Multiple(_) => LineSpacing::Multiple(at),
         LineSpacing::Exactly(_) => LineSpacing::Exactly(at),
         LineSpacing::AtLeast(_) => LineSpacing::AtLeast(at),
@@ -537,7 +558,7 @@ impl ParagraphDialog {
     fn enabled(&self, row: Row) -> bool {
         match row {
             Row::By => matches!(self.format.special, Some(SpecialIndent::FirstLine | SpecialIndent::Hanging)),
-            Row::At => self.format.line_spacing.is_some(),
+            Row::At => matches!(self.format.line_spacing, Some(l) if at_value(l).is_some()),
             _ => true,
         }
     }
@@ -561,7 +582,7 @@ impl ParagraphDialog {
             Row::By => f.by,
             Row::SpaceBefore => f.space_before,
             Row::SpaceAfter => f.space_after,
-            Row::At => f.line_spacing.map(at_value),
+            Row::At => f.line_spacing.and_then(at_value),
         }
     }
 
@@ -580,7 +601,12 @@ impl ParagraphDialog {
                 f.space_after_kind = if value == self.opened.space_after { self.opened.space_after_kind } else { SpacingKind::Points };
             }
             // An emptied At keeps the spacing's number.
-            Row::At => f.line_spacing = f.line_spacing.map(|l| with_at(l, value.unwrap_or_else(|| at_value(l)))),
+            Row::At => {
+                f.line_spacing = f.line_spacing.map(|l| match value.or_else(|| at_value(l)) {
+                    Some(at) => with_at(l, at),
+                    None => l,
+                })
+            }
         }
     }
 
@@ -661,6 +687,12 @@ impl ParagraphDialog {
         self
     }
 
+    /// Whether a tab stop's position edit is under way on the Tabs page shown: an edit left behind on another page
+    /// does not hold Enter and Escape there.
+    fn tabs_editing(&self) -> bool {
+        self.paged() && self.tab == ParagraphTab::Tabs && self.tabs.as_ref().is_some_and(TabStopsDialog::editing)
+    }
+
     fn body(&mut self, ui: &mut Ui, scope: &Scope<'_>, valid: &Cell<bool>) {
         let words = scope.words;
         valid.set(true);
@@ -706,11 +738,11 @@ impl ParagraphDialog {
         ];
         let tabs = &tabs[..if self.tabs.is_some() { 4 } else { 3 }];
         let source = keyed(tabs, |tab: &(ParagraphTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-        let strip = TabStrip::new(words.title.clone()).kind(TabKind::Text).shown(self.tab).natural_height(true);
+        let strip = TabStrip::new(words.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).natural_height(true);
         let out = strip
             .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())));
         for event in out.response.events {
-            if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(chosen) = keys.last()
             {
                 self.tab = *chosen;
@@ -837,12 +869,17 @@ impl ParagraphDialog {
         self.field(ui, scope, Row::SpaceAfter, &words.spacing_after, valid);
 
         let current = self.format.line_spacing.map(LinePreset::of);
-        let mut entries = vec![
+        let mut entries = Vec::new();
+        // Auto is the text's own spacing: offered only to a format that opened with it, so it can be chosen back.
+        if self.opened.line_spacing == Some(LineSpacing::Auto) {
+            entries.push(Entry::new(LinePreset::Auto, words.auto.clone()));
+        }
+        entries.extend([
             Entry::new(LinePreset::Single, words.single.clone()),
             Entry::new(LinePreset::OneAndHalf, words.one_and_half.clone()),
             Entry::new(LinePreset::Double, words.double.clone()),
             Entry::new(LinePreset::Multiple, words.multiple.clone()),
-        ];
+        ]);
         if self.word || current == Some(LinePreset::AtLeast) {
             entries.push(Entry::new(LinePreset::AtLeast, words.at_least.clone()));
         }
@@ -922,7 +959,7 @@ impl ParagraphDialog {
         let mut picked = None;
         // The body applies this pass's edits before the keys are read: the state before it says whether a key ended a
         // tab stop's position edit, the state after whether one began.
-        let editing = self.tabs.as_ref().is_some_and(TabStopsDialog::editing);
+        let editing = self.tabs_editing();
         // The pages take a fixed width, as the dialog's do, so a window that follows its content keeps one width and
         // follows only the height of the page shown (the preview fills what it is given).
         ui.horizontal_top(|ui| {
@@ -945,7 +982,7 @@ impl ParagraphDialog {
                 }
             });
         });
-        let editing = editing || self.tabs.as_ref().is_some_and(TabStopsDialog::editing);
+        let editing = editing || self.tabs_editing();
         let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         picked.or(match keys {
             // An Enter or Escape that begins or ends a tab stop's position edit is the edit's, not the dialog's.
@@ -980,6 +1017,10 @@ impl ParagraphDialog {
 
 impl StackDialog for ParagraphDialog {
     type Result = ParagraphAnswer;
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("paragraph")
@@ -1073,6 +1114,10 @@ impl StackDialog for ParagraphDialog {
         }
         let answer = self.answer(false);
         self.settle(answer)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {
@@ -1221,6 +1266,7 @@ fn sample_plan(format: &ParagraphFormat, width: f32, row_height: f32) -> SampleP
             SpecialIndent::Hanging => (0.0, by),
         };
         let pitch = match f.line_spacing.unwrap_or_default() {
+            LineSpacing::Auto => row_height,
             LineSpacing::Multiple(m) => row_height * m,
             LineSpacing::Exactly(e) => e,
             LineSpacing::AtLeast(a) => row_height.max(a),

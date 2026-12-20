@@ -52,6 +52,12 @@ for (pts, frame) in frames {      // one IVF frame / WebM block / MP4 sample eac
 dec.reset(); // forget the reference frames (seek): decoding resumes at the next key frame
 let stats = dec.stats(); // frames, key frames, hidden frames
 
+// Without this software decoder in the loop (e.g. before handing frames to hardware), track
+// only the header state: same disposable answers, no pixels decoded.
+let mut tracker = craft_video::vp8::HeaderTracker::new();
+let skippable = tracker.is_disposable(frame);
+tracker.observe(frame)?; // after the frame was decoded successfully, in decode order
+
 // Random access points
 let key: bool = craft_video::vp8::is_keyframe(frame);
 let info: Option<craft_video::vp8::KeyframeInfo> = craft_video::vp8::keyframe_info(frame);

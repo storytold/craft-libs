@@ -7,6 +7,8 @@ craft_ui::words! {
     pub struct CommonWords {
         cancel: "common.cancel" = "Cancel";
         ok: "common.ok" = "OK";
+        /// The button of a dialog whose fields are unchanged, in place of OK and Cancel.
+        close: "common.close" = "Close";
         dont_show_again: "common.dontShowAgain" = "Don't show again";
         /// The tooltip of a label's reset dot.
         reset_to_default: "common.resetToDefault" = "Reset to default";
@@ -17,5 +19,7 @@ craft_ui::words! {
         /// Between the steps of a path (a menu path, a tree picker's selection); a catalog changes it for a
         /// right-to-left script.
         path_separator: "common.pathSeparator" = " › ";
+        /// The state a control's node reports while its value is written live (`Live::Recording`).
+        recording: "common.recording" = "Recording";
     }
 }

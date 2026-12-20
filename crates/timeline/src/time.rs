@@ -59,17 +59,38 @@ impl TimeView {
         self.start + Tick::from_seconds_f64(f64::from(x - left) / self.points_per_second)
     }
 
+    /// The least zoom for content ending at `end` in a view `width` points wide: the whole span the bar stands for
+    /// ([`VIEW_EXTENT_PAST_END`] past `end`), at least [`MIN_ZOOM`](Self::MIN_ZOOM).
+    pub fn least_zoom(end: Tick, width: f32) -> f64 {
+        let span = (end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds();
+        let floor = f64::from(width) / span;
+        if floor.is_finite() { floor.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM) } else { Self::MIN_ZOOM }
+    }
+
     /// Zoom by `factor` keeping `anchor` under the same x; when the anchor is outside the
     /// `width`-point view the middle of the view stays instead. The zoom is clamped to
-    /// [`MIN_ZOOM`](Self::MIN_ZOOM)…[`MAX_ZOOM`](Self::MAX_ZOOM) and `start` never goes below
-    /// zero.
+    /// [`least_zoom(end, width)`](Self::least_zoom)…[`MAX_ZOOM`](Self::MAX_ZOOM), so zooming out
+    /// stops where content ending at `end` fills the view, and `start` never goes below zero.
     // filmcraft: crates/ui-egui/src/panels/timeline/layout.rs:108 `zoom_about`.
+    pub fn zoom_about_within(&mut self, factor: f64, anchor: Tick, width: f32, end: Tick) {
+        self.zoom_clamped(factor, anchor, width, Self::least_zoom(end, width));
+    }
+
+    /// Zoom by `factor` keeping `anchor` under the same x, as [`zoom_about_within`](Self::zoom_about_within) but
+    /// clamped only to [`MIN_ZOOM`](Self::MIN_ZOOM)…[`MAX_ZOOM`](Self::MAX_ZOOM), so zooming out does not stop where
+    /// the content fills the view.
+    #[deprecated(note = "use `TimeView::zoom_about_within`, which also stops zooming out where the content fills the view")]
     pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32) {
+        self.zoom_clamped(factor, anchor, width, Self::MIN_ZOOM);
+    }
+
+    /// Zoom by `factor` about `anchor`, the zoom clamped to `least`…[`MAX_ZOOM`](Self::MAX_ZOOM).
+    fn zoom_clamped(&mut self, factor: f64, anchor: Tick, width: f32, least: f64) {
         if !factor.is_finite() || !(self.points_per_second > 0.0 && self.points_per_second.is_finite()) {
             return;
         }
         let old = self.points_per_second;
-        let new = (old * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        let new = (old * factor).clamp(least.min(Self::MAX_ZOOM), Self::MAX_ZOOM);
         let x = ((anchor - self.start).seconds() * old) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
         self.points_per_second = new;
@@ -100,6 +121,18 @@ impl TimeView {
             return Tick::ZERO;
         }
         (end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END - Tick::from_seconds_f64(f64::from(width) / pps)).max(Tick::ZERO)
+    }
+
+    /// Moves the view sideways by `points` (positive: later times come into view), keeping `start` within
+    /// `0..=`[`max_start(end, width)`](Self::max_start). The one scroll rule of the view's wheel and auto-scroll and
+    /// of a host's pan. A non-positive or non-finite zoom, or a non-finite `points`, leaves the view as it is.
+    pub fn scroll_by(&mut self, points: f32, end: Tick, width: f32) {
+        let pps = self.points_per_second;
+        if !(pps > 0.0 && pps.is_finite() && points.is_finite()) {
+            return;
+        }
+        let moved = Tick::from_seconds_f64(f64::from(points) / pps);
+        self.start = (self.start + moved).clamp(Tick::ZERO, self.max_start(end, width));
     }
 
     /// The view that shows `range` in `width` points with `margin` to spare

@@ -4,6 +4,7 @@
 use super::FieldStyle;
 use crate::buttons::IconButton;
 use crate::contract::{MeasureCx, PaintUi, Props as _};
+use crate::controls::disclosure::DisclosureGlyph;
 use crate::primitives::{IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{StyleColor, TypeRole};
@@ -11,6 +12,11 @@ use craft_behavior::{ColumnKey, Flow, PartKey};
 use craft_theme::ControlSize;
 use egui::{Rect, Vec2, vec2};
 use smallvec::SmallVec;
+
+/// The chevron of the up half of a step strip.
+const UP_GLYPH: DisclosureGlyph = DisclosureGlyph { open: -1.0, ..DisclosureGlyph::dropdown_form() };
+/// The chevron of the down half of a step strip.
+const DOWN_GLYPH: DisclosureGlyph = DisclosureGlyph { open: 1.0, ..DisclosureGlyph::dropdown_form() };
 
 /// Something a field draws beside its text.
 pub struct Adornment {
@@ -20,6 +26,8 @@ pub struct Adornment {
 enum Kind {
     Glyph(IconSpec<'static>),
     Button(PartKey, IconSpec<'static>, Label),
+    /// The up and down step halves of a number field's leading arrows, by their part keys.
+    Steps(PartKey, PartKey),
     /// Text in the line, of `role`, monospace with `mono`, the gap kept before the text with `apart`; `size` is its
     /// measured run, zero until [`Adornment::measured`].
     Text {
@@ -27,6 +35,8 @@ enum Kind {
         role: TypeRole,
         mono: bool,
         apart: bool,
+        /// The scale of a monospace run's size, `1.0` unless set ([`Adornment::scaled`]).
+        scale: f32,
         size: Vec2,
     },
 }
@@ -42,11 +52,29 @@ impl Adornment {
         Adornment { kind: Kind::Button(part, icon.into(), name) }
     }
 
+    /// A strip of two step halves, `up` above `down`, flush with the box edge: the leading arrows of a number field.
+    pub fn steps(up: PartKey, down: PartKey) -> Adornment {
+        Adornment { kind: Kind::Steps(up, down) }
+    }
+
+    /// Whether this is a step strip.
+    pub fn is_steps(&self) -> bool {
+        matches!(self.kind, Kind::Steps(..))
+    }
+
+    /// The part keys and rects of a step strip's up and down halves in `rect`, one of `place`'s rects; `None` for any
+    /// other adornment.
+    pub fn halves(&self, rect: Rect) -> Option<[(PartKey, Rect); 2]> {
+        let Kind::Steps(up, down) = &self.kind else { return None };
+        let (top, bottom) = rect.split_top_bottom_at_fraction(0.5);
+        Some([(*up, top), (*down, bottom)])
+    }
+
     /// Text in the field's line, in `role`, such as a unit after a number. It takes the width of
     /// its run, which the field measures with [`Adornment::measured`] before placing it, and sits against the text
     /// with no gap between them.
     pub fn text(label: impl Into<Label>, role: TypeRole) -> Adornment {
-        Adornment { kind: Kind::Text { label: label.into(), role, mono: false, apart: false, size: Vec2::ZERO } }
+        Adornment { kind: Kind::Text { label: label.into(), role, mono: false, apart: false, scale: 1.0, size: Vec2::ZERO } }
     }
 
     /// A text adornment in the monospace face, as the text of a monospace field; a glyph or a button is returned as it
@@ -54,6 +82,28 @@ impl Adornment {
     pub fn mono(mut self) -> Adornment {
         if let Kind::Text { mono, .. } = &mut self.kind {
             *mono = true;
+        }
+        self
+    }
+
+    /// A text adornment set in `role` instead, as the prefix of a field whose role changes after it; a glyph, a button
+    /// or an [`apart`](Self::apart) text adornment (a unit in its own role) is returned as it is.
+    pub fn in_role(mut self, role: TypeRole) -> Adornment {
+        if let Kind::Text { role: own, apart: false, .. } = &mut self.kind {
+            *own = role;
+        }
+        self
+    }
+
+    /// A monospace text adornment drawn at `scale` times the monospace role's size, as a compact monospace field draws
+    /// its text (a monospace face takes the mono role's size whatever the role); any other adornment is returned as it
+    /// is. An apart unit is scaled too: the size is the face's, whatever the role. A scale that is not a positive number changes nothing.
+    pub(crate) fn scaled(mut self, scale: f32) -> Adornment {
+        if scale.is_finite()
+            && scale > 0.0
+            && let Kind::Text { scale: own, mono: true, .. } = &mut self.kind
+        {
+            *own = scale;
         }
         self
     }
@@ -80,15 +130,15 @@ impl Adornment {
     }
 
     /// The run of a text adornment.
-    fn run(label: &Label, role: TypeRole, mono: bool) -> TextRun<'_> {
+    fn run(label: &Label, role: TypeRole, mono: bool, scale: f32) -> TextRun<'_> {
         let span = Span::new(label.as_str());
-        TextRun::spans(vec![if mono { span.mono() } else { span }]).role(role)
+        TextRun::spans(vec![if mono { span.mono() } else { span }]).role(role).size_scale(scale)
     }
 
     /// The adornment with a text adornment's run measured in `cx`; a glyph or a button is returned as it is.
     pub fn measured<C: crate::contract::Component>(mut self, cx: &MeasureCx<'_, C>) -> Adornment {
-        if let Kind::Text { label, role, mono, size, .. } = &mut self.kind {
-            *size = cx.layout(&Self::run(label, *role, *mono)).size();
+        if let Kind::Text { label, role, mono, scale, size, .. } = &mut self.kind {
+            *size = cx.layout(&Self::run(label, *role, *mono, *scale)).size();
         }
         self
     }
@@ -106,6 +156,7 @@ impl Adornment {
         match &self.kind {
             Kind::Glyph(_) => Vec2::splat(style.glyph.side),
             Kind::Button(..) => Vec2::splat(style.button),
+            Kind::Steps(..) => Vec2::new(style.glyph.side, style.metrics.min_size.y),
             Kind::Text { size, .. } => *size,
         }
     }
@@ -130,8 +181,13 @@ impl Adornment {
             Kind::Button(part, icon, name) => {
                 ui.face(*part, IconButton::new(Self::spec(icon, None)).label(name.clone()).focusable(false).size(ControlSize::Sm))
             }
-            Kind::Text { label, role, mono, .. } => {
-                ui.draw().text_on_line(rect, &Self::run(label, *role, *mono).color(color), line);
+            Kind::Steps(..) => {
+                for (glyph, (_, half)) in [&UP_GLYPH, &DOWN_GLYPH].into_iter().zip(self.halves(rect).into_iter().flatten()) {
+                    ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
+                }
+            }
+            Kind::Text { label, role, mono, scale, .. } => {
+                ui.draw().text_on_line(rect, &Self::run(label, *role, *mono, *scale).color(color), line);
             }
         }
     }
@@ -150,9 +206,11 @@ pub struct Placed {
 }
 
 /// The room a button at the end of a line takes from the box edge: `(line - side) / 2`, the same on every side, so
-/// the button sits in the line's square. A glyph keeps the field's padding.
+/// the button sits in the line's square. A glyph keeps the field's padding and a step strip has none: it is flush with
+/// the box edge.
 fn inset(style: &FieldStyle, first: Option<&Adornment>, padding: f32) -> f32 {
     match first {
+        Some(adornment) if adornment.is_steps() => 0.0,
         Some(adornment) if adornment.part().is_some() => ((style.metrics.min_size.y - adornment.extent(style).y) / 2.0).max(0.0),
         _ => padding,
     }

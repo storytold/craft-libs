@@ -24,8 +24,18 @@ pub enum NavShape {
         /// Cells per row.
         columns: usize,
     },
+    /// Rows that flow down a column of `rows` and on into the next column: Up and Down step through the order, Back
+    /// and Forward go to the same row of the column before or after.
+    #[non_exhaustive]
+    ColumnFlow {
+        /// Rows per column.
+        rows: usize,
+    },
     /// Rows of different lengths.
     RaggedGrid,
+    /// Rows of different lengths whose positions with children are a tree's groups: Forward opens a closed one and Back
+    /// closes an open one, as in `Tree`; every other move is `RaggedGrid`'s. A grouped list wrapped into columns.
+    RaggedTree,
     /// Cells of a sheet.
     Cell,
     /// Items with free positions; arrows go to the nearest item in that direction.
@@ -42,6 +52,11 @@ impl NavShape {
     pub const fn bounded_grid(columns: usize) -> Self {
         Self::BoundedGrid { columns }
     }
+
+    /// Rows that flow down columns of `rows` rows.
+    pub const fn column_flow(rows: usize) -> Self {
+        Self::ColumnFlow { rows }
+    }
 }
 
 /// Positions, not keys: the key-free part of `DisplayOrder`.
@@ -52,8 +67,16 @@ pub trait NavOutline {
     fn depth(&self, at: usize) -> usize;
     /// Whether the position has children.
     fn has_children(&self, at: usize) -> bool;
+    /// Whether a pointer drop in the middle of the position may land inside it.
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.has_children(at)
+    }
     /// Whether the position's children show.
     fn open(&self, at: usize) -> bool;
+    /// Whether the position is a part of the row above it that holds it (a layer's effects), not one of its children.
+    fn is_part(&self, _at: usize) -> bool {
+        false
+    }
     /// Whether the position is a section header, which a move skips.
     fn is_section(&self, at: usize) -> bool;
     /// Whether the position can take the lead.
@@ -183,7 +206,9 @@ pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv:
         NavShape::Tree => tree(outline, state, lead, mv),
         NavShape::WrappedGrid { columns } => grid(outline, state, lead, mv, mods, columns.max(1), true),
         NavShape::BoundedGrid { columns } => grid(outline, state, lead, mv, mods, columns.max(1), false),
+        NavShape::ColumnFlow { rows } => column_flow(outline, state, lead, mv, rows.max(1)),
         NavShape::RaggedGrid => ragged(outline, state, lead, mv),
+        NavShape::RaggedTree => ragged_tree(outline, state, lead, mv),
         NavShape::Cell => cell(outline, state, lead, mv, mods),
         NavShape::Spatial => spatial(outline, lead, mv),
     };
@@ -306,6 +331,28 @@ fn tree(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) ->
     }
 }
 
+/// Columns of `rows` rows filled top to bottom: Back and Forward go a column across on the same row, and stop where
+/// that column has no such row; every other move steps through the order as a list does.
+fn column_flow(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove, rows: usize) -> NavStep {
+    let across = |to: Option<usize>| moved(to.filter(|&at| at < outline.len() && selectable(outline, at)));
+    match mv {
+        NavMove::Back => across(lead.checked_sub(rows)),
+        NavMove::Forward => across(lead.checked_add(rows)),
+        _ => linear(outline, state, lead, mv),
+    }
+}
+
+/// A ragged grid whose groups open and close: Forward on a closed group opens it and Back on an open one closes it, as
+/// a tree's arrows do; every other move, and these on a preset or a group already in that state, is the ragged grid's.
+fn ragged_tree(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) -> NavStep {
+    let group = outline.has_children(lead);
+    match mv {
+        NavMove::Forward if group && !outline.open(lead) => NavStep::Expand(lead),
+        NavMove::Back if group && outline.open(lead) => NavStep::Collapse(lead),
+        _ => ragged(outline, state, lead, mv),
+    }
+}
+
 /// The row and column of position `at` in a ragged grid, with the first position of its row.
 fn locate(outline: &dyn NavOutline, at: usize) -> Option<(usize, usize, usize)> {
     let mut start = 0;
@@ -330,17 +377,17 @@ fn ragged_at(outline: &dyn NavOutline, row: usize, column: usize) -> Option<usiz
 fn ragged(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) -> NavStep {
     let Some((row, column, _)) = locate(outline, lead) else { return NavStep::Unhandled };
     let rows = (0..).take_while(|&r| outline.row_len(r).is_some()).count();
-    // A row without a position that takes the lead (a closed group's) is passed over in the move's direction.
+    // A row without a position that takes the lead (a closed group's, a divider's) is passed over in the move's
+    // direction.
     let shifted = |to: usize| column.saturating_add_signed(outline.column_shift(row, to));
     let toward = |rows: Vec<usize>| moved(rows.into_iter().find_map(|to| ragged_at(outline, to, shifted(to))));
-    let vertical = |to: Option<usize>| moved(to.and_then(|to| ragged_at(outline, to, shifted(to))));
     match mv {
         NavMove::Back => moved(neighbour(outline, state, lead, false)),
         NavMove::Forward => moved(neighbour(outline, state, lead, true)),
         NavMove::Up => toward((0..row).rev().collect()),
         NavMove::Down => toward((row + 1..rows).collect()),
-        NavMove::PageUp => vertical(Some(row.saturating_sub(state.page))),
-        NavMove::PageDown => vertical(Some((row + state.page).min(rows - 1))),
+        NavMove::PageUp => toward((0..=row.saturating_sub(state.page)).rev().collect()),
+        NavMove::PageDown => toward(((row + state.page).min(rows - 1)..rows).collect()),
         NavMove::Start => moved(first_enabled(outline)),
         NavMove::End => moved(last_enabled(outline)),
     }

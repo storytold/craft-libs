@@ -27,8 +27,9 @@ pub(crate) mod stories;
 /// The bend of both arcs the Cylinder starts with, in units of the half axis: about a quarter of the width.
 const DEFAULT_DEPTH: f64 = 0.5;
 
-/// How far the wrap handle starts along its travel from the centre: about 15 %.
-const DEFAULT_WRAP_POS: f64 = 0.15;
+/// How far the wrap handle starts along its travel from the centre: 10 %, so a fresh cylinder stores wrap 0.9, as the
+/// reference application starts it (photocraft#12513: on a 400 px box the handle sits 20 px right of the centre).
+const DEFAULT_WRAP_POS: f64 = 0.1;
 
 /// The silhouettes never cross, nor do the edges: the moved one stops this far (document units) short of the other.
 const MIN_SIDE: f64 = 1.0;
@@ -82,7 +83,7 @@ pub struct CylinderValues {
 
 impl CylinderValues {
     /// The values of the cylinder the Warp menu starts with over `rect` (left, top, right, bottom): its corners on the
-    /// box, both arcs half an axis deep and the wrap handle 15 % along its travel.
+    /// box, both arcs half an axis deep and the wrap handle 10 % along its travel (wrap 0.9).
     pub fn for_box(rect: [f64; 4]) -> Self {
         let [left, top, right, bottom] = rect;
         Self { left, bottom, right, top, top_depth: DEFAULT_DEPTH, bottom_depth: DEFAULT_DEPTH, wrap: wrap_of_pos(DEFAULT_WRAP_POS) }
@@ -115,8 +116,9 @@ impl CylinderValues {
     }
 
     /// The values after `handle` is dragged by `by` from the press, where they were `self`. A corner takes its
-    /// silhouette and its edge along (the opposite corner stays); Bend moves both arcs' depth by the same step; Bottom
-    /// moves the lower edge; Wrap follows the pointer along its travel; the surface moves the whole cylinder. The
+    /// silhouette and its edge along (the opposite corner stays) and keeps both arcs' depth in document units; Bend
+    /// moves both arcs' depth by the same step; Bottom moves the lower arc's depth alone (the lower edge and its corner
+    /// stay); Wrap follows the pointer along its travel; the surface moves the whole cylinder. The
     /// silhouettes and the edges keep their order (a moved one stops 1 unit short of the other) and a depth stays
     /// within the half axis, or within its own reach when it already lies past that (a cylinder read from a file). A
     /// drag by nothing changes nothing.
@@ -137,7 +139,9 @@ impl CylinderValues {
                 v.top_depth = depth_dragged(self.top_depth, step);
                 v.bottom_depth = depth_dragged(self.bottom_depth, step);
             }
-            CylinderHandle::Bottom => v.bottom += by.y,
+            // Only the lower arc's depth, by the drag over the half axis (photocraft#12513: +40 px on a 400 px
+            // cylinder takes 0.5 to about 0.7).
+            CylinderHandle::Bottom => v.bottom_depth = depth_dragged(self.bottom_depth, by.y / a),
             CylinderHandle::Wrap => v.wrap = wrap_of_pos(pos_of_wrap(self.wrap) + by.x / a),
             CylinderHandle::Surface => {
                 v.left += by.x;
@@ -162,6 +166,13 @@ impl CylinderValues {
                 v.bottom = v.top + MIN_SIDE;
             }
         }
+        // A corner keeps both arcs' depth in document units (photocraft#12513): in half-axis units each depth grows as
+        // the half axis shrinks (200 → 189.75 px takes 0.5 to 0.527), up to the half axis like the other handles.
+        if matches!(handle, CylinderHandle::TopRight | CylinderHandle::BottomLeft) {
+            let k = a / ((v.right - v.left) / 2.0).max(MIN_SIDE / 2.0);
+            v.top_depth = depth_scaled(self.top_depth, k);
+            v.bottom_depth = depth_scaled(self.bottom_depth, k);
+        }
         v
     }
 }
@@ -184,6 +195,12 @@ fn depth_dragged(depth0: f64, step: f64) -> f64 {
     (depth0 + step).clamp(-limit, limit)
 }
 
+/// `depth0` scaled by `k`, kept within the half axis, or within its own reach when it already lies past that.
+fn depth_scaled(depth0: f64, k: f64) -> f64 {
+    let limit = DEPTH_LIMIT.max(depth0.abs());
+    (depth0 * k).clamp(-limit, limit)
+}
+
 /// A handle of the cylinder editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -194,7 +211,7 @@ pub enum CylinderHandle {
     BottomLeft,
     /// The bend of the top edge.
     Bend,
-    /// The bottom edge.
+    /// The middle of the bottom edge: the lower arc's depth.
     Bottom,
     /// The wrap.
     Wrap,
@@ -202,8 +219,8 @@ pub enum CylinderHandle {
     Surface,
 }
 
-/// The look of the cylinder editor: its lines in `overlay.line` over `overlay.halo`, the corners as handle squares and
-/// the other handles as small handle circles.
+/// The look of the cylinder editor: its lines in `overlay.line` over `overlay.halo` and all five handles as handle
+/// squares, as the reference application draws them (photocraft#12513).
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CylinderWarpStyle {
@@ -213,10 +230,8 @@ pub struct CylinderWarpStyle {
     line: StyleColor,
     /// Under the lines, so they read over any picture.
     halo: StyleColor,
-    /// The two corners.
-    anchor: HandleLook,
-    /// Bend, Bottom and Wrap.
-    end: HandleLook,
+    /// The five handles.
+    handle: HandleLook,
     /// How far from a handle a press takes it.
     reach: f32,
 }
@@ -244,8 +259,8 @@ struct Report {
 /// The cylinder editor over `values`, drawn over `mesh` (the mesh the app builds from the values).
 ///
 /// - Look: the cylinder's outline and a 3 × 2 grid (two vertical curves and the centre line across, four horizontal
-///   curves) traced on the mesh; squares at the top-right and bottom-left corners, circles at the middle of each arc,
-///   and one for the wrap.
+///   curves) traced on the mesh; squares at the top-right and bottom-left corners, at the middle of each arc and for
+///   the wrap.
 /// - Pointer: a handle within the hit reach takes the press; elsewhere on the cylinder a press moves the whole of it;
 ///   off it nothing. One drag is one gesture (`Begin` on the first move, `Commit` on release); Esc cancels it. A press
 ///   that does not move changes nothing.
@@ -348,14 +363,11 @@ impl Component for CylinderWarp<'_> {
 
     fn style(cx: &StyleCx<'_>, _: CylinderWarpStyleKey) -> CylinderWarpStyle {
         let overlay = &cx.tokens.color.overlay;
-        let mut end = cx.handle();
-        end.side = cx.tokens.size.handle.sm;
         CylinderWarpStyle {
             metrics: Metrics::new(),
             line: cx.color(overlay.line),
             halo: cx.color(overlay.halo),
-            anchor: cx.handle(),
-            end,
+            handle: cx.handle(),
             reach: cx.tokens.size.hit.target,
         }
     }
@@ -405,7 +417,7 @@ impl Component for CylinderWarp<'_> {
                 results.push((handle, result.press));
             }
         }
-        if let Some((hover_pos, press)) = cx.part_if_declared(BODY).map(|result| (result.hover_pos, result.press)) {
+        if let Some((hover_pos, press)) = cx.part_if_declared(BODY).map(|result| (cx.hover_pos(BODY), result.press)) {
             let on_surface = hover_pos.is_some_and(|at| self.mesh.surface_at(space.view.to_doc(at)).is_some());
             if on_surface {
                 cx.cursor(CursorIcon::Move, craft_behavior::CursorPriority::Part);
@@ -438,22 +450,15 @@ impl Component for CylinderWarp<'_> {
                 draw.stroke(&PaintShape::Path(line), StrokeWidth::Thin, style.line);
             }
         }
-        for (index, (handle, at)) in HANDLES.into_iter().zip(values.handle_points()).enumerate() {
+        let look = &style.handle;
+        for (index, at) in values.handle_points().into_iter().enumerate() {
             let center = view.to_screen(at);
             let part = HANDLE.at(index as u64);
-            let corner = matches!(handle, CylinderHandle::TopRight | CylinderHandle::BottomLeft);
-            let look = if corner { &style.anchor } else { &style.end };
             // An edit of this pass can have changed the values since `parts` declared the handles; those draw at rest.
             let fill = if cx.part_if_declared(part).is_some() { cx.resolve_part(part, &look.fill) } else { cx.resolve(&look.fill) };
-            if corner {
-                let square = PaintShape::Rect(Rect::from_center_size(center, Vec2::splat(look.side)), CornerRadius::ZERO);
-                draw.fill(&square, fill);
-                draw.stroke(&square, StrokeWidth::Thin, look.stroke);
-            } else {
-                let circle = PaintShape::Circle(center, look.side / 2.0);
-                draw.fill(&circle, fill);
-                draw.stroke(&circle, StrokeWidth::Thin, look.stroke);
-            }
+            let square = PaintShape::Rect(Rect::from_center_size(center, Vec2::splat(look.side)), CornerRadius::ZERO);
+            draw.fill(&square, fill);
+            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
         }
     }
 

@@ -1,1 +1,9 @@
 config_version = 1
+
+[[exception]]
+name = "preview-pane-sized-aspect"
+kind = "marker"
+rule = "props/point-size"
+path = "crates/ui-patterns/src/patterns/form_dialogs/preview.rs"
+reason = "`PreviewPane::sized` takes the pane's aspect, a width over height ratio as the `aspect` prop declares, never a size in points."
+count = 1

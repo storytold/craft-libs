@@ -60,9 +60,33 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 
 /// The fonts of the suitcase font at `path`, read from its resource fork; none for a file
 /// without one, and off macOS, the only place such a fork is a part of a file.
+/// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
 pub(crate) fn read_fonts(path: &Path) -> Vec<Vec<u8>> {
-    let Some(fork) = read_fork(path) else { return vec![] };
-    sfnt_resources(&fork).into_iter().map(<[u8]>::to_vec).collect()
+    read_fork(path, MAX_FORK).map(|fork| fonts_of(&fork)).unwrap_or_default()
+}
+
+/// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
+/// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
+pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    let (max, limit) = fork_limits(max);
+    read_fork(path, limit).map_or(Ok(vec![]), |fork| fonts_within(&fork, max))
+}
+
+fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    match fork.len() as u64 {
+        size if size > max => Err(crate::FontFileError::TooLarge { size, max }),
+        _ => Ok(fonts_of(fork)),
+    }
+}
+
+fn fonts_of(fork: &[u8]) -> Vec<Vec<u8>> {
+    sfnt_resources(fork).into_iter().map(<[u8]>::to_vec).collect()
+}
+
+// Clamp before reserving the sentinel, even at the catalog's own cap.
+fn fork_limits(requested: u64) -> (u64, u64) {
+    let max = requested.min(MAX_FORK);
+    (max, max + 1)
 }
 
 /// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
@@ -83,10 +107,10 @@ pub(crate) fn fork_len(path: &Path) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn read_fork(path: &Path) -> Option<Vec<u8>> {
+fn read_fork(path: &Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut fork = Vec::new();
-    std::fs::File::open(fork_path(path)).ok()?.take(MAX_FORK).read_to_end(&mut fork).ok()?;
+    std::fs::File::open(fork_path(path)).ok()?.take(limit).read_to_end(&mut fork).ok()?;
     Some(fork)
 }
 
@@ -96,7 +120,96 @@ pub(crate) fn fork_len(_: &Path) -> u64 {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_fork(_: &Path) -> Option<Vec<u8>> {
-    let _ = MAX_FORK;
+fn read_fork(_: &Path, _: u64) -> Option<Vec<u8>> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fork_read_keeps_the_sentinel_at_the_catalog_cap() {
+        assert_eq!(fork_limits(48 << 20), (48 << 20, (48 << 20) + 1));
+        assert_eq!(fork_limits(MAX_FORK), (MAX_FORK, MAX_FORK + 1));
+        assert_eq!(fork_limits(u64::MAX), (MAX_FORK, MAX_FORK + 1));
+    }
+
+    /// A resource fork holding `fonts` as `sfnt` resources and one other resource (a `vers`), as
+    /// a font utility writes them.
+    fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut offsets = Vec::new();
+        for body in fonts.iter().map(Vec::as_slice).chain([&b"1.0"[..]]) {
+            offsets.push(data.len() as u32);
+            data.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            data.extend_from_slice(body);
+        }
+        let n = fonts.len();
+        // The type list: `vers` (1 resource) then `sfnt`, each entry pointing at its references.
+        let list = 2 + 2 * 8;
+        let mut types = Vec::new();
+        types.extend_from_slice(&1u16.to_be_bytes());
+        types.extend_from_slice(b"vers");
+        types.extend_from_slice(&0u16.to_be_bytes());
+        types.extend_from_slice(&(list as u16).to_be_bytes());
+        types.extend_from_slice(b"sfnt");
+        types.extend_from_slice(&((n - 1) as u16).to_be_bytes());
+        types.extend_from_slice(&((list + 12) as u16).to_be_bytes());
+        let reference = |id: i16, offset: u32| {
+            let mut r = Vec::new();
+            r.extend_from_slice(&id.to_be_bytes());
+            r.extend_from_slice(&0xFFFFu16.to_be_bytes());
+            r.extend_from_slice(&offset.to_be_bytes());
+            r.extend_from_slice(&[0; 4]);
+            r
+        };
+        types.extend(reference(1, offsets[n]));
+        // The fonts' references set an attribute (purgeable, 0x20) in the byte above the offset.
+        for (i, o) in offsets[..n].iter().enumerate() {
+            types.extend(reference(5000 + i as i16, 0x20 << 24 | *o));
+        }
+        // The map: a copy of the header, a handle, attributes, then the offsets of the lists.
+        let mut map = vec![0; 24];
+        map.extend_from_slice(&28u16.to_be_bytes());
+        map.extend_from_slice(&((28 + types.len()) as u16).to_be_bytes());
+        map.extend(types);
+        let mut fork = Vec::new();
+        for v in [256u32, 256 + data.len() as u32, data.len() as u32, map.len() as u32] {
+            fork.extend_from_slice(&v.to_be_bytes());
+        }
+        fork.resize(256, 0);
+        fork.extend(data);
+        fork.extend(map);
+        fork
+    }
+
+    #[test]
+    fn a_bounded_fork_read_refuses_one_byte_over() {
+        let font = b"\0\x01\0\0 regular".to_vec();
+        let fork = fork_of(std::slice::from_ref(&font));
+        let size = fork.len() as u64;
+        assert_eq!(fonts_within(&fork, size).ok(), Some(vec![font.clone()]));
+        assert!(matches!(fonts_within(&fork, size - 1), Err(crate::FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
+        // The legacy read keeps no size check: the fonts of whatever prefix it read.
+        assert_eq!(fonts_of(&fork), [font]);
+    }
+
+    #[test]
+    fn a_resource_fork_gives_up_its_font_files() {
+        let (regular, bold) = (b"\0\x01\0\0 regular".to_vec(), b"\0\x01\0\0 bold face".to_vec());
+        let fork = fork_of(&[regular.clone(), bold.clone()]);
+        assert_eq!(sfnt_resources(&fork), [regular.as_slice(), bold.as_slice()]);
+        // Damage keeps what was read before it, and never panics.
+        for cut in [0, 3, 16, 300, fork.len() - 1] {
+            let _ = sfnt_resources(&fork[..cut]);
+        }
+        // Cut inside the second font's reference (the map starts after the header and the data,
+        // its type list 28 bytes in, the second `sfnt` reference 42 bytes into the list).
+        let map = u32::from_be_bytes([fork[4], fork[5], fork[6], fork[7]]) as usize;
+        assert_eq!(sfnt_resources(&fork[..map + 28 + 42 + 6]), [regular.as_slice()]);
+        assert!(sfnt_resources(&[0xFF; 600]).is_empty());
+        // A fork can't make the scan read more than so many fonts.
+        assert_eq!(sfnt_resources(&fork_of(&vec![b"font".to_vec(); 300])).len(), MAX_FONTS);
+    }
 }

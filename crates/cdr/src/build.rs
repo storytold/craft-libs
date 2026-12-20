@@ -1,0 +1,2489 @@
+//! The drawing the chunk index holds: pages, layers, objects and the fills, outlines and bitmaps
+//! they name (R19 to R23, R79). Records are decoded only when an object refers to them.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::bitmap::{self, Fault};
+use crate::bytes::Rd;
+use crate::geometry;
+use crate::inline;
+use crate::layout::{self, Profile};
+use crate::limits::Budget;
+use crate::model::{
+    Align, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline, Page, Paragraph,
+    Pixels, Pt, Raster, Run, Shape, Text,
+};
+use crate::records::{self, Loda};
+use crate::riff::{Chunk, Index, push};
+use crate::styles::{FontEntry, Styles};
+use crate::text;
+use crate::{Error, Warning};
+
+/// Object types (R6).
+const RECTANGLE: u32 = 1;
+const ELLIPSE: u32 = 2;
+const CURVE: u32 = 3;
+const BITMAP: u32 = 5;
+const POLYGON: u32 = 0x14;
+const GUIDELINE: u32 = 0x16;
+const PATH: u32 = 0x25;
+/// Most earlier distinct looks that a paragraph's newly resolved character style is compared with.
+const MAX_LOOKS_COMPARED: usize = 256;
+/// Most paragraphs, characters and character styles of parsed text kept for objects that name
+/// the same `txsm` chunk again.
+const MAX_TEXT_KEPT: usize = 1 << 16;
+
+/// Argument types (R6, R20, R21, R33, R52).
+const ARG_OUTLINE: u32 = 10;
+const ARG_FILL: u32 = 20;
+const ARG_COORDS: u32 = 30;
+const ARG_TRANSFORMS: u32 = 100;
+const ARG_STYLE: u32 = 200;
+const ARG_NAME: u32 = 1000;
+const ARG_LENS: u32 = 8000;
+const ARG_CONTAINER: u32 = 8005;
+const ARG_POLYGON: u32 = 11000;
+const ARG_WINDING: u32 = 14001;
+const ARG_GUIDE: u32 = 16000;
+const ARG_PAGE_SIZE: u32 = 19130;
+/// Where a bitmap object's image id lies in its argument 30: after four coordinates and 32 bytes
+/// (R79).
+const BITMAP_ID_AT: usize = 48;
+
+/// What a RIFF file that names a version before 3 is refused as.
+const BEFORE_3: &str = "RIFF files of versions before 3";
+
+/// What one read keeps while mapping.
+struct Ctx<'a, 'b> {
+    ix: &'b Index<'a>,
+    p: Profile,
+    budget: &'b mut Budget,
+    warn: &'b mut Vec<Warning>,
+    /// Fill and outline records by id, decoded on first use.
+    fill_chunks: HashMap<u32, &'b [u8]>,
+    outline_chunks: HashMap<u32, &'b [u8]>,
+    fills: HashMap<u32, Option<Color>>,
+    outlines: HashMap<u32, Option<Rc<Outline>>>,
+    /// The `bmp ` chunks in file order, the first whose id is not yet in `bitmap_chunks`, and
+    /// those already looked at by image id (R78). The chunks are looked at in file order only as
+    /// far as the bitmap an object names: none when no object names a bitmap, and none after the
+    /// last one named. Only the bitmaps objects name are decoded.
+    bitmap_list: Vec<&'b Chunk>,
+    bitmap_next: usize,
+    bitmap_chunks: HashMap<u32, &'b [u8]>,
+    /// Bitmaps by image id, decoded on first use.
+    bitmaps: HashMap<u32, Result<Arc<Raster>, Fault>>,
+    /// The styles objects name in argument 200 (R45): `Err` when the file's style table doesn't
+    /// parse.
+    styles: Result<Styles, ()>,
+    /// The groups of `LIST clpt` that containers clip, by the id in their `spnd` chunk (R46).
+    clips: HashMap<u32, &'b Chunk>,
+    /// Whether each group of `clips` that a bitmap names holds an object, in it or in a group
+    /// inside it, or is past the depth limit, and whether it holds a guideline.
+    clip_holds: HashMap<u32, (bool, bool)>,
+    /// The clipped groups being read, innermost last.
+    open_clips: Vec<u32>,
+    /// Whether the walk of a clipped group stopped at the clipped chunk limit.
+    clip_cut: bool,
+    /// The chunks the object lists of clipped groups keep for themselves, by list, each found the
+    /// first time a read needs it.
+    own: HashMap<(*const Chunk, Own), Option<&'b Chunk>>,
+    /// The matrices the `trfd` chunks of clipped groups' objects hold, by chunk; `None` for one
+    /// that can't be read.
+    trfds: HashMap<*const Chunk, Option<Matrix>>,
+    /// The `txsm` chunks objects have named, by chunk: the text of one that parses, or why one was
+    /// refused (no layout of R81 reads it, or it is past the text the read may still take, which
+    /// only goes down).
+    texts: HashMap<*const Chunk, Result<Rc<text::Txsm>, text::Refused>>,
+    /// What the read left out, counted.
+    left_out: LeftOut,
+    /// The objects the read has not mapped so far, of every kind and for every reason; a
+    /// guideline is not one.
+    dropped: usize,
+    /// The paragraphs, characters and character styles of the text `texts` holds.
+    texts_kept: usize,
+    /// The frames and the paragraphs, characters and character styles, by chunk, of each `txsm`
+    /// chunk that parsed and whose text is not kept: it is parsed again for each later object
+    /// that names it.
+    texts_unkept: HashMap<*const Chunk, (usize, usize)>,
+    /// The `font` records not yet read, taken the first time a text object is read (R85).
+    font_chunks: Vec<&'b Chunk>,
+    /// Font family names by `font` record id and character set, and by id alone (R85).
+    font_names: HashMap<(u16, u16), Arc<str>>,
+    font_ids: HashMap<u16, Arc<str>>,
+    /// Whether two text outlines are equal, found once for each pair a read compares.
+    outline_eq: OutlineEq,
+}
+
+/// Text outlines by value: each outline a read compares gets the number of the first equal
+/// outline seen, found by comparing values once. Past [`MAX_OUTLINE_VALUES`] distinct values, a
+/// new outline takes a number of its own without comparing, and runs whose equal outlines come
+/// from different records then stay apart. Every outline numbered is kept, so that its address is
+/// never taken by another.
+#[derive(Default)]
+struct OutlineEq {
+    numbers: HashMap<*const Outline, usize>,
+    values: Vec<Rc<Outline>>,
+    kept: Vec<Rc<Outline>>,
+}
+
+/// The most distinct text outline values compared by value: VectorCraft's own limit.
+const MAX_OUTLINE_VALUES: usize = 256;
+
+impl OutlineEq {
+    /// Whether `a` and `b` are equal.
+    fn equal(&mut self, a: &Rc<Outline>, b: &Rc<Outline>) -> bool {
+        Rc::ptr_eq(a, b) || self.number(a) == self.number(b)
+    }
+
+    fn number(&mut self, o: &Rc<Outline>) -> usize {
+        if let Some(&n) = self.numbers.get(&Rc::as_ptr(o)) {
+            return n;
+        }
+        let found = if self.values.len() < MAX_OUTLINE_VALUES {
+            self.values.iter().position(|v| {
+                #[cfg(test)]
+                OUTLINES_COMPARED.with(|count| count.set(count.get().saturating_add(1)));
+                v == o
+            })
+        } else {
+            None
+        };
+        let n = match found {
+            Some(n) => n,
+            None if self.values.len() < MAX_OUTLINE_VALUES => {
+                self.values.push(o.clone());
+                self.values.len() - 1
+            }
+            None => MAX_OUTLINE_VALUES + self.kept.len(),
+        };
+        self.numbers.insert(Rc::as_ptr(o), n);
+        self.kept.push(o.clone());
+        n
+    }
+}
+
+/// The resolved appearance of characters, sharing an outline until a run needs its own copy.
+#[derive(Clone)]
+struct Look {
+    font: Option<Arc<str>>,
+    size: Option<f64>,
+    weight: u16,
+    italic: bool,
+    fill: Option<Color>,
+    outline: Option<Rc<Outline>>,
+}
+
+/// A chunk an object list keeps for itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Own {
+    /// Its `loda` (or `lobj`).
+    Loda,
+    /// Its `flgs`, among its own chunks alone.
+    Flags,
+    /// Its `trfd`.
+    Trfd,
+    /// Its `txsm`, among its own chunks alone (R81).
+    Txsm,
+}
+
+impl Own {
+    fn ids(self) -> &'static [&'static [u8; 4]] {
+        match self {
+            Own::Loda => &[b"loda", b"lobj"],
+            Own::Flags => &[b"flgs"],
+            Own::Trfd => &[b"trfd"],
+            Own::Txsm => &[b"txsm"],
+        }
+    }
+}
+
+/// The most clipped groups read one inside another: VectorCraft's own limit.
+const MAX_CLIP_DEPTH: usize = 64;
+
+pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Drawing, Error> {
+    let root = ix.root().ok_or(Error::NotCdr)?;
+    let version = ix.version();
+    // A template whose `vrsn` chunk doesn't name a version read (R28).
+    if version == 0 {
+        return Err(Error::NotCdr);
+    }
+    // Versions 1 and 2 are `WL` files (R40); no source shows a RIFF file that names a version
+    // before 3.
+    if version < layout::OLDEST_RIFF {
+        return Err(Error::Unsupported(BEFORE_3));
+    }
+    let p = layout::for_version(version).ok_or(Error::Version(version))?;
+    let mut found = Found::default();
+    collect(ix, root, &mut found);
+    let page_size = found.mcfg.and_then(|c| page_size(ix.data(c), &p));
+    // Before version 7 a `LIST stlt` holds chunks, not the style table (R4).
+    let styles = match found.stlt {
+        Some(c) if version >= 700 => Styles::read(ix.data(c), version, budget)?.ok_or(()),
+        _ => Ok(Styles::default()),
+    };
+    let mut cx = Ctx {
+        ix,
+        p,
+        budget,
+        warn,
+        fill_chunks: HashMap::new(),
+        outline_chunks: HashMap::new(),
+        fills: HashMap::new(),
+        outlines: HashMap::new(),
+        bitmap_list: std::mem::take(&mut found.bitmaps),
+        bitmap_next: 0,
+        bitmap_chunks: HashMap::new(),
+        bitmaps: HashMap::new(),
+        styles,
+        clips: HashMap::new(),
+        clip_holds: HashMap::new(),
+        open_clips: Vec::new(),
+        clip_cut: false,
+        own: HashMap::new(),
+        trfds: HashMap::new(),
+        left_out: LeftOut::default(),
+        dropped: 0,
+        texts: HashMap::new(),
+        texts_kept: 0,
+        texts_unkept: HashMap::new(),
+        font_names: HashMap::new(),
+        font_ids: HashMap::new(),
+        font_chunks: Vec::new(),
+        outline_eq: OutlineEq::default(),
+    };
+    // Text is read from version 7 (R81), whose `font` records name its fonts (R85); they are read
+    // when the first text object is.
+    if (text::FIRST..text::AFTER).contains(&version) {
+        cx.font_chunks = std::mem::take(&mut found.fonts);
+    }
+    // The `spnd` id is a u16 in files of 16-bit fields (R46).
+    let spnd = |b: &[u8]| if p.short { Rd::new(b).u16().map(u32::from) } else { Rd::new(b).u32() };
+    for g in found.clpt.iter().flat_map(|c| ix.children(c)).filter(|g| g.is_list(b"grp ")) {
+        if let Some(id) = ix.children(g).iter().find(|c| &c.id == b"spnd").and_then(|c| spnd(ix.data(c)))
+            && let std::collections::hash_map::Entry::Vacant(e) = cx.clips.entry(id)
+        {
+            e.insert(g);
+        }
+    }
+    for c in &found.fills {
+        if let Some(id) = Rd::new(ix.data(c)).u32() {
+            cx.fill_chunks.entry(id).or_insert(ix.data(c));
+        }
+    }
+    for c in &found.outlines {
+        if let Some(id) = Rd::new(ix.data(c)).u32() {
+            cx.outline_chunks.entry(id).or_insert(ix.data(c));
+        }
+    }
+    let mut guides = found.guid.map(|c| guid_chunk(ix.data(c), &cx.p, cx.budget, cx.warn)).unwrap_or_default();
+    let mut pages = Vec::new();
+    let mut master = Vec::new();
+    for page in &found.pages {
+        let (is_master, read) = cx.page(page);
+        if is_master {
+            // Guidelines on any of the master page's layers show on every page.
+            for mut layer in read.layers {
+                guides.append(&mut layer.guides);
+                if !layer.objects.is_empty() && layer.kind != LayerKind::Grid {
+                    master.push(layer);
+                }
+            }
+        } else {
+            pages.push(read);
+        }
+    }
+    // A file of only a master page keeps it as its page.
+    if pages.is_empty() && !master.is_empty() {
+        pages.push(Page { size: None, layers: std::mem::take(&mut master) });
+    }
+    Ok(Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn), left_out: cx.left_out })
+}
+
+#[derive(Default)]
+struct Found<'i> {
+    fills: Vec<&'i Chunk>,
+    outlines: Vec<&'i Chunk>,
+    bitmaps: Vec<&'i Chunk>,
+    mcfg: Option<&'i Chunk>,
+    guid: Option<&'i Chunk>,
+    stlt: Option<&'i Chunk>,
+    clpt: Vec<&'i Chunk>,
+    pages: Vec<&'i Chunk>,
+    fonts: Vec<&'i Chunk>,
+}
+
+/// Every fill, outline, bitmap, `font` record, `LIST clpt` and page in file order, and the first
+/// `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
+fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
+    let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
+    while let Some(c) = stack.pop() {
+        match &c.id {
+            b"fild" | b"fill" => found.fills.push(c),
+            b"outl" => found.outlines.push(c),
+            b"bmp " => found.bitmaps.push(c),
+            b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
+            b"guid" => found.guid = found.guid.or(Some(c)),
+            b"font" => found.fonts.push(c),
+            // Before version 7 the list holds chunks, which are looked through.
+            _ if c.is_list(b"stlt") => {
+                found.stlt = found.stlt.or(Some(c));
+                stack.extend(ix.children(c).iter().rev());
+            }
+            _ if c.is_list(b"clpt") => found.clpt.push(c),
+            _ if c.is_list(b"page") => found.pages.push(c),
+            _ => stack.extend(ix.children(c).iter().rev()),
+        }
+    }
+}
+
+/// The page size in `mcfg` (R10); in version 3 the distance between the page's two corners, after
+/// 2 bytes (R38).
+fn page_size(b: &[u8], p: &Profile) -> Option<(f64, f64)> {
+    let mut r = Rd::at(b, p.mcfg_skip);
+    if p.mcfg_corners {
+        r.skip(2)?;
+        let (x0, y0, x1, y1) = (records::coord(&mut r, p)?, records::coord(&mut r, p)?, records::coord(&mut r, p)?, records::coord(&mut r, p)?);
+        return sane_size(x1 - x0, y1 - y0);
+    }
+    sane_size(records::coord(&mut r, p)?, records::coord(&mut r, p)?)
+}
+
+fn sane_size(w: f64, h: f64) -> Option<(f64, f64)> {
+    let (w, h) = (w.abs(), h.abs());
+    (w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+/// The version 7 `guid` chunk (R23): two counts, then 40-byte records laid out as argument 16000.
+/// Each guideline counts toward the objects a read maps; past them the rest are left out.
+fn guid_chunk(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Vec<Guideline> {
+    let mut r = Rd::new(b);
+    let Some(n) = r.u32() else { return Vec::new() };
+    let _again = r.u32();
+    let fits = r.left() / 40;
+    if n as usize > fits {
+        push(warn, Warning::Damaged);
+    }
+    let n = (n as usize).min(fits);
+    let mut out = Vec::new();
+    for i in 0..n {
+        if !budget.take_object() {
+            push(warn, Warning::TooDeep);
+            break;
+        }
+        out.extend(b.get(8 + i * 40..8 + (i + 1) * 40).and_then(|g| guideline(g, p)));
+    }
+    out
+}
+
+/// A guideline record (R23): 12 bytes, the angle in millionths of a degree, then a point.
+fn guideline(b: &[u8], p: &Profile) -> Option<Guideline> {
+    if p.short {
+        return None;
+    }
+    let mut r = Rd::at(b, 12);
+    let angle = f64::from(r.i32()?) / 1_000_000.0;
+    let at = Pt { x: records::coord(&mut r, p)?, y: records::coord(&mut r, p)? };
+    Some(Guideline { at, angle, hidden: false })
+}
+
+/// Marks the guidelines from `from` on hidden when `flags` hide what holds them.
+fn hide_guides(guides: &mut [Guideline], from: usize, flags: Flags) {
+    if flags.hidden {
+        for g in guides.iter_mut().skip(from) {
+            g.hidden = true;
+        }
+    }
+}
+
+/// A list's flags (R19): four bytes.
+fn flags(ix: &Index, list: &Chunk) -> Option<[u8; 4]> {
+    flgs_bytes(ix, ix.children(list).iter().find(|c| &c.id == b"flgs")?)
+}
+
+/// The four bytes of a `flgs` chunk.
+fn flgs_bytes(ix: &Index, c: &Chunk) -> Option<[u8; 4]> {
+    ix.data(c).get(..4)?.try_into().ok()
+}
+
+/// Whether group `g` holds an object (a list other than a group), in it or in a group inside it,
+/// or a group past the depth limit, whose chunks were not read. Its own chunks (`spnd`, flags)
+/// are not objects, and neither is a guideline whose `loda` record and line read without damage. A record
+/// in a data stream (version 16 on) is not read for this, and its object counts. The second value
+/// says whether it holds such a guideline. Each chunk is looked at once.
+fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> (bool, bool) {
+    let guideline = |list: &Chunk| {
+        let mut warn = Vec::new();
+        own_loda(ix, list)
+            .filter(|l| !l.in_stream())
+            .and_then(|l| records::loda(ix.data(l), p, limits, &mut warn))
+            .is_some_and(|l| l.kind == GUIDELINE && l.arg(ARG_GUIDE).and_then(|b| guideline(b, p)).is_some())
+            && warn.is_empty()
+    };
+    let mut guidelines = false;
+    let mut stack = vec![g];
+    while let Some(c) = stack.pop() {
+        if ix.is_cut(c) {
+            return (true, guidelines);
+        }
+        for child in ix.children(c).iter().filter(|child| child.id == crate::riff::LIST) {
+            if child.is_list(b"grp ") {
+                stack.push(child);
+            } else if child.is_list(b"obj ") && guideline(child) {
+                guidelines = true;
+            } else {
+                return (true, guidelines);
+            }
+        }
+    }
+    (false, guidelines)
+}
+
+/// Whether a layer, group or object list is hidden (bit 0x01 of byte 1) or locked (bit 0x10 of
+/// byte 0) (R19).
+fn state(ix: &Index, list: &Chunk) -> Flags {
+    flags(ix, list).map_or(Flags::default(), flag_bits)
+}
+
+/// What a list's four flag bytes say, as [`state`] reads them.
+fn flag_bits([b0, b1, _, _]: [u8; 4]) -> Flags {
+    Flags { hidden: b1 & 0x01 != 0, locked: b0 & 0x10 != 0 }
+}
+
+/// `o` with `f` added to its own flags: the objects of a group left ungrouped keep the group's.
+fn inherit(o: &mut Object, f: Flags) {
+    let own = match o {
+        Object::Shape(s) => &mut s.flags,
+        Object::Image(i) => &mut i.flags,
+        Object::Text(t) => &mut t.flags,
+        Object::Group { flags, .. } => flags,
+        Object::Clip { container, .. } => &mut container.flags,
+    };
+    own.hidden |= f.hidden;
+    own.locked |= f.locked;
+}
+
+/// What a layer's object type makes it (R19): 11 a grid, 12 guides, 17 the desktop, any other a
+/// drawing layer. Version 3 counts its types from 0, one less (R32).
+fn layer_kind_of_type(kind: u32, types_from_zero: bool) -> LayerKind {
+    match kind.saturating_add(u32::from(types_from_zero)) {
+        11 => LayerKind::Grid,
+        12 => LayerKind::Guides,
+        17 => LayerKind::Desktop,
+        _ => LayerKind::Drawing,
+    }
+}
+
+/// What a layer's flags make it, for a layer without an object type of its own (R19). The low
+/// four bits of byte 0 hold the kind: 0x0a guides, or a grid with bit 0x10 set (versions 7 to 13
+/// also flag them 0x02); 0x08 the desktop when byte 2 is set, a drawing layer when it is clear.
+/// Versions 7 to 13 may flag the master page's desktop layer 0 with bytes 1 and 2 set. Bit 0x10
+/// alone does not make a grid.
+fn layer_kind(f: [u8; 4], version_below_14: bool) -> LayerKind {
+    let [b0, b1, b2, _] = f;
+    let grid_bit = b0 & 0x10 != 0;
+    match b0 & 0x0f {
+        0x0a if grid_bit => LayerKind::Grid,
+        0x0a => LayerKind::Guides,
+        0x02 if version_below_14 && grid_bit => LayerKind::Grid,
+        0x02 if version_below_14 => LayerKind::Guides,
+        0x08 if b2 != 0 => LayerKind::Desktop,
+        0 if version_below_14 && b1 == 1 && b2 == 1 => LayerKind::Desktop,
+        _ => LayerKind::Drawing,
+    }
+}
+
+/// The first chunk of one of `ids` that a page, layer or object keeps for itself: among its own
+/// chunks, or in its `lgob` list and the `trfl` list there (R22).
+fn own_chunk<'i>(ix: &'i Index, list: &'i Chunk, ids: &[&[u8; 4]]) -> Option<&'i Chunk> {
+    find_own(ix, list, ids, true, || true).flatten()
+}
+
+/// The first chunk of one of `ids` among `list`'s own chunks, and when `nested` also in its `lgob`
+/// list and the `trfl` list there, as [`own_chunk`] finds it. `visit` is asked before each chunk
+/// the search looks at, and the search stops with `None` when it answers `false`.
+fn find_own<'i>(ix: &'i Index, list: &'i Chunk, ids: &[&[u8; 4]], nested: bool, mut visit: impl FnMut() -> bool) -> Option<Option<&'i Chunk>> {
+    // The lists being looked through, outermost first, each with the next chunk to look at, and
+    // the innermost one's place.
+    let mut stack: [(&'i [Chunk], usize); 3] = [(ix.children(list), 0), (&[], 0), (&[], 0)];
+    let mut depth = 0;
+    loop {
+        let Some(top) = stack.get_mut(depth) else { return Some(None) };
+        let chunks: &'i [Chunk] = top.0;
+        let Some(c) = chunks.get(top.1) else {
+            if depth == 0 {
+                return Some(None);
+            }
+            depth -= 1;
+            continue;
+        };
+        top.1 += 1;
+        if !visit() {
+            return None;
+        }
+        if ids.contains(&&c.id) {
+            return Some(Some(c));
+        }
+        if nested && depth < 2 && (c.is_list(b"lgob") || c.is_list(b"trfl")) {
+            depth += 1;
+            if let Some(next) = stack.get_mut(depth) {
+                *next = (ix.children(c), 0);
+            }
+        }
+    }
+}
+
+/// The `loda` (or `lobj`) a page, layer or object keeps for itself.
+fn own_loda<'i>(ix: &'i Index, list: &'i Chunk) -> Option<&'i Chunk> {
+    own_chunk(ix, list, &[b"loda", b"lobj"])
+}
+
+/// A page's layer lists in file order: its own, and those in the lists it holds, such as the
+/// `gobj` list of files of versions 7 to 13 (R22).
+fn page_layers<'i>(ix: &'i Index, page: &'i Chunk) -> Vec<&'i Chunk> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Chunk> = ix.children(page).iter().rev().collect();
+    while let Some(c) = stack.pop() {
+        if c.is_list(b"layr") {
+            out.push(c);
+        } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
+            stack.extend(ix.children(c).iter().rev());
+        }
+    }
+    out
+}
+
+/// One frame of the object walk: a list's chunks, the next one to look at, and the objects so far.
+struct Frame<'i> {
+    chunks: &'i [Chunk],
+    next: usize,
+    objects: Vec<Object>,
+    /// Whether its objects form a group in the frame below.
+    group: bool,
+    /// The group's own flags.
+    flags: Flags,
+    /// The first of the guidelines read inside it.
+    guides_from: usize,
+    /// What places its objects after their own transforms: the matrices of the version 3 groups
+    /// around them (R33). The identity in other versions, whose objects hold their whole transform.
+    outer: Matrix,
+}
+
+impl<'a, 'b> Ctx<'a, 'b> {
+    /// A page: whether it is the master page, and its layers.
+    fn page(&mut self, page: &Chunk) -> (bool, Page) {
+        let ix = self.ix;
+        let is_master = flags(ix, page).is_some_and(|f| f[2] != 0);
+        let size = own_loda(ix, page)
+            .and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn))
+            .and_then(|l| l.arg(ARG_PAGE_SIZE).and_then(|b| self.size_arg(b)));
+        let mut layers = Vec::new();
+        for l in page_layers(ix, page) {
+            let layer = self.layer(l);
+            let empty = layer.objects.is_empty() && layer.guides.is_empty();
+            // The entries that stand for the master page's layers hold nothing of the page's own.
+            if empty && (is_master || layer.kind != LayerKind::Drawing) {
+                continue;
+            }
+            layers.push(layer);
+        }
+        (is_master, Page { size, layers })
+    }
+
+    fn size_arg(&self, b: &[u8]) -> Option<(f64, f64)> {
+        let mut r = Rd::new(b);
+        sane_size(records::coord(&mut r, &self.p)?, records::coord(&mut r, &self.p)?)
+    }
+
+    fn layer(&mut self, list: &Chunk) -> Layer {
+        let ix = self.ix;
+        let loda = own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn));
+        // The layer's own object type says what it is; its flags, only when it has none (R19).
+        let kind = match &loda {
+            Some(l) => layer_kind_of_type(l.kind, self.p.types_from_zero),
+            None => flags(ix, list).map_or(LayerKind::Drawing, |f| layer_kind(f, self.p.old_master_flags)),
+        };
+        let name = loda.and_then(|l| l.arg(ARG_NAME).map(|b| records::name(b, &self.p, self.warn))).unwrap_or_default();
+        let mut guides = Vec::new();
+        let objects = self.objects(ix.children(list), &mut guides);
+        let flags = state(ix, list);
+        hide_guides(&mut guides, 0, flags);
+        Layer { name, kind, flags, objects, guides }
+    }
+
+    /// The objects of a layer's chunks, groups nested, front to back; guidelines go to `guides`.
+    fn objects(&mut self, chunks: &'b [Chunk], guides: &mut Vec<Guideline>) -> Vec<Object> {
+        let ix = self.ix;
+        let mut stack = vec![Frame {
+            chunks,
+            next: 0,
+            objects: Vec::new(),
+            group: false,
+            flags: Flags::default(),
+            guides_from: guides.len(),
+            outer: Matrix::IDENTITY,
+        }];
+        loop {
+            let Some(top) = stack.last_mut() else { return Vec::new() };
+            let (here, outer) = (top.chunks, top.outer);
+            let Some(c) = here.get(top.next) else {
+                let Some(done) = stack.pop() else { return Vec::new() };
+                // A hidden group hides the guidelines inside it.
+                hide_guides(guides, done.guides_from, done.flags);
+                match stack.last_mut() {
+                    // A group counts toward the objects a read maps; past them its objects stay,
+                    // ungrouped, with the group's flags.
+                    Some(parent) if done.group && !done.objects.is_empty() => {
+                        if self.budget.take_object() {
+                            parent.objects.push(Object::Group { objects: done.objects, flags: done.flags });
+                        } else {
+                            push(self.warn, Warning::TooDeep);
+                            let mut objects = done.objects;
+                            for o in &mut objects {
+                                inherit(o, done.flags);
+                            }
+                            parent.objects.extend(objects);
+                        }
+                    }
+                    Some(parent) if !done.group => parent.objects.extend(done.objects),
+                    Some(_) => {}
+                    None => return done.objects,
+                }
+                continue;
+            };
+            top.next += 1;
+            // Every chunk of a clipped group counts, empty groups included, each time a container
+            // names the group; past the limit the group is left out.
+            if !self.open_clips.is_empty() && !self.budget.take_clipped_chunk() {
+                push(self.warn, Warning::TooDeep);
+                self.clip_cut = true;
+                return Vec::new();
+            }
+            if c.is_list(b"obj ") {
+                if let Some(o) = self.object(c, guides, &outer) {
+                    top.objects.push(o);
+                }
+                // Past the limit while looking for what the object keeps for itself.
+                if self.clip_cut {
+                    return Vec::new();
+                }
+            } else if c.is_list(b"grp ") {
+                // A group past the depth limit leaves out what it holds.
+                if ix.is_cut(c) {
+                    self.dropped += 1;
+                }
+                let own = self.group_placement(c);
+                let flags = state(ix, c);
+                let guides_from = guides.len();
+                stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: true, flags, guides_from, outer: outer.after(&own) });
+            } else if c.is_list(b"lnkg") {
+                // Linked groups (brush strokes, blends, contours) place their objects with a
+                // matrix of their own, which this reader doesn't apply: they are left out.
+                push(self.warn, Warning::UnsupportedObjects);
+                self.left_out.linked_groups += 1;
+                self.dropped += 1;
+            } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
+                // Other lists under a layer are looked through (R22).
+                if ix.is_cut(c) {
+                    self.dropped += 1;
+                }
+                let guides_from = guides.len();
+                stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: false, flags: Flags::default(), guides_from, outer });
+            }
+        }
+    }
+
+    /// The `which` chunk object list `list` keeps for itself. In a clipped group it is looked for
+    /// once per read, the first time a container's walk needs it, and each chunk the search looks
+    /// at counts toward the clipped chunk limit then; past that limit the walk stops (`None`).
+    fn own(&mut self, list: &'b Chunk, which: Own) -> Option<Option<&'b Chunk>> {
+        let nested = !matches!(which, Own::Flags | Own::Txsm);
+        if self.open_clips.is_empty() {
+            return find_own(self.ix, list, which.ids(), nested, || true);
+        }
+        let key = (std::ptr::from_ref(list), which);
+        if let Some(c) = self.own.get(&key) {
+            return Some(*c);
+        }
+        let Some(c) = find_own(self.ix, list, which.ids(), nested, || self.budget.take_clipped_chunk()) else {
+            push(self.warn, Warning::TooDeep);
+            self.clip_cut = true;
+            return None;
+        };
+        self.own.insert(key, c);
+        Some(c)
+    }
+
+    /// The matrix `trfd` holds, or `None` when it can't be read. In a clipped group each `trfd` is
+    /// read once per read, however many containers name the group.
+    fn trfd(&mut self, c: &'b Chunk) -> Option<Matrix> {
+        if self.open_clips.is_empty() {
+            return records::trfd(self.ix.data(c), &self.p);
+        }
+        let ix = self.ix;
+        let p = &self.p;
+        *self.trfds.entry(std::ptr::from_ref(c)).or_insert_with(|| records::trfd(ix.data(c), p))
+    }
+
+    /// The matrix a group places its objects with. Only a version 3 group has one, in the
+    /// transforms argument of its own `lobj` (R33); one that can't be read is damage, and the
+    /// group's objects stay where their own transforms put them.
+    fn group_placement(&mut self, list: &Chunk) -> Matrix {
+        if !self.p.inline_styles {
+            return Matrix::IDENTITY;
+        }
+        let ix = self.ix;
+        let Some(arg) =
+            own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)).and_then(|l| l.arg(ARG_TRANSFORMS))
+        else {
+            return Matrix::IDENTITY;
+        };
+        self.placement(arg)
+    }
+
+    /// The matrices of a transforms argument (R33). An envelope among them is not applied: the
+    /// shapes keep their outlines, placed by the matrices alone, with the envelopes warning.
+    fn placement(&mut self, arg: &[u8]) -> Matrix {
+        match inline::transforms(arg, &self.p, &self.budget.limits, self.warn) {
+            Some(t) => {
+                if t.envelope {
+                    push(self.warn, Warning::Envelopes);
+                }
+                t.matrix
+            }
+            None => {
+                push(self.warn, Warning::Damaged);
+                Matrix::IDENTITY
+            }
+        }
+    }
+
+    /// One `LIST obj `: a shape placed by its own transform and then by `outer`, or `None` (a
+    /// guideline goes to `guides`).
+    fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix) -> Option<Object> {
+        let ix = self.ix;
+        let Some(loda) = self.own(list, Own::Loda)?.and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)) else {
+            push(self.warn, Warning::Damaged);
+            self.dropped += 1;
+            return None;
+        };
+        // Guidelines count toward the objects a read maps.
+        if !self.budget.take_object() {
+            push(self.warn, Warning::TooDeep);
+            if loda.kind != GUIDELINE {
+                self.dropped += 1;
+            }
+            return None;
+        }
+        let flags = self.own(list, Own::Flags)?.and_then(|c| flgs_bytes(ix, c)).map_or(Flags::default(), flag_bits);
+        if loda.kind == GUIDELINE {
+            guides.extend(loda.arg(ARG_GUIDE).and_then(|b| guideline(b, &self.p)).map(|g| Guideline { hidden: flags.hidden, ..g }));
+            return None;
+        }
+        // Bitmaps are read from version 6 (R79); earlier ones are left out as objects not read.
+        if loda.kind == BITMAP
+            && let Some(head) = self.p.bmp_head
+        {
+            return self.image(&loda, list, head, flags);
+        }
+        if self.p.inline_styles {
+            return self.inline_object(&loda, outer, flags);
+        }
+        let is_text = matches!(loda.kind, text::ARTISTIC | text::PARAGRAPH) && (text::FIRST..text::AFTER).contains(&ix.version());
+        let geometry = if is_text { None } else { Some(self.geometry(&loda)?) };
+        let (opacity, blend) = self.see_through(&loda);
+        let nonzero = self.nonzero(&loda);
+        let Some(matrix) = self.own_matrix(list) else {
+            if is_text {
+                self.left_out_text(&loda);
+            }
+            return None;
+        };
+        let Some(geometry) = geometry else {
+            let (fill_id, outline_id) = self.paint_ids(&loda);
+            let fill = fill_id.and_then(|id| self.fill(id));
+            // Text counts an outline's dashes for each run (`Ctx::text`).
+            let outline = outline_id.and_then(|id| self.text_outline(id));
+            let placed = Text { frame: None, matrix, paragraphs: Vec::new(), opacity, blend, flags };
+            // Text does not clip: a group its argument 8005 names is left out as objects not read,
+            // whether the text is read or not.
+            let text = self.text(list, &loda, placed, fill.as_ref(), outline.as_ref());
+            if text.is_some() {
+                self.left_out_group(&loda);
+            }
+            return text;
+        };
+        let (fill, outline) = self.paint(&loda);
+        let shape = Box::new(Shape { geometry, matrix, fill, outline, nonzero, opacity, blend, flags });
+        // A container clips the group its argument 8005 names (R46). An argument too short to name
+        // one is damage, and the container has lost what it clips as one whose group is missing
+        // has.
+        Some(match loda.arg(ARG_CONTAINER) {
+            None => Object::Shape(shape),
+            Some(b) => match self.id(b) {
+                Some(id) => self.clip(shape, id, guides),
+                None => {
+                    self.left_out.emptied_clips += 1;
+                    Object::Shape(shape)
+                }
+            },
+        })
+    }
+
+    /// An object's fill and outline.
+    fn paint(&mut self, loda: &Loda) -> (Option<Color>, Option<Outline>) {
+        let (fill_id, outline_id) = self.paint_ids(loda);
+        let fill = fill_id.and_then(|id| self.fill(id));
+        let outline = outline_id.and_then(|id| self.outline(id));
+        (fill, outline)
+    }
+
+    /// The record ids of an object's fill and outline. Without a fill or outline argument of its
+    /// own, an object takes its style's (R45). The style id is a u16 in files of 16-bit fields.
+    fn paint_ids(&mut self, loda: &Loda) -> (Option<u32>, Option<u32>) {
+        let style = loda.arg(ARG_STYLE).and_then(|b| if self.p.short { self.short_id(b) } else { self.id(b) });
+        let fill_id = match loda.arg(ARG_FILL) {
+            Some(b) => self.id(b),
+            None => style.and_then(|s| self.style_entry(s, Styles::fill)),
+        };
+        let outline_id = match loda.arg(ARG_OUTLINE) {
+            Some(b) => self.id(b),
+            None => style.and_then(|s| self.style_entry(s, Styles::outline)),
+        };
+        (fill_id, outline_id)
+    }
+
+    /// An object's opacity and blend mode. A uniform transparency from version 13 applies (R47); a
+    /// lens, and a transparency of another kind or version, is not applied: the object shows
+    /// opaque.
+    fn see_through(&mut self, loda: &Loda) -> (f32, Blend) {
+        match loda.arg(ARG_LENS) {
+            None => (1.0, Blend::Normal),
+            Some(b) => match records::transparency(b).filter(|_| self.p.tagged) {
+                Some(t) => t,
+                None => {
+                    push(self.warn, Warning::Lenses);
+                    (1.0, Blend::Normal)
+                }
+            },
+        }
+    }
+
+    /// The transform an object keeps in its `trfd` (R8). One that is there but can't be read is
+    /// damage; the object stays where it is. `None` when the search for it stopped at the clipped
+    /// chunk limit.
+    fn own_matrix(&mut self, list: &'b Chunk) -> Option<Matrix> {
+        Some(match self.own(list, Own::Trfd)? {
+            None => Matrix::IDENTITY,
+            Some(c) => self.trfd(c).unwrap_or_else(|| {
+                push(self.warn, Warning::Damaged);
+                Matrix::IDENTITY
+            }),
+        })
+    }
+
+    /// The group that argument 8005 of `loda`, an object that does not clip (a bitmap or text,
+    /// read or left out), names is left out as objects not read, and the object counts as a
+    /// container that lost what it clips. A group that is missing, or past the depth limit, counts
+    /// too; one that holds no
+    /// objects loses nothing, and one that holds only guidelines does not count but gives the
+    /// warning, since they are not read.
+    fn left_out_group(&mut self, loda: &Loda) {
+        if let Some(b) = loda.arg(ARG_CONTAINER) {
+            let (objects, guidelines) = self.id(b).map_or((true, false), |id| self.clip_holds_objects(id));
+            if objects || guidelines {
+                push(self.warn, Warning::UnsupportedObjects);
+            }
+            if objects {
+                self.left_out.emptied_clips += 1;
+            }
+        }
+    }
+
+    /// A bitmap object (R79): the bitmap that its argument 30 names, in the box from its first
+    /// corner (the bitmap's top left) to its second (the bottom right), then placed by its own
+    /// transform. An argument that is missing or short, an empty box, or a bitmap that isn't
+    /// there or can't be read is damage; a bitmap of a model not read or past the bitmap limits
+    /// is left out with that warning. `head` is where the `bmp ` chunk's header lies after its
+    /// image id (R78). Each object left out counts as an object not mapped and as a bitmap left
+    /// out, whether its bitmap is damaged, of a model not read or past the bitmap limits.
+    fn image(&mut self, loda: &Loda, list: &'b Chunk, head: usize, flags: Flags) -> Option<Object> {
+        let image = self.read_image(loda, list, head, flags);
+        if image.is_none() {
+            // Whatever the reason, the bitmap object is left out and not mapped: a container that
+            // clips only it has lost what it clips.
+            self.left_out.bitmaps += 1;
+            self.dropped += 1;
+            self.left_out_group(loda);
+        }
+        image
+    }
+
+    /// [`Ctx::image`] without the counts of the object left out, which `image` makes for every
+    /// `None`.
+    fn read_image(&mut self, loda: &Loda, list: &'b Chunk, head: usize, flags: Flags) -> Option<Object> {
+        let place = loda.arg(ARG_COORDS).and_then(|b| {
+            let mut r = Rd::new(b);
+            let corners = [
+                records::coord(&mut r, &self.p)?,
+                records::coord(&mut r, &self.p)?,
+                records::coord(&mut r, &self.p)?,
+                records::coord(&mut r, &self.p)?,
+            ];
+            Some((corners, Rd::at(b, BITMAP_ID_AT).u32()?))
+        });
+        let Some(([x1, y1, x2, y2], id)) = place.filter(|([x1, y1, x2, y2], _)| x1 != x2 && y1 != y2) else {
+            push(self.warn, Warning::Damaged);
+            return None;
+        };
+        let raster = match self.bitmap(id, head) {
+            Ok(raster) => raster,
+            Err(_) => return None,
+        };
+        let (w, h) = (f64::from(raster.width), f64::from(raster.height));
+        let fit = Matrix([(x2 - x1) / w, 0.0, 0.0, (y2 - y1) / h, x1, y1]);
+        let (opacity, blend) = self.see_through(loda);
+        let matrix = self.own_matrix(list)?.after(&fit);
+        let (fill, outline) = self.paint(loda);
+        // A bitmap does not clip: a group its argument 8005 names is left out as objects not read.
+        self.left_out_group(loda);
+        // A 1-bit bitmap's black pixels take the outline's color and its white pixels the fill
+        // (R79). Black and white are the defaults only when the object carries no fill, no
+        // outline and no style; otherwise a paint it resolves to none of leaves those pixels clear.
+        let mono = matches!(raster.pixels, Pixels::Mono(_)).then(|| {
+            if [ARG_FILL, ARG_OUTLINE, ARG_STYLE].iter().any(|&a| loda.arg(a).is_some()) {
+                Mono { foreground: outline.as_ref().map(|o| o.color.clone()), background: fill.clone() }
+            } else {
+                Mono { foreground: Some(Color::Gray(1.0)), background: Some(Color::Gray(0.0)) }
+            }
+        });
+        Some(Object::Image(Box::new(Image { raster, matrix, fill, outline, mono, opacity, blend, flags })))
+    }
+
+    /// The bitmap of image `id`, decoded once however many objects show it; the fault, with a
+    /// warning, when it can't be read. A bitmap that isn't there is damage.
+    fn bitmap(&mut self, id: u32, head: usize) -> Result<Arc<Raster>, Fault> {
+        if let Some(read) = self.bitmaps.get(&id) {
+            return read.clone();
+        }
+        let read = match self.bitmap_chunk(id) {
+            None => Err(Fault::Damaged),
+            Some(b) => bitmap::read(b, head, |bytes| self.budget.take_bitmap(bytes)).map(|read| {
+                if read.damaged {
+                    push(self.warn, Warning::Damaged);
+                }
+                Arc::new(read.raster)
+            }),
+        };
+        if let Err(fault) = read {
+            push(
+                self.warn,
+                match fault {
+                    Fault::Damaged => Warning::Damaged,
+                    Fault::Unsupported => Warning::UnsupportedObjects,
+                    Fault::Limit => Warning::TooDeep,
+                },
+            );
+        }
+        self.bitmaps.insert(id, read.clone());
+        read
+    }
+
+    /// The first `bmp ` chunk of image `id`: one already looked at, or the next in file order
+    /// whose id it is, the ids of those passed on the way kept.
+    fn bitmap_chunk(&mut self, id: u32) -> Option<&'b [u8]> {
+        if let Some(b) = self.bitmap_chunks.get(&id) {
+            return Some(b);
+        }
+        while let Some(&c) = self.bitmap_list.get(self.bitmap_next) {
+            self.bitmap_next += 1;
+            let b = self.ix.data(c);
+            if let Some(k) = bitmap::id(b) {
+                let first = *self.bitmap_chunks.entry(k).or_insert(b);
+                if k == id {
+                    return Some(first);
+                }
+            }
+        }
+        None
+    }
+
+    /// `container` and the objects of the clipped group `id`, which keep their own transforms.
+    /// A group that isn't there is damage; one already being read, past the depth limit or past
+    /// the chunks clipped groups may walk is left out with the limit warning, the guidelines it
+    /// holds included. Either way the container stays, as a plain shape, and counts as a container
+    /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
+    /// past the depth limit among them, whose unread contents count as left out. The
+    /// objects of a group left out at a limit count only with that container.
+    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>) -> Object {
+        let Some(&group) = self.clips.get(&id) else {
+            push(self.warn, Warning::Damaged);
+            self.left_out.emptied_clips += 1;
+            return Object::Shape(container);
+        };
+        if self.open_clips.contains(&id) || self.open_clips.len() >= MAX_CLIP_DEPTH {
+            push(self.warn, Warning::TooDeep);
+            self.left_out.emptied_clips += 1;
+            return Object::Shape(container);
+        }
+        self.open_clips.push(id);
+        let (ix, mark, counted, dropped) = (self.ix, guides.len(), self.left_out, self.dropped);
+        let objects = self.objects(ix.children(group), guides);
+        self.open_clips.pop();
+        if std::mem::take(&mut self.clip_cut) {
+            guides.truncate(mark);
+            self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
+            return Object::Shape(container);
+        }
+        // The clipped group's own flags hide or lock the objects it holds; it and the container
+        // hide its guidelines.
+        let flags = state(ix, group);
+        hide_guides(guides, mark, flags);
+        hide_guides(guides, mark, container.flags);
+        if objects.is_empty() {
+            if self.dropped > dropped {
+                self.left_out.emptied_clips += 1;
+            }
+            return Object::Shape(container);
+        }
+        let mut objects = objects;
+        for o in &mut objects {
+            inherit(o, flags);
+        }
+        Object::Clip { container, objects }
+    }
+
+    /// A text object of versions 7 to 15, placed as `placed` says, from the `txsm` chunk its list
+    /// holds (R81). Its characters take `fill` and `outline`, the object's, unless their style
+    /// names others. A list without a `txsm` chunk, such as a later frame of paragraph text that
+    /// flows from frame to frame, is left out as not read; one whose chunk doesn't parse, or a
+    /// paragraph text without its frame, is damage. Past the paragraphs, characters and character
+    /// styles a read takes, counted before they are read, the text is left out. Text set along a
+    /// path is read as straight text, and characters that a style turns or shifts are read in
+    /// place, with the unsupported-objects warning.
+    fn text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
+        let text = self.read_text(list, loda, placed, fill, outline);
+        if text.is_none() {
+            self.left_out_text(loda);
+        }
+        text
+    }
+
+    /// A text object that is left out, for whatever reason: counted as text left out and as an
+    /// object not mapped, so that a container that clips only it has lost what it clips. A group
+    /// its argument 8005 names is left out too, and counts as [`Ctx::left_out_group`] says, as it
+    /// does for a text that is read.
+    fn left_out_text(&mut self, loda: &Loda) {
+        self.left_out.text += 1;
+        self.dropped += 1;
+        self.left_out_group(loda);
+    }
+
+    /// [`Ctx::text`] without the counts of the object left out, which `text` makes for every
+    /// `None`.
+    fn read_text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
+        let Some(c) = self.own(list, Own::Txsm)? else {
+            push(self.warn, Warning::UnsupportedObjects);
+            return None;
+        };
+        // The frame is checked before the characters are read, so that a paragraph text without
+        // one is not read at all.
+        let frame = if loda.kind == text::PARAGRAPH {
+            let Some(f) = loda.arg(ARG_COORDS).and_then(|b| self.frame(b)) else {
+                push(self.warn, Warning::Damaged);
+                return None;
+            };
+            Some(f)
+        } else {
+            None
+        };
+        self.read_fonts();
+        let t = match self.txsm(c) {
+            Ok(t) => t,
+            Err(text::Refused::Damaged) => {
+                push(self.warn, Warning::Damaged);
+                return None;
+            }
+            Err(text::Refused::Limit) => {
+                push(self.warn, Warning::TooDeep);
+                return None;
+            }
+        };
+        if !self.budget.take_text(t.taken) {
+            push(self.warn, Warning::TooDeep);
+            return None;
+        }
+        if t.on_path {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        let paragraphs = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
+        Some(Object::Text(Box::new(Text { frame, paragraphs, ..placed })))
+    }
+
+    /// The `font` records of the drawing (R85), read the first time a text object is: a record
+    /// that doesn't parse is damage, and the text that names it has no font.
+    fn read_fonts(&mut self) {
+        let version = self.ix.version();
+        for c in std::mem::take(&mut self.font_chunks) {
+            match text::font_name(self.ix.data(c), version, records::MAX_NAME) {
+                Some((id, charset, name)) => {
+                    // A name before version 12 in a multibyte set reads its bytes from 0x80 as
+                    // Windows-1252 (see `text::byte_char`).
+                    if version < 1200 && text::multibyte(charset) && !name.is_ascii() {
+                        push(self.warn, Warning::UnsupportedObjects);
+                    }
+                    let name: Arc<str> = name.into();
+                    self.font_ids.entry(id).or_insert_with(|| name.clone());
+                    self.font_names.entry((id, charset)).or_insert(name);
+                }
+                None => push(self.warn, Warning::Damaged),
+            }
+        }
+    }
+
+    /// The `txsm` chunk `c` (R81), against the paragraphs, characters and character styles the read
+    /// may still take. A refused chunk is parsed once in a read, and later objects that name it are
+    /// refused the same way. A chunk that parses inside a clipped group is kept, up to
+    /// MAX_TEXT_KEPT, so the other containers that name the group get the same text without
+    /// parsing it again; it is parsed again past that limit, outside a clipped group, or when the
+    /// kept text no longer fits what the read may take. Every object that keeps the text still
+    /// takes its paragraphs, characters and styles from the read. What the read may take only goes
+    /// down, so a chunk past it stays past it. A chunk that is parsed again without being kept has
+    /// its frames, which a parse passes over freely, charged to the text limit first, when they
+    /// and its text fit; when they do not it is refused at the limit, with nothing charged. So
+    /// parsing text that is not kept, over and over, is bounded by the text limit even when the
+    /// text holds no paragraphs.
+    fn txsm(&mut self, c: &'b Chunk) -> Result<Rc<text::Txsm>, text::Refused> {
+        // Text kept from an earlier object that no longer fits what the read may take is parsed
+        // again, since another layout of the chunk may still fit.
+        if let Some(t) = self.texts.get(&std::ptr::from_ref(c))
+            && t.as_ref().map_or(true, |t| t.taken <= self.budget.text_left())
+        {
+            return t.clone();
+        }
+        if let Some(Ok(old)) = self.texts.remove(&std::ptr::from_ref(c)) {
+            self.texts_kept = self.texts_kept.saturating_sub(old.taken.max(1));
+        }
+        if let Some(&(frames, taken)) = self.texts_unkept.get(&std::ptr::from_ref(c)) {
+            if !frames.checked_add(taken).is_some_and(|n| n <= self.budget.text_left()) {
+                self.texts.insert(std::ptr::from_ref(c), Err(text::Refused::Limit));
+                return Err(text::Refused::Limit);
+            }
+            self.budget.take_text(frames);
+        }
+        #[cfg(test)]
+        TEXTS_PARSED.with(|count| count.set(count.get().saturating_add(1)));
+        let t = text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left()).map(Rc::new);
+        // Text that parses is kept only inside a clipped group, the one way an object is read
+        // again, and only up to MAX_TEXT_KEPT entries, each text counting at least one; elsewhere
+        // it is freed once the object is built.
+        match &t {
+            Err(_) => {
+                self.texts.insert(std::ptr::from_ref(c), t.clone());
+            }
+            Ok(kept) if !self.open_clips.is_empty() && self.texts_kept.saturating_add(kept.taken.max(1)) <= MAX_TEXT_KEPT => {
+                self.texts_kept += kept.taken.max(1);
+                self.texts_unkept.remove(&std::ptr::from_ref(c));
+                self.texts.insert(std::ptr::from_ref(c), t.clone());
+            }
+            Ok(unkept) => {
+                self.texts_unkept.insert(std::ptr::from_ref(c), (unkept.frames, unkept.taken));
+            }
+        }
+        t
+    }
+
+    /// A paragraph text's frame (R6, R81): 4 bytes, then its width and height. A side that is not
+    /// above 0 gives none.
+    fn frame(&self, b: &[u8]) -> Option<(f64, f64)> {
+        let mut r = Rd::at(b, 4);
+        let (w, h) = (records::coord(&mut r, &self.p)?, records::coord(&mut r, &self.p)?);
+        (w > 0.0 && h > 0.0).then_some((w, h))
+    }
+
+    /// A paragraph's runs: each character takes the look its paragraph's style gives (R84) with
+    /// what its character style sets over it (R82). Characters that look the same, side by side,
+    /// form one run; a carriage return becomes a line break. A character that names a character
+    /// style the paragraph doesn't have takes the first entry of the list, the paragraph's own
+    /// (R82), and is damage.
+    fn paragraph(&mut self, p: &text::Para, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
+        let mut eq = std::mem::take(&mut self.outline_eq);
+        let paragraph = self.paragraph_with(p, fill, outline, |a, b| same_look(a, b, &mut eq));
+        self.outline_eq = eq;
+        paragraph
+    }
+
+    /// Builds a paragraph using `equal` to compare each newly resolved look with earlier looks.
+    /// Nonzero indents from the paragraph's style, and its tab, bullet, hyphenation or drop cap
+    /// entries (R84), are left out with a warning.
+    fn paragraph_with(
+        &mut self,
+        p: &text::Para,
+        fill: Option<&Color>,
+        outline: Option<&Rc<Outline>>,
+        mut equal: impl FnMut(&Look, &Look) -> bool,
+    ) -> Paragraph {
+        let (base, align) = match &self.styles {
+            Ok(s) => {
+                if s.indented(p.style) || s.decorated(p.style) {
+                    push(self.warn, Warning::UnsupportedObjects);
+                }
+                (s.font(p.style), s.align(p.style))
+            }
+            Err(()) => {
+                push(self.warn, Warning::Damaged);
+                (None, None)
+            }
+        };
+        let align = match align {
+            Some(1) => Align::Left,
+            Some(2) => Align::Center,
+            Some(3) => Align::Right,
+            Some(4) => Align::Justify,
+            Some(5) => Align::ForceJustify,
+            _ => Align::None,
+        };
+        // Each used character style's look, character set and canonical look number, found once.
+        let mut looks: HashMap<usize, (Look, u16, usize)> = HashMap::new();
+        // The first character style resolved for each distinct look, in resolution order.
+        let mut canonical: Vec<usize> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
+        let mut source: Option<Rc<Outline>> = None;
+        let mut units: Vec<u16> = Vec::new();
+        let mut last: Option<usize> = None;
+        for &(at, unit) in &p.chars {
+            let at = if at < p.styles.len() {
+                at
+            } else {
+                push(self.warn, Warning::Damaged);
+                0
+            };
+            let charset = match looks.get(&at) {
+                Some((_, charset, _)) => *charset,
+                None => {
+                    let look = self.look(p.styles.get(at), base, fill, outline);
+                    let charset = look.1;
+                    // Only the first distinct looks are searched: past them a new look takes its
+                    // own number, so a paragraph of many styles costs a bounded scan for each.
+                    // `flush` still joins runs of equal looks that sit side by side.
+                    let number = canonical
+                        .iter()
+                        .take(MAX_LOOKS_COMPARED)
+                        .enumerate()
+                        .find_map(|(number, &i)| {
+                            let previous = looks.get(&i)?;
+                            equal(&previous.0, &look.0).then_some(number)
+                        })
+                        .unwrap_or(canonical.len());
+                    if number == canonical.len() {
+                        canonical.push(at);
+                    }
+                    looks.insert(at, (look.0, charset, number));
+                    charset
+                }
+            };
+            // A character in another look ends the run; one in a style that looks the same goes on
+            // with it, so that the two units of a surrogate pair stay together.
+            // The low unit of a surrogate pair stays in the run of its high unit, whatever its
+            // style, so that the pair decodes as one character.
+            let low_of_pair = matches!(unit, text::Unit::Wide(0xdc00..=0xdfff)) && units.last().is_some_and(|u| (0xd800..=0xdbff).contains(u));
+            if last != Some(at) && !low_of_pair {
+                let look = |i: Option<usize>| i.and_then(|i| looks.get(&i));
+                if !look(last).zip(look(Some(at))).is_some_and(|(a, b)| a.2 == b.2) {
+                    flush(&mut runs, &mut source, &mut units, look(last).map(|l| &l.0), self.budget, self.warn);
+                }
+                last = Some(at);
+            }
+            match unit {
+                text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d) => units.push(u16::from(b'\n')),
+                text::Unit::Byte(b) => {
+                    if b >= 0x80 && text::multibyte(charset) {
+                        push(self.warn, Warning::UnsupportedObjects);
+                    }
+                    units.extend(text::byte_char(charset, b).encode_utf16(&mut [0; 2]).iter());
+                }
+                text::Unit::Wide(u) => units.push(u),
+            }
+        }
+        let look = last.and_then(|l| looks.get(&l)).map(|l| &l.0);
+        flush(&mut runs, &mut source, &mut units, look, self.budget, self.warn);
+        Paragraph { align, runs }
+    }
+
+    /// The appearance of characters and their character set: the font entry `base`
+    /// that the paragraph's style gives, with what `own` sets over it. Fills and outlines that
+    /// `own` names come from their records, others are the object's. Underline, overline,
+    /// strikethrough and script position in the chosen flags, and a turn or shift of the
+    /// character (R82, R84, R85), are not read and give the unsupported-objects warning; the case
+    /// bits above them are not read either, and give none. A size that is not above 0 is damage:
+    /// a character style's is taken as not set, and a paragraph style's gives no size.
+    fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
+        let own = own.copied().unwrap_or_default();
+        // A character style that turns or shifts the character is not read (R82).
+        if own.moved {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        let (font, charset) = match own.font {
+            Some(f) => (Some(f.0), f.1),
+            None => (base.map(|b| b.font), base.map_or(0, |b| b.charset)),
+        };
+        let flags = own.style.or(base.map(|b| b.style)).unwrap_or(0);
+        // After the 18 style bits come underline, overline and strikethrough (3 bits each), then
+        // script position (2 bits); the 3 bits above them, which hold the case, do not count
+        // here (R85).
+        if flags & 0x1ffc_0000 != 0 {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        let (weight, italic) = text::weight(flags);
+        // A size that is not above 0 is damage: the character style's is taken as not set, and the
+        // paragraph style's gives no size.
+        let own_size = own.size.filter(|s| *s > 0.0);
+        let base_size = base.map(|b| b.size);
+        if own.size.is_some_and(|s| s <= 0.0) || (own_size.is_none() && base_size.is_some_and(|s| s <= 0.0)) {
+            push(self.warn, Warning::Damaged);
+        }
+        let size = own_size.or(base_size.filter(|s| *s > 0.0));
+        let look = Look {
+            // The record of the font in the run's character set names it, else any record of the
+            // font: files list a font once for each character set its text uses.
+            font: font.and_then(|f| self.font_names.get(&(f, charset)).or_else(|| self.font_ids.get(&f)).cloned()),
+            size,
+            weight,
+            italic,
+            fill: match own.fill {
+                Some(id) => self.fill(id),
+                None => fill.cloned(),
+            },
+            outline: match own.outline {
+                Some(id) => self.text_outline(id),
+                None => outline.cloned(),
+            },
+        };
+        (look, charset)
+    }
+
+    /// Whether the clipped group `id` holds objects, and guidelines, as [`holds_objects`] says,
+    /// looked at the first time a bitmap names it. A group that is missing counts as holding
+    /// objects.
+    fn clip_holds_objects(&mut self, id: u32) -> (bool, bool) {
+        if let Some(&holds) = self.clip_holds.get(&id) {
+            return holds;
+        }
+        let Some(&g) = self.clips.get(&id) else {
+            return (true, false);
+        };
+        let holds = holds_objects(self.ix, &self.p, &self.budget.limits, g);
+        self.clip_holds.insert(id, holds);
+        holds
+    }
+
+    /// The record id that argument `b` names; an argument too short for one is damage.
+    fn id(&mut self, b: &[u8]) -> Option<u32> {
+        let id = id_of(b);
+        if id.is_none() {
+            push(self.warn, Warning::Damaged);
+        }
+        id
+    }
+
+    /// A u16 id at the start of argument `b`; an argument too short for one is damage.
+    fn short_id(&mut self, b: &[u8]) -> Option<u32> {
+        let id = Rd::new(b).u16().map(u32::from);
+        if id.is_none() {
+            push(self.warn, Warning::Damaged);
+        }
+        id
+    }
+
+    /// Whether the object's fill rule is nonzero: byte 0 of argument 14001 set (R52). Without the
+    /// argument the fill is even-odd; an argument without its byte is damage.
+    fn nonzero(&mut self, loda: &Loda) -> bool {
+        let Some(b) = loda.arg(ARG_WINDING) else { return false };
+        match b.first() {
+            Some(v) => *v != 0,
+            None => {
+                push(self.warn, Warning::Damaged);
+                false
+            }
+        }
+    }
+
+    /// The fill or outline record that style `id` names; a style table that doesn't parse is
+    /// damage, and the object is drawn without it.
+    fn style_entry(&mut self, id: u32, entry: fn(&Styles, u32) -> Option<u32>) -> Option<u32> {
+        match &self.styles {
+            Ok(s) => entry(s, id),
+            Err(()) => {
+                push(self.warn, Warning::Damaged);
+                None
+            }
+        }
+    }
+
+    /// A version 3 object, whose transforms, fill and outline are arguments of its own record
+    /// (R33, R34, R35). A fill or an outline that is there but can't be read is damage.
+    fn inline_object(&mut self, loda: &Loda, outer: &Matrix, flags: Flags) -> Option<Object> {
+        let own = match loda.arg(ARG_TRANSFORMS) {
+            None => Matrix::IDENTITY,
+            Some(arg) => self.placement(arg),
+        };
+        let geometry = self.geometry(loda)?;
+        let fill = loda.arg(ARG_FILL).and_then(|b| {
+            let read = inline::fill(b, &self.p, self.warn);
+            if read.is_none() {
+                push(self.warn, Warning::Damaged);
+            }
+            read.flatten()
+        });
+        let outline = loda.arg(ARG_OUTLINE).and_then(|b| {
+            let read = inline::outline(b, &self.p, self.warn);
+            if read.is_none() {
+                push(self.warn, Warning::Damaged);
+            }
+            read.flatten()
+        });
+        // Past the dashes a read takes, the outline is solid.
+        let outline = outline.map(|mut o| {
+            if !o.dashes.is_empty() && !self.budget.take_dashes(o.dashes.len()) {
+                o.dashes = Vec::new();
+                push(self.warn, Warning::TooDeep);
+            }
+            o
+        });
+        let nonzero = self.nonzero(loda);
+        let shape = Shape { nonzero, flags, ..Shape::new(geometry, outer.after(&own), fill, outline) };
+        Some(Object::Shape(Box::new(shape)))
+    }
+
+    /// The shape of an object; `None`, counted as an object not mapped, for an object whose shape
+    /// is not read.
+    fn geometry(&mut self, loda: &Loda) -> Option<Geometry> {
+        let g = self.shape_of(loda);
+        if g.is_none() {
+            self.dropped += 1;
+        }
+        g
+    }
+
+    fn shape_of(&mut self, loda: &Loda) -> Option<Geometry> {
+        let coords = loda.arg(ARG_COORDS);
+        // Version 3 counts the first object types from 0, one below the later numbers (R32).
+        let kind = if self.p.types_from_zero && loda.kind <= 4 { loda.kind + 1 } else { loda.kind };
+        // A shape without its coordinates, or a polygon without its sides, is damage like a shape
+        // whose coordinates can't be read; one left out at the coordinate limit is not.
+        self.budget.coordinates_refused();
+        let g = match kind {
+            RECTANGLE => coords.and_then(|c| geometry::rect(c, &self.p)),
+            ELLIPSE => coords.and_then(|c| geometry::ellipse(c, &self.p)),
+            CURVE => coords.and_then(|c| geometry::point_list(c, &self.p, self.budget, self.warn)).map(Geometry::Path),
+            PATH if self.p.paths => coords.and_then(|c| geometry::path_record(c, &self.p, self.budget, self.warn)).map(Geometry::Path),
+            POLYGON => match loda.arg(ARG_POLYGON) {
+                Some(sides) => coords
+                    .and_then(|c| geometry::point_list(c, &self.p, self.budget, self.warn))
+                    .and_then(|base| geometry::polygon(&base, sides, &self.p, self.budget, self.warn)),
+                None => {
+                    push(self.warn, Warning::Damaged);
+                    return None;
+                }
+            },
+            other => {
+                push(self.warn, Warning::UnsupportedObjects);
+                let count = match other {
+                    text::ARTISTIC | text::PARAGRAPH => &mut self.left_out.text,
+                    BITMAP => &mut self.left_out.bitmaps,
+                    _ => &mut self.left_out.other,
+                };
+                *count += 1;
+                // A text or bitmap object not read names a group like one that is: the group is
+                // left out with it.
+                if matches!(other, text::ARTISTIC | text::PARAGRAPH | BITMAP) {
+                    self.left_out_group(loda);
+                }
+                return None;
+            }
+        };
+        if g.is_none() && !self.budget.coordinates_refused() {
+            push(self.warn, Warning::Damaged);
+        }
+        g
+    }
+
+    fn fill(&mut self, id: u32) -> Option<Color> {
+        if let Some(f) = self.fills.get(&id) {
+            return f.clone();
+        }
+        // A record that is missing or can't be read is damage, and the shape is drawn without a
+        // fill; id 0 without a record is no fill.
+        if id != 0 && !self.fill_chunks.contains_key(&id) {
+            push(self.warn, Warning::Damaged);
+        }
+        let read = self.fill_chunks.get(&id).and_then(|b| {
+            let read = records::fill(b, &self.p, self.warn);
+            if read.is_none() {
+                push(self.warn, Warning::Damaged);
+            }
+            read.and_then(|(_, c)| c)
+        });
+        self.fills.insert(id, read.clone());
+        read
+    }
+
+    /// The outline of record `id`. Its dashes count toward the read's dashes for every shape that
+    /// uses it; past them the shape's outline is solid.
+    fn outline(&mut self, id: u32) -> Option<Outline> {
+        self.load_outline(id);
+        let o = self.outlines.get_mut(&id)?.as_mut()?;
+        // The dashes left only shrink, so an outline refused once is refused for every later
+        // shape: its dashes are dropped from the cache, and later shapes take it solid.
+        if !o.dashes.is_empty() && !self.budget.take_dashes(o.dashes.len()) {
+            *o = Rc::new(copy_outline(o, false));
+            push(self.warn, Warning::TooDeep);
+        }
+        Some(copy_outline(o, true))
+    }
+
+    /// The outline of record `id` as [`Ctx::outline`] reads it, without counting its dashes: text
+    /// counts them for each run that uses it.
+    fn text_outline(&mut self, id: u32) -> Option<Rc<Outline>> {
+        self.load_outline(id);
+        self.outlines.get(&id)?.clone()
+    }
+
+    /// Reads the outline of record `id` into the cache the first time it is asked for.
+    fn load_outline(&mut self, id: u32) {
+        if !self.outlines.contains_key(&id) {
+            // A record that is missing is damage, as one that can't be read is; id 0 without a
+            // record is no outline.
+            if id != 0 && !self.outline_chunks.contains_key(&id) {
+                push(self.warn, Warning::Damaged);
+            }
+            let read = self.outline_chunks.get(&id).and_then(|b| {
+                let read = records::outline(b, &self.p, self.warn);
+                if read.is_none() {
+                    push(self.warn, Warning::Damaged);
+                }
+                read.and_then(|(_, o)| o)
+            });
+            // An outline with more dashes than the read may still take is kept solid.
+            let read = read.map(|mut o| {
+                if o.dashes.len() > self.budget.dashes_left() {
+                    o.dashes = Vec::new();
+                    push(self.warn, Warning::TooDeep);
+                }
+                Rc::new(o)
+            });
+            self.outlines.insert(id, read);
+        }
+    }
+}
+
+/// Ends the run of `units` in the look `look`: it joins the last of `runs` when that one looks
+/// the same and takes its outline from the same record as `look`. `source` holds the outline the
+/// last run was made from. A new run takes its dashes from `budget` before copying them; when
+/// refused, it takes a solid outline and gives the limit warning.
+fn flush(
+    runs: &mut Vec<Run>,
+    source: &mut Option<Rc<Outline>>,
+    units: &mut Vec<u16>,
+    look: Option<&Look>,
+    budget: &mut Budget,
+    warn: &mut Vec<Warning>,
+) {
+    let Some(look) = look.filter(|_| !units.is_empty()) else { return };
+    let chars = String::from_utf16_lossy(units);
+    units.clear();
+    match runs.last_mut() {
+        Some(last) if same_run_look(last, source.as_ref(), look) => last.text.push_str(&chars),
+        _ => {
+            source.clone_from(&look.outline);
+            let outline = look.outline.as_ref().map(|o| {
+                let allowed = budget.take_dashes(o.dashes.len());
+                if !allowed {
+                    push(warn, Warning::TooDeep);
+                }
+                copy_outline(o, allowed)
+            });
+            runs.push(Run {
+                text: chars,
+                font: look.font.clone(),
+                size: look.size,
+                weight: look.weight,
+                italic: look.italic,
+                fill: look.fill.clone(),
+                outline,
+            });
+        }
+    }
+}
+
+/// Whether two resolved looks match. Outlines are compared through `eq`, which compares each
+/// pair's values once in a read.
+fn same_look(a: &Look, b: &Look, eq: &mut OutlineEq) -> bool {
+    a.font == b.font
+        && a.size == b.size
+        && a.weight == b.weight
+        && a.italic == b.italic
+        && a.fill == b.fill
+        && match (&a.outline, &b.outline) {
+            (Some(a), Some(b)) => eq.equal(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+/// Whether an output run, made from the outline `source`, matches a resolved look, whatever its
+/// characters. Outlines match when they are the same record's, so that the check does not compare
+/// dashes.
+fn same_run_look(a: &Run, source: Option<&Rc<Outline>>, b: &Look) -> bool {
+    a.font == b.font
+        && a.size == b.size
+        && a.weight == b.weight
+        && a.italic == b.italic
+        && a.fill == b.fill
+        && match (source, &b.outline) {
+            (Some(s), Some(o)) => Rc::ptr_eq(s, o),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static DASHES_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OUTLINES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEXTS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Copies an outline, including its dashes only when the budget allows them.
+fn copy_outline(o: &Outline, dashes: bool) -> Outline {
+    let dashes = if dashes {
+        #[cfg(test)]
+        DASHES_COPIED.with(|count| count.set(count.get().saturating_add(o.dashes.len())));
+        o.dashes.clone()
+    } else {
+        Vec::new()
+    };
+    Outline { width: o.width, color: o.color.clone(), cap: o.cap, join: o.join, dashes, behind_fill: o.behind_fill, scale_with: o.scale_with }
+}
+
+/// A fill or outline argument: the record id (R20).
+fn id_of(b: &[u8]) -> Option<u32> {
+    Rd::new(b).u32()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Alternating styles with the same look compare their dashes only when first resolved.
+    #[test]
+    fn paragraph_compares_matching_looks_once_per_style() {
+        use crate::model::{Cap, Join};
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let outline = Rc::new(Outline {
+            width: 1.0,
+            color: Color::Gray(0.0),
+            cap: Cap::Round,
+            join: Join::Bevel,
+            dashes: vec![1.0; 65_535],
+            behind_fill: false,
+            scale_with: true,
+        });
+        let para = text::Para {
+            style: 0,
+            styles: vec![text::CharStyle::default(); 2],
+            chars: (0..300).flat_map(|_| [(0, text::Unit::Wide(0xd83d)), (1, text::Unit::Wide(0xde00))]).collect(),
+        };
+        let mut comparisons = 0;
+        let mut eq = OutlineEq::default();
+        let paragraph = cx.paragraph_with(&para, None, Some(&outline), |a, b| {
+            comparisons += 1;
+            same_look(a, b, &mut eq)
+        });
+        assert!(comparisons > 0);
+        assert!(comparisons <= para.styles.len(), "{comparisons} look comparisons for {} styles", para.styles.len());
+        assert_eq!(paragraph.runs.len(), 1);
+        assert_eq!(paragraph.runs[0].text, "\u{1f600}".repeat(300));
+        assert_eq!(paragraph.runs[0].outline.as_ref(), Some(outline.as_ref()));
+        assert!(cx.warn.is_empty());
+    }
+
+    /// A paragraph of many character styles, each a look of its own, compares each new one with a
+    /// bounded number of earlier looks, and equal looks past that bound still join into one run.
+    #[test]
+    fn paragraph_compares_each_new_look_with_a_bounded_number_of_earlier_ones() {
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let count = 20_000;
+        // A style for each of `count` sizes, then two more in the last size.
+        let mut styles: Vec<text::CharStyle> =
+            (0..count).map(|i| text::CharStyle { size: Some(8.0 + i as f64 * 0.01), ..text::CharStyle::default() }).collect();
+        styles.extend([styles[count - 1]; 2]);
+        let mut chars: Vec<(usize, text::Unit)> = (0..count).map(|i| (i, text::Unit::Byte(b'a'))).collect();
+        chars.extend([(count, text::Unit::Byte(b'x')), (count + 1, text::Unit::Byte(b'y'))]);
+        let para = text::Para { style: 0, chars, styles };
+        let mut comparisons = 0usize;
+        let mut eq = OutlineEq::default();
+        let paragraph = cx.paragraph_with(&para, None, None, |a, b| {
+            comparisons += 1;
+            same_look(a, b, &mut eq)
+        });
+        let styles = para.styles.len();
+        assert!(comparisons > 0);
+        assert!(comparisons <= MAX_LOOKS_COMPARED * styles, "{comparisons} look comparisons for {styles} styles");
+        // Each size is a run of its own, and the last two styles, whose looks the scan past the bound
+        // does not find, still join the run of the look they equal.
+        assert_eq!(paragraph.runs.len(), count);
+        assert!(paragraph.runs[..count - 1].iter().all(|r| r.text == "a"));
+        assert_eq!(paragraph.runs[count - 1].text, "axy");
+        assert!(cx.warn.is_empty());
+    }
+
+    /// Two outline records that differ only in their last dash are compared by value once in a
+    /// read, however many paragraphs set them side by side.
+    #[test]
+    fn outlines_are_compared_once_across_paragraphs() {
+        use crate::model::{Cap, Join};
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let outline = |last: f64| {
+            let mut dashes = vec![1.0; 1_000];
+            dashes.push(last);
+            Rc::new(Outline { width: 1.0, color: Color::Gray(0.0), cap: Cap::Round, join: Join::Bevel, dashes, behind_fill: false, scale_with: true })
+        };
+        let object = outline(1.0);
+        cx.outlines.insert(7, Some(outline(2.0)));
+        let para = text::Para {
+            style: 0,
+            styles: vec![text::CharStyle::default(), text::CharStyle { outline: Some(7), ..text::CharStyle::default() }],
+            chars: vec![(0, text::Unit::Byte(b'a')), (1, text::Unit::Byte(b'b'))],
+        };
+        OUTLINES_COMPARED.with(|count| count.set(0));
+        for _ in 0..100 {
+            let paragraph = cx.paragraph(&para, None, Some(&object));
+            assert_eq!(paragraph.runs.len(), 2);
+        }
+        assert_eq!(OUTLINES_COMPARED.with(|count| count.get()), 1);
+    }
+
+    /// Past the distinct outline values a read compares, ending a run does not compare dashes:
+    /// characters that alternate between two records of the same outline stay in runs of their
+    /// own record's.
+    #[test]
+    fn runs_past_the_outline_values_compared_join_by_record() {
+        use crate::model::{Cap, Join};
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let outline = |width: f64, dashes: usize| {
+            Rc::new(Outline {
+                width,
+                color: Color::Gray(0.0),
+                cap: Cap::Round,
+                join: Join::Bevel,
+                dashes: vec![1.0; dashes],
+                behind_fill: false,
+                scale_with: true,
+            })
+        };
+        for i in 0..MAX_OUTLINE_VALUES {
+            cx.outline_eq.number(&outline(i as f64 + 2.0, 0));
+        }
+        cx.outlines.insert(7, Some(outline(1.0, 1_000)));
+        cx.outlines.insert(8, Some(outline(1.0, 1_000)));
+        let styles = [7, 8].map(|id| text::CharStyle { outline: Some(id), ..text::CharStyle::default() });
+        let para = text::Para {
+            style: 0,
+            styles: vec![text::CharStyle::default(), styles[0], styles[1]],
+            chars: (0..4).flat_map(|_| [(1, text::Unit::Byte(b'a')), (2, text::Unit::Byte(b'b'))]).collect(),
+        };
+        let paragraph = cx.paragraph(&para, None, None);
+        let texts: Vec<&str> = paragraph.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "a", "b", "a", "b", "a", "b"]);
+    }
+
+    /// Past the distinct outline values a read compares, a new outline is numbered without
+    /// comparing it with any of them, even one it equals.
+    #[test]
+    fn outlines_past_the_values_compared_are_not_compared() {
+        use crate::model::{Cap, Join};
+        let outline = |width: f64| {
+            Rc::new(Outline {
+                width,
+                color: Color::Gray(0.0),
+                cap: Cap::Round,
+                join: Join::Bevel,
+                dashes: vec![1.0; 1_000],
+                behind_fill: false,
+                scale_with: true,
+            })
+        };
+        let mut eq = OutlineEq::default();
+        for i in 0..MAX_OUTLINE_VALUES {
+            eq.number(&outline(i as f64));
+        }
+        OUTLINES_COMPARED.with(|count| count.set(0));
+        assert!(eq.number(&outline(0.0)) >= MAX_OUTLINE_VALUES);
+        assert_eq!(OUTLINES_COMPARED.with(|count| count.get()), 0);
+    }
+
+    /// A `txsm` chunk that no layout reads is parsed once in a read, however many objects name it.
+    #[test]
+    fn a_text_chunk_that_does_not_parse_is_parsed_once() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let mut body = crate::synth::txsm(crate::synth::V(1100), &t);
+        body.pop();
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", body)]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..3 {
+            assert_eq!(cx.txsm(c).err(), Some(text::Refused::Damaged));
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 1);
+    }
+
+    /// A `txsm` chunk that is read is charged its frames each time a later object names it, so
+    /// walking its frames again for every container that names its clipped group is bounded by
+    /// the text limit.
+    #[test]
+    fn a_text_chunk_read_again_is_charged_its_frames() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let left = cx.budget.text_left();
+        let taken = cx.txsm(c).map(|t| (t.paras.len(), t.frames, t.taken));
+        assert_eq!(taken.map(|t| (t.0, t.1)), Ok((1, 1)));
+        let taken = taken.map_or(0, |t| t.2);
+        assert!(taken > 0);
+        assert_eq!(cx.budget.text_left(), left);
+        for _ in 0..2 {
+            assert_eq!(cx.txsm(c).map(|t| t.paras.len()), Ok(1));
+        }
+        assert_eq!(cx.budget.text_left(), left - 2);
+        // Once its frames and text no longer fit together, the chunk is refused at the limit
+        // without parsing it, and nothing is charged, though the frames alone would fit.
+        assert!(cx.budget.take_text(left - 2 - taken));
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..2 {
+            assert_eq!(cx.txsm(c).err(), Some(text::Refused::Limit));
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 0);
+        assert_eq!(cx.budget.text_left(), taken);
+    }
+
+    /// A `txsm` chunk past the text a read may still take is parsed once in a read, however many
+    /// objects name it, and each of them is refused at the limit.
+    #[test]
+    fn a_text_chunk_past_the_limit_is_parsed_once() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        let mut budget = Budget::new(crate::Limits { text: 2, ..crate::Limits::default() });
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..3 {
+            assert_eq!(cx.txsm(c).err(), Some(text::Refused::Limit));
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 1);
+    }
+
+    /// A `txsm` chunk that parses inside a clipped group is parsed once in a read, however many
+    /// containers name the group; outside one its text is not kept.
+    #[test]
+    fn a_text_chunk_that_parses_in_a_clipped_group_is_parsed_once() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "four")] };
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts: HashMap::new(),
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        TEXTS_PARSED.with(|count| count.set(0));
+        assert!(cx.txsm(c).is_ok());
+        assert!(cx.texts.is_empty());
+        cx.open_clips.push(1);
+        for _ in 0..3 {
+            assert!(cx.txsm(c).is_ok());
+        }
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 2);
+        // Once the kept text no longer fits, the chunk is parsed again against what is left.
+        let left = cx.budget.text_left();
+        assert!(cx.budget.take_text(left - 1));
+        assert_eq!(cx.txsm(c).err(), Some(text::Refused::Limit));
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 3);
+        assert_eq!(cx.texts_kept, 0);
+    }
+
+    /// Past the parsed text a read keeps, a `txsm` chunk in a clipped group is parsed again for
+    /// each object that names it and its text is not kept, but each parse is charged the chunk's
+    /// frames, so the parses are bounded by the text limit, even for a chunk with no paragraphs.
+    #[test]
+    fn text_past_what_a_read_keeps_is_bounded() {
+        for paras in [vec![crate::synth::TxPara::plain(1, "four")], Vec::new()] {
+            text_past_what_a_read_keeps(paras);
+        }
+    }
+
+    fn text_past_what_a_read_keeps(paras: Vec<crate::synth::TxPara>) {
+        let t = crate::synth::TxText { frame: 1, artistic: true, on_path: false, frame_34: false, paras };
+        let file = crate::synth::riff(1100, &[crate::synth::chunk(b"txsm", crate::synth::txsm(crate::synth::V(1100), &t))]);
+        let limit = 40;
+        let mut budget = Budget::new(crate::Limits { text: limit, ..crate::Limits::default() });
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let c = ix.root().and_then(|r| ix.children(r).iter().find(|c| &c.id == b"txsm")).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: vec![1],
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts: HashMap::new(),
+            texts_kept: MAX_TEXT_KEPT,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        TEXTS_PARSED.with(|count| count.set(0));
+        for _ in 0..3 {
+            assert!(cx.txsm(c).is_ok());
+        }
+        assert!(cx.texts.is_empty());
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), 3);
+        assert!(cx.budget.text_left() < limit);
+        // However many objects name the chunk, the parses stop once the text limit is used up,
+        // and the objects after that are refused at the limit without parsing it.
+        let reads = 10 * limit;
+        let refused = (0..reads).filter(|_| cx.txsm(c).err() == Some(text::Refused::Limit)).count();
+        let parsed = TEXTS_PARSED.with(|count| count.get());
+        assert!(refused > 0);
+        assert!(parsed <= limit + 1, "{parsed} parses for a limit of {limit}");
+        assert!(cx.txsm(c).is_err());
+        assert_eq!(TEXTS_PARSED.with(|count| count.get()), parsed);
+    }
+
+    /// Runs in one font share one copy of its name, however often the size between them changes.
+    #[test]
+    fn runs_share_their_font_name() {
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let name: Arc<str> = "Arial".into();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            font_chunks: Vec::new(),
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::from([((2, 0), name.clone())]),
+            font_ids: HashMap::from([(2, name.clone())]),
+            outline_eq: OutlineEq::default(),
+        };
+        let style = |size| text::CharStyle { font: Some((2, 0)), size: Some(size), ..text::CharStyle::default() };
+        let para = text::Para {
+            style: 0,
+            styles: vec![style(10.0), style(20.0)],
+            chars: (0..4).flat_map(|_| [(0, text::Unit::Byte(b'a')), (1, text::Unit::Byte(b'b'))]).collect(),
+        };
+        let paragraph = cx.paragraph(&para, None, None);
+        assert_eq!(paragraph.runs.len(), 8);
+        assert!(paragraph.runs.iter().all(|r| r.font.as_ref().is_some_and(|f| Arc::ptr_eq(f, &name))));
+    }
+
+    /// The style table of a [`crate::synth::stlt_text`] without styles reads.
+    #[test]
+    fn an_empty_text_style_table_reads() {
+        let crate::synth::Node::Chunk(_, data) = crate::synth::stlt_text(crate::synth::V(1100), &[], &[], &[], &[]) else {
+            panic!("not a chunk");
+        };
+        let mut budget = Budget::new(crate::Limits::default());
+        assert!(matches!(Styles::read(&data[4..], 1100, &mut budget), Ok(Some(_))));
+    }
+
+    /// Styles sharing an object outline copy its dashes once, and none after the budget is spent.
+    #[test]
+    fn paragraph_copies_shared_outline_dashes_only_for_output() {
+        use crate::model::{Cap, Join};
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits { dashes: 65_535, ..crate::Limits::default() });
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            texts: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let outline = Rc::new(Outline {
+            width: 1.0,
+            color: Color::Gray(0.0),
+            cap: Cap::Round,
+            join: Join::Bevel,
+            dashes: vec![1.0; 65_535],
+            behind_fill: false,
+            scale_with: true,
+        });
+        let para = text::Para {
+            style: 0,
+            styles: vec![text::CharStyle::default(); 128],
+            chars: (0..128).map(|style| (style, text::Unit::Byte(b'a'))).collect(),
+        };
+        DASHES_COPIED.with(|count| count.set(0));
+        let paragraph = cx.paragraph(&para, None, Some(&outline));
+        assert_eq!(paragraph.runs.len(), 1);
+        assert_eq!(paragraph.runs[0].text, "a".repeat(128));
+        assert_eq!(paragraph.runs[0].outline.as_ref(), Some(outline.as_ref()));
+        assert_eq!(DASHES_COPIED.with(|count| count.get()), outline.dashes.len());
+        assert_eq!(cx.budget.dashes_left(), 0);
+        assert!(cx.warn.is_empty());
+
+        let paragraph = cx.paragraph(&para, None, Some(&outline));
+        assert_eq!(paragraph.runs.len(), 1);
+        assert_eq!(paragraph.runs[0].text, "a".repeat(128));
+        assert!(paragraph.runs[0].outline.as_ref().unwrap().dashes.is_empty());
+        assert_eq!(DASHES_COPIED.with(|count| count.get()), outline.dashes.len());
+        assert_eq!(*cx.warn, [Warning::TooDeep]);
+    }
+
+    /// Run construction spends dashes immediately, while joining matching characters spends none.
+    /// A later run refused at the limit keeps the outline's other properties and no dashes.
+    #[test]
+    fn new_text_runs_take_dashes_before_the_paragraph_is_finished() {
+        use crate::model::{Cap, Join};
+        let mut budget = Budget::new(crate::Limits { dashes: 2, ..crate::Limits::default() });
+        let mut warn = Vec::new();
+        let mut runs = Vec::new();
+        let mut source = None;
+        let mut look = Look {
+            font: None,
+            size: Some(10.0),
+            weight: 400,
+            italic: false,
+            fill: None,
+            outline: Some(Rc::new(Outline {
+                width: 1.0,
+                color: Color::Gray(0.0),
+                cap: Cap::Round,
+                join: Join::Bevel,
+                dashes: vec![3.0, 1.0],
+                behind_fill: true,
+                scale_with: true,
+            })),
+        };
+        let mut units = vec![u16::from(b'a')];
+        flush(&mut runs, &mut source, &mut units, Some(&look), &mut budget, &mut warn);
+        assert!(units.is_empty());
+        assert_eq!(budget.dashes_left(), 0);
+        assert_eq!(runs[0].outline.as_ref(), look.outline.as_deref());
+        units.push(u16::from(b'b'));
+        flush(&mut runs, &mut source, &mut units, Some(&look), &mut budget, &mut warn);
+        assert_eq!(runs[0].text, "ab");
+        assert!(warn.is_empty());
+        look.size = Some(20.0);
+        units.push(u16::from(b'c'));
+        flush(&mut runs, &mut source, &mut units, Some(&look), &mut budget, &mut warn);
+        let mut solid = look.outline.as_deref().unwrap().clone();
+        solid.dashes.clear();
+        assert_eq!(runs[1].outline, Some(solid));
+        assert_eq!(warn, [Warning::TooDeep]);
+        assert!(!look.outline.as_ref().unwrap().dashes.is_empty());
+    }
+
+    #[test]
+    fn layer_flags_name_the_kinds() {
+        assert_eq!(layer_kind([0, 0, 0, 0x98], true), LayerKind::Drawing);
+        assert_eq!(layer_kind([0x0a, 0, 0, 0x98], true), LayerKind::Guides);
+        assert_eq!(layer_kind([0x02, 1, 1, 0x98], true), LayerKind::Guides);
+        assert_eq!(layer_kind([0x08, 0, 1, 0x98], true), LayerKind::Desktop);
+        assert_eq!(layer_kind([0, 1, 1, 0x98], true), LayerKind::Desktop);
+        assert_eq!(layer_kind([0x1a, 0, 1, 0x98], true), LayerKind::Grid);
+        assert_eq!(layer_kind([0x12, 0, 1, 0x98], true), LayerKind::Grid);
+        // From version 14 the master page flags its layers by byte 0 alone.
+        assert_eq!(layer_kind([0x0a, 0, 1, 0x98], false), LayerKind::Guides);
+        assert_eq!(layer_kind([0x08, 0, 1, 0x98], false), LayerKind::Desktop);
+        assert_eq!(layer_kind([0x5a, 1, 1, 0x98], false), LayerKind::Grid);
+        assert_eq!(layer_kind([0x02, 1, 1, 0x98], false), LayerKind::Drawing);
+        assert_eq!(layer_kind([0, 1, 1, 0x98], false), LayerKind::Drawing);
+        // Drawing layers flagged 0x10, 0x08, 0x18, 0x40 and 0x58 with byte 2 clear, as sample
+        // files flag them, and desktop and guides layers with bit 0x40 or 0x10 set.
+        for f in [[0x10, 0, 0, 0x98], [0x08, 1, 0, 0x98], [0x18, 1, 0, 0x98], [0x40, 0, 0, 0x98], [0x58, 1, 0, 0x98]] {
+            assert_eq!(layer_kind(f, true), LayerKind::Drawing, "{f:?}");
+            assert_eq!(layer_kind(f, false), LayerKind::Drawing, "{f:?}");
+        }
+        assert_eq!(layer_kind([0x18, 0, 1, 0x98], true), LayerKind::Desktop);
+        assert_eq!(layer_kind([0x48, 0, 1, 0x98], false), LayerKind::Desktop);
+        assert_eq!(layer_kind([0x4a, 1, 1, 0x98], true), LayerKind::Guides);
+    }
+
+    /// An outline record refused at the dash limit keeps no dashes in the cache, so the shapes
+    /// that use it later copy none.
+    #[test]
+    fn an_outline_past_the_dash_limit_keeps_no_dashes() {
+        let v = crate::synth::V(1100);
+        let pen = crate::synth::Pen { line_type: 4, width: 1.0, cap: 0, join: 0 };
+        let record = v.outline(1, pen, &crate::synth::color(5, [0, 0, 0, 255]), &[3, 1, 3]);
+        let file = crate::synth::riff(1100, &[]);
+        let mut budget = Budget::new(crate::Limits { dashes: 4, ..crate::Limits::default() });
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1100).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::from([(1, record.as_slice())]),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            clip_holds: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            left_out: LeftOut::default(),
+            dropped: 0,
+            texts: HashMap::new(),
+            texts_kept: 0,
+            texts_unkept: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        assert_eq!(cx.outline(1).map(|o| o.dashes.len()), Some(3));
+        for _ in 0..3 {
+            assert_eq!(cx.outline(1).map(|o| o.dashes.len()), Some(0));
+            assert_eq!(cx.outlines.get(&1).and_then(|o| o.as_ref()).map(|o| o.dashes.len()), Some(0));
+        }
+        assert_eq!(*cx.warn, vec![Warning::TooDeep]);
+    }
+}
