@@ -13,13 +13,14 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use craft_jsonrpc::RpcError;
 use serde_json::{Value, json};
 
+use crate::TurnFlag;
 use crate::bridge::Remote;
 use crate::session::{ChatEvent, summarize};
 use crate::tools::{AgentContext, ToolResult};
@@ -30,6 +31,8 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_HEADERS: usize = 64 * 1024;
 /// How long a call waits for the person's Allow before it is refused.
 const ALLOW_WAIT: Duration = Duration::from_secs(600);
+/// The most connections served at once; more are closed unread. The program opens a few.
+const MAX_CONNECTIONS: usize = 32;
 
 /// Where a tool call reports to the panel, and how much it may do without asking.
 #[derive(Clone)]
@@ -40,8 +43,9 @@ pub struct Gate {
     pub permission: Arc<AtomicU8>,
     /// The panel's event stream.
     pub sink: Arc<dyn Fn(ChatEvent) + Send + Sync>,
-    /// Set by Stop: calls still arriving are refused.
-    pub cancel: Arc<AtomicBool>,
+    /// The running turn's Stop flag. A request is tied to the turn it arrived in: once that turn
+    /// was stopped or another one started, it runs nothing.
+    pub turn: TurnFlag,
     /// Set when a call changed the document, so the turn can end with a look at it.
     pub edited: Arc<AtomicBool>,
     /// The skills `load_skill` answers from (a tool this endpoint adds to the app's own).
@@ -60,6 +64,17 @@ impl Gate {
     }
 }
 
+/// The flag of the turn running now.
+fn current(turn: &TurnFlag) -> Arc<AtomicBool> {
+    turn.read().map(|t| t.clone()).unwrap_or_else(|_| Arc::new(AtomicBool::new(true)))
+}
+
+/// Whether a request that arrived in the turn of `stamp` may still act: that turn runs and was not
+/// stopped.
+fn live(turn: &TurnFlag, stamp: &Arc<AtomicBool>) -> bool {
+    !stamp.load(Ordering::Relaxed) && Arc::ptr_eq(&current(turn), stamp)
+}
+
 /// A running endpoint; dropping it stops the listener.
 pub struct Endpoint {
     pub url: String,
@@ -76,8 +91,18 @@ impl Drop for Endpoint {
     }
 }
 
-/// One JSON-RPC message on its way to the server thread, and where its answer goes.
-type Job = (Value, Sender<Option<Value>>);
+/// One JSON-RPC message on its way to the server thread, the Stop flag of the turn it arrived in,
+/// and where its answer goes.
+type Job = (Value, Arc<AtomicBool>, Sender<Option<Value>>);
+
+/// Counts a connection while it is served.
+struct Open(Arc<AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Start serving the app's tools on a free loopback port.
 pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
@@ -88,10 +113,12 @@ pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
 
     // One server thread keeps the MCP session state; the connections hand it messages in turn.
     let (jobs, inbox) = channel::<Job>();
+    let turn = gate.turn.clone();
     std::thread::Builder::new().name("craft-agent-mcp".into()).spawn(move || serve_jobs(&remote, &gate, &inbox))?;
 
     let accept_stop = stop.clone();
     let accept_token = token.clone();
+    let open = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new().name("craft-agent-mcp-accept".into()).spawn(move || {
         for stream in listener.incoming() {
             if accept_stop.load(Ordering::Relaxed) {
@@ -104,9 +131,20 @@ pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
                     continue;
                 }
             };
+            // Bounded before anything is read: a peer without the token can't tie up more.
+            if open.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+                open.fetch_sub(1, Ordering::Relaxed);
+                log::debug!("refused a connection to the MCP endpoint: {MAX_CONNECTIONS} are open");
+                continue;
+            }
+            let counted = Open(open.clone());
             let jobs = jobs.clone();
             let token = accept_token.clone();
-            if let Err(e) = std::thread::Builder::new().name("craft-agent-mcp-conn".into()).spawn(move || connection(stream, &token, &jobs)) {
+            let turn = turn.clone();
+            if let Err(e) = std::thread::Builder::new().name("craft-agent-mcp-conn".into()).spawn(move || {
+                let _counted = counted;
+                connection(stream, &token, &turn, &jobs);
+            }) {
                 log::warn!("can't start a connection thread: {e}");
             }
         }
@@ -116,8 +154,8 @@ pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
 
 fn serve_jobs(remote: &Remote, gate: &Gate, inbox: &Receiver<Job>) {
     let mut server = Server::new(remote, gate);
-    while let Ok((msg, reply)) = inbox.recv() {
-        let _ = reply.send(server.handle(&msg));
+    while let Ok((msg, stamp, reply)) = inbox.recv() {
+        let _ = reply.send(server.handle(&msg, &stamp));
     }
 }
 
@@ -138,8 +176,9 @@ impl<'a> Server<'a> {
         Self { session, remote, gate }
     }
 
-    /// The answer to one JSON-RPC message or batch; `None` for notifications alone.
-    pub(crate) fn handle(&mut self, msg: &Value) -> Option<Value> {
+    /// The answer to one JSON-RPC message or batch that arrived in the turn of `stamp`; `None` for
+    /// notifications alone.
+    pub(crate) fn handle(&mut self, msg: &Value, stamp: &Arc<AtomicBool>) -> Option<Value> {
         let in_batch = msg.is_array();
         let limits = craft_mcp::jsonrpc_limits();
         let Self { session, remote, gate } = self;
@@ -157,7 +196,7 @@ impl<'a> Server<'a> {
                         let params = request.params.cloned().unwrap_or_else(|| json!({}));
                         let (name, args) = craft_mcp::tool_call(&params)?;
                         let id = request.id.map_or_else(String::new, Value::to_string);
-                        Ok(call(remote, gate, &id, name, &args).to_value())
+                        Ok(call(remote, gate, stamp, &id, name, &args).to_value())
                     }
                     _ => Err(RpcError::new(-32601, "Method not found")),
                 }
@@ -185,50 +224,65 @@ fn list(remote: &Remote, gate: &Gate) -> Result<Vec<Value>, RpcError> {
     Ok(tools)
 }
 
-/// Run one call through the Stop check, the read-only refusal and the Ask/Auto gate, reporting its
-/// card to the panel.
-pub(crate) fn call(remote: &Remote, gate: &Gate, call_id: &str, name: &str, args: &Value) -> ToolResult {
+/// Run one call that arrived in the turn of `stamp` through the Stop check, the read-only refusal
+/// and the Ask/Auto gate, reporting its card to the panel.
+pub(crate) fn call(remote: &Remote, gate: &Gate, stamp: &Arc<AtomicBool>, call_id: &str, name: &str, args: &Value) -> ToolResult {
     let context = &gate.context;
     let end = |ok: bool, title: String, text: &str| {
         (gate.sink)(ChatEvent::ToolEnd { id: call_id.to_string(), name: name.to_string(), ok, title, text: summarize(text) });
     };
-    (gate.sink)(ChatEvent::ToolStart { id: call_id.to_string(), name: name.to_string(), args: args.clone() });
-    // A call that arrives after Stop runs nothing.
-    if gate.cancel.load(Ordering::Relaxed) {
-        end(false, name.to_string(), "Stopped by the user");
+    let refused = || {
+        let reason = context.read_only_refusal(name, args)?;
+        end(false, context.tool_title(name, args), &reason);
+        Some(ToolResult::error(format!("Not run: {reason}")))
+    };
+    // A call from a turn that was stopped or is over runs nothing, and shows no card in the next.
+    if !live(&gate.turn, stamp) {
         return ToolResult::error("Not run: the user stopped the agent");
     }
-    if gate.reading_only()
-        && let Some(reason) = context.read_only_refusal(name, args)
-    {
-        end(false, context.tool_title(name, args), &reason);
-        return ToolResult::error(format!("Not run: {reason}"));
-    }
+    (gate.sink)(ChatEvent::ToolStart { id: call_id.to_string(), name: name.to_string(), args: args.clone() });
+    // Loading a skill only reads, whatever the app's read-only set lists.
     if name == crate::skills::TOOL_NAME {
         let (text, ok) = crate::skills::call(&gate.skills, args);
         end(ok, context.tool_title(name, args), &text);
         return if ok { ToolResult::text(text) } else { ToolResult::error(text) };
+    }
+    if gate.reading_only()
+        && let Some(refusal) = refused()
+    {
+        return refusal;
     }
     if let Some(reason) = context.approval(name, args)
         && gate.permission.load(Ordering::Relaxed) == 0
     {
         let (tx, rx) = channel();
         (gate.sink)(ChatEvent::Permission { id: call_id.to_string(), name: name.to_string(), args: args.clone(), reason: reason.clone(), reply: tx });
-        let allowed = rx.recv_timeout(ALLOW_WAIT).unwrap_or_else(|e| {
-            log::warn!("no answer to the permission request: {e}");
-            false
-        });
-        if !allowed {
-            end(false, name.to_string(), "Denied by the user");
-            return ToolResult::error(format!("Not run: the user denied this action ({reason})"));
+        match rx.recv_timeout(ALLOW_WAIT) {
+            Ok(true) => {}
+            Ok(false) => {
+                end(false, name.to_string(), "Denied by the user");
+                return ToolResult::error(format!("Not run: the user denied this action ({reason})"));
+            }
+            Err(e) => {
+                log::warn!("no answer to the permission request: {e}");
+                (gate.sink)(ChatEvent::PermissionExpired { id: call_id.to_string() });
+                end(false, name.to_string(), "Not answered in time");
+                return ToolResult::error(format!("Not run: the user did not answer in time ({reason})"));
+            }
         }
-        // Stop may have come while the Allow was waiting.
-        if gate.cancel.load(Ordering::Relaxed) {
+        // Stop, or the read-only mode, may have come while the Allow was waiting.
+        if !live(&gate.turn, stamp) {
             end(false, name.to_string(), "Stopped by the user");
             return ToolResult::error("Not run: the user stopped the agent");
         }
+        if gate.reading_only()
+            && let Some(refusal) = refused()
+        {
+            return refusal;
+        }
     }
-    let result = remote.call(name, args);
+    let (turn, stamp) = (gate.turn.clone(), stamp.clone());
+    let result = remote.call_while(name, args, Box::new(move || live(&turn, &stamp)));
     if !result.is_error && context.mutating(name, args) {
         gate.edited.store(true, Ordering::Relaxed);
     }
@@ -239,8 +293,9 @@ pub(crate) fn call(remote: &Remote, gate: &Gate, call_id: &str, name: &str, args
     result
 }
 
-/// Serve one keep-alive connection until it closes or sends something unreadable.
-fn connection(stream: TcpStream, token: &str, jobs: &Sender<Job>) {
+/// Serve one keep-alive connection until it closes or sends something unreadable. Each request is
+/// tied to the turn running when it arrived.
+fn connection(stream: TcpStream, token: &str, turn: &TurnFlag, jobs: &Sender<Job>) {
     if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(900))) {
         log::warn!("can't set the read timeout: {e}");
     }
@@ -264,9 +319,10 @@ fn connection(stream: TcpStream, token: &str, jobs: &Sender<Job>) {
             }
         };
         let close = request.header("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let stamp = current(turn);
         let response = respond(&request, token, &mut |msg| {
             let (tx, rx) = channel();
-            if jobs.send((msg, tx)).is_err() {
+            if jobs.send((msg, stamp.clone(), tx)).is_err() {
                 return None;
             }
             match rx.recv() {
@@ -308,7 +364,8 @@ impl Response {
     }
 }
 
-/// Answer one request: the checks, then the JSON-RPC message (or batch) through `forward`.
+/// Answer one request: the checks, then the JSON-RPC message (or batch, whole, so its limits hold)
+/// through `forward`.
 pub fn respond(req: &Request, token: &str, forward: &mut dyn FnMut(Value) -> Option<Value>) -> Response {
     if req.header("origin").is_some() {
         return Response::status(403);
@@ -334,14 +391,7 @@ pub fn respond(req: &Request, token: &str, forward: &mut dyn FnMut(Value) -> Opt
         let body = json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}});
         return Response { status: 400, body: body.to_string().into_bytes() };
     };
-    let answer = match msg {
-        Value::Array(batch) => {
-            let answers: Vec<Value> = batch.into_iter().filter_map(&mut *forward).collect();
-            if answers.is_empty() { None } else { Some(Value::Array(answers)) }
-        }
-        one => forward(one),
-    };
-    match answer {
+    match forward(msg) {
         Some(a) => Response { status: 200, body: a.to_string().into_bytes() },
         // A notification or a client's response: accepted, nothing to say.
         None => Response::status(202),
@@ -522,7 +572,7 @@ mod tests {
             context: Arc::new(Sample),
             permission: Arc::new(AtomicU8::new(1)),
             sink: Arc::new(|_| {}),
-            cancel: Arc::new(AtomicBool::new(false)),
+            turn: Arc::new(std::sync::RwLock::new(Arc::new(AtomicBool::new(false)))),
             edited: Arc::new(AtomicBool::new(false)),
             skills: Arc::new(std::sync::RwLock::new(Vec::new())),
             read_only: Arc::new(AtomicBool::new(live)),
@@ -592,14 +642,14 @@ mod tests {
         for (live, turn) in [(false, true), (true, false)] {
             let g = gate(live, turn);
             let mut server = Server::new(&remote, &g);
-            let tools = names(server.handle(&list));
+            let tools = names(server.handle(&list, &current(&g.turn)));
             assert!(tools.iter().any(|t| t == "inspect") && !tools.iter().any(|t| t == "create"), "{live} {turn}: {tools:?}");
-            let answer = server.handle(&create).unwrap_or_default();
+            let answer = server.handle(&create, &current(&g.turn)).unwrap_or_default();
             assert_eq!(answer.pointer("/result/isError"), Some(&json!(true)), "{answer}");
             assert!(answer.to_string().contains("only reads"), "{answer}");
         }
         let g = gate(false, false);
-        let tools = names(Server::new(&remote, &g).handle(&list));
+        let tools = names(Server::new(&remote, &g).handle(&list, &current(&g.turn)));
         assert!(
             tools.iter().any(|t| t == "create") && tools.iter().any(|t| t == crate::skills::TOOL_NAME),
             "outside it every tool is listed: {tools:?}"
@@ -620,11 +670,11 @@ mod tests {
             }
         });
         let save = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_file", "arguments": {}}});
-        let answer = Server::new(&remote, &g).handle(&save).unwrap_or_default();
+        let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
         assert!(answer.to_string().contains("denied"), "{answer}");
         assert_eq!(asked.lock().map(|a| a.clone()).unwrap_or_default(), vec!["writes a file".to_string()]);
         g.permission.store(1, Ordering::Relaxed);
-        let answer = Server::new(&remote, &g).handle(&save).unwrap_or_default();
+        let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
         assert!(answer.to_string().contains("ran save_file"), "Auto runs it: {answer}");
     }
 
@@ -634,13 +684,89 @@ mod tests {
         let g = gate(false, false);
         let mut server = Server::new(&remote, &g);
         let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}});
-        let answer = server.handle(&init).unwrap_or_default();
+        let stamp = current(&g.turn);
+        let answer = server.handle(&init, &stamp).unwrap_or_default();
         assert_eq!(answer.pointer("/result/serverInfo/name").and_then(Value::as_str), Some("sample"));
-        assert!(server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
-        g.cancel.store(true, Ordering::Relaxed);
+        assert!(server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &stamp).is_none());
+        stamp.store(true, Ordering::Relaxed);
         let create = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
-        let answer = server.handle(&create).unwrap_or_default();
+        let answer = server.handle(&create, &stamp).unwrap_or_default();
         assert!(answer.to_string().contains("stopped"), "{answer}");
+    }
+
+    #[test]
+    fn a_request_from_an_earlier_turn_runs_nothing_in_the_next() {
+        let (remote, _window) = window();
+        let g = gate(false, false);
+        let mut server = Server::new(&remote, &g);
+        // Queued in the first turn, which has ended (not stopped); the next turn has started since.
+        let old = current(&g.turn);
+        if let Ok(mut t) = g.turn.write() {
+            *t = Arc::new(AtomicBool::new(false));
+        }
+        let create = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
+        let answer = server.handle(&create, &old).unwrap_or_default();
+        assert!(!answer.to_string().contains("ran create"), "{answer}");
+        let answer = server.handle(&create, &current(&g.turn)).unwrap_or_default();
+        assert!(answer.to_string().contains("ran create"), "the new turn's own call runs: {answer}");
+    }
+
+    #[test]
+    fn the_skill_tool_runs_in_the_read_only_mode_of_an_app_without_a_read_only_set() {
+        struct Plain;
+        impl AgentContext for Plain {
+            fn app_id(&self) -> &str {
+                "plain"
+            }
+            fn app_name(&self) -> &str {
+                "Plain"
+            }
+            fn instructions(&self) -> String {
+                "rules".into()
+            }
+            fn approval(&self, _tool: &str, _args: &Value) -> Option<String> {
+                None
+            }
+        }
+        let (remote, _window) = window();
+        let mut g = gate(true, false);
+        g.context = Arc::new(Plain);
+        let mut server = Server::new(&remote, &g);
+        let stamp = current(&g.turn);
+        let tools = names(server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), &stamp));
+        assert_eq!(tools, [crate::skills::TOOL_NAME], "only the skill tool is listed");
+        let load =
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": crate::skills::TOOL_NAME, "arguments": {"name": "none"}}});
+        let answer = server.handle(&load, &stamp).unwrap_or_default();
+        assert!(answer.to_string().contains("No skill named"), "the skill tool answered, not the read-only refusal: {answer}");
+        let create = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "create", "arguments": {}}});
+        assert!(server.handle(&create, &stamp).unwrap_or_default().to_string().contains("only reads"));
+    }
+
+    #[test]
+    fn the_read_only_mode_entered_while_an_allow_waited_still_refuses_the_call() {
+        let (remote, _window) = window();
+        let mut g = gate(false, false);
+        g.permission.store(0, Ordering::Relaxed);
+        let live = g.read_only.clone();
+        g.sink = Arc::new(move |event| {
+            if let ChatEvent::Permission { reply, .. } = event {
+                live.store(true, Ordering::Relaxed);
+                let _ = reply.send(true);
+            }
+        });
+        let save = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_file", "arguments": {}}});
+        let answer = Server::new(&remote, &g).handle(&save, &current(&g.turn)).unwrap_or_default();
+        assert!(!answer.to_string().contains("ran save_file"), "{answer}");
+        assert!(answer.to_string().contains("only reads"), "{answer}");
+    }
+
+    #[test]
+    fn an_empty_batch_is_an_invalid_request() {
+        let (remote, _window) = window();
+        let g = gate(false, false);
+        let answer = Server::new(&remote, &g).handle(&json!([]), &current(&g.turn)).unwrap_or_default();
+        assert_eq!(answer.pointer("/error/code"), Some(&json!(-32600)), "{answer}");
     }
 
     #[test]

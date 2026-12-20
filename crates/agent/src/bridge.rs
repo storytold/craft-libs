@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_mcp::roots::Roots;
 use serde_json::Value;
@@ -26,10 +26,16 @@ enum Answer {
     Result(ToolResult),
 }
 
+/// Whether a request is still wanted when the UI thread gets to it (its turn not stopped or over).
+type Wanted = Box<dyn Fn() -> bool + Send>;
+
 /// One request from the agent's threads, waiting for the UI thread.
 struct Pending {
     ask: Ask,
     reply: Sender<Answer>,
+    /// The agent gives up waiting then: a request still queued at that point runs nothing.
+    deadline: Instant,
+    wanted: Wanted,
 }
 
 /// The UI side: the requests the agent's threads wait for.
@@ -57,8 +63,11 @@ impl Bridge {
     pub fn serve(&self, tools: &mut dyn AgentTools, roots: &Roots) -> usize {
         let mut n = 0;
         while let Ok(pending) = self.calls.try_recv() {
+            // A call whose turn was stopped or ended, or whose agent stopped waiting, changes nothing.
+            let stale = Instant::now() >= pending.deadline || !(pending.wanted)();
             let answer = match pending.ask {
                 Ask::Tools => Answer::Tools(tools.tools()),
+                Ask::Call { .. } if stale => Answer::Result(ToolResult::error("Not run: the turn ended before the window got to it")),
                 Ask::Call { name, args } => Answer::Result(tools.call(&name, &args, roots)),
             };
             // The agent may have stopped waiting (Stop, a time-out): nothing to tell then.
@@ -73,16 +82,16 @@ impl Remote {
     /// How long one request waits for the window before giving up.
     const WAIT: Duration = Duration::from_secs(600);
 
-    fn ask(&self, ask: Ask) -> Result<Answer, String> {
+    fn ask(&self, ask: Ask, wanted: Wanted) -> Result<Answer, String> {
         let (reply, answer) = channel();
-        self.tx.send(Pending { ask, reply }).map_err(|_| "the window closed".to_string())?;
+        self.tx.send(Pending { ask, reply, deadline: Instant::now() + Self::WAIT, wanted }).map_err(|_| "the window closed".to_string())?;
         (self.wake)();
         answer.recv_timeout(Self::WAIT).map_err(|_| "the window did not answer in time".to_string())
     }
 
     /// The app's tools, as MCP lists them.
     pub fn tools(&self) -> Result<Vec<Value>, String> {
-        match self.ask(Ask::Tools)? {
+        match self.ask(Ask::Tools, Box::new(|| true))? {
             Answer::Tools(t) => Ok(t),
             Answer::Result(r) => Err(r.joined_text()),
         }
@@ -90,7 +99,13 @@ impl Remote {
 
     /// Run one of the app's tools in the window.
     pub fn call(&self, name: &str, args: &Value) -> ToolResult {
-        match self.ask(Ask::Call { name: name.to_string(), args: args.clone() }) {
+        self.call_while(name, args, Box::new(|| true))
+    }
+
+    /// Run one of the app's tools in the window, unless `wanted` says no when the window gets to it
+    /// (the turn that asked was stopped or is over): a call that has not started then runs nothing.
+    pub fn call_while(&self, name: &str, args: &Value, wanted: Box<dyn Fn() -> bool + Send>) -> ToolResult {
+        match self.ask(Ask::Call { name: name.to_string(), args: args.clone() }, wanted) {
             Ok(Answer::Result(r)) => r,
             Ok(Answer::Tools(_)) => ToolResult::error("the window answered another request"),
             Err(e) => ToolResult::error(e),
@@ -136,6 +151,25 @@ mod tests {
         assert_eq!(tools.0.len(), 1);
         assert!(!tools.0[0].1.is_empty(), "the call carried the agent folders");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_whose_turn_ended_while_it_waited_runs_nothing() {
+        let (bridge, remote) = pair(Arc::new(|| {}));
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stopped.clone();
+        let agent =
+            std::thread::spawn(move || remote.call_while("make", &json!({}), Box::new(move || !flag.load(std::sync::atomic::Ordering::Relaxed))));
+        // Stop comes while the call waits for the window.
+        let mut tools = Seen(Vec::new());
+        let roots = Roots::default();
+        stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+        while bridge.serve(&mut tools, &roots) == 0 {
+            std::thread::yield_now();
+        }
+        let result = agent.join().expect("agent thread");
+        assert!(result.is_error, "{result:?}");
+        assert!(tools.0.is_empty(), "the tool never ran");
     }
 
     #[test]

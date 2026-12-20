@@ -111,9 +111,12 @@ pub fn save(dir: &Path, name: &str, description: &str, body: &str, old: Option<&
     let text = to_text(name, description, body);
     let write_err = |e: std::io::Error| format!("can't write the skill file: {}", e.kind());
     // Two names can share a file name ("Brand voice", "Brand-voice"): only this skill's own file is
-    // replaced; any other file there, unreadable or not a skill included, is left alone.
-    let own = old == Some(path.as_path())
-        || std::fs::read_to_string(&path).ok().and_then(|t| parse(&t)).is_some_and(|(other, _, _)| other.eq_ignore_ascii_case(name));
+    // replaced; any other file there, unreadable or not a skill included, is left alone. A skill
+    // renamed from its file `old` owns only that file, never another skill's of the new name.
+    let own = match old {
+        Some(old) => old == path.as_path(),
+        None => std::fs::read_to_string(&path).ok().and_then(|t| parse(&t)).is_some_and(|(other, _, _)| other.eq_ignore_ascii_case(name)),
+    };
     if own {
         std::fs::write(&path, text).map_err(write_err)?;
     } else {
@@ -245,6 +248,20 @@ mod tests {
         std::fs::write(&notes, "not a skill").expect("write");
         assert!(save(&dir, "Notes", "", "Mine", None).is_err(), "a file that is not a skill stays");
         assert_eq!(std::fs::read_to_string(&notes).ok().as_deref(), Some("not a skill"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_onto_another_skill_is_refused_and_keeps_both() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-skills-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let alpha = save(&dir, "Alpha", "", "A", None).expect("saved");
+        let beta = save(&dir, "Beta", "", "B", None).expect("saved");
+        assert!(save(&dir, "Beta", "", "From alpha", Some(&alpha)).is_err());
+        assert!(std::fs::read_to_string(&beta).is_ok_and(|t| t.contains("\nB")), "Beta is not overwritten");
+        assert!(alpha.exists(), "Alpha is not removed");
+        let gamma = save(&dir, "Gamma", "", "A", Some(&alpha)).expect("a rename to a free name");
+        assert!(gamma.exists() && !alpha.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

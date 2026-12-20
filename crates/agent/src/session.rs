@@ -25,6 +25,8 @@ pub enum ChatEvent {
     ToolEnd { id: String, name: String, ok: bool, title: String, text: String },
     /// The agent wants to do something the app asks about first; `reply` takes the person's answer.
     Permission { id: String, name: String, args: Value, reason: String, reply: Sender<bool> },
+    /// The call `id` stopped waiting for its answer (no answer in time): its card goes.
+    PermissionExpired { id: String },
     /// Something a tool result shows the person whole ([`Shown`]).
     Shown(Shown),
     /// Tokens used so far in this conversation.
@@ -51,6 +53,8 @@ pub struct Agent {
     pub read_only: Arc<AtomicBool>,
     /// The running turn started in the read-only mode (shared with the endpoint).
     turn_read_only: Arc<AtomicBool>,
+    /// The running turn's Stop flag (shared with the endpoint, which ties each request to a turn).
+    turn: crate::TurnFlag,
     /// The panel's event stream, for the tool calls the program makes over MCP (they arrive on the
     /// endpoint's threads, outside [`run_turn`](Self::run_turn)'s `out`).
     pub sink: Option<Arc<dyn Fn(ChatEvent) + Send + Sync>>,
@@ -81,6 +85,7 @@ impl Agent {
             review: Arc::new(AtomicBool::new(true)),
             read_only: Arc::new(AtomicBool::new(false)),
             turn_read_only: Arc::new(AtomicBool::new(false)),
+            turn: Arc::new(std::sync::RwLock::new(Arc::new(AtomicBool::new(false)))),
             sink: None,
             workdir: None,
             cli_session: None,
@@ -126,6 +131,9 @@ impl Agent {
     ) -> Result<(), String> {
         let context = context.filter(|c| !c.trim().is_empty());
         self.turn_read_only.store(read_only, Ordering::Relaxed);
+        if let Ok(mut turn) = self.turn.write() {
+            *turn = cancel.clone();
+        }
         let prompt = context.map_or_else(|| text.to_string(), |c| format!("{c}\n\n{text}"));
         self.edited.store(false, Ordering::Relaxed);
         if self.pass(&prompt, images, out, cancel)? {
@@ -138,7 +146,7 @@ impl Agent {
             && self.edited.load(Ordering::Relaxed)
             && !cancel.load(Ordering::Relaxed)
             && let Some(review) = self.context.review()
-            && let Some(image) = self.look(&review, out)
+            && let Some(image) = self.look(&review, out, cancel)
         {
             // The request itself is done; a program that can't take the picture leaves it at that.
             match self.pass(&review.prompt, &[image], out, cancel) {
@@ -154,18 +162,25 @@ impl Agent {
         Ok(())
     }
 
-    /// Codex skips the added instructions on resume, so each resumed request states the mode; other
-    /// programs get a reminder when their last known mode differs.
+    /// The request as the program gets it: the skills there are now (their names and descriptions;
+    /// `load_skill` gives one whole), then the prompt. Codex skips the added instructions on
+    /// resume, so each resumed request states the mode; other programs get a reminder when their
+    /// last known mode differs.
     #[cfg(not(target_arch = "wasm32"))]
     fn request(&self, prompt: &str, resumed: bool) -> String {
+        let mut text = match self.skills.read().ok().and_then(|s| crate::skills::catalog(&s)) {
+            Some(catalog) => format!("{catalog}\n\n{prompt}"),
+            None => prompt.to_string(),
+        };
         let read_only = self.turn_read_only.load(Ordering::Relaxed);
-        let Some(set) = self.context.read_only() else { return prompt.to_string() };
-        if resumed && (self.connection.kind == CliKind::Codex || self.cli_read_only != Some(read_only)) {
+        if let Some(set) = self.context.read_only()
+            && resumed
+            && (self.connection.kind == CliKind::Codex || self.cli_read_only != Some(read_only))
+        {
             let note = if read_only { set.note } else { set.left_note };
-            format!("{note}\n\n---\n\n{prompt}")
-        } else {
-            prompt.to_string()
+            text = format!("{note}\n\n---\n\n{text}");
         }
+        text
     }
 
     /// The app's instructions for this turn, with the read-only note while it reads only.
@@ -190,7 +205,7 @@ impl Agent {
                 context: self.context.clone(),
                 permission: self.permission.clone(),
                 sink,
-                cancel: cancel.clone(),
+                turn: self.turn.clone(),
                 edited: self.edited.clone(),
                 skills: self.skills.clone(),
                 read_only: self.read_only.clone(),
@@ -255,11 +270,12 @@ impl Agent {
         }
     }
 
-    /// Capture the result for a review, shown as a step in the panel.
-    fn look(&self, review: &crate::tools::Review, out: &dyn Fn(ChatEvent)) -> Option<Image> {
+    /// Capture the result for a review, shown as a step in the panel; nothing once Stop was pressed.
+    fn look(&self, review: &crate::tools::Review, out: &dyn Fn(ChatEvent), cancel: &Arc<AtomicBool>) -> Option<Image> {
         let id = "self-review".to_string();
         out(ChatEvent::ToolStart { id: id.clone(), name: review.tool.clone(), args: review.args.clone() });
-        let result = self.remote.call(&review.tool, &review.args);
+        let stop = cancel.clone();
+        let result = self.remote.call_while(&review.tool, &review.args, Box::new(move || !stop.load(Ordering::Relaxed)));
         let image = result.first_image().filter(|_| !result.is_error);
         out(ChatEvent::ToolEnd {
             id,
@@ -378,6 +394,20 @@ mod tests {
         assert!(a.system().ends_with("rules"));
         a.turn_read_only.store(true, Ordering::Relaxed);
         assert!(a.system().contains("READ ONLY"));
+    }
+
+    #[test]
+    fn every_request_names_the_skills_there_are_now() {
+        let a = agent(CliKind::ClaudeCode);
+        assert_eq!(a.request("hi", false), "hi", "no skills: nothing added");
+        if let Ok(mut book) = a.skills.write() {
+            book.push(crate::Skill::builtin("Landing page", "A marketing page", "- Hero first"));
+        }
+        for resumed in [false, true] {
+            let text = a.request("hi", resumed);
+            assert!(text.contains("Landing page: A marketing page") && text.ends_with("hi"), "{text}");
+            assert!(!text.contains("Hero first"), "the body waits for load_skill: {text}");
+        }
     }
 
     #[test]

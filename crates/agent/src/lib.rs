@@ -26,9 +26,9 @@ pub mod skills;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -187,7 +187,16 @@ pub fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
-    let keep = max / 2;
+    // The marker counts against `max`; its number has at most as many digits as the text's length.
+    let marker = "\n…[ bytes left out]…\n".len() + text.len().to_string().len();
+    if max <= marker {
+        let mut end = max;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+    let keep = (max - marker) / 2;
     let mut start = keep;
     while start > 0 && !text.is_char_boundary(start) {
         start -= 1;
@@ -200,27 +209,51 @@ pub fn clip(text: &str, max: usize) -> String {
 }
 
 /// Write `bytes` to `path` through a temporary file beside it, readable only by the person on Unix.
+/// The temporary file is always a new one: a file someone else left at that name is never written.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("can't make the folder: {}", e.kind()))?;
     }
-    let mut tmp = path.to_path_buf();
-    tmp.set_extension("json.tmp");
-    {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut opened = None;
+    for _ in 0..16 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
         let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             opts.mode(0o600);
         }
-        let mut file = opts.open(&tmp).map_err(|e| format!("can't write the file: {}", e.kind()))?;
-        use std::io::Write as _;
-        file.write_all(bytes).map_err(|e| format!("can't write the file: {}", e.kind()))?;
-        file.flush().map_err(|e| format!("can't write the file: {}", e.kind()))?;
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("can't write the file: {}", e.kind())),
+        }
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("can't replace the file: {}", e.kind()))
+    let (tmp, file) = opened.ok_or_else(|| "can't write the file: no free temporary name".to_string())?;
+    // Closed before the rename.
+    let written = {
+        let mut file = file;
+        file.write_all(bytes).and_then(|()| file.flush())
+    };
+    let done = written
+        .map_err(|e| format!("can't write the file: {}", e.kind()))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| format!("can't replace the file: {}", e.kind())));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
+
+/// The Stop flag of the turn that is running now (each turn has its own).
+pub type TurnFlag = Arc<std::sync::RwLock<Arc<AtomicBool>>>;
 
 /// What the panel tells the worker to do.
 enum Command {
@@ -231,6 +264,8 @@ enum Command {
         images: Vec<Image>,
         /// The turn reads only, as decided when it was sent.
         read_only: bool,
+        /// This turn's own Stop flag.
+        cancel: Arc<AtomicBool>,
     },
     /// Switch the program or the model; another program starts a new conversation.
     SetConnection(Connection),
@@ -246,8 +281,9 @@ pub struct Worker {
     commands: Sender<Command>,
     /// Events of the running (or last) turn, drained by the panel every frame.
     pub events: Receiver<ChatEvent>,
-    /// Set to stop the running turn; the worker clears it when the next one starts.
-    pub cancel: Arc<AtomicBool>,
+    /// The Stop flag of the last turn sent. Each turn gets its own, so a Stop pressed before the
+    /// worker takes the turn up still holds, and a new turn never undoes the Stop of one still ending.
+    cancel: Mutex<Arc<AtomicBool>>,
     /// 0: ask first ([`Permission::Ask`]), 1: auto.
     pub permission: Arc<AtomicU8>,
     /// Whether a turn that changes the document ends with a look at it.
@@ -280,13 +316,16 @@ impl Worker {
         let (commands, inbox) = channel::<Command>();
         let (out, events) = channel::<ChatEvent>();
         let mut agent = Agent::new(connection, context.clone(), remote);
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Mutex::new(Arc::new(AtomicBool::new(false)));
         let (permission, review, read_only, skills) = (agent.permission.clone(), agent.review.clone(), agent.read_only.clone(), agent.skills.clone());
         let alive = Arc::new(AtomicBool::new(true));
-        let thread_cancel = cancel.clone();
+        // A web page starts no threads (nor programs): the worker answers every turn itself.
+        if cfg!(target_arch = "wasm32") {
+            return Self { commands, events, cancel, permission, review, read_only, skills, alive, handle: None };
+        }
         let thread_alive = alive.clone();
         let name = format!("{}-agent", context.app_id());
-        let handle = std::thread::Builder::new().name(name).spawn(move || {
+        let spawned = std::thread::Builder::new().name(name).spawn(move || {
             let _alive = Alive(thread_alive);
             let mut history: Option<PathBuf> = None;
             // Every event wakes the window: it is idle between frames and would otherwise show
@@ -299,9 +338,8 @@ impl Worker {
             let sink = |event: ChatEvent| shared(event);
             while let Ok(command) = inbox.recv() {
                 match command {
-                    Command::Turn { text, context, images, read_only } => {
-                        thread_cancel.store(false, Ordering::Relaxed);
-                        if let Err(e) = agent.run_turn(&text, context, &images, read_only, &sink, &thread_cancel) {
+                    Command::Turn { text, context, images, read_only, cancel } => {
+                        if let Err(e) = agent.run_turn(&text, context, &images, read_only, &sink, &cancel) {
                             sink(ChatEvent::Error(e));
                             sink(ChatEvent::Done { stopped: false });
                         }
@@ -331,13 +369,30 @@ impl Worker {
                 }
             }
         });
-        Self { commands, events, cancel, permission, review, read_only, skills, alive, handle: handle.ok() }
+        let handle = match spawned {
+            Ok(h) => Some(h),
+            Err(e) => {
+                log::warn!("can't start the agent thread: {e}");
+                alive.store(false, Ordering::Relaxed);
+                None
+            }
+        };
+        Self { commands, events, cancel, permission, review, read_only, skills, alive, handle }
     }
 
     /// Send a request: `text` as the person typed it, `context` (the app's document summary) before
-    /// it, `images` attached; `read_only` holds for the whole turn.
+    /// it, `images` attached; `read_only` holds for the whole turn. On the web it answers
+    /// [`UNSUPPORTED`].
     pub fn send_turn(&self, text: String, context: Option<String>, images: Vec<Image>, read_only: bool) -> Result<(), String> {
-        self.commands.send(Command::Turn { text, context, images, read_only }).map_err(|_| STOPPED.to_string())
+        if cfg!(target_arch = "wasm32") {
+            return Err(UNSUPPORTED.to_string());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        match self.cancel.lock() {
+            Ok(mut current) => *current = cancel.clone(),
+            Err(_) => return Err(STOPPED.to_string()),
+        }
+        self.commands.send(Command::Turn { text, context, images, read_only, cancel }).map_err(|_| STOPPED.to_string())
     }
 
     /// Forget the conversation (a new chat).
@@ -356,7 +411,9 @@ impl Worker {
 
     /// Ask the running turn to stop: the program is ended; the changes it already made stay.
     pub fn stop(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        if let Ok(current) = self.cancel.lock() {
+            current.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn set_permission(&self, permission: Permission) {
@@ -420,6 +477,29 @@ mod tests {
         assert!(out.starts_with("start"));
         assert!(out.ends_with("end"));
         assert!(out.len() < s.len());
+        for max in [0, 3, 10, 30, 40, 41, 100] {
+            let text = "x".repeat(max + 1);
+            assert!(clip(&text, max).len() <= max, "{max}: the marker fits inside the bound");
+        }
+    }
+
+    #[test]
+    fn a_private_write_never_writes_into_a_file_left_at_a_temporary_name() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("chat.json");
+        // Someone else's files where an earlier version put its temporary file, and beside it.
+        let planted = [dir.join("chat.json.tmp"), dir.join(format!(".chat.json.{}-0.tmp", std::process::id()))];
+        for p in &planted {
+            std::fs::write(p, "theirs").expect("write");
+        }
+        write_private(&path, b"mine").expect("written");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("mine"));
+        for p in &planted {
+            assert_eq!(std::fs::read_to_string(p).ok().as_deref(), Some("theirs"), "{}", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

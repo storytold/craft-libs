@@ -115,6 +115,8 @@ pub enum Entry {
 
 /// A call waiting for the person's Allow.
 struct Approval {
+    /// The call's id, which its expiry names.
+    id: String,
     name: String,
     reason: String,
     detail: String,
@@ -133,6 +135,9 @@ struct TranscriptFile {
 /// The installed programs, as last checked.
 type StatusCheck = Receiver<Vec<(CliKind, Status)>>;
 
+/// The models a program offers, as it is asked (off the UI thread).
+type ModelCheck = (CliKind, Receiver<Vec<String>>);
+
 /// The panel's state, kept by the app beside its window between frames.
 pub struct AgentPanelState {
     context: Arc<dyn AgentContext>,
@@ -145,6 +150,15 @@ pub struct AgentPanelState {
     statuses: HashMap<CliKind, Status>,
     checking: Option<StatusCheck>,
     models: Vec<String>,
+    /// The chosen program's own model list, while it is asked.
+    asking_models: Option<ModelCheck>,
+    /// The window, so a look that ends off the UI thread can ask it for a frame.
+    repaint: Option<egui::Context>,
+    /// The words the panel was last shown in, for what events say between frames.
+    words: Arc<AgentWords>,
+    /// The turn the person left (a new chat, another document) still ends on the agent thread: its
+    /// events up to its end belong to the conversation that is gone.
+    discarding: bool,
     worker: Option<Worker>,
     bridge: Option<Bridge>,
     /// The folder the conversation is saved in (`transcript.json` and `session.json`), or none.
@@ -174,6 +188,10 @@ impl AgentPanelState {
             statuses: HashMap::new(),
             checking: None,
             models: CliKind::ClaudeCode.models().iter().map(|m| (*m).to_string()).collect(),
+            asking_models: None,
+            repaint: None,
+            words: Arc::new(AgentWords::default()),
+            discarding: false,
             worker: None,
             bridge: None,
             folder: None,
@@ -208,7 +226,7 @@ impl AgentPanelState {
     /// Run `connection` from the next turn on; another program starts a new conversation there.
     pub fn set_connection(&mut self, connection: Connection) {
         if connection.kind != self.connection.kind {
-            self.models = crate::models(connection.kind);
+            self.ask_models(connection.kind);
             self.check_programs();
         }
         if let Some(w) = &self.worker {
@@ -238,19 +256,22 @@ impl AgentPanelState {
     }
 
     /// Save the conversation in `folder` from now on (the document's chat), reading back the one
-    /// saved there; `None` keeps it in memory only.
+    /// saved there with the program and model it ran; `None` keeps it in memory only. A running
+    /// turn is stopped.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        self.leave_turn();
         self.save();
         self.folder = folder;
         self.entries.clear();
         self.usage = Usage::default();
+        let mut connection = None;
         if let Some(path) = self.transcript_path()
             && let Ok(bytes) = std::fs::read(&path)
         {
             match serde_json::from_slice::<TranscriptFile>(&bytes) {
                 Ok(file) if file.version == 1 => {
                     self.entries = file.entries;
-                    self.connection = file.connection;
+                    connection = Some(file.connection);
                 }
                 Ok(_) => log::warn!("the saved chat was written by another version"),
                 Err(e) => log::warn!("the saved chat is damaged: {e}"),
@@ -258,6 +279,10 @@ impl AgentPanelState {
         }
         if let Some(w) = &self.worker {
             let _ = w.set_history(self.session_path());
+        }
+        // After the history: the program's conversation read back belongs to this connection.
+        if let Some(connection) = connection {
+            self.set_connection(connection);
         }
     }
 
@@ -286,13 +311,32 @@ impl AgentPanelState {
     /// Look for the programs again (off the UI thread); the panel shows what it finds.
     pub fn check_programs(&mut self) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = self.repaint.clone();
         let spawned = std::thread::Builder::new().name("craft-agent-check".into()).spawn(move || {
             let found: Vec<(CliKind, Status)> = CliKind::ALL.iter().map(|k| (*k, crate::status(*k))).collect();
             let _ = tx.send(found);
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
         });
         if spawned.is_ok() {
             self.checking = Some(rx);
         }
+    }
+
+    /// Offer `kind`'s preset models now and its own list once it answered (off the UI thread: it
+    /// runs the program).
+    fn ask_models(&mut self, kind: CliKind) {
+        self.models = kind.models().iter().map(|m| (*m).to_string()).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = self.repaint.clone();
+        let spawned = std::thread::Builder::new().name("craft-agent-models".into()).spawn(move || {
+            let _ = tx.send(crate::models(kind));
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+        self.asking_models = spawned.is_ok().then_some((kind, rx));
     }
 
     /// What the panel knows of `kind`'s program; `None` while it was not looked for.
@@ -303,6 +347,20 @@ impl AgentPanelState {
     /// Run the agent's waiting tool calls with `tools`, each confined to `roots` (the agent
     /// folders), and take in what the agent reported. Call it every frame, the panel shown or not.
     pub fn serve(&mut self, ctx: &egui::Context, tools: &mut dyn AgentTools, roots: &Roots) {
+        self.repaint = Some(ctx.clone());
+        if let Some((kind, rx)) = &self.asking_models {
+            match rx.try_recv() {
+                Ok(models) => {
+                    // Only the program still chosen: a list that comes after a switch is no use.
+                    if *kind == self.connection.kind {
+                        self.models = models;
+                    }
+                    self.asking_models = None;
+                }
+                Err(TryRecvError::Disconnected) => self.asking_models = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         if let Some(rx) = &self.checking {
             match rx.try_recv() {
                 Ok(found) => {
@@ -323,7 +381,7 @@ impl AgentPanelState {
             }
         }
         for e in events {
-            self.apply(e);
+            self.take(e);
         }
         if let Some(w) = &self.worker
             && !w.alive()
@@ -331,6 +389,7 @@ impl AgentPanelState {
         {
             self.thread_ended = true;
             self.running = false;
+            self.discarding = false;
             self.deny_all();
         }
         for (text, politeness) in self.say.drain(..) {
@@ -338,9 +397,25 @@ impl AgentPanelState {
         }
     }
 
+    /// Take one event from the agent thread: the ones of a turn the person left are dropped (an
+    /// Allow it asks for is refused) up to its end.
+    fn take(&mut self, event: ChatEvent) {
+        if !self.discarding {
+            self.apply(event);
+            return;
+        }
+        match event {
+            ChatEvent::Permission { reply, .. } => {
+                let _ = reply.send(false);
+            }
+            ChatEvent::Done { .. } => self.discarding = false,
+            _ => {}
+        }
+    }
+
     /// Apply one event from the agent thread.
     fn apply(&mut self, event: ChatEvent) {
-        let words = AgentWords::default();
+        let words = self.words.clone();
         match event {
             ChatEvent::Text(t) => {
                 if let Some(Entry::Assistant(text)) = self.entries.last_mut() {
@@ -368,9 +443,18 @@ impl AgentPanelState {
                     _ => self.entries.push(Entry::Tool { title, summary: text, state }),
                 }
             }
-            ChatEvent::Permission { name, args, reason, reply, .. } => {
+            // A call that asks after its turn ended can't be answered from the panel any more.
+            ChatEvent::Permission { reply, .. } if !self.running => {
+                let _ = reply.send(false);
+            }
+            ChatEvent::Permission { id, name, args, reason, reply } => {
                 self.say.push((words.asks.fill(&[("tool", &name), ("reason", &reason)]), Politeness::Assertive));
-                self.approvals.push(Approval { name, reason, detail: crate::approval_detail(&args), reply });
+                self.approvals.push(Approval { id, name, reason, detail: crate::approval_detail(&args), reply });
+            }
+            ChatEvent::PermissionExpired { id } => {
+                if let Some(i) = self.approvals.iter().position(|a| a.id == id) {
+                    self.approvals.remove(i);
+                }
             }
             ChatEvent::Shown(Shown::Code { language, code }) => self.entries.push(Entry::Code { language, code }),
             ChatEvent::Shown(Shown::App(card)) => self.cards.push(card),
@@ -453,9 +537,18 @@ impl AgentPanelState {
         self.deny_all();
     }
 
+    /// Stop the running turn and drop what it still reports: the person left its conversation.
+    fn leave_turn(&mut self) {
+        self.stop();
+        if self.running {
+            self.running = false;
+            self.discarding = true;
+        }
+    }
+
     /// Start a new conversation: the transcript and the program's conversation are forgotten.
     pub fn new_chat(&mut self) {
-        self.stop();
+        self.leave_turn();
         self.entries.clear();
         self.usage = Usage::default();
         if let Some(w) = &self.worker {
@@ -533,6 +626,8 @@ impl<'a> AgentPanel<'a> {
     pub fn show(self, ui: &mut Ui, tools: &mut dyn AgentTools) -> AgentPanelOutput {
         let AgentPanel { label, state } = self;
         let words = Env::of(ui).words::<AgentWords>();
+        state.words = words.clone();
+        state.repaint = Some(ui.ctx().clone());
         let label = if matches!(label, Label::Empty) { words.title.clone() } else { label };
         if state.statuses.is_empty() && state.checking.is_none() {
             state.check_programs();
@@ -595,7 +690,8 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     }
     let agent = state.context.agent_name();
     let last_error = state.entries.iter().rposition(|e| matches!(e, Entry::Error(_)));
-    let mut retry = false;
+    // The request the error answered, for its Try again.
+    let mut retry = None;
     for (i, entry) in state.entries.iter().enumerate() {
         match entry {
             Entry::User(text) => {
@@ -631,11 +727,15 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
             }
             Entry::Error(text) => {
                 let mut notice = Notice::new(Tone::Bad, Label::from(text.clone())).layout(NoticeLayout::Inline);
-                let can_retry = Some(i) == last_error && !state.running && last_request(&state.entries[..i]).is_some();
-                if can_retry {
+                let request = (Some(i) == last_error && !state.running).then(|| last_request(&state.entries[..i])).flatten();
+                if request.is_some() {
                     notice = notice.action(NoticeAction::new(words.try_again.clone()));
                 }
-                retry |= notice.show(ui).action == Some(0) && can_retry;
+                if notice.show(ui).action == Some(0)
+                    && let Some(request) = request
+                {
+                    retry = Some(request.to_string());
+                }
             }
         }
     }
@@ -671,7 +771,7 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     if let Some((i, allow)) = answered {
         state.answer(i, allow);
     }
-    if retry && let Some(text) = last_request(&state.entries).map(str::to_string) {
+    if let Some(text) = retry {
         state.draft = text;
     }
 }
@@ -783,6 +883,7 @@ mod tests {
     #[test]
     fn stop_denies_what_waits_and_an_error_is_announced() {
         let mut s = state();
+        s.running = true;
         let (tx, rx) = std::sync::mpsc::channel();
         s.apply(ChatEvent::Permission {
             id: "1".into(),
@@ -805,6 +906,7 @@ mod tests {
     #[test]
     fn an_allowed_call_is_answered_once_and_the_transcript_round_trips() {
         let mut s = state();
+        s.running = true;
         let (tx, rx) = std::sync::mpsc::channel();
         s.apply(ChatEvent::Permission { id: "1".into(), name: "open".into(), args: json!({}), reason: "reads a file".into(), reply: tx });
         s.answer(0, true);
@@ -820,7 +922,64 @@ mod tests {
         t.set_folder(Some(dir.clone()));
         assert_eq!(t.entries(), s.entries());
         assert_eq!(t.connection().kind, CliKind::Codex);
+        assert_ne!(t.models, state().models, "the models offered are the restored program's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_that_asks_after_its_turn_ended_is_denied_and_an_expired_one_goes() {
+        let mut s = state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission { id: "1".into(), name: "save_file".into(), args: json!({}), reason: "writes".into(), reply: tx });
+        assert_eq!(rx.try_recv().ok(), Some(false), "no turn runs: refused at once");
+        assert_eq!(s.waiting_approvals(), 0);
+        s.running = true;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission { id: "2".into(), name: "save_file".into(), args: json!({}), reason: "writes".into(), reply: tx });
+        assert_eq!(s.waiting_approvals(), 1);
+        s.apply(ChatEvent::PermissionExpired { id: "2".into() });
+        assert_eq!(s.waiting_approvals(), 0, "the card of a call that stopped waiting is gone");
+    }
+
+    #[test]
+    fn a_new_chat_drops_what_the_left_turn_still_reports() {
+        let mut s = state();
+        s.entries.push(Entry::User("old request".into()));
+        s.running = true;
+        s.new_chat();
+        assert!(!s.running(), "a new request can be sent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        for e in [
+            ChatEvent::Text("old answer".into()),
+            ChatEvent::Permission { id: "1".into(), name: "save_file".into(), args: json!({}), reason: "writes".into(), reply: tx },
+            ChatEvent::Done { stopped: true },
+        ] {
+            s.take(e);
+        }
+        assert!(s.entries().is_empty(), "{:?}", s.entries());
+        assert_eq!(rx.try_recv().ok(), Some(false));
+        s.entries.push(Entry::User("new request".into()));
+        s.running = true;
+        s.take(ChatEvent::Text("new answer".into()));
+        assert_eq!(s.entries().last(), Some(&Entry::Assistant("new answer".into())), "the next turn's events count again");
+    }
+
+    #[test]
+    fn try_again_refills_the_request_the_error_answered() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut s = state();
+        s.statuses = CliKind::ALL.iter().map(|k| (*k, Status::Ready(PathBuf::from(k.program())))).collect();
+        s.entries = vec![Entry::User("first".into()), Entry::Error("failed".into()), Entry::User("second".into()), Entry::Assistant("done".into())];
+        let shared = Rc::new(RefCell::new(s));
+        let panel = shared.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = AgentPanel::new(&mut panel.borrow_mut()).show(ui, &mut NoTools);
+        });
+        fixture.room(egui::vec2(420.0, 900.0)).settle();
+        let again = fixture.by_label("Try again").expect("Try again");
+        fixture.click(&again).settle();
+        assert_eq!(shared.borrow().draft, "first");
     }
 
     struct NoTools;
@@ -849,13 +1008,8 @@ mod tests {
             Entry::Error("Codex: usage limit reached".into()),
         ];
         let (tx, rx) = std::sync::mpsc::channel();
-        s.apply(ChatEvent::Permission {
-            id: "1".into(),
-            name: "save_file".into(),
-            args: json!({"path": "a.png"}),
-            reason: "writes a file".into(),
-            reply: tx,
-        });
+        // A call waiting for its Allow, as a running turn leaves it.
+        s.approvals.push(Approval { id: "1".into(), name: "save_file".into(), reason: "writes a file".into(), detail: "a.png".into(), reply: tx });
         let shared = Rc::new(RefCell::new(s));
         let panel = shared.clone();
         let mut fixture = craft_ui::testing::Fixture::new(move |ui| {

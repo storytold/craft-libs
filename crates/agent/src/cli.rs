@@ -12,7 +12,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -22,6 +22,14 @@ use crate::{CliKind, Image, Status, Usage};
 
 /// The longest line of a program's event stream that is read; a longer one is passed over whole.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
+/// The most lines of the event stream read ahead of the turn: the reader waits beyond that.
+const QUEUED_LINES: usize = 64;
+/// The most of a program's standard error kept for the failure line; the rest is read and dropped.
+const MAX_STDERR: usize = 64 * 1024;
+/// The most of a probe's output (`auth status`, `models`, `run --help`) kept.
+const MAX_PROBE: usize = 1024 * 1024;
+/// The most error text a turn keeps from the event stream.
+const MAX_ERRORS: usize = 4 * 1024;
 
 /// Find the program: the `PATH` the app was started with, then the folders installers use (an app
 /// opened from the Finder gets a short `PATH`).
@@ -58,7 +66,21 @@ fn file_names(kind: CliKind, windows: bool) -> Vec<String> {
 /// The first of `names` in the first folder that has one, as Windows searches `PATH`: folder by
 /// folder, an `.exe` before a `.cmd` in the same folder.
 fn find_in(dirs: impl IntoIterator<Item = PathBuf>, names: &[String]) -> Option<PathBuf> {
-    dirs.into_iter().find_map(|d| names.iter().map(|n| d.join(n)).find(|p| p.is_file()))
+    dirs.into_iter().find_map(|d| names.iter().map(|n| d.join(n)).find(|p| runnable(p)))
+}
+
+/// Whether `path` is a file that can be run: on Unix one with an execute bit, so a plain file of
+/// that name earlier on `PATH` doesn't hide the program.
+fn runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// Whether the program is a Windows batch launcher (`.cmd` or `.bat`).
@@ -79,10 +101,12 @@ fn request(turn: &Turn<'_>) -> String {
     if turn.kind == CliKind::Codex && turn.session.is_none() { format!("{}\n\n---\n\n{}", turn.system, turn.prompt) } else { turn.prompt.to_string() }
 }
 
-/// End the program. A batch launcher runs the program as a process of its own, so on Windows the
-/// whole tree is ended: killing the command interpreter alone would leave the program running.
-fn stop(child: &mut Child, program: &Path) {
-    if cfg!(windows) && is_batch(program) {
+/// End the program and what it started: a batch launcher runs the program as a process of its own,
+/// and a program may run helpers. On Windows its process tree is ended; elsewhere its process
+/// group, which it got of its own when it started ([`own_group`]), so nothing else is in it.
+fn stop(child: &mut Child) {
+    #[cfg(windows)]
+    {
         let taskkill = std::env::var_os("SystemRoot")
             .map(|r| PathBuf::from(r).join("System32").join("taskkill.exe"))
             .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
@@ -94,8 +118,37 @@ fn stop(child: &mut Child, program: &Path) {
             .stderr(Stdio::null())
             .status();
     }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--"])
+            .arg(format!("-{}", child.id()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Start the program in a process group of its own on Unix, so [`stop`] ends what it started and
+/// nothing else.
+fn own_group(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd
+}
+
+/// Read `reader` to its end, keeping its first `max` bytes as text; whether more was dropped.
+fn read_capped(mut reader: impl Read, max: usize) -> (String, bool) {
+    let mut kept = Vec::new();
+    let _ = reader.by_ref().take(max as u64).read_to_end(&mut kept);
+    let dropped = std::io::copy(&mut reader, &mut std::io::sink()).unwrap_or(0) > 0;
+    (String::from_utf8_lossy(&kept).into_owned(), dropped)
 }
 
 /// Keep a console program from opening a console window of its own: the app is a windowed app,
@@ -136,50 +189,72 @@ pub fn models(kind: CliKind) -> Option<Vec<String>> {
         return None;
     }
     let path = locate(kind)?;
-    let out = output(&path, &["models"])?;
+    let (ok, out, cut) = finished(&path, &["models"], None)?;
+    if !ok || cut {
+        // A list cut short or a failed run is no list: the preset stays.
+        return None;
+    }
     let ids: Vec<String> = out.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(str::to_string).collect();
     if ids.is_empty() { None } else { Some(ids) }
 }
 
-/// Run `program args`, giving up after 20 seconds; its standard output, or `None`.
+/// Run `program args`, giving up after 20 seconds; its standard output and error, or `None`.
 fn output(program: &Path, args: &[&str]) -> Option<String> {
-    finished(program, args, None).map(|(_, s)| s)
+    finished(program, args, None).map(|(_, s, _)| s)
 }
 
-/// Run `program args`: whether it exited successfully, and its standard output and error. `None`
-/// when it couldn't start, took longer than 20 seconds, or `cancel` was set while it ran.
-fn finished(program: &Path, args: &[&str], cancel: Option<&AtomicBool>) -> Option<(bool, String)> {
-    let mut child = hidden(&mut Command::new(program)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let mut stderr = child.stderr.take()?;
+/// Run `program args`: whether it exited successfully, its standard output and error (each cut at
+/// [`MAX_PROBE`]), and whether either was cut. `None` when it couldn't start, took longer than 20
+/// seconds, or `cancel` was set before it exited.
+fn finished(program: &Path, args: &[&str], cancel: Option<&AtomicBool>) -> Option<(bool, String, bool)> {
+    let mut cmd = Command::new(program);
+    own_group(hidden(&mut cmd));
+    let mut child = cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        stop(&mut child);
+        return None;
+    };
+    // Both pipes drain at once: a program that fills one while the other is read never blocks.
     let (tx, rx) = channel();
+    let etx = tx.clone();
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        let mut e = String::new();
-        let _ = stderr.read_to_string(&mut e);
-        let _ = tx.send(format!("{s}\n{e}"));
+        let _ = tx.send((true, read_capped(stdout, MAX_PROBE)));
+    });
+    std::thread::spawn(move || {
+        let _ = etx.send((false, read_capped(stderr, MAX_PROBE)));
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let (mut out, mut err, mut status) = (None, None, None);
+    // Until it has exited and both pipes are read, Stop and the deadline hold: a program can close
+    // its output and go on running.
     loop {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            break;
-        }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            break;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || left.is_zero() {
+            stop(&mut child);
+            return None;
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(s) => status = s,
+                Err(_) => {
+                    stop(&mut child);
+                    return None;
+                }
+            }
+        }
+        if let (Some(s), Some((o, o_cut)), Some((e, e_cut))) = (status, &out, &err) {
+            return Some((s.success(), format!("{o}\n{e}"), *o_cut || *e_cut));
+        }
+        if out.is_some() && err.is_some() {
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+            continue;
         }
         match rx.recv_timeout(left.min(Duration::from_millis(100))) {
-            Ok(s) => {
-                let ok = child.wait().is_ok_and(|s| s.success());
-                return Some((ok, s));
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok((true, got)) => out = Some(got),
+            Ok((false, got)) => err = Some(got),
+            Err(_) => {}
         }
     }
-    stop(&mut child, program);
-    None
 }
 
 /// Everything one turn needs to start the program.
@@ -233,7 +308,7 @@ fn opencode_standalone(program: &Path, cancel: &AtomicBool) -> bool {
     if let Some(s) = known.lock().ok().and_then(|k| k.get(program).copied()) {
         return s;
     }
-    let Some((ok, help)) = finished(program, &["run", "--help"], Some(cancel)) else { return false };
+    let Some((ok, help, _)) = finished(program, &["run", "--help"], Some(cancel)) else { return false };
     let standalone = lists_standalone(&help);
     // Remembered only when the program answered: one that failed to start (or was stopped) is
     // asked again on the next turn, instead of losing the flag until the app restarts.
@@ -254,7 +329,7 @@ fn lists_standalone(help: &str) -> bool {
 /// ([`opencode_standalone`]).
 pub fn command(turn: &Turn<'_>, files: &[PathBuf], standalone: bool) -> Command {
     let mut cmd = Command::new(turn.program);
-    hidden(&mut cmd);
+    own_group(hidden(&mut cmd));
     let piped = (turn.kind == CliKind::ClaudeCode && !turn.images.is_empty()) || prompt_on_stdin(turn);
     cmd.current_dir(turn.workdir).stdin(if piped { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let server = server_name(turn.app);
@@ -367,16 +442,21 @@ impl Drop for Staged {
     }
 }
 
-/// Write the attached images where the program can read them, in a folder of this run's own that
-/// goes away with `staged`; their paths, in order.
+/// Write the attached images where the program can read them, in a new folder of this run's own
+/// that goes away with `staged` (on Unix only the person can open it or the images); their paths,
+/// in order.
 fn write_images(turn: &Turn<'_>, staged: &mut Staged) -> Result<Vec<PathBuf>, String> {
     if turn.images.is_empty() || turn.kind == CliKind::ClaudeCode {
         return Ok(Vec::new());
     }
     use base64::Engine as _;
+    use std::io::Write as _;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = turn.workdir.join("attachments").join(format!("{stamp}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make the image folder: {}", e.kind()))?;
+    let parent = turn.workdir.join("attachments");
+    std::fs::create_dir_all(&parent).map_err(|e| format!("can't make the image folder: {}", e.kind()))?;
+    let dir = parent.join(format!("{stamp}-{}", std::process::id()));
+    // A new folder, never one that is there already.
+    private_dir(&dir).map_err(|e| format!("can't make the image folder: {}", e.kind()))?;
     staged.0 = Some(dir.clone());
     let mut out = Vec::new();
     for (n, i) in turn.images.iter().enumerate() {
@@ -388,10 +468,32 @@ fn write_images(turn: &Turn<'_>, staged: &mut Staged) -> Result<Vec<PathBuf>, St
         };
         let bytes = base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes()).map_err(|e| format!("an attached image is damaged: {e}"))?;
         let path = dir.join(format!("{n}.{ext}"));
-        std::fs::write(&path, bytes).map_err(|e| format!("can't write an attached image: {}", e.kind()))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let write_err = |e: std::io::Error| format!("can't write an attached image: {}", e.kind());
+        opts.open(&path).and_then(|mut f| f.write_all(&bytes)).map_err(write_err)?;
         out.push(path);
     }
     Ok(out)
+}
+
+/// Make the folder `dir` (not its parents), which must not exist yet; on Unix only the person can
+/// open it.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::DirBuilder::new().create(dir)
+    }
 }
 
 fn toml_string(s: &str) -> String {
@@ -448,8 +550,9 @@ impl Parser {
                     let e = &v["event"];
                     match e.get("type").and_then(Value::as_str) {
                         Some("content_block_start") if e.pointer("/content_block/type").and_then(Value::as_str) == Some("text") => {
+                            // A block without its text is no block: the whole message still counts.
+                            let Some(t) = e.pointer("/content_block/text").and_then(Value::as_str) else { return out };
                             self.deltas = true;
-                            let t = e.pointer("/content_block/text").and_then(Value::as_str).unwrap_or("");
                             if self.wrote {
                                 out.push(Parsed::Text("\n\n".into()));
                             }
@@ -459,9 +562,9 @@ impl Parser {
                             }
                         }
                         Some("content_block_delta") if e.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") => {
+                            let Some(t) = e.pointer("/delta/text").and_then(Value::as_str) else { return out };
                             self.deltas = true;
                             self.wrote = true;
-                            let t = e.pointer("/delta/text").and_then(Value::as_str).unwrap_or("");
                             if !t.is_empty() {
                                 out.push(Parsed::Text(t.to_string()));
                             }
@@ -534,7 +637,7 @@ impl Parser {
 
 /// Send each line of `reader` (at most `max` bytes, as text) to `tx` until the end, a read error or
 /// a dropped receiver. A longer line is passed over whole; the next one is read as usual.
-fn read_lines(mut reader: impl std::io::BufRead, max: usize, tx: &std::sync::mpsc::Sender<String>) {
+fn read_lines(mut reader: impl std::io::BufRead, max: usize, tx: &std::sync::mpsc::SyncSender<String>) {
     loop {
         match craft_jsonrpc::read_line(&mut reader, max) {
             Ok(Some(bytes)) => {
@@ -575,6 +678,11 @@ pub struct Outcome {
 /// Run one turn to the end, streaming text through `on_text`; Stop kills the program.
 pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBool>) -> Outcome {
     let mut outcome = Outcome { session: turn.session.map(str::to_string), usage: Usage::default(), stopped: false, error: None };
+    // Stop pressed before the turn began: nothing starts, not even OpenCode's question below.
+    if cancel.load(Ordering::Relaxed) {
+        outcome.stopped = true;
+        return outcome;
+    }
     if let Err(e) = std::fs::create_dir_all(turn.workdir) {
         log::warn!("can't create the working folder: {}", e.kind());
     }
@@ -611,23 +719,22 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
             }
         });
     }
-    let (tx, rx) = channel::<String>();
+    // Bounded: a program that writes faster than the turn reads waits for it.
+    let (tx, rx) = sync_channel::<String>(QUEUED_LINES);
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || read_lines(BufReader::new(stdout), MAX_LINE, &tx));
     }
     let (etx, erx) = channel::<String>();
-    if let Some(mut stderr) = child.stderr.take() {
+    if let Some(stderr) = child.stderr.take() {
         std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stderr.read_to_string(&mut s);
-            let _ = etx.send(s);
+            let _ = etx.send(read_capped(stderr, MAX_STDERR).0);
         });
     }
     let mut parser = Parser::new(turn.kind);
-    let mut failed: Vec<String> = Vec::new();
+    let mut failed = String::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
-            stop(&mut child, turn.program);
+            stop(&mut child);
             outcome.stopped = true;
             return outcome;
         }
@@ -642,7 +749,7 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
                             outcome.usage.input = outcome.usage.input.saturating_add(u.input);
                             outcome.usage.output = outcome.usage.output.saturating_add(u.output);
                         }
-                        Parsed::Error(e) if !e.is_empty() => failed.push(e),
+                        Parsed::Error(e) if !e.is_empty() => note_error(&mut failed, &e),
                         Parsed::Error(_) => {}
                     }
                 }
@@ -654,7 +761,7 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
     // The program closed its output but may still be running: Stop keeps working until it exits.
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
-            stop(&mut child, turn.program);
+            stop(&mut child);
             outcome.stopped = true;
             return outcome;
         }
@@ -669,7 +776,7 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
         String::new()
     });
     if !failed.is_empty() {
-        outcome.error = Some(format!("{name}: {}", failed.join("; ")));
+        outcome.error = Some(format!("{name}: {failed}"));
     } else if let Ok(s) = status
         && !s.success()
     {
@@ -677,6 +784,23 @@ pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBo
         outcome.error = Some(if tail.is_empty() { format!("{name} exited with {s}") } else { format!("{name}: {tail}") });
     }
     outcome
+}
+
+/// Add one error the program reported to the turn's, keeping at most [`MAX_ERRORS`] bytes of them.
+fn note_error(failed: &mut String, error: &str) {
+    const MORE: &str = "; …";
+    if failed.ends_with(MORE) {
+        return;
+    }
+    let room = MAX_ERRORS.saturating_sub(failed.len());
+    if room < 64 {
+        failed.push_str(MORE);
+        return;
+    }
+    if !failed.is_empty() {
+        failed.push_str("; ");
+    }
+    failed.push_str(&crate::clip(error, room - 2));
 }
 
 /// Why a program that exited with an error failed, from its standard error, on one line of at most
@@ -741,6 +865,24 @@ mod tests {
         assert!(all.contains(&Parsed::Session("s-1".into())));
         assert!(all.iter().any(|x| matches!(x, Parsed::Usage(u) if u.input > u.output)));
         assert!(!all.iter().any(|x| matches!(x, Parsed::Error(_))));
+    }
+
+    #[test]
+    fn a_damaged_text_delta_does_not_hide_the_whole_message() {
+        let mut p = Parser::new(CliKind::ClaudeCode);
+        let mut all = p.line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":{"a":1}}}}"#);
+        all.extend(p.line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Here it is."}]}}"#));
+        assert_eq!(texts(&all), "Here it is.");
+    }
+
+    #[test]
+    fn the_errors_a_turn_keeps_are_bounded() {
+        let mut failed = String::new();
+        for _ in 0..10_000 {
+            note_error(&mut failed, &"e".repeat(1_000));
+        }
+        assert!(failed.len() <= MAX_ERRORS + 8, "{}", failed.len());
+        assert!(failed.ends_with('…'), "it says more was left out");
     }
 
     #[test]
@@ -914,7 +1056,7 @@ mod tests {
     #[test]
     fn a_line_longer_than_the_bound_is_passed_over_and_the_next_one_read() {
         let text = format!("first\r\n{}\nlast\ntail", "y".repeat(100));
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
         read_lines(std::io::BufReader::with_capacity(8, text.as_bytes()), 16, &tx);
         drop(tx);
         let got: Vec<String> = rx.iter().collect();
@@ -1136,12 +1278,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stand-in named like OpenCode that leaves a mark beside itself whenever it is started.
+    fn marking() -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("craft-agent-cli-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        #[cfg(windows)]
+        let program = {
+            let p = dir.join("opencode.cmd");
+            std::fs::write(&p, "@type nul > \"%~dp0ran\"\r\n").expect("write");
+            p
+        };
+        #[cfg(not(windows))]
+        let program = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let p = dir.join("opencode");
+            std::fs::write(&p, "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\n").expect("write");
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            p
+        };
+        (program, dir)
+    }
+
     #[test]
     fn stop_before_the_turn_starts_starts_nothing() {
-        let dir = std::env::temp_dir().join(format!("craft-agent-cli-stopped-{}", std::process::id()));
+        let (program, dir) = marking();
         let turn = Turn {
             kind: CliKind::OpenCode,
-            program: &dir.join("missing-opencode"),
+            program: &program,
             model: "",
             session: None,
             prompt: "hi",
@@ -1155,7 +1319,8 @@ mod tests {
         };
         let outcome = run(&turn, &mut |_| {}, &Arc::new(AtomicBool::new(true)));
         assert!(outcome.stopped, "stopped, not started");
-        assert_eq!(outcome.error, None, "the missing program was never started");
+        assert_eq!(outcome.error, None);
+        assert!(!dir.join("ran").exists(), "OpenCode was not even asked about its flags");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1181,6 +1346,30 @@ $w = [N.W]::GetConsoleWindow()
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An empty file that can be run (on Unix: with an execute bit).
+    fn program_file(path: &Path) {
+        std::fs::write(path, "").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_file_earlier_on_the_path_does_not_hide_the_program() {
+        let root = std::env::temp_dir().join(format!("craft-agent-cli-exec-{}", std::process::id()));
+        let (plain, bin) = (root.join("plain"), root.join("bin"));
+        std::fs::create_dir_all(&plain).expect("dir");
+        std::fs::create_dir_all(&bin).expect("dir");
+        std::fs::write(plain.join("codex"), "notes").expect("write");
+        program_file(&bin.join("codex"));
+        let names = file_names(CliKind::Codex, false);
+        assert_eq!(find_in([plain.clone(), bin.clone()], &names), Some(bin.join("codex")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_package_manager_launcher_is_found_on_windows() {
         let root = std::env::temp_dir().join(format!("craft-agent-cli-locate-{}", std::process::id()));
@@ -1188,15 +1377,15 @@ $w = [N.W]::GetConsoleWindow()
         std::fs::create_dir_all(&shims).expect("dir");
         std::fs::create_dir_all(&native).expect("dir");
         for f in [shims.join("opencode.cmd"), shims.join("codex.cmd"), native.join("opencode.exe")] {
-            std::fs::write(f, "").expect("write");
+            program_file(&f);
         }
         let names = file_names(CliKind::OpenCode, true);
         assert_eq!(find_in([shims.clone()], &names), Some(shims.join("opencode.cmd")), "a launcher-only install");
         assert_eq!(find_in([shims.clone(), native.clone()], &names), Some(shims.join("opencode.cmd")), "the earlier folder wins");
-        std::fs::write(shims.join("opencode.exe"), "").expect("write");
+        program_file(&shims.join("opencode.exe"));
         assert_eq!(find_in([shims.clone()], &names), Some(shims.join("opencode.exe")), "an .exe before a .cmd in one folder");
         assert_eq!(find_in([shims.clone()], &file_names(CliKind::Codex, true)), Some(shims.join("codex.cmd")), "Codex installed by pnpm or npm");
-        std::fs::write(shims.join("claude.cmd"), "").expect("write");
+        program_file(&shims.join("claude.cmd"));
         assert_eq!(find_in([shims.clone()], &file_names(CliKind::ClaudeCode, true)), None, "its rules don't fit a batch command line");
         assert!(file_names(CliKind::OpenCode, false).iter().all(|n| !n.contains('.')), "no extension elsewhere");
         assert!(file_names(CliKind::Codex, false).iter().all(|n| !n.contains('.')), "no extension elsewhere");
@@ -1398,6 +1587,48 @@ $w = [N.W]::GetConsoleWindow()
         // test/sleep: allow(a program that outlived Stop leaves its mark only after this time)
         std::thread::sleep(Duration::from_secs(4));
         assert!(!dir.join("late.txt").exists(), "the program the launcher started kept running");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_ends_what_the_program_started() {
+        // The program starts a helper of its own that leaves a mark if it outlives Stop.
+        let dir = std::env::temp_dir().join(format!("craft-agent-cli-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let program = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let p = dir.join("opencode");
+            let body = "#!/bin/sh\nd=$(dirname \"$0\")\ncase \"$2\" in --help) exit 0;; esac\n(sleep 4; : > \"$d/late\") &\nwait\n";
+            std::fs::write(&p, body).expect("write");
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            p
+        };
+        let turn = Turn {
+            kind: CliKind::OpenCode,
+            program: &program,
+            model: "",
+            session: None,
+            prompt: "go",
+            system: "rules",
+            app: "figcraft",
+            app_name: "FigCraft",
+            mcp_url: "http://127.0.0.1:1/mcp",
+            mcp_token: "t",
+            workdir: &dir,
+            images: &[],
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let later = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            later.store(true, Ordering::Relaxed);
+        });
+        assert!(run(&turn, &mut |_| {}, &cancel).stopped);
+        // test/sleep: allow(a helper that outlived Stop leaves its mark only after this time)
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!dir.join("late").exists(), "the helper the program started kept running");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
