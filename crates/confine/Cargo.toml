@@ -1,0 +1,19 @@
+[package]
+name = "craft-confine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Confined file access for agents (RFC-0015): one call resolves a path, compares it with the read and write roots, and opens it beneath a held root directory"
+
+[lints]
+workspace = true
+
+# `openat2` on Linux, and `openat`, `fstat` and `dup` elsewhere on Unix. Opening by a root's directory
+# descriptor is what keeps a directory swapped after lookup starts from sending an open outside the root.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
+[dev-dependencies]
+tempfile = "3"

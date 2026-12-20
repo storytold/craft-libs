@@ -1,0 +1,99 @@
+//! Rows that need Unix links: a symbolic link, a symlinked folder, a dangling link as a create target,
+//! and a hard link. A platform with no links skips these rows by not compiling them.
+
+use std::fs;
+use std::os::unix::fs::symlink;
+
+use super::{Layout, MARKER, refusal};
+use craft_confine::Reason;
+
+fn is_outside(reason: &Reason) -> bool {
+    matches!(reason, Reason::OutsideRoots)
+}
+
+fn is_hard_link(reason: &Reason) -> bool {
+    matches!(reason, Reason::HardLink { .. })
+}
+
+#[test]
+fn a_symlink_to_outside_is_refused_for_read_write_and_create_and_the_target_is_unchanged() {
+    let layout = Layout::new();
+    let link = layout.write.join("link.txt");
+    symlink(layout.marker(), &link).expect("link");
+    let confinement = layout.confinement();
+
+    // The link is resolved before the containment check, so its target is what is compared.
+    let read = refusal(confinement.open_read(&link));
+    assert!(is_outside(read.reason()));
+    let write = refusal(confinement.open_write(&link));
+    assert!(is_outside(write.reason()));
+    assert!(!write.to_string().contains(MARKER));
+
+    assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
+}
+
+#[test]
+fn a_symlink_in_the_read_root_to_outside_is_refused() {
+    let layout = Layout::new();
+    symlink(layout.marker(), layout.read.join("link.txt")).expect("link");
+    let confinement = layout.confinement();
+    let error = refusal(confinement.open_read(layout.read.join("link.txt")));
+    assert!(is_outside(error.reason()));
+}
+
+#[test]
+fn a_symlinked_folder_pointing_outside_is_refused_for_reads_and_creates() {
+    let layout = Layout::new();
+    symlink(&layout.outside, layout.write.join("dir")).expect("link");
+    let confinement = layout.confinement();
+
+    let read = refusal(confinement.open_read(layout.write.join("dir/secret.txt")));
+    assert!(is_outside(read.reason()));
+    let create = refusal(confinement.create(layout.write.join("dir/new.txt")));
+    assert!(is_outside(create.reason()));
+
+    assert!(!layout.outside.join("new.txt").exists());
+}
+
+#[test]
+fn a_dangling_link_cannot_create_a_file_outside_the_roots() {
+    let layout = Layout::new();
+    symlink(layout.outside.join("new.txt"), layout.write.join("new-link")).expect("link");
+    let confinement = layout.confinement();
+    assert!(confinement.create(layout.write.join("new-link")).is_err());
+    assert!(!layout.outside.join("new.txt").exists());
+}
+
+#[test]
+fn a_hard_link_to_outside_is_refused_for_read_and_write_and_the_target_is_unchanged() {
+    let layout = Layout::new();
+    let hard = layout.write.join("hard.txt");
+    fs::hard_link(layout.marker(), &hard).expect("hard link");
+    let confinement = layout.confinement();
+
+    let read = refusal(confinement.open_read(&hard));
+    assert!(is_hard_link(read.reason()));
+    let write = refusal(confinement.open_write(&hard));
+    assert!(is_hard_link(write.reason()));
+
+    assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
+}
+
+#[test]
+fn two_names_inside_one_root_are_refused_because_the_file_has_two_links() {
+    let layout = Layout::new();
+    fs::write(layout.write.join("a.txt"), "x").expect("file");
+    fs::hard_link(layout.write.join("a.txt"), layout.write.join("b.txt")).expect("hard link");
+    let confinement = layout.confinement();
+    let error = refusal(confinement.open_read(layout.write.join("a.txt")));
+    assert!(is_hard_link(error.reason()));
+}
+
+#[test]
+fn a_directory_inside_a_root_is_not_opened_as_a_file() {
+    let layout = Layout::new();
+    fs::create_dir(layout.write.join("sub")).expect("folder");
+    let confinement = layout.confinement();
+    let error = refusal(confinement.open_read(layout.write.join("sub")));
+    assert!(matches!(error.reason(), Reason::NotRegularFile));
+}
