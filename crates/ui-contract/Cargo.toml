@@ -59,7 +59,7 @@ craft-host = { workspace = true }
 # `ui`: the window crate's egui side builds once, the same for the runtime, the shell's `app` and the apps.
 craft-window = { workspace = true, features = ["ui"] }
 # `quit`, which `runtime::windows::logic` routes a root close through.
-craft-quit = { workspace = true }
+craft-quit = { workspace = true, features = ["ui"] }
 # `appearance::SystemReader`, the OS appearance the root's `System` choices resolve from.
 craft-platform = { workspace = true, features = ["appearance", "clipboard"] }
 craft-i18n = { workspace = true, features = ["collate"] }

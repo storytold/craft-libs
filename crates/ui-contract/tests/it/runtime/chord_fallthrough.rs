@@ -779,6 +779,23 @@ fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
     assert!(draft.uncommitted(), "a chord the field takes itself leaves its draft uncommitted");
 }
 
+#[trial]
+fn peer_quit_waits_for_the_focused_draft() {
+    use craft_ui::runtime::windows::take_peer_quit;
+    let draft = Draft::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| draft.show(ui);
+    type_draft(&mut frames, &draft, &mut show);
+    craft_quit::set_peer_windows(&frames.ctx, true);
+    assert!(craft_quit::on_menu_event(&frames.ctx, craft_quit::QUIT_MENU_ID));
+    assert!(!take_peer_quit(&frames.ctx));
+    assert!(!take_peer_quit(&frames.ctx));
+    frames.idle(1, &mut show);
+    assert_eq!(*draft.commits.borrow(), [DRAFT]);
+    assert!(take_peer_quit(&frames.ctx));
+    assert!(!take_peer_quit(&frames.ctx));
+}
+
 /// A close asked in the app's `logic` of a minimized window, which runs no UI pass. A focused field with a draft puts
 /// the close off and restores the window, so a pass commits the draft before the close is asked again; a focused
 /// field with nothing typed lets it close at once.

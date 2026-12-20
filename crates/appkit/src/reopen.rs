@@ -39,28 +39,35 @@ define_class!(
 );
 
 thread_local! {
-    // The handler last registered: the manager keeps one per event, and a newer registration replaces an older one.
-    static CURRENT: std::cell::Cell<*const Reopen> = const { std::cell::Cell::new(std::ptr::null()) };
+    static HANDLERS: std::cell::RefCell<Vec<Retained<Reopen>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Keeps the reopen handler registered; dropping it removes the handler. Only the guard from the latest
-/// [`on_reopen`] call is registered: a newer call replaces the older handler, and dropping an older guard then
-/// leaves the newer one in place.
+/// Keeps the reopen handler registered. Dropping the active guard restores the previous live registration.
 pub struct ReopenHandler {
-    // The manager does not retain its handler.
-    _handler: Retained<Reopen>,
+    handler: Retained<Reopen>,
 }
 
 impl Drop for ReopenHandler {
     fn drop(&mut self) {
-        let own: *const Reopen = &*self._handler;
-        if CURRENT.with(|current| current.get()) != own {
-            return;
-        }
-        CURRENT.with(|current| current.set(std::ptr::null()));
-        // SAFETY: the shared manager exists for the process; removing a handler takes the two event codes.
-        unsafe {
-            let manager: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+        HANDLERS.with_borrow_mut(|handlers| {
+            let own = |entry: &Retained<Reopen>| std::ptr::eq(&**entry, &*self.handler);
+            let current = handlers.last().is_some_and(own);
+            handlers.retain(|entry| !own(entry));
+            if current {
+                register(handlers.last().map(std::ops::Deref::deref));
+            }
+        });
+    }
+}
+
+fn register(handler: Option<&Reopen>) {
+    // SAFETY: The manager takes two event codes. The guards keep the target of its two-descriptor selector alive.
+    unsafe {
+        let manager: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+        if let Some(handler) = handler {
+            let _: () = msg_send![&*manager, setEventHandler: handler, andSelector: sel!(handleReopen:withReplyEvent:),
+                forEventClass: CLASS, andEventID: REOPEN];
+        } else {
             let _: () = msg_send![&*manager, removeEventHandlerForEventClass: CLASS, andEventID: REOPEN];
         }
     }
@@ -74,13 +81,7 @@ pub fn on_reopen(on_reopen: impl Fn() + 'static) -> Option<ReopenHandler> {
     let this = Reopen::alloc(mtm).set_ivars(Ivars { on_reopen: Box::new(on_reopen) });
     // SAFETY: NSObject's designated initializer, called once on the allocated subclass.
     let handler: Retained<Reopen> = unsafe { msg_send![super(this), init] };
-    // SAFETY: `handleReopen:withReplyEvent:` has the two-descriptor signature the manager calls, and the guard keeps
-    // `handler` alive until it removes the registration; event codes are four-character `u32`s.
-    unsafe {
-        let manager: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
-        let _: () = msg_send![&*manager, setEventHandler: &*handler, andSelector: sel!(handleReopen:withReplyEvent:),
-            forEventClass: CLASS, andEventID: REOPEN];
-    }
-    CURRENT.with(|current| current.set(&*handler));
-    Some(ReopenHandler { _handler: handler })
+    HANDLERS.with_borrow_mut(|handlers| handlers.push(handler.clone()));
+    register(Some(&handler));
+    Some(ReopenHandler { handler })
 }

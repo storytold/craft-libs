@@ -14,7 +14,7 @@ pub const QUIT_MENU_ID: &str = "craft-quit.quit";
 /// Handle a native menu event by the id of the item chosen. For [`QUIT_MENU_ID`], asks the root
 /// window to close (`ViewportCommand::Close`), so the app's unsaved-changes check runs as it does
 /// for the close button. With [`set_peer_windows`] on, no window is asked to close: the app reads
-/// [`take_quit_asked`] and asks each unsaved document in its own window (craft-libs#5013).
+/// `craft_ui::runtime::windows::take_peer_quit` in root logic before asking each document (craft-libs#5013).
 /// Returns whether the item was Quit;
 /// other items are left to the caller. Safe to call from a menu-event handler between frames:
 /// egui keeps the command for the next frame.
@@ -25,7 +25,7 @@ pub fn on_menu_event(ctx: &Context, id: &str) -> bool {
     }
     ctx.data_mut(|d| d.insert_temp(quit_id(), true));
     if peer_windows(ctx) {
-        ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
     } else {
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
     }
@@ -57,7 +57,7 @@ fn peer_windows(ctx: &Context) -> bool {
 
 /// True once after [`on_menu_event`] handled Quit: an app with several document windows quits the
 /// app, rather than closing the main window's document, for the root's close; with
-/// [`set_peer_windows`] it starts asking about each unsaved document here.
+/// [`set_peer_windows`] the runtime consumes this in `take_peer_quit` to check drafts and modals first.
 #[cfg(feature = "ui")]
 pub fn take_quit_asked(ctx: &Context) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(quit_id())).unwrap_or(false)
