@@ -1567,7 +1567,8 @@ impl Catalog {
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
-        roots.extend(font_store_dir(&self.env).map(|d| (d, Source::Store)));
+        let store = font_store_dir(&self.env);
+        roots.extend(store.iter().cloned().map(|d| (d, Source::Store)));
         roots.extend(app_dirs.iter().map(|d| (d.clone(), Source::App)));
 
         let mut named: Vec<PathBuf> = Vec::new();
@@ -1591,6 +1592,7 @@ impl Catalog {
             ignore_case,
             confined: Vec::new(),
             first: Vec::new(),
+            store_staging: None,
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
             named_files: HashSet::new(),
@@ -1601,6 +1603,7 @@ impl Catalog {
             files: Vec::new(),
         };
         walk.confined = confined_dirs.iter().map(|dir| walk.key(dir)).collect();
+        walk.store_staging = store.map(|dir| walk.key(&dir.join(STORE_STAGING_DIR)));
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
         walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
@@ -1706,6 +1709,9 @@ impl Drop for Watch {
     }
 }
 
+/// The font store keeps unfinished downloads here, separate from installed faces.
+pub(crate) const STORE_STAGING_DIR: &str = ".staging";
+
 /// The files of one scan: each folder and file once, however links lead back to it.
 struct Walk {
     ignore_case: bool,
@@ -1713,6 +1719,7 @@ struct Walk {
     confined: Vec<PathBuf>,
     /// The keys of the app's folders and the font store, whose files a change check compares first.
     first: Vec<PathBuf>,
+    store_staging: Option<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
@@ -1740,11 +1747,18 @@ impl Walk {
         self.confined.iter().any(|dir| key.starts_with(dir))
     }
 
+    fn staged(&self, key: &Path) -> bool {
+        self.store_staging.as_ref().is_some_and(|dir| key.starts_with(dir))
+    }
+
     /// Walks `dir` and its subfolders. With `named` (a folder a lister or the font service named) every file found in
     /// it counts as named, a link's target outside the folder included, and a folder the walk of the font folders
     /// already listed is listed again to mark its files.
     fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
         let key = self.key(dir);
+        if self.staged(&key) {
+            return;
+        }
         let confined = self.confined(&key);
         let new = self.seen_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
@@ -1789,6 +1803,9 @@ impl Walk {
     /// found in a folder a lister named.
     fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
         let key = self.key(&path);
+        if self.staged(&key) {
+            return;
+        }
         let first = self.first.iter().any(|dir| key.starts_with(dir));
         if by_name || named {
             self.named_files.insert(key.clone());
