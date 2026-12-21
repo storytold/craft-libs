@@ -9,7 +9,7 @@
 
 use std::fmt::Write;
 
-use crate::lutfile::{LutError, LutFile, MAX_SIZE};
+use crate::lutfile::{LutError, LutFile, MAX_SIZE, THREE_DL_12_BIT};
 
 /// Single-line metadata for exported text tables. Copyright is already formatted by the caller.
 #[non_exhaustive]
@@ -61,17 +61,25 @@ fn copyright(output: &mut String, metadata: &Metadata<'_>) -> Result<(), LutErro
 
 /// Write a 3DL table with rounded 10-bit shaper and 12-bit samples, blue varying fastest.
 ///
-/// Rejects incomplete, nonfinite, out-of-range or non-identity-domain tables. A consumer that
-/// cannot infer depth from low-amplitude samples must read this with explicit 12-bit scaling.
+/// Rejects incomplete, nonfinite, out-of-range or non-identity-domain tables.
+/// For tables with only zero and one codes, a `Mesh` header declares the depth where possible.
+/// Other grid sizes use a `#Craft-3DL-Output-Bits: 12` comment. Readers that ignore that
+/// comment need explicit 12-bit scaling for these tables.
 pub fn write_3dl(lut: &LutFile, metadata: &Metadata<'_>) -> Result<String, LutError> {
     let mut output = prepare(lut, metadata)?;
     writeln!(output, "#Created by: {}\n#Description: {}", metadata.creator, metadata.description)
         .map_err(|_| error("could not format LUT header"))?;
     copyright(&mut output, metadata)?;
-    if lut.size == 3 {
-        // Three shaper numbers also look like a node row. Declare the 2^1+1 grid and
-        // output depth explicitly so readers can distinguish its 27 nodes from the shaper.
-        output.push_str("3DMESH\nMesh 1 12\n");
+    let quantize = |v: f32| (v * 4095.0).round() as u16;
+    // A three-value shaper is ambiguous with a node, and a peak code of one with normalized floats.
+    if lut.size == 3 || lut.data.iter().all(|&v| quantize(v) <= 1) {
+        let intervals = lut.size - 1;
+        if intervals >= 2 && intervals.is_power_of_two() {
+            writeln!(output, "3DMESH\nMesh {} 12", intervals.ilog2()).map_err(|_| error("could not format LUT mesh"))?;
+        } else {
+            output.push_str(THREE_DL_12_BIT);
+            output.push('\n');
+        }
     }
     for i in 0..lut.size {
         if i != 0 {
@@ -86,7 +94,6 @@ pub fn write_3dl(lut: &LutFile, metadata: &Metadata<'_>) -> Result<String, LutEr
             for b in 0..lut.size {
                 let at = ((b * lut.size + g) * lut.size + r) * 3;
                 let row = lut.data.get(at..at + 3).ok_or_else(|| error("incomplete LUT row"))?;
-                let quantize = |v: f32| (v * 4095.0).round() as u16;
                 let [r, g, b] = row else { return Err(error("incomplete LUT row")) };
                 writeln!(output, "{} {} {}", quantize(*r), quantize(*g), quantize(*b)).map_err(|_| error("could not format LUT row"))?;
             }

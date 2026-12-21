@@ -54,6 +54,26 @@ fn three_dl_shaper_quantization_and_blue_fastest_order() {
 }
 
 #[test]
+fn one_code_3dl_exports_keep_their_depth_in_the_picker_reader() {
+    for size in [2, 3, 7, 9] {
+        let lut = LutFile::from_fn("dark", size, |rgb| rgb.map(|v| v / 4095.0)).unwrap();
+        let text = write_3dl(&lut, &metadata()).unwrap();
+        let loaded = craft_cms::lutfile::parse("dark.3dl", text.as_bytes()).unwrap();
+        assert_eq!(loaded.size, size);
+        for (&actual, &original) in loaded.data.iter().zip(&lut.data) {
+            let expected = (original * 4095.0).round() / 4095.0;
+            assert_eq!(actual, expected, "grid {size}");
+        }
+    }
+}
+
+#[test]
+fn legacy_zero_and_one_3dl_nodes_remain_normalized() {
+    let text = "# legacy table\n0 1023\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
+    assert_eq!(parse_3dl(text).unwrap().data, LutFile::identity(2).unwrap().data);
+}
+
+#[test]
 fn three_dl_low_amplitude_uses_existing_standard_twelve_bit_policy() {
     // The Integer policy would infer 8 bits here; Standard explicitly retains the 12-bit floor.
     // No parser change is needed to distinguish this export from a legacy low-depth file.
