@@ -109,12 +109,16 @@ fn a_double_click_on_a_tab_minimizes_and_restores_its_group() {
 }
 
 /// The pointer counts a click after any press as a second click, so a click on the tab that slid under the pointer
-/// right after a middle click closed the tab there is no double click on it: the group stays open. Guards the rapid
+/// right after a middle click closed the tab there is no double click on it, though that tab was picked a while before:
+/// the group stays open. Guards the rapid
 /// closing of tabs, whose next click would otherwise minimize the group.
 #[trial]
 fn a_click_on_the_tab_that_slid_under_a_closed_one_does_not_minimize() {
     let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true).tab_close_buttons(true));
     let at = fixture.by_label("Panel 4").expect("Panel 4's tab shows").rect.center();
+    // Panel 5 was picked a while ago: the pick is too old to start a double click.
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
+    fixture.click_at(five).idle(2);
     fixture.advance(1.0);
     fixture.frame(vec![pointer::moved(at)]);
     fixture.frame(vec![pointer::middle(at, true)]);

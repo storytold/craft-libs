@@ -119,7 +119,7 @@ pub struct DockConfig {
     pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
-    /// A double click on a panel's tab minimizes its group to its tab row, or restores a minimized group, in dock
+    /// A plain double click on a panel's tab minimizes its group to its tab row, or restores a minimized group, in dock
     /// columns, their flyouts and floating windows, as one on the strip's empty room does; an accordion section opens or
     /// closes. Groups in the docked tree do not minimize. The second press acts as it goes down, so a double press that
     /// turns into a drag also drags the tab, as on the empty room. The first click shows the tab as any click

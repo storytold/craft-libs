@@ -285,9 +285,10 @@ struct MenuAsked(Option<Pos2>);
 /// The tab last picked, whether the group was minimized then, and the clock at the pick. The first click of a double
 /// click on a tab picks it, and the host restores a minimized group to show a tab that was not in front, so the second
 /// press aims for the other state from the one the first click found, not a toggle of what that click left. The
-/// pointer counts a second click after any press, so a second press counts only on the tab its first click picked,
-/// within the double-click time: after a press that picked nothing (a tab's close button, a middle click, the empty
-/// room) or another tab, the tab that slid under the pointer is only picked.
+/// pointer counts a second click after any press, so a second press counts only on the tab last picked, within the
+/// double-click time of that pick: after a press that picked nothing (a tab's close button, a middle click, the empty
+/// room) or another tab, the tab that slid under the pointer is only picked. A Shift or Cmd/Ctrl click on the shown
+/// tab reports no pick, so only a plain double click minimizes from it.
 #[derive(Clone, Copy, Default)]
 struct TabPick(Option<(PanelKey, bool, f64)>);
 
