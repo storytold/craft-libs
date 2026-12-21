@@ -5471,7 +5471,7 @@ dependencies = [
 name = "craft-window"
 version = "0.1.0"
 dependencies = [
- "block2",
+ "block2 0.6.2",
  "craft-appkit",
  "craft-atomic",
  "craft-behavior",
