@@ -438,10 +438,16 @@ fn properties_forms_can_scroll_the_last_field_above_the_footer() {
         });
         fixture.window(Vec2::new(800.0, 500.0)).idle(6);
         let viewport = fixture.ctx().viewport_rect();
-        let initial_ok = fixture.by_label("OK").expect("footer button before scrolling").rect;
-        assert!(viewport.contains_rect(initial_ok), "held={hold_ok}: the footer starts inside {viewport:?}");
+        let initial_ok = fixture.by_label("OK").expect("footer button before scrolling");
+        let visible = fixture.platform_tree().bounds_of(initial_ok.node).expect("initial footer bounds");
         assert!(
-            fixture.by_label("Option 23").is_none_or(|last| !viewport.contains_rect(last.rect) || last.rect.bottom() > initial_ok.top()),
+            viewport.contains_rect(initial_ok.rect) && visible.is_positive() && visible.contains_rect(initial_ok.rect),
+            "held={hold_ok}: the footer starts fully visible inside {viewport:?}"
+        );
+        assert!(
+            fixture.by_label("Option 23").is_none_or(|last| {
+                fixture.platform_tree().bounds_of(last.node).is_none_or(|visible| !visible.is_positive() || !visible.contains_rect(last.rect))
+            }),
             "held={hold_ok}: the last option must start outside the visible body"
         );
         let first = fixture.by_label("Option 0").expect("first option").rect;
@@ -450,12 +456,13 @@ fn properties_forms_can_scroll_the_last_field_above_the_footer() {
             fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
         }
         fixture.settle();
-        let last = fixture.by_label("Option 23").expect("last option").rect;
-        let ok = fixture.by_label("OK").expect("footer button").rect;
-        assert!(viewport.contains_rect(ok), "held={hold_ok}: footer {ok:?} must stay inside {viewport:?}");
-        assert!(
-            viewport.contains_rect(last) && last.bottom() <= ok.top(),
-            "held={hold_ok}: last option {last:?} must be visible above footer {ok:?}"
-        );
+        let last = fixture.by_label("Option 23").expect("last option");
+        let ok = fixture.by_label("OK").expect("footer button");
+        for target in [&last, &ok] {
+            let visible = fixture.platform_tree().bounds_of(target.node).expect("platform bounds");
+            assert!(visible.is_positive() && visible.contains_rect(target.rect), "held={hold_ok}: {target:?} must be fully visible: {visible:?}");
+        }
+        assert!(viewport.contains_rect(ok.rect), "held={hold_ok}: footer must stay inside {viewport:?}");
+        assert!(viewport.contains_rect(last.rect) && last.rect.bottom() <= ok.rect.top(), "held={hold_ok}: last option must be above the footer");
     }
 }
