@@ -792,6 +792,11 @@ fn peer_quit_waits_for_the_focused_draft() {
     assert!(!take_peer_quit(&frames.ctx));
     frames.idle(1, &mut show);
     assert_eq!(*draft.commits.borrow(), [DRAFT]);
+    // A further edit arrived while the root was waiting for the first commit.
+    frames.frame(vec![Event::Text("!".into())], &mut show);
+    assert!(!take_peer_quit(&frames.ctx));
+    frames.idle(1, &mut show);
+    assert_eq!(draft.commits.borrow().len(), 2);
     assert!(take_peer_quit(&frames.ctx));
     assert!(!take_peer_quit(&frames.ctx));
 }
