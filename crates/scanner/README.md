@@ -281,8 +281,9 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   `ScanError::stop_outcome` for a failed scan, as for Windows: `StopOutcome::Cancelled` means the driver disabled
   the scan after the stop, and `StopOutcome::Unconfirmed` that it did not, so the scanner may still be running.
   Both name the source the driver reported once a page was ready, when the person changed it in the driver's own
-  window, also for a scan stopped before its first page. `TwainScan::dpi` is the first page's resolution, 0 when the
-  driver gave that page none, whatever later pages report (`TwainScan::page_dpi`).
+  window, also for a scan stopped before its first page. `TwainScan::dpi` is the first page's resolution, whatever
+  later pages report (`TwainScan::page_dpi`). When the driver gave that page none, it is the requested resolution if
+  the driver's window stayed hidden, and 0 if the driver showed its window.
   The driver is asked to keep its progress window off as well as its settings window, since progress goes to
   `report` and a stop comes from `cancelled`; a driver without that setting still scans, and may show its window.
 - A TWAIN driver runs inside the app, so a driver that crashes takes the open documents with it (RFC-0137).
