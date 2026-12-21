@@ -407,6 +407,46 @@ fn a_lane_and_a_marker_strip_hold_their_menu_target_while_it_is_open() {
     assert_eq!(held.borrow().2, None, "the strip lets its marker go when the menu closes");
 }
 
+/// A host building the line on demand only has to sample the clips inside the lane's time window.
+#[trial]
+fn scrolling_a_lane_requests_only_the_curves_in_view() {
+    use craft_timeline::ui::ClipLane;
+    use craft_timeline::{ClipId, ClipInfo, TrackId};
+
+    let offset = Rc::new(std::cell::Cell::new(0.0));
+    let start = offset.clone();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let asked = calls.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let clip = |id, from| ClipInfo {
+            id: ClipId(id),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(from), seconds(from + 2.0)),
+            name: "Automation",
+            enabled: true,
+            ..Default::default()
+        };
+        let clips = [clip(1, 1.0), clip(2, 51.0)];
+        let line = |id| {
+            asked.borrow_mut().push(id);
+            None
+        };
+        let view = Bind::given(TimeView::new(seconds(start.get()), 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(100.0)).strip().show(ui, |ui, _| {
+            ClipLane::new(&clips).lines(&line, None).show(ui);
+        });
+    });
+    fixture.room(vec2(900.0, 160.0));
+    for (from, visible) in [(0.0, ClipId(1)), (50.0, ClipId(2))] {
+        offset.set(from);
+        fixture.settle();
+        calls.borrow_mut().clear();
+        fixture.idle(1);
+        let calls = calls.borrow();
+        assert!(!calls.is_empty() && calls.iter().all(|&id| id == visible), "{calls:?}");
+    }
+}
+
 /// A clip's hint is the frame's hovered hint while the pointer rests on the clip, its value line included (LoopCraft's
 /// automation clip shows its hint anywhere over it), as a hint well reads it after the lane shows; a clip with no hint
 /// leaves the record empty.

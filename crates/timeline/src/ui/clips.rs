@@ -1448,7 +1448,14 @@ impl<'a> ClipLane<'a> {
             return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), band(geometry.lane))]).unwrap_or_default();
         }
         let Some(line_of) = self.clip_line else { return Vec::new() };
-        self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(geometry.body(clip)?)))).collect()
+        self.clips
+            .iter()
+            .filter_map(|clip| {
+                // The host can sample the whole automation curve to answer this request.
+                let body = geometry.body(clip)?;
+                Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(body)))
+            })
+            .collect()
     }
 
     /// The transition spans, with the lane's snap targets.
