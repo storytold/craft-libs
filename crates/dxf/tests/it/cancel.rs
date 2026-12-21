@@ -138,7 +138,7 @@ fn the_progress_total_counts_the_groups_the_parser_reads_past_a_spaced_eof() {
 /// the progress is told is the groups the parser read, not those after the end.
 #[test]
 fn the_progress_total_stops_at_every_eof_the_parser_stops_at() {
-    for eof in ["00\nEOF", "+0\nEOF", " 0 \nEOF", "0\n\\U+0045OF", "0\nEOF  ", "0\nE\\U+004FF"] {
+    for eof in ["00\nEOF", "+0\nEOF", " 0 \nEOF", "0\n\\U+0045OF", "0\nEOF  ", "0\nE\\U+004FF", "0\nEOF\u{a0}"] {
         let mut text = format!("0\nSECTION\n{eof}\n");
         text.push_str(&"1\nx\n".repeat(8192));
         let tags = parse(text.as_bytes()).unwrap().len();
@@ -185,4 +185,21 @@ fn a_binary_file_read_twice_reports_completion_only_after_its_second_reading() {
 
 fn binary_sentinel() -> Vec<u8> {
     b"AutoCAD Binary DXF\r\n\x1a\0".to_vec()
+}
+
+/// In a file that is not valid UTF-8 the parser still decodes each line that is valid UTF-8 as UTF-8, so `EOF` followed
+/// by the two bytes C2 A0 is `EOF` and a no-break space there, and ends the data: the count must end at the same
+/// group, not read on (and not stop earlier).
+#[test]
+fn the_progress_total_ends_where_the_parser_ends_at_an_eof_with_a_no_break_space_in_a_file_that_is_not_utf8() {
+    let mut bytes = b"0\nSECTION\n1\ncaf\xE9\n0\nEOF\xC2\xA0\n".to_vec();
+    for _ in 0..8192 {
+        bytes.extend_from_slice(b"1\nx\n");
+    }
+    let tags = parse(&bytes).unwrap().len();
+    assert_eq!(tags, 3, "the parser ends at that value");
+    let mut reports: Vec<(u64, u64)> = Vec::new();
+    parse_with_cancel(&bytes, &|| false, &mut |done, total| reports.push((done, total))).unwrap();
+    assert_eq!(reports.last().copied(), Some((tags as u64, tags as u64)), "{reports:?}");
+    assert!(reports.iter().all(|&(_, t)| t == tags as u64), "{reports:?}");
 }

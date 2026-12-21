@@ -408,8 +408,14 @@ pub fn parse_with_limit_and_cancel(
 
 /// The nonblank group-code/value pairs of an ASCII file (LF, CRLF and a lone CR each end a
 /// line), up to EOF just as the parser stops there. Blank lines do not count. The bytes are read before
-/// they are decoded, so whitespace that only a code page makes of a byte (a no-break space after `EOF`
-/// in a single-byte page) is not seen here as the parser sees it. That gap is not new, and decoding
+/// they are decoded, so the count can differ from the parser's where decoding matters. A value line that
+/// is valid UTF-8 is trimmed by Unicode rules here, as the parser trims it (it decodes such a line as UTF-8
+/// in a single-byte-page file too); a value line that is not valid UTF-8 never ends the data here, though
+/// a code page can make a space of a trailing byte (0xA0 in a Western page), and a group-code line is
+/// trimmed of ASCII spaces only, so a vertical tab or a Unicode space beside the `0` stops the parser
+/// but not the count. Those leave the total larger than the groups read (and can make
+/// [`parse_with_limit`] refuse a file as too large); none is new. In a file of an East Asian page, which
+/// the parser decodes as a whole, a crafted value could instead end the count before the parser (by reading; not tried). Decoding
 /// the file first would cost this pass its point.
 fn count_ascii_pairs(bytes: &[u8]) -> usize {
     count_ascii_pairs_checked(bytes, || false).unwrap_or(0)
