@@ -1207,7 +1207,9 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
-            if let Some(revision) = history_target(ui) {
+            if let Some(target) = option.range_edit_target() {
+                slider = slider.edit_target(target.with(history_target(ui).unwrap_or_default()));
+            } else if let Some(revision) = history_target(ui) {
                 slider = slider.edit_target(revision);
             }
             if short {
@@ -1219,6 +1221,9 @@ impl<'p> Pass<'p> {
             // An arrow step leaves typed values at the row's decimals; they commit when the field does, as snapped ones do.
             if let Some(typed) = typed_places(&option, places, step) {
                 slider = slider.typed_decimals(typed).commit_typed(true).stored_offsets(places.map(|places| places as usize));
+            }
+            if let Some(typed) = option.range_typed_decimals {
+                slider = slider.typing_decimals(typed).commit_typed(true);
             }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
@@ -1368,7 +1373,15 @@ impl<'p> Pass<'p> {
                 if let Some(tip) = line.param.tooltip_text() {
                     field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
                 }
-                let shown = number_after_undo(ui, field).show(ui);
+                let field = match option.range_typed_decimals {
+                    Some(typed) => field.typing_decimals(typed).commit_typed(true).snap_typed(false),
+                    None => field,
+                };
+                let field = match option.range_edit_target() {
+                    Some(target) => field.edit_target(target.with(history_target(ui).unwrap_or_default())),
+                    None => number_after_undo(ui, field),
+                };
+                let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }

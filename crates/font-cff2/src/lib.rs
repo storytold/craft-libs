@@ -79,6 +79,22 @@ pub struct Tables {
 /// Glyphs must be in glyph ID order, starting with .notdef.
 /// The byte limit bounds the combined size of the returned tables.
 pub fn encode(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], byte_limit: usize) -> Result<Tables, String> {
+    encode_tables(axis_count, regions, glyphs, byte_limit, true)
+}
+
+/// Encode advances in HVAR and obtain side bearings from the interpolated CFF2 outlines.
+/// Use this when a glyph's horizontal extrema can change between supplied designs.
+pub fn encode_advance_only(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], byte_limit: usize) -> Result<Tables, String> {
+    encode_tables(axis_count, regions, glyphs, byte_limit, false)
+}
+
+fn encode_tables(
+    axis_count: u16,
+    regions: &[Vec<AxisRegion>],
+    glyphs: &[Glyph],
+    byte_limit: usize,
+    include_side_bearings: bool,
+) -> Result<Tables, String> {
     if axis_count == 0 || regions.len() > usize::from(u16::MAX) || glyphs.is_empty() || glyphs.len() > usize::from(u16::MAX) {
         return Err("Invalid CFF2 axis, region or glyph count.".into());
     }
@@ -111,10 +127,10 @@ pub fn encode(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], by
             if variation.advance_delta != 0 {
                 advance.push((region.clone(), variation.advance_delta));
             }
-            if variation.left_bearing_delta != 0 {
+            if include_side_bearings && variation.left_bearing_delta != 0 {
                 left_bearing.push((region.clone(), variation.left_bearing_delta));
             }
-            if variation.right_bearing_delta != 0 {
+            if include_side_bearings && variation.right_bearing_delta != 0 {
                 right_bearing.push((region.clone(), variation.right_bearing_delta));
             }
         }
@@ -142,8 +158,10 @@ pub fn encode(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], by
         bytes = bytes.checked_add(program.len()).filter(|&total| total <= byte_limit).ok_or("CFF2 exceeds the font byte limit.")?;
         programs.push(program);
         advances.push(metrics.add_deltas(advance));
-        left_bearings.push(metrics.add_deltas(left_bearing));
-        right_bearings.push(metrics.add_deltas(right_bearing));
+        if include_side_bearings {
+            left_bearings.push(metrics.add_deltas(left_bearing));
+            right_bearings.push(metrics.add_deltas(right_bearing));
+        }
     }
     let store = if data.is_empty() {
         Vec::new()
@@ -169,7 +187,9 @@ pub fn encode(axis_count: u16, regions: &[Vec<AxisRegion>], glyphs: &[Glyph], by
             .map(|&index| remap.get(index).map(u32::from).ok_or_else(|| "Missing HVAR metric delta".into()))
             .collect::<Result<DeltaSetIndexMap, String>>()
     };
-    let hvar = Hvar::new(store, Some(mapping(&advances)?), Some(mapping(&left_bearings)?), Some(mapping(&right_bearings)?));
+    let (left_bearing_map, right_bearing_map) =
+        if include_side_bearings { (Some(mapping(&left_bearings)?), Some(mapping(&right_bearings)?)) } else { (None, None) };
+    let hvar = Hvar::new(store, Some(mapping(&advances)?), left_bearing_map, right_bearing_map);
     let hvar = write_fonts::dump_table(&hvar).map_err(|error| error.to_string())?;
     if cff2.len().checked_add(hvar.len()).is_none_or(|size| size > byte_limit) {
         return Err("CFF2 and HVAR exceed the font byte limit.".into());

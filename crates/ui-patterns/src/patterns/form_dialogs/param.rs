@@ -624,6 +624,8 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    /// Independent precision for typed range values, without adding a track step.
+    pub(crate) range_typed_decimals: Option<usize>,
     /// Optional number-field bounds independent of a range row's physical slider track.
     pub(crate) numeric_range: Option<RangeInclusive<f64>>,
     pub(crate) truncated_range_display: Option<usize>,
@@ -711,6 +713,8 @@ pub(crate) struct RowOptions {
     /// The keys a change of the row's value removes ([`Param::resets`]).
     resets: Vec<String>,
     on_change: Option<ChangeHook>,
+    /// A Range row's semantic edit target ([`Param::range_edit_target`]).
+    range_edit_target: Option<egui::Id>,
     /// All text controls in a hosted row share its draft owner, including custom controls.
     draft_owner: Option<egui::Id>,
     /// The row takes input only while the number under the key is above the bound ([`Param::enabled_above`]).
@@ -959,6 +963,15 @@ impl PartialEq for OptionPictures {
 }
 
 impl Param {
+    /// Identifies the semantic target of a Range row's edits. A changed key retires pending text and held
+    /// slider input even when the bound number stays equal; the row keeps its control identity and focus.
+    /// Combines with the dialog's Undo/Redo revision. Other row kinds ignore this Range-only option.
+    #[must_use]
+    pub fn range_edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.options.get_or_insert_default().range_edit_target = Some(crate::runtime::memory::unique(key));
+        self
+    }
+
     /// The stable draft owner of a hosted parameter row.
     pub(crate) fn draft_owner(dialog: egui::Id, key: &str) -> egui::Id {
         dialog.with(("param", key))
@@ -1723,6 +1736,19 @@ impl Param {
         self
     }
 
+    /// Keeps a range row's typed values at `places` decimal places without changing its slider's stops or its
+    /// arrow, wheel and scrub steps. The field commits the value when editing ends. Other row kinds are unchanged.
+    /// Displayed precision is capped at twelve places, as on the native number field. A row's [`decimals`](Self::decimals)
+    /// still sets the precision it stores; use this option alone to keep fractional values independently of the step.
+    /// A length row applies these places in its shown unit, keeping its unit parser and step.
+    #[must_use]
+    pub fn typed_decimals(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().range_typed_decimals = Some(places);
+        }
+        self
+    }
+
     /// Cuts a range row's displayed decimals toward zero, leaving stored defaults, steps and typed-value rules unchanged.
     #[must_use]
     pub fn truncated_range_display(mut self, places: usize) -> Self {
@@ -2269,6 +2295,11 @@ impl Param {
 }
 
 impl RowOptions {
+    /// The explicit semantic target of a Range row's text and slider edits.
+    pub(crate) fn range_edit_target(&self) -> Option<egui::Id> {
+        self.range_edit_target
+    }
+
     /// The decimals a range row stores, or `None` for as typed.
     pub(crate) fn range_places(&self) -> Option<u32> {
         self.range_decimals
