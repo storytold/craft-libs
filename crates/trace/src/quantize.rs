@@ -73,7 +73,7 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
             // along the cut edge (see `choosing_pixels`).
             let choose = choosing_pixels(img, true);
             let own = own_colours(img);
-            let own_choosing = own_colours_among(img, &choose);
+            let own_choosing = choosing_own_colours(img, &choose, &own);
             let histogram = |only_own: bool| {
                 let mut hist = [0u64; 256];
                 for ((p, &f), &c) in img.rgba.as_chunks::<4>().0.iter().zip(&own_choosing).zip(&choose) {
@@ -108,7 +108,7 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
             // along the cut edge (see `choosing_pixels`).
             let choose = choosing_pixels(img, false);
             let own = own_colours(img);
-            let own_choosing = own_colours_among(img, &choose);
+            let own_choosing = choosing_own_colours(img, &choose, &own);
             let (mut all, mut every, mut calm) = (vec![Bin::default(); 1 << 15], vec![Bin::default(); 1 << 15], vec![Bin::default(); 1 << 15]);
             for ((p, &f), &c) in pixels.iter().zip(&own_choosing).zip(&choose) {
                 if p[3] >= 128 {
@@ -213,6 +213,12 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
 fn own_colours(img: &Raster) -> Vec<bool> {
     let opaque: Vec<bool> = img.rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128).collect();
     own_colours_among(img, &opaque)
+}
+
+/// When the palette chooses every opaque pixel, the neighborhood classification is the
+/// one already computed for all opaque pixels. Only a differing mask needs another walk.
+fn choosing_own_colours(img: &Raster, choose: &[bool], own: &[bool]) -> Vec<bool> {
+    if choose.iter().copied().eq(img.rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128)) { own.to_vec() } else { own_colours_among(img, choose) }
 }
 
 /// [`own_colours`] among the pixels that `among` marks: the others are neither own colours nor
