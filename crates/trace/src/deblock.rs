@@ -105,10 +105,10 @@ fn grid(img: &Raster) -> Option<Grid> {
     let mut previous_row = vec![None; w];
     for y in 0..h {
         let mut previous_pixel = None;
-        for x in 0..w {
+        for (x, previous) in previous_row.iter_mut().enumerate() {
             let here = px.get(y * w + x).and_then(luma);
             let left = std::mem::replace(&mut previous_pixel, here);
-            let above = std::mem::replace(&mut previous_row[x], here);
+            let above = std::mem::replace(previous, here);
             let Some(here) = here else { continue };
             let add = |bins: &mut ([f64; SPAN], [u64; SPAN]), at: usize, other: Option<u8>| {
                 if let Some(step) = other.map(|o| f64::from(here.abs_diff(o))).filter(|&s| s < EDGE) {
