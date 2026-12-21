@@ -167,8 +167,7 @@ impl<'a> RibbonGroup<'a> {
                     }
                     // The separator stops a row gap short of the body's top and of the ribbon's foot, so it reads as
                     // a light break between groups rather than a frame.
-                    let inset = Gap::Row.points(ui);
-                    Divider::vertical().inset(inset).show(ui);
+                    Divider::vertical().inset().show(ui);
                 });
             })
             .output
