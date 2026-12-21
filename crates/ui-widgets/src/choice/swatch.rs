@@ -402,7 +402,8 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[prop]
     face: Option<FacePaint>,
     /// The color a well of one color draws in place of its own, for a host that previews how the color comes out (its
-    /// nearest printable one). The accessible value, the color request and the host's data keep the well's own color.
+    /// nearest printable one). A custom [`FacePaint`] takes precedence. The accessible value, color request, and host
+    /// data keep the well's own color.
     #[prop]
     drawn: Option<Srgba>,
     /// The shape of the well.
@@ -881,7 +882,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let drawn = match self.fill {
-            SwatchFill::Color(Mixed::Same(_)) => self.drawn.map(|color| SwatchFill::Color(Mixed::Same(color))),
+            SwatchFill::Color(Mixed::Same(_)) if self.face.is_none() => self.drawn.map(|color| SwatchFill::Color(Mixed::Same(color))),
             _ => None,
         };
         let face = Face {
