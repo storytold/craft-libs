@@ -66,27 +66,25 @@ impl Cells<'_, '_> {
     }
 
     fn star_corner_row(&mut self, ui: &mut Ui, cell: NumberCell, side: CornerSide, other: f64, linked: bool) {
-        if !linked {
-            self.number_row(ui, cell, |value| side.change(value, other));
-            return;
-        }
         let (events, alert) = Field::new(cell.caption.clone())
             .id_salt(cell.key)
             .side(SideLabel::new().scrub(true))
             .show(ui, |ui, row| {
                 let (events, alert) = cell.show(ui);
-                let start = row.memory::<Option<(GestureId, f64)>>();
+                let start = row.memory::<Option<CornerGesture>>();
                 let mut mapped = EditEvents::new();
                 for event in events {
                     let id = event.id();
                     if let Some(id) = id
                         && matches!(event, EditEvent::Begin { .. })
                     {
-                        // Host feedback can pair both corners before the next pass; undo needs the original other side.
-                        *start = Some((id, other));
+                        // Later link changes apply to the next edit. Keep this gesture's mode and opening pair.
+                        *start = Some(CornerGesture { id, other, linked });
                     }
-                    let original_other = (*start).filter(|(gesture, _)| Some(*gesture) == id).map_or(other, |(_, radius)| radius);
-                    let mut change = event.map(|value| side.change(value, value));
+                    let editing = start.filter(|gesture| Some(gesture.id) == id);
+                    let original_other = editing.map_or(other, |gesture| gesture.other);
+                    let edit_linked = editing.map_or(linked, |gesture| gesture.linked);
+                    let mut change = event.map(|value| side.change(value, if edit_linked { value } else { other }));
                     match &mut change {
                         EditEvent::Begin { before, .. }
                         | EditEvent::Commit { before, .. }
@@ -94,8 +92,7 @@ impl Cells<'_, '_> {
                         | EditEvent::Cancel { before: Some(before), .. } => side.restore_other(before, original_other),
                         _ => {}
                     }
-                    if matches!(change, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && start.is_some_and(|(gesture, _)| Some(gesture) == id)
-                    {
+                    if matches!(change, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && editing.is_some() {
                         *start = None;
                     }
                     mapped.push(change);
@@ -107,6 +104,13 @@ impl Cells<'_, '_> {
         self.events.extend(events);
         self.alert(alert);
     }
+}
+
+#[derive(Clone, Copy)]
+struct CornerGesture {
+    id: GestureId,
+    other: f64,
+    linked: bool,
 }
 
 #[derive(Clone, Copy)]

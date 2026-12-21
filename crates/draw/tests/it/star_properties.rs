@@ -218,3 +218,73 @@ fn linked_star_corner_memory_is_evicted_when_the_panel_unmounts() {
 
     assert_eq!(unmount(true), unmount(false), "removing the panel cannot leave orphaned linked-corner state");
 }
+
+#[trial]
+fn linked_star_unlink_during_scrub_restores_starting_pair() {
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::cell::Cell;
+
+    for accessible in [true, false] {
+        let state = Rc::new(RefCell::new(LinkedCorners { pair: START_CORNERS, events: Vec::new() }));
+        let shown = Rc::clone(&state);
+        let linked = Rc::new(Cell::new(true));
+        let mode = Rc::clone(&linked);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            let (outer, inner) = host.pair;
+            let shape = LiveShape::Star(StarProperties::new(180.0, 75.0, 5, outer).corner_radii(inner, mode.get()));
+            let appearance = ShapeAppearance::new(Paint::None, Paint::None, 0.0);
+            for event in ShapePanel::new("Shape properties", &shape, &appearance, 72.0).show(ui).events {
+                match event.landed() {
+                    Some(ShapeChange::StarCornerRadii { outer, inner }) => host.pair = (*outer, *inner),
+                    Some(ShapeChange::StarCornersLinked(next)) => mode.set(*next),
+                    _ => {}
+                }
+                host.events.push(event);
+            }
+        });
+        fixture.settle();
+        let at = fixture.by_label("Outer corner radius").expect("outer caption").center();
+        let delta = egui::vec2(40.0, 0.0);
+        fixture.drag_hold_at(at, delta).settle();
+        let preview = state.borrow().pair;
+        assert_eq!(preview.0, preview.1);
+        assert_ne!(preview, START_CORNERS, "the held scrub reached a live linked preview");
+        let (id, before) = state
+            .borrow()
+            .events
+            .iter()
+            .find_map(|event| match event {
+                EditEvent::Begin { id, before: craft_behavior::Mixed::Same(before), .. } => Some((*id, corner_pair(before))),
+                _ => None,
+            })
+            .expect("the scrub begins");
+        assert_eq!(before, START_CORNERS);
+        if accessible {
+            let toggle = fixture.by_label("Link corner radii").expect("the toggle is accessible");
+            fixture.access(AccessActionKind::Click, &toggle).settle();
+            assert!(state.borrow().events.iter().any(|event| matches!(event.landed(), Some(ShapeChange::StarCornersLinked(false)))));
+        } else {
+            linked.set(false);
+            fixture.frame(Vec::new());
+        }
+        assert!(!linked.get(), "a mode change must actually reach the panel");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.release_at(at + delta).settle();
+
+        let host = state.borrow();
+        let cancels: Vec<_> = host
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Cancel { id: ended, before: Some(craft_behavior::Mixed::Same(before)), .. } if *ended == id => Some(corner_pair(before)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancels, [START_CORNERS], "same gesture must restore the opening pair, accessible={accessible}: {:?}", host.events);
+        assert_eq!(host.pair, START_CORNERS);
+        drop(host);
+        enter(&mut fixture, "Outer corner radius", "10");
+        assert_eq!(state.borrow().pair, (10.0, START_CORNERS.1), "link changes apply to the next edit");
+    }
+}
