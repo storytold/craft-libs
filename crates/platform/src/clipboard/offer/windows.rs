@@ -210,18 +210,31 @@ pub(super) fn app(_state: &mut State, mime: &str, limit: u64, _offered: &mut Opt
 /// Makes up to three attempts when the clipboard sequence changes, and is `Busy` when it changed
 /// during all three.
 pub(super) fn read_image(_state: &mut State, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    read_bitmap(limit, true)
+}
+
+pub(super) fn read_dib_image(limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    read_bitmap(limit, false)
+}
+
+fn read_bitmap(limit: u64, include_png: bool) -> Result<Option<ClipboardImage>, ClipboardError> {
     read_stable(|| {
         let sequence = raw::seq_num();
         let mut changed = false;
-        let read = read_image_once(limit, sequence, &mut changed);
+        let read = read_image_once(limit, sequence, &mut changed, include_png);
         (read, changed || raw::seq_num() != sequence)
     })
 }
 
-fn read_image_once(limit: u64, sequence: Option<NonZeroU32>, changed: &mut bool) -> Result<Option<ClipboardImage>, ClipboardError> {
+fn read_image_once(
+    limit: u64,
+    sequence: Option<NonZeroU32>,
+    changed: &mut bool,
+    include_png: bool,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
     let mut too_large = false;
     let mut present = false;
-    if let Some(format) = register(PNG_FORMAT) {
+    if include_png && let Some(format) = register(PNG_FORMAT) {
         // Encoded PNGs can use 16 bits per channel and include headers and padding.
         let clipboard = open()?;
         let png = copy_bitmap(format, limit.saturating_mul(3).saturating_add(65_536));
