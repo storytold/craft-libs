@@ -1155,10 +1155,12 @@ fn home_divider(ui: &mut Ui) {
     let _ = Stack::new().show_at_taking_room(ui, line, |ui, _| ui.painter().extend(Rule::edge(&look, line, RectSide::Top, scale)));
 }
 
-/// Panel dividers can match the canvas surround exactly, so use existing muted ink on that surround.
+/// Panel dividers can match the surface Home stands on exactly (the canvas surround, or the start page's with
+/// `on_start_page`), so use existing muted ink there.
 fn home_edge(tokens: &Tokens) -> Rgba {
     let color = &tokens.color;
-    if color.line.divider == color.surface.canvas { color.text.faint } else { color.line.divider }
+    let hidden = [color.surface.canvas, color.surface.page].contains(&color.line.divider);
+    if hidden { color.text.faint } else { color.line.divider }
 }
 
 fn home_new_look(tokens: &Tokens) -> VariantLook {
