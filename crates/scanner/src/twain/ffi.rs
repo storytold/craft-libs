@@ -1330,6 +1330,8 @@ mod tests {
         callback: Option<Callback>,
         delivering: bool,
         refuses_close: bool,
+        /// A manager that refuses to close closes the next time it is asked.
+        relents: bool,
         answers_before: bool,
         page_per_metre: i32,
         transferred: bool,
@@ -1352,6 +1354,7 @@ mod tests {
             callback: None,
             delivering: false,
             refuses_close: false,
+            relents: false,
             answers_before: false,
             page_per_metre: 0,
             transferred: false,
@@ -1427,7 +1430,10 @@ mod tests {
                 TWRC_SUCCESS
             }
             (DAT_IDENTITY, MSG_GETNEXT) => fake.listing[1],
-            (DAT_PARENT, MSG_CLOSEDSM) if fake.refuses_close => TWRC_FAILURE,
+            (DAT_PARENT, MSG_CLOSEDSM) if fake.refuses_close => {
+                fake.refuses_close = !fake.relents;
+                TWRC_FAILURE
+            }
             // DAT_CALLBACK2, MSG_REGISTER_CALLBACK.
             (0x0012, 0x0902) => {
                 // SAFETY: the session passes a TW_CALLBACK2, which starts with the callback.
@@ -1586,6 +1592,19 @@ mod tests {
             // A manager left open keeps the crash marker for the next run to ask about; one that closed clears it.
             assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
         }
+    }
+
+    #[test]
+    fn a_manager_that_closes_when_asked_again_leaves_no_marker_and_no_error() {
+        let _fake = take_fake(Fake { refuses_close: true, relents: true, ..Fake::PLAIN });
+        let dir = tempfile::tempdir().unwrap();
+        let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+        let listing = marker.clone();
+        let listed = std::thread::spawn(move || (super::super::listed(&listing, || Ok(fake_session())).map(|sources| sources.len()), left_open()));
+        let (listed, open) = listed.join().expect("the listing thread");
+        assert!(!open, "the manager did not close when asked again");
+        assert_eq!(listed.ok(), Some(1), "a manager that closed was reported as left open");
+        assert_eq!(marker.left_over().unwrap(), None, "a manager that closed kept the marker for the next run to ask about");
     }
 
     #[test]

@@ -151,6 +151,10 @@ fn guarded<T>(
     })?;
     let result = work(&mut session);
     let closed = session.close();
+    // What `close` left open gets one more try as the session goes. Only a session still open after that keeps the
+    // marker and is the error: one the second try closed has closed.
+    drop(session);
+    let closed = closed.or_else(|error| if ffi::left_open() { Err(error) } else { Ok(()) });
     if closed.is_err() {
         flight.keep();
     }

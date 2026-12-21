@@ -1326,7 +1326,8 @@ Breaking (migrate as shown):
   `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
   the same `with_device_id`. A manager that did not close stays loaded, and `installed`, `TwainScanner::open` and
   `TwainJob::acquire` then return `Busy` until the app is restarted, whether or not the person agreed to reload, a
-  call made while that session was still ending included. A
+  call made while that session was still ending included. A manager that refuses to close after a listing or an
+  open and then closes when asked once more has closed: it keeps no marker and is no error. A
   driver that did not close when a scan ended by a panic, or after `TwainScanner::open` read what it offers, is
   treated the same: the marker stays for the next load to ask about, and the device waits for its check, which the
   open's error and the refusal of its next job name. A stop asked for after the last page reports `Completed` only
