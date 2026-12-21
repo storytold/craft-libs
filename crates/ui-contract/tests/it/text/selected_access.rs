@@ -2702,6 +2702,57 @@ fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
     }
 }
 
+/// A commit at the character limit takes only the room the text around it leaves, on its own, over a preedit, and
+/// before a request in the same pass. The character the codec rejects takes no room.
+#[trial]
+fn an_ime_commit_at_the_character_limit_preserves_unselected_text() {
+    let ime = |event| Event::Ime(event);
+    let preedit = || ime(egui::ImeEvent::Preedit { text: "!XY".into(), active_range_chars: None });
+    let commit = || ime(egui::ImeEvent::Commit("!XY".into()));
+    for (initial, expected) in [("Before7", "Before7"), ("Before", "BXefore")] {
+        for (composed, request_follows) in [(false, false), (true, false), (false, true), (true, true)] {
+            let options = TextOptions { limit: Some(7), ..TextOptions::default() };
+            let (mut fixture, value, id, _) = inspected_field(options, false, true);
+            *value.borrow_mut() = initial.into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, 1, 1)).settle();
+            if composed {
+                fixture.frame(vec![preedit()]).settle();
+            }
+            let mut events = vec![commit()];
+            if request_follows {
+                events.extend(select(&fixture, id, 0, 0));
+            }
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "into {initial:?}, composed {composed}, request follows {request_follows}");
+        }
+    }
+}
+
+/// Composing text a field keeps when the focus moves to another field takes only the room left, as a commit does.
+#[trial]
+fn composing_text_left_at_the_character_limit_preserves_unselected_text() {
+    let values = [Rc::new(RefCell::new("Before".to_owned())), Rc::new(RefCell::new(String::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), name) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let options = TextOptions { limit: Some(7), ..TextOptions::default() };
+            let mut text = value.borrow_mut();
+            let field = Field { common: Common::new(), value: Bind::bound(&mut *text), options, codec: FieldCodec::default(), debug: None };
+            id.set(field.label(name).id_salt(name).show(ui).response.id);
+        }
+    });
+    fixture.settle();
+    let [first, second] = ids.map(|id| id.get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, first, 1, 1)).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XY".into(), active_range_chars: None })]).settle();
+    fixture.frame(request(second.accesskit_id(), AccessAction::Focus, None)).settle();
+    assert_eq!(&*values[0].borrow(), "BXefore");
+}
+
 /// The 240-code-unit boundary accepts a whole-character prefix through the actual paste route.
 #[trial]
 fn a_240_unit_paste_preserves_complete_characters_and_the_caret() {

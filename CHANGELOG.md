@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: composed text no longer pushes other text out of a full field
+
+- Text committed through an input method, and composing text kept when the focus moves to another field, now takes only the room `TextOptions::limit` leaves. Before, it went in whole and the end of the field was cut off instead.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

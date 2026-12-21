@@ -264,6 +264,8 @@ pub(crate) struct AdapterIn<'a> {
     pub options: &'a TextOptions,
     pub arrow_only_step_separator: bool,
     pub escape_leaves: bool,
+    /// Whether the draft keeps an inserted character (`Codec::filter`).
+    pub filter: &'a dyn Fn(char) -> bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -570,15 +572,35 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     record_access_edits(input.ctx, input.id, state, &before, text, &changes);
 }
 
+/// The limits on text an input method puts into the draft.
+pub(crate) struct ImeRoom<'a> {
+    pub max_utf16_units: Option<usize>,
+    /// `TextOptions::limit`.
+    pub limit: Option<usize>,
+    pub filter: &'a dyn Fn(char) -> bool,
+}
+
+impl ImeRoom<'_> {
+    /// The start of `insert` that fits once it replaces `selection` (character indices), so the text around it stays
+    /// whole. The resolver drops the characters the codec rejects, so they take no room under the character limit.
+    fn fit<'t>(&self, text: &str, selection: std::ops::Range<usize>, insert: &'t str) -> &'t str {
+        let around = text.chars().count().saturating_sub(selection.len());
+        let insert = utf16_insert(text, selection, insert, self.max_utf16_units);
+        let Some(limit) = self.limit else { return insert };
+        let past = insert.char_indices().filter(|&(_, c)| (self.filter)(c)).nth(limit.saturating_sub(around));
+        past.map_or(insert, |(at, _)| &insert[..at])
+    }
+}
+
 /// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
-/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much.
+/// takes only what `room` leaves for it, and its change records that much.
 pub(crate) fn apply_ime(
     ctx: &Context,
     state: &mut TextState,
     text: &mut String,
     widget: Id,
     edits: Vec<EditorInput>,
-    max_utf16_units: Option<usize>,
+    room: &ImeRoom<'_>,
     changes: &mut Vec<Splice>,
 ) -> bool {
     let mut changed = false;
@@ -609,18 +631,18 @@ pub(crate) fn apply_ime(
                 let at = preedit.as_ref().map_or_else(|| selection(text), |p| (p.at, p.at));
                 let end = text.chars().count();
                 let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
-                let accepted = utf16_insert(text, lo..hi, &typed, max_utf16_units);
+                let accepted = room.fit(text, lo..hi, &typed);
                 let inserted = accepted.chars().count();
                 let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
                 match preedit.as_ref().map(|p| p.text.as_str()) {
                     // The composing text shown is committed as it stands.
                     Some(marked) if marked == accepted => {}
-                    // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+                    // An identical commit cut by the limits keeps its displayed prefix. Only the removed suffix shifts
                     // reported selections, including selections inside that retained prefix.
                     Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
                     _ => changes.push(Splice::replacement(lo, removed, inserted)),
                 }
-                replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
+                replace_selection(ctx, widget, text, at, accepted, None);
                 changed = true;
             }
             // The input method deletes around the caret, or around the marked text while it composes: the characters the
@@ -695,10 +717,13 @@ pub(crate) fn apply_ime(
 fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, line_break: &mut Option<LineBreak>) -> bool {
     let ctx = input.ctx;
     let mut changed = false;
+    let room = ImeRoom { max_utf16_units: input.options.max_utf16_units, limit: input.options.limit, filter: input.filter };
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
     if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
         let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);
-        replace_selection(ctx, widget, text, (at, at), &preedit, input.options.max_utf16_units);
+        let end = text.chars().count();
+        let accepted = room.fit(text, at.min(end)..at.min(end), &preedit);
+        replace_selection(ctx, widget, text, (at, at), accepted, None);
         changed = true;
     }
     if let Some(insert) = &input.options.replace_selection {
@@ -713,7 +738,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let report = (!edits.is_empty()).then(|| crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(input.id))).flatten();
     let before = report.as_ref().map(|_| displayed_text(text, state.preedit.as_ref()));
     let mut splices = Vec::new();
-    changed |= apply_ime(ctx, state, text, widget, edits, input.options.max_utf16_units, &mut splices);
+    changed |= apply_ime(ctx, state, text, widget, edits, &room, &mut splices);
     if let (Some(report), Some(before)) = (report, before)
         && !splices.is_empty()
     {
