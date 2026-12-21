@@ -713,6 +713,18 @@ impl StackDialog for CreateShapeDialog {
         Ok(())
     }
 
+    /// Replaying displayed fields can recouple a size or consume a pending recall. Restore the original draft directly.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.options, self.units);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.units) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     /// Answers the shape OK makes and remembers the kind's values as OK does; `None` while OK is refused.
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
         self.recall(ctx);

@@ -709,6 +709,7 @@ fn custom_click_requires_an_explicit_host_choice() {
         from_center: old.from_center,
         bad_position: old.bad_position,
         bad_size: old.bad_size,
+        __words: old.__words,
     };
 }
 
@@ -776,6 +777,29 @@ fn custom_click_recalls_only_proportions_and_cancel_preserves_the_last_ok() {
     let shape = confirm(&mut host, &ctx).expect("accepted memory survives Cancel");
     assert_eq!(shape.geometry.bounds(), Rect::new(0.0, 0.0, 100.0, 50.0));
     assert!(!shape.from_center);
+}
+
+/// A refused batch must restore both an existing invalid draft and an opening that has not recalled yet.
+#[trial]
+fn custom_click_refused_batch_restores_coupled_dimensions_and_pending_recall() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(2.0, 1.0);
+    let id = host.open(CreateShapeDialog::new(options));
+    host.set_json_field(&ctx, id, "preserveProportions", json!(true)).unwrap();
+    host.set_json_field(&ctx, id, "height", json!(-1)).unwrap();
+    let before = fields(&host, id);
+    let batch = [("width".to_owned(), json!(200)), ("fromCenter".to_owned(), json!("invalid"))];
+    assert!(host.set_json_fields(&ctx, id, &batch).is_err());
+    assert_eq!(fields(&host, id), before);
+    assert!(!host.confirm::<CreateShapeDialog>(&ctx));
+    host.set_json_field(&ctx, id, "height", json!(50)).unwrap();
+    confirm(&mut host, &ctx).expect("save Preserve Proportions");
+
+    let id = host.open(CreateShapeDialog::new(options));
+    assert!(host.set_json_fields(&ctx, id, &batch).is_err());
+    let shape = confirm(&mut host, &ctx).expect("OK still recalls the saved proportions");
+    assert_eq!(shape.geometry.bounds(), Rect::new(0.0, 0.0, 100.0, 50.0));
 }
 
 /// Custom keeps its own bounded pixel range without changing the other kinds' fields.
