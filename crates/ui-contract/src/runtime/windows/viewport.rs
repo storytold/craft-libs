@@ -366,8 +366,9 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 /// window. The palette holds the point anywhere on its window, title bar and frame included. A window opened from another
 /// (a popup or menu), `moved`, the window a drag moves, which the drop looks through, and a window that takes no pointer
 /// on the desktop ([`takes_desktop_pointer`]) are not counted. Two palettes have no order the app knows, so neither covers
-/// the other. A layer of `viewport`'s lifted above the palettes that holds the point and takes the pointer on the desktop
-/// shows `viewport`'s window there.
+/// the other. A window that shows a layer of `viewport`'s above the palettes and holds the point and takes the pointer on
+/// the desktop shows `viewport`'s window there; one whose layer closed counts until the window leaves the listing, in the
+/// next frame.
 pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, moved: Option<ViewportId>) -> bool {
     let top = Some(egui::WindowLevel::AlwaysOnTop);
     if shown_palette_level(ctx, viewport) == top {
