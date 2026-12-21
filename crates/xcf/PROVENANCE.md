@@ -400,7 +400,7 @@ At the pinned revision, the big-endian precision word at byte 26 gives:
 
 The corpus describes these as float samples and records native-byte checks
 before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
-The reader accepts the exact pair (12, 675). It rejects the unverified codes
+Only `Xcf::parse_with_source_precision` accepts the exact pair (12, 675). It rejects the unverified codes
 175, 275, 375, 575 and 775 as well as 675 in other precision-bearing versions.
 No earliest version is inferred.
 
@@ -611,13 +611,6 @@ The following evidence remains missing from the retained repository record:
 The earlier precision/text/transfer evidence limits above also apply to this
 cumulative stage. No historical firsthand provenance is inferred from a test
 passing, an older clean-room assertion or a dependency licence declaration.
-
-The XZ size-pair comparison follows XZ format 1.2.1 section 4.3's documented
-constant-memory comparison approach. Hashing the actual and indexed ordered
-size pairs avoids retaining a list proportional to the number of blocks. A
-separate direct-comparison design could instead retain the pairs or repeat a
-block walk; the current implementation keeps its existing allocation-free pass
-and unmodified blake3 dependency. This is independent of the effect grammar.
 
 The crabz2 package's MIT licence and copyright notice have been checked and
 retained as documented above. That check does not establish whether its author

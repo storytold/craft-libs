@@ -691,6 +691,17 @@ impl<'a> Xcf<'a> {
     /// Parses an XCF file like [`Self::parse`], checking `keep_going` between layer records.
     /// This lets callers stop large metadata parses when their operation is cancelled.
     pub fn parse_with(bytes: &'a [u8], keep_going: &dyn Fn() -> bool) -> Result<Xcf<'a>> {
+        Self::parse_inner(bytes, keep_going, false)
+    }
+
+    /// Like [`Self::parse_with`], also admitting XCF 12 perceptual float samples.
+    /// Use [`Self::source_precision`] for colour transfer. The legacy
+    /// [`Precision::linear`] flag cannot distinguish perceptual from profile encoding.
+    pub fn parse_with_source_precision(bytes: &'a [u8], keep_going: &dyn Fn() -> bool) -> Result<Xcf<'a>> {
+        Self::parse_inner(bytes, keep_going, true)
+    }
+
+    fn parse_inner(bytes: &'a [u8], keep_going: &dyn Fn() -> bool, allow_perceptual: bool) -> Result<Xcf<'a>> {
         if !is_xcf(bytes) {
             return Err(invalid("not an XCF file"));
         }
@@ -711,6 +722,10 @@ impl<'a> Xcf<'a> {
             return Err(invalid("the canvas exceeds the 1 GiB pixel limit"));
         }
         let precision_code = if version >= 4 { c.u32()? } else { 150 };
+        // Legacy callers interpret non-linear float samples using the profile curve.
+        if !allow_perceptual && (version, precision_code) == (12, 675) {
+            return Err(invalid("unknown precision 675"));
+        }
         let precision = Precision::from_header(version, precision_code)?;
         let base_type = match base_type {
             0 => BaseType::Rgb,

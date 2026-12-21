@@ -44,7 +44,9 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
 - `samples` visitors expose original tile-sized samples and byte-order choices
   without applying a colour profile or transfer curve. The precision describes
   the image header. Masks, channels and floating selections set `transfer_is_assumed`.
-  Perceptual precision is supported only for version 12 code 675.
+  Only `Xcf::parse_with_source_precision` accepts version 12 code 675
+  (perceptual float). Use `source_precision().transfer` for colour interpretation.
+  The existing `parse` and `parse_with` entry points still reject this precision.
   See `PROVENANCE.md`.
 - `Xcf::image_properties`, `layer_properties` and `channel_properties` expose
   ordered property records; `records::parasites` preserves parasite names, flags
