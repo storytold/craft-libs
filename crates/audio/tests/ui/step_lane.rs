@@ -263,6 +263,45 @@ fn a_bar_sweep_sets_each_crossed_bar_from_where_the_pointer_crossed_it() {
     assert_eq!(lane.steps.borrow()[3], None, "the empty step stays empty");
 }
 
+/// A graph with independent sliders skips the gaps and keeps keyboard and accessibility edits on the intended bar.
+#[trial]
+fn graph_controls_skip_empty_steps_and_report_the_requested_slider() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let bars = Rc::new(Cell::new([Some(0.25), None, Some(0.5)]));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (values, owner) = (bars.clone(), id.clone());
+    let mut graph = Fixture::new(move |ui| {
+        let mut shown = values.get();
+        let out = StepLane::new("Level", StepCells::Values(&shown))
+            .bar_controls(Some(8), 0.25, &|value| format!("{} units", value * 8.0))
+            .automation_key("levels")
+            .show(ui);
+        owner.set(out.response.id);
+        if let Some(edit) = out.edit.as_ref().and_then(|event| event.value()) {
+            for &(n, value) in &edit.changed {
+                shown[n].apply(value);
+            }
+            values.set(shown);
+        }
+    });
+    graph.room(vec2(480.0, 120.0)).settle();
+    let first = graph.part(id.get(), STEP.at(0)).unwrap();
+    graph.access(AccessActionKind::Focus, &first).settle();
+    graph.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(graph.focused_stop(), Some((id.get(), Some(STEP.at(2)))));
+    graph.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(bars.get(), [Some(0.25), None, Some(0.625)]);
+    let tree = graph.tree();
+    assert_eq!(tree.value_of(tree.focused_key()), Some("5 units"));
+    graph.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(bars.get()[2], Some(0.25));
+    graph.access(AccessActionKind::Increment, &first).settle();
+    assert_eq!(bars.get(), [Some(0.375), None, Some(0.25)]);
+    graph.access(AccessActionKind::SetValue(1.0), &first).settle();
+    assert_eq!(bars.get(), [Some(1.0), None, Some(0.25)]);
+}
+
 /// The style of the trial's rack body: it paints nothing.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 struct RackStyle {

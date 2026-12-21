@@ -3,10 +3,12 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::nav::NavShape;
+use craft_behavior::nav::{LARGE_STEPS, NavShape, STEP_SHARE, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::{
-    CancelReason, EditEvent, GestureId, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, lead_step,
+    AccessAction, CancelReason, EditEvent, GestureId, Granularity, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton, PressPhase, Roving,
+    Sense, lead_step,
 };
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::variant::Tone;
 use craft_theme::{Flags, Opacity, over};
 use craft_ui::contract::{
@@ -28,6 +30,26 @@ const STEP: PartKey = PartKey::new("step");
 
 /// The share of the value range one Up or Down moves a focused bar.
 const KEY_STEPS: f64 = 10.0;
+
+const RESET: Chord = Chord::new(Mods::NONE, Key::Delete);
+
+struct BarControls<'a> {
+    intervals: Option<usize>,
+    rest: f64,
+    reading: &'a dyn Fn(f64) -> String,
+}
+
+impl BarControls<'_> {
+    fn steps(&self, value: f64, lo: f64, hi: f64) -> ValueSteps {
+        if let Some(intervals) = self.intervals {
+            let unit = (hi - lo) / intervals.max(1) as f64;
+            ValueSteps::new(value, lo, hi, unit, unit).fine(unit)
+        } else {
+            let small = (hi - lo) * STEP_SHARE;
+            ValueSteps::new(value, lo, hi, small, small * LARGE_STEPS)
+        }
+    }
+}
 
 craft_ui::words! {
     /// The words of the step lane.
@@ -108,6 +130,7 @@ pub struct StepLane<'a> {
     #[common]
     common: Common,
     steps: StepCells<'a>,
+    controls: Option<BarControls<'a>>,
     /// How the steps group into beats and bars.
     #[prop]
     beats: BeatGroups,
@@ -141,6 +164,7 @@ impl<'a> StepLane<'a> {
             beats: BeatGroups::new(4, 16),
             face: StepFace::default(),
             graph_wells: false,
+            controls: None,
             value_range: 0.0..=1.0,
             edit: None,
             live: Vec::new(),
@@ -148,6 +172,18 @@ impl<'a> StepLane<'a> {
         }
         .label(label)
         .ltr_axis()
+    }
+
+    /// Give a short value lane a separate slider stop for each populated bar. Tab reaches every bar, even across
+    /// gaps outside the scroll area, so this mode declares all its steps. Empty columns still take a pointer sweep.
+    /// The arrows move by one of `intervals` divisions of the range, or by a percent for a continuous value (Shift
+    /// for fine adjustment and Ctrl, Cmd on macOS, for coarse). Delete restores `rest`. The accessible value includes
+    /// the host's units through `reading`. A toggle lane keeps its usual keys.
+    pub fn bar_controls(mut self, intervals: Option<usize>, rest: f64, reading: &'a dyn Fn(f64) -> String) -> Self {
+        if self.bars().is_some() {
+            self.controls = Some(BarControls { intervals, rest, reading });
+        }
+        self
     }
 
     /// The number of steps.
@@ -310,6 +346,67 @@ impl<'a> StepLane<'a> {
             kept.dedup();
         }
         kept
+    }
+
+    /// A slider's accessibility actions can name a different bar than the keyboard's. Apply them to that bar
+    /// before reading keyboard moves, which also consume untaken increment and decrement requests.
+    fn read_controls(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(controls) = &self.controls else { return };
+        let (lo, hi) = self.range();
+        let mut before = Vec::new();
+        let mut changed = Vec::new();
+        let mut set_bar = |n: usize, next: f64| {
+            let Some(StepValue::Value(value)) = self.given(n) else { return };
+            if !next.is_finite() || next.clamp(lo, hi) == value {
+                return;
+            }
+            set(&mut before, n, StepValue::Value(value));
+            set(&mut changed, n, StepValue::Value(next.clamp(lo, hi)));
+        };
+        while let Some(request) = cx.intents().take_access_where(|request| {
+            matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && request.target.is_some_and(|part| part.key == STEP)
+        }) {
+            if let Some(n) = request.target.and_then(|part| part.index).map(|index| index as usize)
+                && let Some(StepValue::Value(value)) = self.given(n)
+            {
+                let by = controls.steps(value, lo, hi).small;
+                set_bar(n, if request.action == AccessAction::Increment { value + by } else { value - by });
+            }
+        }
+        for &n in &self.kept {
+            if let Some(value) = cx.intents().take_set_value_at(STEP.at(n as u64)) {
+                set_bar(n, value);
+            }
+        }
+        if let Some(n) = cx.active_part().filter(|part| part.key == STEP).and_then(|part| part.index).map(|index| index as usize)
+            && let Some(StepValue::Value(value)) = self.given(n)
+        {
+            let mut next = value;
+            while let Some((mut mv, mut mods)) = cx.intents().take_move() {
+                // macOS routes Command+arrow as the start or end of a line or document.
+                if cx.env.os().is_mac() && mods.lead {
+                    mv = match (mv, mods.by) {
+                        (NavMove::Start, Granularity::Line) => NavMove::Back,
+                        (NavMove::End, Granularity::Line) => NavMove::Forward,
+                        (NavMove::Start, Granularity::Document) => NavMove::Up,
+                        (NavMove::End, Granularity::Document) => NavMove::Down,
+                        _ => mv,
+                    };
+                }
+                mods.fine |= mods.extend;
+                mods.extend = mods.lead && !mods.fine;
+                if let StepResult::Set(to) = step_value(&controls.steps(next, lo, hi), ValueAxes::Both, mv, mods) {
+                    next = to;
+                }
+            }
+            if cx.take_claimed(RESET) {
+                next = controls.rest;
+            }
+            set_bar(n, next);
+        }
+        if cx.resolved.enabled && !cx.resolved.read_only && !changed.is_empty() {
+            self.edit = Some(EditEvent::set(Mixed::Same(StepEdit { changed: before }), StepEdit { changed }, Arc::from(cx.resolved.label), None));
+        }
     }
 
     /// The keys on the focused step: Space switches a toggle step, Up and Down move a bar, Ctrl+Left and Ctrl+Right move
@@ -529,6 +626,9 @@ impl Component for StepLane<'_> {
     /// toggle lane leaves them to the grid.
     fn keys(&self) -> KeyUse {
         match self.bars() {
+            Some(_) if self.controls.is_some() => {
+                Self::KEYS.with_keep(KeepKeys::BlockArrows).with_value(true).with_activate(ActivateKeys::Neither).with_claims(&[RESET])
+            }
             Some(_) => Self::KEYS.with_keep(KeepKeys::VerticalArrows).with_value(true).with_activate(ActivateKeys::Neither),
             None => Self::KEYS,
         }
@@ -584,29 +684,43 @@ impl Component for StepLane<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let layout = Cells { rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
-        self.kept = self.in_reach(&layout, cx.clip.expand(layout.gap), cx.active_part()); // Each step says what a press on it does (L-196): the lane's press, the same over every step. A tooltip the host
+        self.kept =
+            if self.controls.is_some() { (0..self.len()).collect() } else { self.in_reach(&layout, cx.clip.expand(layout.gap), cx.active_part()) };
+        // Each step says what a press on it does (L-196): the lane's press, the same over every step. A tooltip the host
         // gives the lane replaces the default.
         let words = cx.words::<StepLaneWords>();
         let default = if self.bars().is_some() { words.bar_hint.clone() } else { words.toggle_hint.clone() };
         let hint = cx.resolved.tooltip_text(&cx.env).map_or(default, Label::from);
         for &n in &self.kept {
-            let part = cx.part(STEP.at(n as u64), layout.rect(n)).sense(Sense::HOVER).focusable().tooltip(hint.clone());
+            let part = cx.part(STEP.at(n as u64), layout.rect(n)).sense(Sense::HOVER).tooltip(hint.clone());
+            if self.controls.is_some() && self.given(n).is_none() {
+                continue;
+            }
+            let part = part.focusable();
             if self.given(n) == Some(StepValue::On(true)) {
                 part.flags(Flags::CHECKED);
             }
         }
         // A Flat group of the lane's own: inside a body with a 2-D roving group (the rack's) the steps are members of
         // that group instead (`Cx::join_roving` in `update`), so Up and Down reach the next lane.
-        cx.roving(Roving::new(NavShape::Flat).keeps_lead_moves());
+        if self.controls.is_none() {
+            cx.roving(Roving::new(NavShape::Flat).keeps_lead_moves());
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        cx.join_roving();
+        if self.controls.is_none() {
+            cx.join_roving();
+        }
         let layout = Cells { rect: cx.rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
         self.read_press(cx, &layout);
         // Keys wait while a press runs: the press is the one edit.
         if cx.press_slot::<Sweep>().is_none() && self.edit.is_none() {
-            self.read_keys(cx);
+            if self.controls.is_some() {
+                self.read_controls(cx);
+            } else {
+                self.read_keys(cx);
+            }
         }
     }
 
@@ -621,7 +735,8 @@ impl Component for StepLane<'_> {
         for &n in &self.kept {
             let place = (n + 1).to_string();
             let number = [("n", place.as_str())];
-            let node = access.node(STEP.at(n as u64), role);
+            let empty = self.controls.is_some() && self.given(n).is_none();
+            let node = access.node(STEP.at(n as u64), if empty { Role::LABEL } else { role });
             node.name = if cx.resolved.label.is_empty() {
                 Name::Text(words.step_alone.fill(&number))
             } else {
@@ -629,7 +744,12 @@ impl Component for StepLane<'_> {
             };
             node.automation_key(&format!("step{n}"));
             node.position = Some(SetPosition::new(n).of(self.len()));
-            if self.bars().is_some() {
+            if let Some(controls) = &self.controls {
+                if let Some(StepValue::Value(value)) = self.shown(n) {
+                    let value = value.clamp(lo, hi);
+                    node.numeric = Some(Numeric::new(value, lo..=hi).step(controls.steps(value, lo, hi).small).text((controls.reading)(value)));
+                }
+            } else if self.bars().is_some() {
                 node.numeric = Some(match self.shown(n) {
                     Some(StepValue::Value(value)) => Numeric::new(value.clamp(lo, hi), lo..=hi).step((hi - lo) / KEY_STEPS),
                     _ => Numeric::empty(lo..=hi),
