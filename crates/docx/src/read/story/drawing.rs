@@ -104,7 +104,11 @@ impl Reader<'_> {
         // Word's effect extent also covers a rotated object's overhang; the model keeps that
         // apart (it follows from the angle), so take it back out.
         // Shadow or glow room the file didn't record: saving records it (and the turn's room).
-        let fx_room = matches!(&obj, InlineObject::Shape { effects, .. } if effects.extent() != [0.0; 4]);
+        let fx_room = match &obj {
+            InlineObject::Shape { effects, .. } => effects.extent() != [0.0; 4],
+            InlineObject::Image { fx, .. } => fx.shape_effects().extent() != [0.0; 4],
+            _ => false,
+        };
         if let Some(f) = obj.float_mut() {
             // None recorded: Word keeps an inline one's line to the frame (see `Float::bare_turn`).
             f.bare_turn = !anchored && !fx_room && f.rot != 0.0 && f.effect == [0.0; 4];
@@ -338,13 +342,8 @@ impl Reader<'_> {
         let media = self.media_for(rels, embed)?;
         let rect = pic.find("a:srcRect");
         let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));
-        let radius = props
-            .and_then(|e| e.child("a:effectLst"))
-            .and_then(|e| e.child("a:softEdge"))
-            .and_then(|e| e.attr("rad"))
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
-        let fx = crate::units::blip_fx(blip).with_soft_edge_emu(radius);
+        let effects = props.and_then(|e| e.child("a:effectLst")).map(|l| effect_list(l, &self.doc.settings.theme_colors)).unwrap_or_default();
+        let fx = crate::units::blip_fx(blip).with_shape_effects(effects);
         Some(InlineObject::Image { media, w, h, alt, float, crop, fx, ole: None })
     }
 

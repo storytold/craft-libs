@@ -72,11 +72,7 @@ impl Writer<'_> {
         w.open("a:prstGeom", &[("prst", "rect")]);
         w.empty("a:avLst", &[]);
         w.close("a:prstGeom");
-        if let Some(radius) = fx.soft_edge_emu {
-            w.open("a:effectLst", &[]);
-            w.empty("a:softEdge", &[("rad", &n(i64::from(radius)))]);
-            w.close("a:effectLst");
-        }
+        effect_list(w, &fx.shape_effects());
         w.close("pic:spPr");
         w.close("pic:pic");
     }

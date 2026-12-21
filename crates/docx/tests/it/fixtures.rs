@@ -5761,3 +5761,34 @@ fn a_shape_s_shadow_and_glow_take_their_theme_colours() {
     assert_eq!(effects.shadow.map(|s| s.color), Some(Rgb(0xED, 0x7D, 0x31)));
     assert_eq!(effects.glow.map(|g| (g.color, g.transparency)), Some((Rgb(0x44, 0x72, 0xC4), 40.0)));
 }
+
+/// A picture's shadow and glow survive a save with their colours, and a turned picture with a
+/// shadow but no recorded effect extent saves room for both.
+#[test]
+fn a_picture_keeps_its_shadow_and_glow_and_their_room_through_a_save() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:effectLst><a:glow rad="63500"><a:schemeClr val="accent1"><a:alpha val="60000"/></a:schemeClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:srgbClr val="203040"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(
+        body,
+        &[("rId1", "image", "media/marker.png"), ("rId2", "theme", "theme/theme1.xml")],
+        &[("word/media/marker.png", "synthetic"), ("word/theme/theme1.xml", ACCENTS_THEME)],
+    );
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Image { fx, float, .. }) = paras(&d)[0].objects.first() else { panic!("no picture") };
+    let effects = fx.shape_effects();
+    assert_eq!(effects.shadow.map(|s| s.color), Some(Rgb(0x20, 0x30, 0x40)));
+    assert_eq!(effects.glow.map(|g| g.color), Some(Rgb(0x44, 0x72, 0xC4)));
+    assert!(!float.is_bare_turn(), "the shadow and glow need room past the frame");
+    let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
+    for (attr, value) in [("blurRad", "50800"), ("dist", "38100"), ("dir", "2700000")] {
+        assert_eq!(attr_values(&xml, "a:outerShdw", attr), [value], "{xml}");
+    }
+    assert_eq!(attr_values(&xml, "a:glow", "rad"), ["63500"], "{xml}");
+    assert_eq!(attr_values(&xml, "a:srgbClr", "val"), ["4472C4", "203040"], "{xml}");
+    assert_eq!(attr_values(&xml, "a:alpha", "val"), ["60000", "40000"], "{xml}");
+    let left = attr_values(&xml, "wp:effectExtent", "l");
+    assert_eq!(left.len(), 1, "{xml}");
+    assert_ne!(left[0], "0", "{xml}");
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let Some(InlineObject::Image { fx: saved, .. }) = paras(&again)[0].objects.first() else { panic!("no picture") };
+    assert_eq!(saved, fx);
+}
