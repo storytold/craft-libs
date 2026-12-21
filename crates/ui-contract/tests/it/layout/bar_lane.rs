@@ -158,9 +158,12 @@ fn content_that_keeps_overflowing_by_less_than_a_view_is_measured_twice() {
         let (first, _) = wrapped_frame(&mut frames, Direction::Ltr, AT, &text, None);
         let (shown, _) = wrapped_frame(&mut frames, Direction::Ltr, AT, &text, None);
         assert!(shown.text.width() < AT.width() - 0.5, "the content lies beside the bar: {shown:?}");
-        let measured = if shown.sweeps.iter().any(|sweeps| *sweeps > 0) { shown.sweeps } else { first.sweeps };
+        let expected = if step == 0 { vec![3] } else { vec![2] };
+        let trigger: Vec<usize> = first.sweeps.iter().copied().filter(|sweeps| *sweeps > 0).collect();
+        assert!(trigger.is_empty() || trigger == expected, "step {step}: the trigger frame measures at most once each: {trigger:?}");
+        let measured = if trigger.is_empty() { shown.sweeps } else { first.sweeps };
         let step_sweeps: Vec<usize> = measured.into_iter().filter(|sweeps| *sweeps > 0).collect();
-        assert_eq!(step_sweeps, if step == 0 { vec![3] } else { vec![2] }, "step {step}: the full width and the lane, once each");
+        assert_eq!(step_sweeps, expected, "step {step}: the full width and the lane, once each");
         sweeps.extend(step_sweeps);
     }
     assert_eq!(sweeps, [3, 2, 2, 2, 2, 2], "the first pass, then the full width and the lane, once each");
@@ -288,7 +291,7 @@ fn the_last_pass_never_decides_the_layout_of_wrapping_content() {
             // above can be the last text's; the same text one frame later is where the fresh run shows.
             // Sweep counts are read from whichever of the two frames measured.
             let (shown, shown_inner) = wrapped_frame(&mut frames, direction, at, &text, nested.then_some((at_inner, &inner)));
-            let measured = if shown.sweeps.iter().any(|sweeps| *sweeps > 0) { shown.clone() } else { first.clone() };
+            let measured = if first.sweeps.iter().any(|sweeps| *sweeps > 0) { first.clone() } else { shown.clone() };
             let content = |width: f32| if nested { text.height(width).max(at_inner) } else { text.height(width) };
             let place = |view: Rect, beside: bool| {
                 let width = view.width() - if beside { lane } else { 0.0 };
