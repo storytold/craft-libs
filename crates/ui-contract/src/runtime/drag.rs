@@ -918,10 +918,22 @@ pub(crate) fn runs_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The pointer in `viewport` for a drag that started in another window: the desktop pointer mapped into this
-/// window, when it lies inside. `None` without a session, in the source window, or outside this window.
+/// window, when it lies inside and no other window of the app stands over this one there ([`foreign_point`]). `None`
+/// without a session, in the source window, outside this window, or under such a window.
 #[doc(hidden)]
 pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
-    runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).pointer_in(viewport)).flatten()
+    runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).desktop_pointer().and_then(|desktop| foreign_point(ctx, viewport, desktop))).flatten()
+}
+
+/// The desktop point `desktop` of a drag that started in another window, in `viewport`'s window: `None` outside it,
+/// and where a palette window of the app stands over it ([`windows::covered_at`]), other than the window the drag
+/// moves. Every window maps the same desktop pointer and their targets have no order between windows, so a window a
+/// palette covers would take the drop the person aimed at the palette (a main window that floats a release no spot
+/// takes, under a palette's tab row).
+fn foreign_point(ctx: &Context, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
+    let at = WindowHost::of(ctx).desktop_in(viewport, desktop)?;
+    let moved = board(ctx, |board| board.session.as_ref().and_then(|session| session.moving.viewport));
+    (!windows::covered_at(ctx, viewport, desktop, moved)).then_some(at)
 }
 
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a
@@ -948,7 +960,7 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
         return at;
     }
     if let Some(desktop) = foreign_release {
-        return desktop.and_then(|desktop| WindowHost::of(ctx).desktop_in(viewport, desktop));
+        return desktop.and_then(|desktop| foreign_point(ctx, viewport, desktop));
     }
     // An OS file drag has no button of its own.
     let own = release_of(ctx, &pointer::frame_raw(ctx), (!os).then_some(button)).0;

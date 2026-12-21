@@ -64,7 +64,7 @@ pub(crate) use shell::{has_machine_shell, set_chrome, set_machine_shell, set_os}
 use shell::{refresh, window_info};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
-pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, covered_at, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
 

@@ -361,6 +361,21 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
             .any(|(window, _)| window != viewport && shown_palette_level(ctx, window) == Some(egui::WindowLevel::AlwaysOnTop))
 }
 
+/// Whether a window of the app stands over `viewport`'s at the desktop point `desktop`: a shown palette window at the
+/// top level holds the point and `viewport`'s is not one, so the point shows that palette and not `viewport`'s
+/// window. `moved` is not counted: it is the window a drag moves, which the drop looks through. Two palettes have no
+/// order the app knows, so neither covers the other.
+pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, moved: Option<ViewportId>) -> bool {
+    let top = Some(egui::WindowLevel::AlwaysOnTop);
+    if shown_palette_level(ctx, viewport) == top {
+        return false;
+    }
+    let host = super::WindowHost::of(ctx);
+    viewports::reported(ctx).into_iter().any(|(window, _)| {
+        window != viewport && Some(window) != moved && shown_palette_level(ctx, window) == top && host.desktop_in(window, desktop).is_some()
+    })
+}
+
 /// The level `window` was last built at when it is a shown palette window other than one showing a lifted layer;
 /// `None` for any other window.
 pub(super) fn shown_palette_level(ctx: &Context, window: ViewportId) -> Option<egui::WindowLevel> {

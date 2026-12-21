@@ -527,6 +527,16 @@ impl Windows {
         CHILD_INFO.with(|kept| *kept.borrow_mut() = info);
     }
 
+    /// The window facts the child `viewport` reports from now on: its own, in place of those
+    /// [`child_info`](Self::child_info) gives every child opened from the root, so two such windows lie apart.
+    pub fn own_info(&self, viewport: ViewportId, info: ViewportInfo) {
+        OWN_INFO.with(|own| {
+            let mut own = own.borrow_mut();
+            own.retain(|(held, _)| *held != viewport);
+            own.push((viewport, info));
+        });
+    }
+
     /// The window facts the root's input lists for every child from now on, whatever the child's own passes see: eframe's
     /// listing of a child window can stay passes behind the child's own pass, which reads the window (wordcraft#8838).
     /// `None` lists what the children's passes see.
