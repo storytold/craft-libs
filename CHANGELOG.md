@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ps: `flattenpath` stays within the memory limit
+
+- `flattenpath` counts the lines it will make, then checks and charges them before it makes them. It charged 16 per
+  curve and made up to 256, so an EPS with many long curves could take gigabytes past `Limits::memory`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
