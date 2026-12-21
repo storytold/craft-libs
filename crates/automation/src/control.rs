@@ -160,6 +160,8 @@ pub enum Reply {
     },
     /// Synthetic input was queued: reply once the app has processed all of it.
     AfterInput,
+    /// Like [`Self::AfterInput`], with a result to deliver only if the queued input succeeds.
+    AfterInputWith(Value),
     /// A command started a background job and the caller waits: reply with its result when it
     /// has been applied, or with its error or `cancelled`.
     AfterJob(JobId),
@@ -220,7 +222,7 @@ pub struct ControlChannel {
     rx: Receiver<ControlRequest>,
     /// The request [`poll_input`](Self::poll_input) took from `rx` to see that one waits; it runs first.
     held: Option<ControlRequest>,
-    input_waiters: Vec<Sender<ControlResponse>>,
+    input_waiters: Vec<(Sender<ControlResponse>, Value)>,
     job_waiters: Vec<(JobId, Sender<ControlResponse>)>,
     tree_waiters: Vec<Sender<ControlResponse>>,
     held_waiters: Vec<(DialogId, u64, Sender<ControlResponse>)>,
@@ -303,7 +305,8 @@ impl ControlChannel {
             Reply::Done(v) => {
                 let _ = reply.send(v);
             }
-            Reply::AfterInput => self.input_waiters.push(reply),
+            Reply::AfterInput => self.input_waiters.push((reply, Value::Null)),
+            Reply::AfterInputWith(value) => self.input_waiters.push((reply, value)),
             Reply::AfterJob(job) => self.job_waiters.push((job, reply)),
             Reply::AccessTree => self.tree_waiters.push(reply),
             Reply::AfterHeldOk { dialog, open, refused } => {
@@ -327,21 +330,20 @@ impl ControlChannel {
         }
     }
 
-    /// The pass that consumed the injected input ended: reply
-    /// `{"ok": true, "result": null}` to every [`Reply::AfterInput`] waiter. Call it only after a
+    /// The pass that consumed the injected input ended. Each input waiter receives its own result
+    /// ([`Value::Null`] for [`Reply::AfterInput`]). Call it only after a
     /// pass that reached the end of the UI with the injected queue empty; an early-returning pass
     /// keeps the waiters.
     pub fn input_processed(&mut self) {
-        for waiter in self.input_waiters.drain(..) {
-            let _ = waiter.send(json!({"ok": true, "result": null}));
+        for (waiter, value) in self.input_waiters.drain(..) {
+            let _ = waiter.send(result_reply(Ok(value)));
         }
     }
 
     /// The injected input was dropped (the window lost it, a modal took over): reply
-    /// `{"ok": false, "error": "input cancelled: {reason}"}` to every [`Reply::AfterInput`]
-    /// waiter.
+    /// `{"ok": false, "error": "input cancelled: {reason}"}` to every input waiter.
     pub fn input_cancelled(&mut self, reason: &str) {
-        for waiter in self.input_waiters.drain(..) {
+        for (waiter, _) in self.input_waiters.drain(..) {
             let _ = waiter.send(json!({"ok": false, "error": format!("input cancelled: {reason}")}));
         }
     }
