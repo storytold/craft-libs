@@ -236,6 +236,17 @@ fn historical_sample_choice_is_independent_of_structural_pointer_width() {
 }
 
 #[test]
+fn legacy_parsers_reject_perceptual_float_but_accept_profile_float() {
+    for code in [650, 675] {
+        let mut source = Source::gray(code, 4, 0.375_f32.to_be_bytes().to_vec());
+        source.version = 12;
+        let bytes = source.write();
+        assert_eq!(Xcf::parse(&bytes).is_ok(), code == 650);
+        assert_eq!(Xcf::parse_with(&bytes, GO).is_ok(), code == 650);
+    }
+}
+
+#[test]
 fn legacy_float_samples_need_the_header_transfer_to_distinguish_perceptual_values() {
     let value = 0.375_f32;
     let mut previous = None;
@@ -243,7 +254,7 @@ fn legacy_float_samples_need_the_header_transfer_to_distinguish_perceptual_value
         let mut source = Source::gray(code, 4, value.to_be_bytes().to_vec());
         source.version = 12;
         let bytes = source.write();
-        let reader = Xcf::parse(&bytes).unwrap();
+        let reader = Xcf::parse_with_source_precision(&bytes, GO).unwrap();
         let stored = reader.image().precision;
         assert!(!stored.linear);
         if let Some(other) = previous {
@@ -265,7 +276,7 @@ fn modern_samples_ignore_historical_overrides_and_keep_perceptual_transfer() {
         let mut source = Source::gray(code, budget, data);
         source.version = 12;
         let bytes = source.write();
-        let reader = Xcf::parse(&bytes).unwrap();
+        let reader = Xcf::parse_with_source_precision(&bytes, GO).unwrap();
         assert!(reader.historical_sample_order_request().is_none());
         let info = reader
             .visit_layer_tiles(0, options(SampleOrder::LittleEndian), &mut budget, GO, |tile| {
@@ -747,7 +758,7 @@ fn saved_channels_and_selections_preserve_header_precision_without_converting_sa
             source.channel = Some(data.clone());
             source.channel_selection = selection;
             let bytes = source.write();
-            let xcf = Xcf::parse(&bytes).unwrap();
+            let xcf = Xcf::parse_with_source_precision(&bytes, GO).unwrap();
             let mut budget = width;
             let (channel, info) = xcf
                 .visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
@@ -2115,7 +2126,7 @@ fn perceptual_precision_requires_an_evidenced_header_even_on_saved_channels() {
                 source.channel = Some(data.clone());
                 source.channel_selection = selection;
                 let file = source.write();
-                let result = Xcf::parse(&file);
+                let result = Xcf::parse_with_source_precision(&file, GO);
                 if (version, code) == (12, 675) {
                     let reader = result.unwrap();
                     let (channel, drawable) = reader

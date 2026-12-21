@@ -400,7 +400,7 @@ At the pinned revision, the big-endian precision word at byte 26 gives:
 
 The corpus describes these as float samples and records native-byte checks
 before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
-The reader accepts the exact pair (12, 675). It rejects the unverified codes
+Only `Xcf::parse_with_source_precision` accepts the exact pair (12, 675). It rejects the unverified codes
 175, 275, 375, 575 and 775 as well as 675 in other precision-bearing versions.
 No earliest version is inferred.
 

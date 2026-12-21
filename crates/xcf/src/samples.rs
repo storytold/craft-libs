@@ -527,7 +527,7 @@ impl<'a> Xcf<'a> {
         let (mut w, mut h) = (width, height);
         for index in 0..32 {
             charge(pointer_bytes)?;
-            let offset = cursor.ptr()?;
+            let offset = cursor.wire_ptr()?;
             if offset == 0 {
                 return Ok(HierarchyHead { header: pointer..cursor.pos, width, height, bpp, level, unused });
             }
@@ -536,6 +536,9 @@ impl<'a> Xcf<'a> {
             }
             w /= 2;
             h /= 2;
+            // An unused level can be outside the address space on 32-bit hosts.
+            // It still consumes a slot, but cannot identify an in-file dummy header.
+            let Ok(offset) = usize::try_from(offset) else { continue };
             if let Some(end) = offset.checked_add(12).filter(|&end| end <= cursor.b.len()) {
                 charge(12)?;
                 let mut dummy = cursor.at(offset);
