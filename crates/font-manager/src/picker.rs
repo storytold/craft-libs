@@ -23,7 +23,7 @@ use craft_host::Section;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
+    Pointer as _, Props as _, Remember as _, Role, SaveKey, Styled as _, WordSetCx as _, step_stop,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::fonts::FontRef;
@@ -1240,6 +1240,8 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
+    /// A host-owned key for the font menu's resize dimensions.
+    popup_size: Option<SaveKey>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1296,6 +1298,7 @@ impl<'a> FontPicker<'a> {
             host_picked: None,
             compact: false,
             width_chars: None,
+            popup_size: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1310,6 +1313,14 @@ impl<'a> FontPicker<'a> {
     #[must_use]
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
+        self
+    }
+
+    /// Lets the user resize the dropdown at its free corners and remembers its size under `key`.
+    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
+    #[must_use]
+    pub fn remember_popup_size(mut self, key: SaveKey) -> Self {
+        self.popup_size = Some(key);
         self
     }
 

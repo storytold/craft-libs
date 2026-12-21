@@ -6,7 +6,8 @@ use super::place::{Anchor, Place};
 use super::popups::{PopupHandle, PopupLayer, with_popups};
 use super::props::Overlay;
 use crate::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, Inner, Internal, Mount, NoValue, Outcome, Props as _, Resolved, Role, ShowContainer,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, Inner, Internal, Mount, NoValue, Outcome, Props as _, Resolved, Role, SaveKey,
+    ShowContainer,
 };
 use crate::runtime::access::PopupShown;
 use crate::runtime::egui::areas::{self};
@@ -96,10 +97,28 @@ impl<'a> OverlayUi<'a> {
     /// the width takes the width the popup settles on, not the window's. The popup's memory belongs to the component
     /// that shows it (or to the opener its overlay names), so what its body keeps lasts while that component shows.
     pub fn show<R>(&mut self, popup: PopupHandle, overlay: Overlay, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Option<R> {
-        self.show_with(popup, overlay, &mut body)
+        self.show_with(popup, overlay, None, &mut body)
     }
 
-    fn show_with<R>(&mut self, popup: PopupHandle, overlay: Overlay, body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Option<R> {
+    /// Shows the same anchored popup with its user-selected placement remembered under `save`.
+    /// The overlay must enable resizing to let the user choose a size.
+    pub fn show_remembered<R>(
+        &mut self,
+        popup: PopupHandle,
+        overlay: Overlay,
+        save: Option<SaveKey>,
+        mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    ) -> Option<R> {
+        self.show_with(popup, overlay, save, &mut body)
+    }
+
+    fn show_with<R>(
+        &mut self,
+        popup: PopupHandle,
+        overlay: Overlay,
+        save: Option<SaveKey>,
+        body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    ) -> Option<R> {
         let Some(open) = self.open.get(&popup.id).copied() else {
             debug_assert!(false, "popup {:?} is shown but was not registered with `cx.popup` this pass", popup.name);
             return None;
@@ -122,7 +141,7 @@ impl<'a> OverlayUi<'a> {
         .body_scroll(false);
         let label = self.resolved.label_value.clone();
         let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(overlay.pad).mount(Mount::Layer(overlay));
-        let container = PopupBody { common: Common::new(), props: ContainerProps { owner: Some(owner), ..props } }.label(label);
+        let container = PopupBody { common: Common::new(), props: ContainerProps { owner: Some(owner), save, ..props } }.label(label);
         self.show_container_with(popup, container, body).and_then(|shown| shown.inner)
     }
 

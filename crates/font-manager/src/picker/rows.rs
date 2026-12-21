@@ -13,7 +13,7 @@ use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, P
 use craft_font_catalog::{Catalog, FaceInfo};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
-use craft_ui::contract::overlay::{Dismiss, OverlayFit, ViewportShare};
+use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare};
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, LeastHeight, LeastWidth, Overlay, OverlayUi, Overlays as _, Props as _,
     Remember as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
@@ -804,6 +804,13 @@ impl ListPlace {
     fn widened(self, by: f32) -> ListPlace {
         ListPlace { width: self.width + by, name: self.name + by, sample: self.sample }
     }
+
+    /// Use extra room the user gave the menu for both names and samples.
+    fn fill(self, room: f32) -> ListPlace {
+        let extra = (room - self.width).max(0.0);
+        let sample = if self.sample > 0.0 { extra / 2.0 } else { 0.0 };
+        ListPlace { width: self.width + extra, name: self.name + extra - sample, sample: self.sample + sample }
+    }
 }
 
 impl ListSize {
@@ -1233,10 +1240,27 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
-    let (overlay, beyond) = menu_overlay(cx.response.ctx.content_rect().size(), kept_room);
-    let overlay = overlay.list(families);
+    let window = cx.response.ctx.content_rect().size();
+    let (overlay, beyond) = menu_overlay(window, kept_room);
+    let popup_size = picker.popup_size.clone();
+    let resizable = popup_size.is_some();
+    let content_cap = match overlay.fit {
+        OverlayFit::ContentCapped(share) => egui::vec2(window.x * share.x, window.y * share.y),
+        _ => window,
+    };
+    let overlay = if resizable {
+        overlay.resizable(true).resize_corners_only().fit(OverlayFit::Resizable).size_limits(SizeLimits::at_most(window))
+    } else {
+        overlay
+    }
+    .list(families);
     let faces_at = &*cx;
-    let events = ui.show(popup, overlay, |ui, _| {
+    let events = ui.show_remembered(popup, overlay, popup_size, |ui, _| {
+        let sizing = ui.is_sizing_pass();
+        if resizable && sizing {
+            ui.set_max_width(ui.available_width().min(content_cap.x));
+            ui.set_max_height(ui.available_height().min(content_cap.y));
+        }
         let mut events = Vec::new();
         Stack::new().show(ui, |ui, _| {
             if let Some(text) = banner_text {
@@ -1288,7 +1312,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     if has_filters && hide_classes && !chips { list_size.wider(classes_room.map_or(0.0, |room| room.x)) } else { list_size };
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);
-                let place = list_size.within(room.x - kept.x, beyond).widened(kept.x);
+                let place = if resizable && !sizing {
+                    list_size.within(room.x - kept.x, 0.0).widened(kept.x).fill(room.x)
+                } else {
+                    list_size.within(room.x - kept.x, beyond).widened(kept.x)
+                };
                 let (size, sample_size) =
                     if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(FontPreviewSize::None)) };
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
@@ -1533,6 +1561,19 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             cx.set_draft(None);
         }
         popup.close(cx);
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::ListPlace;
+
+    #[test]
+    fn extra_popup_width_is_available_to_the_font_names_and_samples() {
+        let place = ListPlace { width: 240.0, name: 140.0, sample: 70.0 }.fill(320.0);
+        assert_eq!((place.width, place.name, place.sample), (320.0, 180.0, 110.0));
+        let place = ListPlace { width: 170.0, name: 140.0, sample: 0.0 }.fill(240.0);
+        assert_eq!((place.width, place.name, place.sample), (240.0, 210.0, 0.0));
     }
 }
 
