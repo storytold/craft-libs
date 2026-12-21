@@ -58,6 +58,7 @@ pub struct Divider {
     #[common]
     common: Common,
     axis: Axis,
+    rule: RuleKind,
     /// How far the line stops short of each end of its box, in points.
     inset: f32,
 }
@@ -65,12 +66,17 @@ pub struct Divider {
 impl Divider {
     /// A line across the width offered.
     pub fn horizontal() -> Self {
-        Divider { common: Common::new(), axis: Axis::Horizontal, inset: 0.0 }
+        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider, inset: 0.0 }
+    }
+
+    /// A horizontal menu separator whose paint meets the non-text contrast minimum.
+    pub(crate) fn horizontal_emphasized() -> Self {
+        Divider { rule: RuleKind::EmphasizedDivider, ..Self::horizontal() }
     }
 
     /// A line down the full height of its row.
     pub fn vertical() -> Self {
-        Divider { common: Common::new(), axis: Axis::Vertical, inset: 0.0 }
+        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider, inset: 0.0 }
     }
 
     /// The line stops `points` short of each end of the length it takes (a ribbon's group separator stops short of the
@@ -135,7 +141,7 @@ impl Component for Divider {
             Axis::Horizontal => (rect.left_center() + egui::vec2(inset, 0.0), rect.right_center() - egui::vec2(inset, 0.0)),
             Axis::Vertical => (rect.center_top() + egui::vec2(0.0, inset), rect.center_bottom() - egui::vec2(0.0, inset)),
         };
-        ui.draw().rule(RuleKind::Divider, from, to);
+        ui.draw().rule(self.rule, from, to);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
