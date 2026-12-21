@@ -105,7 +105,8 @@ pub struct TwainSource {
 
 /// The installed TWAIN drivers. Runs a TWAIN session on the calling thread, which loads each driver briefly: call it
 /// only when the person asks to see TWAIN scanners. The session enters a single-threaded COM apartment, which some
-/// drivers need, and cannot on a thread already in the multithreaded one: call it from a thread that is not. A manager
+/// drivers need, and cannot on a thread already in the multithreaded one: call it from a thread that is not, as on
+/// one that is it returns `Unsupported` and loads nothing. A manager
 /// that lists more than 256 drivers is an error, not a shorter list. Once a TWAIN session of this process has ended
 /// without closing, this, opening and scanning are refused as `Busy` until the app is restarted, whatever the marker
 /// says: the manager is still loaded and its driver may still run.

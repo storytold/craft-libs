@@ -63,7 +63,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   Windows system folder, never `PATH` or the working folder, at run time and ships, links and reads none of it. A
   64-bit app can use only 64-bit TWAIN drivers. Each TWAIN session enters a single-threaded COM apartment, which
   some drivers need; listing and opening run on the calling thread, so call `twain::installed` and
-  `TwainScanner::open` from a thread that is not already in the multithreaded apartment. Scans run on a thread of
+  `TwainScanner::open` from a thread that is not already in the multithreaded apartment: on a thread that is,
+  they return `Unsupported` and load nothing. Scans run on a thread of
   their own.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread. A thread outside any apartment joins the process's multithreaded apartment; a

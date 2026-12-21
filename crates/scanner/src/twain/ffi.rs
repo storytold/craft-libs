@@ -14,7 +14,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND};
+use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Memory::GlobalSize;
@@ -263,13 +263,26 @@ struct ComGuard {
 }
 
 impl ComGuard {
+    /// Enter the single-threaded apartment, or say why the thread cannot: no manager or driver is loaded on a thread
+    /// that is not in it, as a driver that needs it would fail later, less clearly.
     #[allow(unsafe_code)]
-    fn enter() -> Self {
+    fn enter() -> Result<Self, ScanError> {
         // SAFETY: Initializes STA COM on the current thread. S_OK and S_FALSE both succeed (`is_ok()`) and require a
         // matching CoUninitialize; RPC_E_CHANGED_MODE (caller already chose MTA) fails (`!is_ok()`), leaving the
-        // caller's apartment untouched.
+        // caller's apartment untouched, and so does any other failure, which initialized nothing.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        Self { uninit: hr.is_ok(), _not_send: PhantomData }
+        if hr.is_ok() {
+            return Ok(Self { uninit: true, _not_send: PhantomData });
+        }
+        Err(if hr == RPC_E_CHANGED_MODE {
+            ScanError::new(
+                ErrorKind::Unsupported,
+                "TWAIN cannot run on this thread, which is in the multithreaded COM apartment. Call it from a thread that is not.",
+            )
+        } else {
+            let reason = windows::core::Error::from(hr).message();
+            ScanError::new(ErrorKind::Other, format!("The thread could not enter a COM apartment for TWAIN ({reason})."))
+        })
     }
 
     #[cfg(test)]
@@ -611,7 +624,7 @@ pub(super) struct Session {
 impl Session {
     /// Load the DSM and open it (states 1 to 3). A step that fails once the manager is open closes it again first.
     pub(super) fn open() -> Result<Self, Unopened> {
-        let com = ComGuard::enter();
+        let com = ComGuard::enter()?;
         let (library, entry) = Library::load()?;
         let window = Window::new()?;
         let app = Identity {
@@ -1603,6 +1616,26 @@ mod tests {
             }
             assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
         }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_thread_in_the_multithreaded_apartment_is_refused_before_the_manager_loads() {
+        use windows::Win32::System::Com::COINIT_MULTITHREADED;
+        let refused = std::thread::spawn(|| {
+            // SAFETY: initializes COM on this new thread, which nothing else uses; balanced below when it succeeded.
+            let entered = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let refused = Session::open().err().map(|unopened| (unopened.error.kind(), unopened.closed));
+            if entered.is_ok() {
+                // SAFETY: balances the successful CoInitializeEx above, on the same thread.
+                unsafe { CoUninitialize() };
+            }
+            refused
+        })
+        .join()
+        .expect("the thread");
+        // Where no TWAIN manager is installed, a load tried first would say `NotInstalled`.
+        assert_eq!(refused, Some((ErrorKind::Unsupported, true)));
     }
 
     #[test]

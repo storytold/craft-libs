@@ -1310,7 +1310,8 @@ Breaking (migrate as shown):
   `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
   installed (`TWAINDSM.dll`) is loaded from the app's own folder or the Windows system folder at run time, never
   `PATH` or the working folder; the crate ships none of it. Each session enters a single-threaded COM apartment, so
-  listing and opening are called from a thread outside the multithreaded one. `TwainScan::page_dpi` gives each
+  listing and opening are called from a thread outside the multithreaded one: on a thread inside it they return
+  `Unsupported` and load nothing. `TwainScan::page_dpi` gives each
   page's horizontal and vertical resolution, which its BMP header carries too, and `TwainScan::own_window` whether
   the driver showed its own window, where the person may have changed the settings.
   Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
