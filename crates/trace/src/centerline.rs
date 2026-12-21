@@ -304,6 +304,16 @@ impl Grid {
     }
 }
 
+fn branch_end_at(ends: [Option<usize>; 2], index: usize, len: usize) -> Option<usize> {
+    if index == 0 {
+        ends[0]
+    } else if index + 1 == len {
+        ends[1]
+    } else {
+        None
+    }
+}
+
 /// The center lines of one line component (pixel indices of the `w`-wide image). `cut`, for a thin
 /// feature of a wider shape, marks (in `g`) its pixels that touch the shape's area: an end there is
 /// not an end of the ink, and goes to the cut, its cap reaching into the area.
@@ -343,13 +353,7 @@ fn trace_line(
         old.extend_from_slice(&r.pts);
         for i in 0..n {
             // A junction stays where its pixels put it.
-            let end = if i == 0 {
-                r.ends[0]
-            } else if i + 1 == n {
-                r.ends[1]
-            } else {
-                None
-            };
+            let end = branch_end_at(r.ends, i, n);
             if end.is_some_and(|e| meet.get(e).is_some_and(|&n| n > 1)) {
                 continue;
             }
