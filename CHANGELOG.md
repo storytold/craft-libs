@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: wires connect near a port at any zoom
+
+- `NodeGraph` connects a wire released within `size.hit.target` screen points of a port's centre to the nearest port
+  that can take it. The reach used to shrink with the graph, so at a distant zoom a release just outside a port ended
+  loose.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
