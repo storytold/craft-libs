@@ -511,6 +511,11 @@ impl SaneJob {
                 if exited.is_none()
                     && let Some(status) = driver.exited()?
                 {
+                    // A signal ended the driver and no stop here sent it: the driver did not end the scanner's job
+                    // itself, so the device waits for its check. It is noted now, as the wait for the pipe may fail.
+                    if std::os::unix::process::ExitStatusExt::signal(&status).is_some() && stopping.is_none() {
+                        driver.ended_by_signal();
+                    }
                     exited = Some((status, now));
                     continue; // Drain again after observing exit, including a final short write.
                 }
@@ -554,11 +559,6 @@ impl SaneJob {
         let recover_spool = supervision.is_err();
         let (success, empty) = match supervision {
             Ok(status) => {
-                // A signal ended the driver and no stop here sent it (a stop sets the warning before its signal): the
-                // driver did not end the scanner's job itself, so the device waits for its check.
-                if std::os::unix::process::ExitStatusExt::signal(&status).is_some() && warning.is_none() {
-                    driver.ended_by_signal();
-                }
                 // Status 7 means an empty feeder only when no page had begun; a page that began and then found no
                 // document is a feeder failure, so an automatic scan must not go on to the glass. Nor after an exit
                 // that failed with another status than 7: that is the driver's own failure, whatever it said of the

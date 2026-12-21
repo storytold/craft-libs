@@ -1046,7 +1046,6 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
     let mut result: Result<(), ScanError> = Ok(());
     // A saved page the list named could not be read again, so its bytes are still those saved at the stop.
     let mut unread = false;
-    let mut reread = std::collections::HashMap::new();
     let mut seen_names = std::collections::HashSet::new();
     for path in paths {
         let read = (|| -> Result<(), ScanError> {
@@ -1056,9 +1055,9 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
             }
             // The list names a page saved before the stop, so its file is complete now: it is read again where the
             // driver left it, as the bytes saved at the stop may be of a file the driver had not finished. They take
-            // the saved bytes' place once the whole list has been read; a list read only in part keeps the snapshot.
-            // The driver can remove a completed spool file after Cancel: the saved bytes are then all there is, and
-            // the list has not confirmed them.
+            // the saved bytes' place whatever becomes of the rest of the list: the spool is removed afterwards, and
+            // the complete file with it. The driver can remove a completed spool file after Cancel: the saved bytes
+            // are then all there is, and the list has not confirmed them.
             if !saved.is_empty()
                 && path.parent().and_then(|p| p.canonicalize().ok()).as_deref() == Some(root)
                 && let Some((name, data)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| saved.remove_entry(n))
@@ -1066,13 +1065,14 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
                 let room = remaining + data.len() as u64;
                 match read_bounded(&path, room.min(MOST_FILE_BYTES)) {
                     Ok(fresh) => {
-                        // Whichever bytes are kept, the scan stays within its limit.
-                        remaining = remaining.min(room - fresh.len() as u64);
-                        reread.insert(name.clone(), fresh);
+                        remaining = room - fresh.len() as u64;
+                        scan.files.push((name, fresh));
                     }
-                    Err(_) => unread = true,
+                    Err(_) => {
+                        unread = true;
+                        scan.files.push((name, data));
+                    }
                 }
-                scan.files.push((name, data));
                 return Ok(());
             }
             if scan.files.len() + saved.len() >= MOST_FILES {
@@ -1110,17 +1110,10 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
         // The list is then not the whole scan, which the caller is told, so it clears no stop on the list's word.
         return Err("Windows' list of the scan's files left out a page saved before the scan stopped.".into());
     }
-    if result.is_ok() {
-        for (name, data) in &mut scan.files {
-            if let Some(fresh) = reread.remove(name) {
-                *data = fresh;
-            }
-        }
-        if !unread {
-            // The list named every page kept so far and each was read from the file it names, so none rests on the
-            // count alone any more.
-            scan.counted = false;
-        }
+    if result.is_ok() && !unread {
+        // The list named every page kept so far and each was read from the file it names, so none rests on the
+        // count alone any more.
+        scan.counted = false;
     }
     result
 }
@@ -3684,8 +3677,9 @@ mod tests {
         fs::write(root.join("front.png"), [9]).unwrap();
         let failed = [Ok(root.join("front.png")), Ok(root.join("back.png")), Ok(root.join("front.png")), Err("last file unavailable".into())];
         assert!(read_files(failed, &root, &mut scan).is_err());
-        // The list's order for the files it reached, each once, with the bytes saved first.
-        assert_eq!(scan.files, [("front.png".to_owned(), vec![1]), ("back.png".to_owned(), vec![2])]);
+        // The list's order for the files it reached, each once. The list named the front page, so its file is complete
+        // and was read again: those bytes are kept though a later entry failed.
+        assert_eq!(scan.files, [("front.png".to_owned(), vec![9]), ("back.png".to_owned(), vec![2])]);
     }
 
     #[test]
