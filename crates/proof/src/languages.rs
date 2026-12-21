@@ -159,6 +159,7 @@ pub(crate) fn reload_dictionaries() {
     }
     english::reload();
     pack_lang::reload();
+    crate::hyphen::reload_installed();
     DICTIONARY_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 

@@ -12,6 +12,10 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+# Timestamps in user-dictionary lock files.
+chrono = { workspace = true }
+# The user-dictionary lock file is created whole, never seen half written (`write_new`).
+craft-atomic = { workspace = true }
 log = "0.4"
 miniz_oxide = "0.9"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }

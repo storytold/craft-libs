@@ -147,8 +147,22 @@ pub(super) fn xdg_data_home(xdg: Option<std::ffi::OsString>, home: Option<&Path>
 
 /// The first `<name>.aff`/`<name>.dic` pair found for any of `names` (`pl_PL`, `pl`), in the
 /// order of [`candidates`].
+/// With the built-in data chosen for the language ([`crate::prefer_dictionary`]), none is found;
+/// a chosen file is [`preferred`]'s.
 pub fn find(names: &[&str]) -> Option<(PathBuf, PathBuf)> {
+    if crate::choice::spelling_preference(names) == Some(crate::choice::Preference::BuiltIn) {
+        return None;
+    }
     candidates(names).into_iter().next()
+}
+
+/// The `.aff`/`.dic` pair chosen with [`crate::prefer_dictionary`] for the language that looks
+/// for `names`, when both files exist. Loaders try it first and go on with [`find`]'s when it
+/// can't be read.
+pub fn preferred(names: &[&str]) -> Option<(PathBuf, PathBuf)> {
+    let Some(crate::choice::Preference::File(dic)) = crate::choice::spelling_preference(names) else { return None };
+    let aff = dic.with_extension("aff");
+    (aff.is_file() && dic.is_file()).then_some((aff, dic))
 }
 
 /// Every `<name>.aff`/`<name>.dic` pair for `names`, best first. A caller that can't read one

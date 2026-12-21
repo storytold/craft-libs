@@ -79,6 +79,7 @@ mod data {
     include!(concat!(env!("OUT_DIR"), "/language_data.rs"));
 }
 pub mod bg;
+mod choice;
 pub mod cs;
 mod de;
 mod devanagari;
@@ -135,6 +136,7 @@ impl Default for Options {
     }
 }
 
+pub use choice::{BUILT_IN, Candidate, DictionaryKind, DictionarySource, dictionary_candidates, prefer_dictionary, preferred_dictionary};
 pub use english::EnglishSource;
 pub use grammar_en::check_grammar;
 use grammar_en::grammar_en;
@@ -143,7 +145,10 @@ pub use languages::{dictionary_load_error, english_source, installed_dictionarie
 pub(crate) use languages::{language, reload_dictionaries};
 pub(crate) use user_dict::in_user_dictionary;
 pub use user_dict::{
-    MAX_CUSTOM_WORD_CHARS, add_word, custom_word, ignore_word, load_user_dictionary, remove_word, save_user_dictionary, user_dictionary,
+    ALL_LANGUAGES, DictionaryLock, LockOutcome, MAX_CUSTOM_WORD_CHARS, UserList, add_word, add_word_in, added_words_in, custom_word, dictionary_lock,
+    drop_user_list, forget_word_in, ignore_word, ignore_word_in, ignored_words, is_dictionary_read_only, load_user_dictionary, load_user_list,
+    lock_dictionary, lock_file, mark_misspelled_in, remove_word, removed_words_file, removed_words_in, save_user_dictionary, save_user_list,
+    unignore_word, unlock_dictionary, user_dictionary, user_lists, without_user_words,
 };
 
 /// A problem found in text: byte range, kind, message and suggestions.
@@ -372,8 +377,18 @@ const UNINTERNED: &str = "a Hunspell dictionary";
 
 /// Is `word` spelled correctly in the run's proofing language? A language without a dictionary
 /// can't be checked, so every word counts as correct (no red underlines for it).
+///
+/// The user's word lists of the run's own tag (`pl-PL`) are asked first, then those of each
+/// shorter tag ([`UserList`]).
 pub fn is_correct_for(word: &str, lang: Option<&str>) -> bool {
-    is_correct_in(word, ProofLang::from_tag(lang))
+    let proof_lang = ProofLang::from_tag(lang);
+    if let Some(tag) = lang.filter(|t| !t.trim().is_empty())
+        && let Some(verdict) = user_dict::user_verdict_for_tag(&composed(word), tag)
+        && proof_lang.is_proofed()
+    {
+        return verdict;
+    }
+    is_correct_in(word, proof_lang)
 }
 
 /// Is `word` spelled correctly? Numbers, single letters, ALL-CAPS acronyms, URLs and words with
@@ -409,12 +424,18 @@ pub(crate) fn score_colon(text: &str, space: usize) -> bool {
 /// any English spells so is right (`color` and `colour`; American English's dictionary when it
 /// isn't SCOWL: [`english_source`]), without the dialect policy.
 pub fn is_correct_with(word: &str, opts: &Options) -> bool {
+    if let Some(verdict) = user_dict::user_verdict(word, ProofLang::En) {
+        return verdict;
+    }
     english::is_correct(word, ProofLang::En, opts, false)
 }
 
 /// Spelling suggestions for a misspelled word (best first, at most `max`).
+/// A word the user marked misspelled for English ([`mark_misspelled_in`]) is never suggested.
 pub fn suggest(word: &str, max: usize) -> Vec<String> {
-    english::suggest(word, max, ProofLang::En)
+    let mut out = english::suggest(word, max, ProofLang::En);
+    out.retain(|s| user_dict::user_verdict(s, ProofLang::En) != Some(false));
+    out
 }
 
 /// `w` (lower case) in the case of `word`: all capitals, an initial capital, or as it is.
@@ -639,7 +660,7 @@ pub(crate) fn is_address(token: &str) -> bool {
 
 /// The spelling mark's message in `lang`: a built-in language's own, a pack language's when we
 /// have it (German, Bulgarian and other common ones), else English.
-fn spelling_message(lang: ProofLang) -> &'static str {
+pub fn spelling_message(lang: ProofLang) -> &'static str {
     if let Some(l) = language(lang.built_in()) {
         return l.message;
     }
@@ -702,6 +723,12 @@ fn composed(word: &str) -> std::borrow::Cow<'_, str> {
 /// checked as its composed form (`composed`).
 pub fn is_correct_in_with(word: &str, lang: ProofLang, opts: &Options) -> bool {
     let word = &*composed(word);
+    // The user's word lists for the language decide before its dictionary ([`UserList`]).
+    if let Some(verdict) = user_dict::user_verdict(word, lang)
+        && lang.is_proofed()
+    {
+        return verdict;
+    }
     if lang.is_english() {
         return is_correct_english(word, lang, opts);
     }
@@ -714,15 +741,18 @@ pub fn is_correct_in_with(word: &str, lang: ProofLang, opts: &Options) -> bool {
 
 /// Spelling suggestions for a word misspelled in `lang` (best first, at most `max`), composed
 /// (`composed`) like the dictionaries' words.
+/// A word the user marked misspelled for `lang` ([`mark_misspelled_in`]) is never suggested.
 pub fn suggest_in(word: &str, max: usize, lang: ProofLang) -> Vec<String> {
     let word = &*composed(word);
-    if lang.is_english() {
-        return suggest_english(word, max, lang);
-    }
-    if let Some(l) = lang.spelling_locale() {
-        return pack_lang::suggest(word, max, l);
-    }
-    language(lang).map_or_else(Vec::new, |l| (l.suggest)(word, max, lang))
+    let mut out = if lang.is_english() {
+        suggest_english(word, max, lang)
+    } else if let Some(l) = lang.spelling_locale() {
+        pack_lang::suggest(word, max, l)
+    } else {
+        language(lang).map_or_else(Vec::new, |l| (l.suggest)(word, max, lang))
+    };
+    out.retain(|s| user_dict::user_verdict(s, lang) != Some(false));
+    out
 }
 
 /// Grammar issues in a paragraph of text in `lang`: the English rules, the Polish ones

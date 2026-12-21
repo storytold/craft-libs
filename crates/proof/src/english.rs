@@ -103,7 +103,7 @@ fn names(lang: ProofLang) -> &'static [&'static str] {
 /// [`crate::hunspell::candidates_exact`]): its own names first, and only then Australian English's
 /// British fallback, so every en_AU source (a dictionaries folder, a pack, the system) comes before
 /// any en_GB one.
-fn exact_candidates(lang: ProofLang, find: impl Fn(&[&str]) -> Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn exact_candidates(lang: ProofLang, find: impl Fn(&[&str]) -> Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     let mut out = find(own_names(lang));
     if lang == ProofLang::EnAu {
         for c in find(&names(lang)[own_names(lang).len()..]) {
@@ -117,7 +117,7 @@ fn exact_candidates(lang: ProofLang, find: impl Fn(&[&str]) -> Vec<(PathBuf, Pat
 
 /// The names [`names`] gives that outrank the dialect's own embedded SCOWL dictionary: its own pair
 /// only, not Australian English's British fallback (a user's `en_GB` is for British text).
-fn own_names(lang: ProofLang) -> &'static [&'static str] {
+pub(crate) fn own_names(lang: ProofLang) -> &'static [&'static str] {
     match lang {
         ProofLang::EnAu => &["en_AU", "en-AU"],
         _ => names(lang),
@@ -231,11 +231,27 @@ fn key(lang: ProofLang) -> &'static str {
 /// [`crate::hunspell::user_candidates`]), with the first failure before it (the file `lang`
 /// would rather use), for [`note_error`].
 fn load(lang: ProofLang) -> (Loaded, Option<(PathBuf, String)>) {
-    let candidates = if crate::scowl::dict(lang).is_some() {
-        crate::hunspell::user_candidates(own_names(lang))
-    } else {
-        exact_candidates(lang, crate::hunspell::candidates_exact)
+    let preferred = crate::choice::spelling_preference(own_names(lang));
+    let preferred_pair = match &preferred {
+        Some(crate::choice::Preference::File(dic)) => {
+            Some((dic.with_extension("aff"), dic.clone())).filter(|(aff, dic)| aff.is_file() && dic.is_file())
+        }
+        _ => None,
     };
+    // A chosen pair comes first; when it can't be read the automatic candidates follow it.
+    let mut candidates: Vec<(PathBuf, PathBuf)> = preferred_pair.into_iter().collect();
+    if preferred != Some(crate::choice::Preference::BuiltIn) {
+        let automatic = if crate::scowl::dict(lang).is_some() {
+            crate::hunspell::user_candidates(own_names(lang))
+        } else {
+            exact_candidates(lang, crate::hunspell::candidates_exact)
+        };
+        for c in automatic {
+            if !candidates.iter().any(|(_, d)| *d == c.1) {
+                candidates.push(c);
+            }
+        }
+    }
     if candidates.is_empty() {
         log::info!("English spelling: no Hunspell {} dictionary to read first; using SCOWL or the built-in word list", key(lang));
         return (None, None);
