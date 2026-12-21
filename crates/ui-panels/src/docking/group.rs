@@ -1325,21 +1325,23 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let minimized = self.minimized;
         let last_pick = if self.tab_double_click_minimizes {
             let now = crate::runtime::frame::clock(ui.ctx());
-            // A close or a menu is a press that picked nothing, so a click that follows starts no double click on the
-            // tab last picked. A pick in this pass has changed nothing yet: it is the baseline, even beside the double
-            // press.
+            // The pointer counts a click after a press of any button anywhere, so every press but the one that picks a
+            // tab or is the double press itself forgets the pick: a press on the empty room, a middle click, a press in
+            // another group. A close or a menu picked nothing either. A pick in this pass has changed nothing yet: it
+            // is the baseline, even beside the double press.
             let mut pick = cx.memory::<TabPick>().0;
+            let pressed = crate::runtime::pointer::frame(ui.ctx()).press.is_some();
+            let double = sent.iter().any(|event| matches!(event, TabEvent::TabDouble(_)));
             // A right click on a tab behind picks it on the press and opens the menu on the release, which may pick it
             // again: the menu wins.
             if sent.iter().any(|event| matches!(event, TabEvent::Closed(_) | TabEvent::Menu(_))) {
                 pick = None;
             } else if let Some(key) = sent.iter().rev().find_map(|event| if let TabEvent::Picked(key) = event { Some(*key) } else { None }) {
                 pick = Some((key, minimized, now));
+            } else if pressed && !double {
+                pick = None;
             }
-            cx.memory::<TabPick>().0 = pick;
-            if sent.iter().any(|event| matches!(event, TabEvent::TabDouble(_))) {
-                cx.memory::<TabPick>().0 = None;
-            }
+            cx.memory::<TabPick>().0 = if double { None } else { pick };
             pick.filter(|(_, _, at)| now - at <= craft_behavior::press::MULTI_CLICK_TIME)
         } else {
             None

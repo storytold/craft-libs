@@ -5907,6 +5907,7 @@ Text dumps for tests: ordered `key = value` lines compared exactly with a file, 
   - `pub fn click(&mut self, target: &Target) -> &mut Self`. Hover, press and release on `target`, in separate frames, then one idle frame.
   - `pub fn click_at(&mut self, pos: Pos2) -> &mut Self`. Hover, press and release at `pos`, in separate frames, then one idle frame.
   - `pub fn hold(&mut self, modifiers: Modifiers) -> &mut Self`. The modifiers held in every following frame, until the next call.
+  - `pub fn latched(&mut self, mods: craft_keymap::Mods) -> &mut Self`. The modifiers the app holds down for the user in every following frame, as a tablet's express key does: every press carries them, while egui's held keys do not.
   - `pub fn press(&mut self, target: &Target) -> &mut Self`. Press on `target`.
   - `pub fn release(&mut self, target: &Target) -> &mut Self`. Release at the middle of `target`.
   - `pub fn drag(&mut self, target: &Target, by: Vec2) -> &mut Self`. Press on `target`, move by `by` in four steps, release.

@@ -168,3 +168,33 @@ fn a_click_after_a_right_click_on_a_tab_does_not_minimize() {
     fixture.click_at(five).idle(3);
     assert!(!state(&workspace, 5).1, "the click after the right click leaves the group open");
 }
+
+/// The pointer counts a click after a press of any button as a second click, so a press that picks no tab between two
+/// clicks on one tab ends the double click there: a click in the strip's empty room just past the tab, or a middle click
+/// on a tab that has no close, then a click on the tab leaves the group open.
+#[trial]
+fn a_press_that_picks_no_tab_ends_the_double_click() {
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect;
+    fixture.advance(1.0).click_at(five.center());
+    // The two presses at the tab's edge lie within the pointer's slop of each other.
+    fixture.click_at(Pos2::new(five.right() + 1.0, five.center().y)).click_at(Pos2::new(five.right() - 1.0, five.center().y)).idle(3);
+    let (_, minimized, shown) = state(&workspace, 5);
+    assert!(shown && !minimized, "a click after one in the empty room shows Panel 5 and leaves its group open");
+
+    // A held click picks the front tab on its release, past the double-click time from its press; the middle click
+    // closes nothing, and the click after it is the pointer's second.
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let four = fixture.by_label("Panel 4").expect("Panel 4's tab shows").rect.center();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(four)]);
+    fixture.frame(vec![pointer::press(four)]);
+    fixture.advance(0.4);
+    fixture.frame(vec![pointer::release(four)]);
+    fixture.advance(0.1);
+    fixture.frame(vec![pointer::middle(four, true)]);
+    fixture.frame(vec![pointer::middle(four, false)]);
+    fixture.click_at(four).idle(3);
+    assert!(workspace.borrow().layout().place(&4).is_some(), "the middle click closes nothing");
+    assert!(!state(&workspace, 4).1, "the click after the middle click leaves the group open");
+}
