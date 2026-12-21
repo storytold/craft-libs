@@ -18,7 +18,7 @@ fn info_panel(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         (SamplerReadout::from_values(2, [300, 41], [10, 20, 30], [67, 33, 0, 88]), pair("300", "41")),
     ];
     let readings = InfoReadings::new()
-        .color(Some(InfoColor::from_parts([64, 128, 192], [67, 33, 0, 25])))
+        .color(Some(InfoColor { rgb: [64, 128, 192], cmyk: [67, 33, 0, 25] }))
         .position(Some(pair("512", "384")))
         .extent(Some(pair("200", "100")))
         .document(Some([1920, 1080]))
@@ -41,7 +41,7 @@ fn info_panel_no_document(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
 #[story(InfoPanel<'static>, covers = [], drive = Drive::Never)]
 fn info_panel_protractor(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let readings = InfoReadings::new()
-        .color(Some(InfoColor::from_parts([64, 128, 192], [67, 33, 0, 25])))
+        .color(Some(InfoColor { rgb: [64, 128, 192], cmyk: [67, 33, 0, 25] }))
         .measure(Some(InfoMeasure::protractor("45.0°", "200.00", "141.42")))
         .position(Some(pair("100", "80")))
         .extent(Some(pair("200", "0")))

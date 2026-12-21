@@ -51,8 +51,15 @@ pub(crate) struct Spec<'a> {
     pub transparent: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
+    /// The window icon; egui sends it to the OS only when it is another `Arc` than the one the window has.
+    pub icon: Option<std::sync::Arc<egui::IconData>>,
     /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
     pub x11_type: X11WindowType,
+    /// The viewport whose window owns this one on Windows: the window stays above it, minimizes with it and has no
+    /// taskbar or Alt-Tab entry of its own. Other platforms ignore it.
+    pub owner: Option<ViewportId>,
+    /// Whether the OS refuses input to the owner while the window is open, as under a modal dialog (Windows only).
+    pub modal: bool,
 }
 
 /// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call; `None`
@@ -68,6 +75,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if let Some((maximized, fullscreen)) = spec.window_state {
         builder = builder.with_maximized(maximized).with_fullscreen(fullscreen);
     }
+    if let Some(owner) = spec.owner {
+        builder = builder.with_owner(owner).with_modal(spec.modal);
+    }
     if spec.x11_type != X11WindowType::Normal {
         builder = builder.with_window_type(spec.x11_type);
     }
@@ -82,6 +92,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     builder = builder.with_transparent(spec.transparent);
     if !spec.app_id.is_empty() {
         builder = builder.with_app_id(spec.app_id);
+    }
+    if let Some(icon) = &spec.icon {
+        builder = builder.with_icon(std::sync::Arc::clone(icon));
     }
     builder = match spec.chrome {
         WindowChrome::Integrated => builder.with_decorations(false),
@@ -99,6 +112,10 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     }
     if let Some(size) = spec.max_size {
         builder = builder.with_max_inner_size(size);
+    }
+    // A window fixed at one size has nothing to maximize to: Windows and the Wayland title bar would still offer it.
+    if !spec.resizable && spec.max_size.is_some() && spec.min_size == spec.max_size {
+        builder = builder.with_maximize_button(false);
     }
     if let Some(pos) = spec.pos {
         builder = builder.with_position(pos);

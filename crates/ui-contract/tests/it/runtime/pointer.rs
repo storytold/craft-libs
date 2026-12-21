@@ -15,6 +15,67 @@ use std::sync::Arc;
 
 const BACKGROUND: PartKey = PartKey::new("background");
 
+/// A transient true result must run again before idle passes can replay false.
+#[trial]
+fn memoized_pointer_position_changes_clear_before_idle_replay() {
+    fn changed(_: &mut (), ui: &mut Ui) -> bool {
+        ui.allocate_space(Vec2::splat(20.0));
+        craft_ui::runtime::pointer::position_changed(ui.ctx())
+    }
+
+    for rerun in [false, true] {
+        let mut frames = Frames::new();
+        let mut show = |events, discard| {
+            let mut seen = Vec::new();
+            frames.frame(events, |ui| {
+                seen.push(MemoView::new("position changed", (), changed).show(ui).expect("the view is visible"));
+                if discard && seen.len() == 1 {
+                    ui.ctx().request_discard("check memoized position change rerun");
+                }
+            });
+            seen
+        };
+        for at in [Pos2::new(100.0, 100.0), Pos2::new(110.0, 100.0)] {
+            assert_eq!(show(vec![pointer::moved(at)], rerun), if rerun { vec![true, false] } else { vec![true] });
+            assert_eq!(show(vec![], false), [false], "an idle pass cannot replay true");
+            assert_eq!(show(vec![], false), [false]);
+        }
+        // The false result may settle instead of keeping every idle pass live.
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(!runs.is_empty() && runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "idle false readers replay: {runs:?}");
+    }
+}
+
+/// Position changes distinguish entry from repeated events and never replay on a rerun.
+#[trial]
+fn pointer_position_changes_ignore_repeated_events_and_reruns() {
+    let mut frames = Frames::new();
+    let at = Pos2::new(100.0, 100.0);
+    let other = at + Vec2::splat(10.0);
+    for (events, changed) in [
+        (vec![pointer::moved(at)], true),
+        (vec![pointer::moved(at)], false),
+        (vec![pointer::moved(at), craft_ui::testing::input::key_press(egui::Key::ArrowDown, egui::Modifiers::NONE)], false),
+        (vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), pointer::moved(at)], false),
+        (vec![pointer::press(at)], false),
+        (Vec::new(), false),
+        (vec![pointer::moved(other)], true),
+        (vec![pointer::moved(at), pointer::moved(other)], true),
+        (vec![pointer::gone()], false),
+        (vec![pointer::moved(other)], true),
+        (vec![pointer::gone(), pointer::moved(other)], true),
+    ] {
+        let mut seen = Vec::new();
+        frames.frame(events, |ui| {
+            seen.push(craft_ui::runtime::pointer::position_changed(ui.ctx()));
+            if seen.len() == 1 {
+                ui.ctx().request_discard("check position change rerun");
+            }
+        });
+        assert_eq!(seen, [changed, false], "only a first pass with entry or changed position follows the pointer");
+    }
+}
+
 #[trial]
 fn a_context_only_part_receives_a_secondary_click_in_one_frame() {
     let page = rect(100.0, 100.0, 400.0, 300.0);
@@ -1244,6 +1305,43 @@ fn a_move_that_changes_the_nearest_part_needs_a_pass() {
     let needs = |from: Pos2, to: Pos2| move_needs_pass(&frames.ctx, ViewportId::ROOT, Some(from), to);
     assert!(!needs(Pos2::new(60.0, 50.0), Pos2::new(65.0, 50.0)), "both points nearer the left part's centre");
     assert!(needs(Pos2::new(60.0, 50.0), Pos2::new(80.0, 50.0)), "the right part's centre is nearer at the end");
+}
+
+/// A button held in a child window shows in the root's pass, joined with the root's own; a release clears it.
+#[trial]
+fn held_buttons_in_any_window_are_the_union_of_the_open_windows() {
+    use craft_behavior::Buttons;
+    use craft_ui::runtime::pointer::{held_in_any_window, press_state};
+    use std::cell::Cell;
+    let child = egui::ViewportId::from_hash_of("held buttons child window");
+    let at = Pos2::new(20.0, 20.0);
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    frames.frame_in_viewport(child, vec![pointer::moved(at)], |_| {});
+    // What a root frame with `events` reads in its first pass: the buttons held in any window, and the root's own.
+    let read = |frames: &mut Frames, events: Vec<egui::Event>| {
+        let seen = Cell::new(None);
+        frames.frame(events, |ui| {
+            if seen.get().is_none() {
+                seen.set(Some((held_in_any_window(ui.ctx()), press_state(ui.ctx()).buttons)));
+            }
+        });
+        seen.get().expect("the root ran a pass")
+    };
+    assert_eq!(read(&mut frames, Vec::new()).0, Buttons::empty(), "nothing is held before a press");
+
+    frames.frame_in_viewport(child, vec![pointer::press(at)], |_| {});
+    let (any, own) = read(&mut frames, vec![pointer::moved(at)]);
+    assert!(any.contains(Buttons::PRIMARY), "the child window's held button reads in the root's pass: {any:?}");
+    assert!(!own.contains(Buttons::PRIMARY), "the root itself holds nothing: {own:?}");
+
+    let (any, own) = read(&mut frames, vec![pointer::secondary(at, true)]);
+    assert!(own.contains(Buttons::SECONDARY), "the root holds its own press: {own:?}");
+    assert!(any.contains(Buttons::PRIMARY | Buttons::SECONDARY), "both windows' buttons read together: {any:?}");
+
+    frames.frame_in_viewport(child, vec![pointer::release(at)], |_| {});
+    let (any, _) = read(&mut frames, vec![pointer::secondary(at, false)]);
+    assert_eq!(any, Buttons::empty(), "nothing is held after both releases");
 }
 
 #[trial]

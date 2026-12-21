@@ -12,7 +12,7 @@ use craft_keymap::Mods;
 use egui::{Rect, Response};
 
 /// What a row reports besides what the collection reads from its pointer input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum RowEvent {
     /// The link glyph before an extra thumbnail was clicked: `linked` is the state it asks for.
@@ -23,7 +23,9 @@ pub enum RowEvent {
         /// The requested state.
         linked: bool,
     },
-    /// A click landed on a thumbnail.
+    /// A click landed on a thumbnail, or a thumbnail button ([`ListRow::thumb_button`]) took Enter, Space, Expand or
+    /// Collapse. The host acts on it: a thumbnail that opens something is opened or closed by the host, which passes
+    /// the new state back through `thumb_button`.
     #[non_exhaustive]
     ThumbClicked {
         /// The thumbnail.
@@ -33,6 +35,8 @@ pub enum RowEvent {
         /// The press count of the click (`craft_behavior::press::count_clicks`): 1 for a single click, 2 for a double
         /// click, reported after the single click's own report. An activation by key or AccessKit counts 1.
         clicks: u32,
+        /// The clicked thumbnail's rect in the row's layer space.
+        rect: Rect,
     },
     /// A drag started on a part of a row with [`ListRow::part_drag`] for it: the part is dragged, not the row, and
     /// the drag session runs with the payload given.

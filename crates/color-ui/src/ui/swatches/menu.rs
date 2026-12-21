@@ -194,7 +194,7 @@ fn new_group_edit(groups: &[SwatchGroup], st: &mut SwatchesState, words: &Swatch
 
 /// The edit that deletes the row `key` names, when the library has it.
 fn delete_edit(rows: &RowIndex<'_>, key: &SwatchKey) -> Option<SwatchEdit> {
-    rows.has(key).then(|| match key {
+    (rows.in_view(key) && rows.has(key)).then(|| match key {
         SwatchKey::Swatch(name) => SwatchEdit::Delete { swatch: name.clone() },
         SwatchKey::Group(name) => SwatchEdit::DeleteGroup { group: name.clone() },
     })
@@ -266,8 +266,15 @@ fn footer_edits(
         PresetFooterEvent::NewGroup => new_group_edit(groups, st, words).into_iter().collect(),
         PresetFooterEvent::Delete => {
             // A swatch of a selected group goes with the group: deleting it after the group would find nothing.
-            let chosen: HashSet<&str> =
-                st.selection.items.iter().filter_map(|key| if let SwatchKey::Group(name) = key { Some(name.as_str()) } else { None }).collect();
+            let chosen: HashSet<&str> = st
+                .selection
+                .items
+                .iter()
+                .filter_map(|key| match key {
+                    SwatchKey::Group(name) if rows.in_view(key) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
             let with_group = |key: &SwatchKey| {
                 matches!(key, SwatchKey::Swatch(_))
                     && !chosen.is_empty()

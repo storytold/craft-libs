@@ -16,11 +16,11 @@ use super::convert::{FILE_LIST_BYTES, parse_gnome_copied_files, parse_uri_list};
 use super::offer;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::reopen::{Asker, Reopen};
-#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST};
-use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{ClipboardLimits, HTML, TEXT};
+use super::types::ClipboardLimits;
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+use super::types::{BITMAP, EMF, EPS, HTML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST, is_app_type};
+use super::types::{ClipboardError, ClipboardImage, Flavor};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
@@ -33,7 +33,9 @@ pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardErro
 pub struct FlavorWithText {
     /// The requested flavor.
     pub flavor: Flavor,
-    /// The observed text as UTF-8 bytes. `None` means the backend did not obtain text at acquisition.
+    /// The text the clipboard held once the flavor's bytes had arrived, as UTF-8 bytes; no bytes when it held no
+    /// text. `None` when the text couldn't be read (an error, a transfer that failed, text over the text limit) or
+    /// the backend doesn't observe text ([`ClipboardBackend::try_read_later_with_text`]).
     pub text: Option<Vec<u8>>,
 }
 
@@ -41,14 +43,16 @@ pub struct FlavorWithText {
 pub type TryLaterReadWithText = Box<dyn FnOnce() -> Result<Option<FlavorWithText>, ClipboardError> + Send>;
 
 /// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
-/// whose RTF, SVG, PDF, PNG, EMF and EPS reads wait for the source to send every byte.
-/// URI-list reads on Linux and the BSDs are deferred the same way.
+/// whose RTF, SVG, PDF, PNG, EMF, EPS and app type ([`ClipFormat`](crate::clipboard::ClipFormat)) reads wait for the
+/// source to send every byte. Text and HTML reads everywhere but Windows, and URI-list reads on Linux and the BSDs, are
+/// deferred the same way.
 ///
-/// The formats before the first bitmap or encoded type (RTF, SVG, PDF, PNG, EMF or EPS) in `mimes` are read now. When `holds` says the clipboard has
-/// that type, the returned closure opens a backend with `fresh` and reads `mimes` from that type on, so the transfer
-/// runs on the thread that calls the closure, and returns that read's error. An encoded type the clipboard does not
-/// have is skipped. A bitmap it does not have is still read now, as [`ClipboardBackend::read`] does, and the formats
-/// after it are read the same way. An error from `holds` (no clipboard backend opens) is the read's error.
+/// The formats before the first deferred type in `mimes` are read now. When `holds` says the clipboard has (or, for
+/// text and HTML, may have) that type, the returned closure opens a backend with `fresh` and reads `mimes` from that
+/// type on, so the transfer runs on the thread that calls the closure, and returns that read's error. The closure reads
+/// what the clipboard holds when it runs. A type the clipboard does not have is skipped, except that a bitmap is still
+/// read now, as [`ClipboardBackend::read`] does, and the formats after it are read the same way. An error from `holds`
+/// (no clipboard backend opens) is the read's error.
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
 pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     backend: &mut B,
@@ -62,7 +66,10 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     loop {
         let rest = &mimes[start..];
         let Some(at) = rest.iter().position(|&mime| {
-            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS) || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS)
+                || (cfg!(not(windows)) && matches!(mime, TEXT | HTML))
+                || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+                || is_app_type(mime)
         }) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
@@ -82,6 +89,66 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
             return Ok(read_now(Some(flavor)));
         }
         start += at + 1;
+    }
+}
+
+/// The first of `mimes` that `read` reads, at most `limit` bytes of it (more is [`ClipboardError::TooLarge`]).
+///
+/// A type whose bytes are transferred whole (RTF, SVG, PDF, PNG, EMF, EPS or an app type) gives way to the next type
+/// when its read fails or, for a file format, comes empty, as an X11 transfer that fails does (it reads as nothing).
+/// The first such failure is the read's error when no later type reads. An error over a limit ends the read.
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+pub(crate) fn first_read(
+    mimes: &[&str],
+    limit: u64,
+    mut read: impl FnMut(&str) -> Result<Option<Flavor>, ClipboardError>,
+) -> Result<Option<Flavor>, ClipboardError> {
+    let mut failed = None;
+    for &mime in mimes {
+        let file_format = matches!(mime, SVG | PDF | PNG | EMF | EPS);
+        match read(mime) {
+            Ok(Some(flavor)) if flavor.data.len() as u64 > limit => return Err(ClipboardError::TooLarge { limit }),
+            Ok(Some(flavor)) if file_format && flavor.data.is_empty() => {
+                failed.get_or_insert_with(|| ClipboardError::Other(format!("the clipboard's {mime} is empty")));
+            }
+            Ok(Some(flavor)) => return Ok(Some(flavor)),
+            Ok(None) => {}
+            Err(error) if (file_format || mime == RTF || is_app_type(mime)) && !matches!(error, ClipboardError::TooLarge { .. }) => {
+                failed.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    failed.map_or(Ok(None), Err)
+}
+
+/// [`ClipboardBackend::try_read_later_with_text`] made from a deferred read: `None` when there is no `read`; else a
+/// closure that runs `read` and, only when it gives a flavor, then runs `observe`, so the text is read after the
+/// flavor's bytes arrived.
+#[cfg(any(test, all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+pub(crate) fn read_later_with_text(
+    read: Option<TryLaterRead>,
+    observe: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+) -> Option<TryLaterReadWithText> {
+    let read = read?;
+    Some(Box::new(move || {
+        let Some(flavor) = read()? else { return Ok(None) };
+        Ok(Some(FlavorWithText { flavor, text: observe() }))
+    }))
+}
+
+/// [`FlavorWithText::text`] from a read of the clipboard's text: its bytes; no bytes when it read nothing and
+/// `holds_text` says the clipboard offers no text; `None` when it read nothing while text is still offered (a
+/// transfer that failed: arboard reads an X11 owner that never answers as no text) or the read failed.
+#[cfg(any(test, all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+pub(crate) fn observed_text(read: Result<Option<Flavor>, ClipboardError>, holds_text: impl FnOnce() -> bool) -> Option<Vec<u8>> {
+    match read {
+        Ok(Some(flavor)) => Some(flavor.data),
+        Ok(None) => (!holds_text()).then(Vec::new),
+        Err(error) => {
+            log::debug!("the clipboard's text after a deferred read couldn't be read: {error}");
+            None
+        }
     }
 }
 
@@ -131,7 +198,9 @@ pub trait ClipboardBackend: Send {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
     }
     /// As [`try_read_later`](Self::try_read_later), optionally with the text the backend acquired alongside the
-    /// requested flavor, up to `text_limit` bytes. The default returns the flavor without a text observation.
+    /// requested flavor, up to `text_limit` bytes ([`FlavorWithText::text`]). `SystemClipboard` on Linux and the BSDs,
+    /// which have no clipboard change counter, reads the text in the closure once the flavor's bytes have arrived. The
+    /// default, used by every other backend here, returns the flavor without a text observation.
     fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, _text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
         Ok(self
             .try_read_later(mimes, limit)?
@@ -149,8 +218,18 @@ pub trait ClipboardBackend: Send {
     fn formats(&mut self) -> Vec<String> {
         Vec::new()
     }
-    /// Whether this process owns the clipboard; `None` when the backend cannot tell.
+    /// Whether this process owns the clipboard; `None` when the backend cannot tell. The answer may read the
+    /// clipboard: `SystemClipboard` on X11 compares the copy's content (a read of the first flavour written) until
+    /// the selection-owner signal replaces it, and a read that times out answers `Some(false)`.
     fn owns(&mut self) -> Option<bool> {
+        None
+    }
+    /// The clipboard's numbered writes when it is the whole process's (the OS clipboard), so every
+    /// [`Clipboard`](crate::clipboard::Clipboard) of the process shares one copy's snapshot; `None` when the clipboard
+    /// is this backend's own, and each `Clipboard` keeps its own copy's snapshot. A wrapper forwards it to the backend
+    /// it wraps, or answers with itself when it implements [`ProcessWide`] around that backend's.
+    // One method for the whole capability: a wrapper that forwards it can't leave half of it at a default.
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
         None
     }
     /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
@@ -163,6 +242,20 @@ pub trait ClipboardBackend: Send {
     fn take_arrived(&mut self) -> bool {
         false
     }
+}
+
+/// The numbered writes of a clipboard the whole process shares ([`ClipboardBackend::process_wide`]). A
+/// [`Clipboard`](crate::clipboard::Clipboard) keeps the shared snapshot under the number of the write that put its copy
+/// on the clipboard and gives it back while the clipboard holds that write.
+pub trait ProcessWide {
+    /// The number of the backend's last successful [`write`](ClipboardBackend::write) in a sequence that starts at 1
+    /// and that every write to the clipboard advances, in the order the writes reached the clipboard; 0 before the
+    /// first write. Every write to a process-wide backend keeps its snapshot in the process's slot under this number,
+    /// so there is always one.
+    fn written_serial(&mut self) -> u64;
+    /// Whether the clipboard still holds the write numbered `serial`: `Some(false)` once a later write of the process
+    /// replaced it, else as [`ClipboardBackend::owns`] answers.
+    fn holds_write(&mut self, serial: u64) -> Option<bool>;
 }
 
 /// A boxed backend is the backend it holds, so a host can choose one at run time
@@ -207,6 +300,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn owns(&mut self) -> Option<bool> {
         (**self).owns()
     }
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        (**self).process_wide()
+    }
     fn written_image_signature(&self) -> Option<u64> {
         (**self).written_image_signature()
     }
@@ -228,25 +324,55 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
 /// A write puts every flavour it can hold on the clipboard as one offer, tagged with a token that
-/// is unique to this `SystemClipboard`, so [`owns`](ClipboardBackend::owns) can tell its copy from
-/// another app's.
+/// is unique to this process, so [`owns`](ClipboardBackend::owns) on any `SystemClipboard` of the
+/// process can tell a copy the process made from another app's.
+///
+/// On Windows each read opens and closes the clipboard; reads that must see one clipboard run while
+/// a `ClipboardSession` holds it open on their thread.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub struct SystemClipboard {
     handle: Reopen<arboard::Clipboard>,
     decode: Option<Decode>,
     offer: offer::Offer,
-    owner: [u8; 16],
     written_image: Option<u64>,
+    /// The [`LATEST_WRITE`] number of this clipboard's last write; 0 before its first.
+    written: u64,
+    /// Whether a deferred read opened this clipboard ([`SystemClipboard::deferred`]).
+    deferred: bool,
+    /// The worker that arboard reads with a time limit run on.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    bounded: super::bounded::Bounded,
+    /// As `bounded`, for the reads this clipboard deferred: one that timed out and still runs fails the deferred reads
+    /// after it at once, and not a read now.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    deferred_bounded: super::bounded::Bounded,
 }
 
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 
-/// A token no other process or `SystemClipboard` shares: random hasher keys, the process id and
-/// the time.
+/// The number of the process's last successful write to the system clipboard, by any `SystemClipboard`. A write holds
+/// it while it writes, so the writes reach the clipboard, record their marks and are numbered in one order, and
+/// [`ProcessWide::holds_write`] holds it while it checks, so no write lands between its two answers.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-fn owner_token() -> [u8; 16] {
+static LATEST_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+fn latest_write() -> std::sync::MutexGuard<'static, u64> {
+    LATEST_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The process's owner token, which every `SystemClipboard` of the process writes and compares and
+/// no other process shares: random hasher keys, the process id and the time, made on first use.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+pub(crate) fn owner_token() -> &'static [u8; 16] {
+    static TOKEN: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(new_owner_token)
+}
+
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+fn new_owner_token() -> [u8; 16] {
     use std::hash::{BuildHasher, Hash, Hasher};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_nanos()).unwrap_or_default();
     let mut token = [0u8; 16];
@@ -260,16 +386,45 @@ fn owner_token() -> [u8; 16] {
     token
 }
 
+/// How long arboard's text or HTML read waits for the clipboard owner on Linux and the BSDs, in a deferred read too: it is
+/// shorter than arboard's own X11 wait, which reads an owner that never answers as no text, so that owner is
+/// [`ClipboardError::TimedOut`] instead.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+const TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image. A deferred read has no such limit.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 impl SystemClipboard {
-    /// A clipboard that connects to the system clipboard on first use.
-    pub fn new() -> Self {
-        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
+    /// Read a Windows DIB bitmap without retrying an already rejected registered PNG.
+    /// `limit` bounds the decoded RGBA pixels, as in `read_image`.
+    #[cfg(windows)]
+    pub fn read_dib_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.open()?;
+        offer::read_dib_image(limit)
     }
 
-    /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
-    /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
-    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
+    /// A clipboard that connects to the system clipboard on first use.
+    pub fn new() -> Self {
+        Self {
+            handle: Reopen::new(&UNAVAILABLE_LOGGED),
+            decode: None,
+            offer: offer::Offer::new(),
+            written_image: None,
+            written: 0,
+            deferred: false,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            bounded: super::bounded::Bounded::default(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            deferred_bounded: super::bounded::Bounded::default(),
+        }
+    }
+
+    /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which makes
+    /// the platform's bitmap formats from pixels (a TIFF on macOS, `CF_DIBV5` and `CF_DIB` on Windows). Without one, a
+    /// PNG flavor is offered as its bytes only, and those formats come from an `RGBA8` flavor, if there is one. A write
+    /// of pixels only offers them as PNG on Windows, Wayland and X11, where this crate encodes it.
     pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
         self.decode = Some(Box::new(decode));
         self
@@ -297,9 +452,86 @@ impl SystemClipboard {
         }
     }
 
+    /// Opens the clipboard a deferred read uses, on the thread that runs it: no time limit on arboard's bitmap read (the
+    /// thread is not the UI's), longer waits for an X11 owner that sends in pieces, and this clipboard's Wayland client
+    /// and `deferred_bounded`.
+    fn deferred(&mut self) -> impl FnOnce() -> Self + Send + use<> {
+        let wayland_client = self.offer.wayland_client();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let bounded = self.deferred_bounded.clone();
+        move || {
+            let mut clipboard = SystemClipboard::new();
+            clipboard.deferred = true;
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                clipboard.bounded = bounded;
+            }
+            clipboard.offer.set_deferred(true);
+            if let Some(client) = wayland_client {
+                clipboard.offer.attach_wayland_client(client);
+            }
+            clipboard
+        }
+    }
+
     /// True when the last attempt to open the clipboard found no backend at all.
     pub fn unreadable(&self) -> bool {
         self.handle.failed()
+    }
+
+    /// One arboard read. On Linux and the BSDs a read with a time limit `wait` runs on a worker
+    /// ([`Bounded`](super::bounded::Bounded)), so a clipboard owner that never answers can't freeze the caller; any
+    /// other read runs here.
+    fn read_arboard<T: Send + 'static>(
+        &mut self,
+        wait: Option<std::time::Duration>,
+        unconvertible: bool,
+        read: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error> + Send + 'static,
+    ) -> Result<Option<T>, ClipboardError> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(wait) = wait {
+            self.open()?;
+            return self.bounded.run(wait, move || {
+                let mut clipboard = arboard::Clipboard::new().map_err(system_error)?;
+                present(read(&mut clipboard), unconvertible)
+            });
+        }
+        let _ = wait;
+        // arboard opens and closes the clipboard itself, which would end a session's opening.
+        #[cfg(windows)]
+        if offer::in_session() {
+            return Err(ClipboardError::Busy);
+        }
+        present(read(self.open()?), unconvertible)
+    }
+
+    /// Replaces the clipboard's contents with `flavors` ([`ClipboardBackend::write`]), while the caller holds
+    /// [`LATEST_WRITE`].
+    fn write_native(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), owner_token()) {
+            match result {
+                Err(ClipboardError::Unavailable) => {}
+                Ok(written) => {
+                    self.written_image = written.image_signature;
+                    return Ok(written.index);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // A write with flavours is the platform's own offer; only clearing the clipboard needs arboard, so a failure
+        // to open it doesn't fail a write that can be made without it.
+        if flavors.is_empty() {
+            // arboard clears the clipboard, opening and closing it itself, which would end a session's opening.
+            #[cfg(windows)]
+            if offer::in_session() {
+                return Err(ClipboardError::Busy);
+            }
+            self.open()?;
+        }
+        let Self { handle, offer, decode, written_image, .. } = self;
+        let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner_token())?;
+        *written_image = written.image_signature;
+        Ok(written.index)
     }
 
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
@@ -411,79 +643,62 @@ impl Default for SystemClipboard {
 impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
-        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), &self.owner) {
-            match result {
-                Err(ClipboardError::Unavailable) => {}
-                Ok(written) => {
-                    self.written_image = written.image_signature;
-                    return Ok(written.index);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        self.open()?;
-        let Self { handle, offer, decode, owner, written_image } = self;
-        let handle = handle.opened().ok_or(ClipboardError::Unavailable)?;
-        let written = offer::write(handle, offer, flavors, decode.as_ref(), owner)?;
-        *written_image = written.image_signature;
-        Ok(written.index)
+        let mut latest = latest_write();
+        let index = self.write_native(flavors)?;
+        *latest += 1;
+        self.written = *latest;
+        Ok(index)
     }
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
         self.offer.begin_read();
-        let result = (|| {
-            for &mime in mimes {
-                let found = match mime {
-                    TEXT => {
-                        let text = match offer::read_wayland_text(&mut self.offer, limit) {
-                            Some(text) => text?,
-                            None => {
-                                self.open()?;
-                                // On Windows read with its size checked first; elsewhere through arboard.
-                                match offer::read_text(&mut self.offer, limit) {
-                                    Some(text) => text?,
-                                    None => present(self.open()?.get().text(), true)?,
-                                }
+        let mut offered = None;
+        let result = first_read(mimes, limit, |mime| {
+            Ok(match mime {
+                TEXT => {
+                    let text = match offer::read_wayland_text(&mut self.offer, limit) {
+                        Some(text) => text?,
+                        None => {
+                            self.open()?;
+                            // On Windows read with its size checked first; elsewhere through arboard.
+                            match offer::read_text(&mut self.offer, limit) {
+                                Some(text) => text?,
+                                None => self.read_arboard(Some(TEXT_WAIT), true, |clipboard| clipboard.get().text())?,
                             }
-                        };
-                        text.map(|text| Flavor::text(&text))
-                    }
-                    HTML => {
-                        let html = match offer::read_wayland_html(&mut self.offer, limit) {
-                            Some(html) => html?,
-                            None => present(self.open()?.get().html(), true)?,
-                        };
-                        html.map(|html| Flavor::new(HTML, html.into_bytes()))
-                    }
-                    RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
-                    // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
-                    // write gave, or one made from its pixels when it was written (by this crate on Wayland and X11,
-                    // by arboard on Windows; none on macOS).
-                    SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
-                    PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
-                    PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
-                    EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
-                    EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
-                    BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
-                    URI_LIST => {
-                        let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
-                        if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
-                            return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
                         }
-                        files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
-                    }
-                    _ => None,
-                };
-                if let Some(flavor) = found {
-                    if flavor.data.len() as u64 > limit {
-                        return Err(ClipboardError::TooLarge { limit });
-                    }
-                    return Ok(Some(flavor));
+                    };
+                    text.map(|text| Flavor::text(&text))
                 }
-            }
-            Ok(None)
-        })();
+                HTML => {
+                    let html = match offer::read_wayland_html(&mut self.offer, limit) {
+                        Some(html) => html?,
+                        None => self.read_arboard(Some(TEXT_WAIT), true, |clipboard| clipboard.get().html())?,
+                    };
+                    html.map(|html| Flavor::new(HTML, html.into_bytes()))
+                }
+                RTF => offer::read_rtf(&mut self.offer, limit, &mut offered)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
+                // write gave, or one this crate made from its pixels when it was written (on Windows, Wayland and
+                // X11; none on macOS).
+                SVG => offer::read_encoded(&mut self.offer, SVG, limit, &mut offered)?.map(|data| Flavor::new(SVG, data)),
+                PDF => offer::read_encoded(&mut self.offer, PDF, limit, &mut offered)?.map(|data| Flavor::new(PDF, data)),
+                PNG => offer::read_encoded(&mut self.offer, PNG, limit, &mut offered)?.map(|data| Flavor::new(PNG, data)),
+                EMF => offer::read_encoded(&mut self.offer, EMF, limit, &mut offered)?.map(|data| Flavor::new(EMF, data)),
+                EPS => offer::read_encoded(&mut self.offer, EPS, limit, &mut offered)?.map(|data| Flavor::new(EPS, data)),
+                BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
+                URI_LIST => {
+                    let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
+                    if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
+                        return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
+                    }
+                    files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
+                }
+                // An app's own type, as given, under the name the platform gives it.
+                app if is_app_type(app) => offer::read_app(&mut self.offer, app, limit, &mut offered)?.map(|data| Flavor::new(app.to_owned(), data)),
+                _ => None,
+            })
+        });
         self.offer.end_read();
         result
     }
@@ -498,7 +713,8 @@ impl ClipboardBackend for SystemClipboard {
         if let Some(read) = offer::read_image(&mut self.offer, limit) {
             return read;
         }
-        let Some(image) = present(self.open()?.get_image(), false)? else { return Ok(None) };
+        let wait = (!self.deferred).then_some(IMAGE_WAIT);
+        let Some(image) = self.read_arboard(wait, false, |clipboard| clipboard.get_image())? else { return Ok(None) };
         if image.bytes.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
         }
@@ -526,14 +742,17 @@ impl ClipboardBackend for SystemClipboard {
         offer::has(&mut self.offer, mimes)
     }
 
-    // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF or PNG read waits for the source
-    // to send all of its bytes, so these are read in the closure. The check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
+    // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF, PNG or app type read waits for
+    // the source to send all of its bytes, so these are read in the closure, as are text and HTML everywhere but
+    // Windows: an X11 owner that doesn't answer holds a text read for its whole time limit. NSPasteboard has no
+    // main-thread requirement, so on macOS the closure may run on any thread, as it does for the bitmap. The check
+    // opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
     // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
     // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
-        let wayland_client = self.offer.wayland_client();
+        let deferred = self.deferred();
         read_later_deferring_bitmaps(
             self,
             mimes,
@@ -547,17 +766,27 @@ impl ClipboardBackend for SystemClipboard {
                 if !offer::uses_wayland_data_device(&mut clipboard.offer) {
                     clipboard.open()?;
                 }
+                if matches!(mime, TEXT | HTML) {
+                    return Ok(offer::may_hold(&mut clipboard.offer, mime, &mut offered));
+                }
                 Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },
-            move || {
-                let mut clipboard = SystemClipboard::new();
-                clipboard.offer.set_deferred(true);
-                if let Some(client) = wayland_client {
-                    clipboard.offer.attach_wayland_client(client);
-                }
-                clipboard
-            },
+            deferred,
         )
+    }
+
+    // The text is read on a clipboard of its own once the flavor's bytes have arrived, so the caller can tell whether
+    // the clipboard still holds the copy the flavor came from. An earlier UI read still waiting on an owner that
+    // doesn't answer doesn't fail this read at once, as it would on the UI's clipboard.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let deferred = self.deferred();
+        let read = self.try_read_later(mimes, limit)?;
+        Ok(read_later_with_text(read, move || {
+            let mut clipboard = deferred();
+            let text = clipboard.read(&[TEXT], text_limit);
+            observed_text(text, || offer::holds(&mut clipboard.offer, TEXT, &mut None))
+        }))
     }
 
     // The same deferred read for callers of the Option closure; its error is logged, and try_read_later returns it.
@@ -575,11 +804,52 @@ impl ClipboardBackend for SystemClipboard {
         offer::formats(&mut self.offer)
     }
 
+    /// Whether the clipboard holds the last copy any `SystemClipboard` of this process wrote: by the owner token on
+    /// Windows and Wayland, by the pasteboard's change count on macOS, and on X11 by reads of the first flavour written and of the write's text
+    /// and HTML, compared with what was written (a read that times out answers `Some(false)`).
     fn owns(&mut self) -> Option<bool> {
-        offer::owns(&mut self.offer, &self.owner)
+        offer::owns(&mut self.offer, owner_token())
+    }
+
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        Some(self)
     }
 
     fn written_image_signature(&self) -> Option<u64> {
         self.written_image
+    }
+}
+
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+impl ProcessWide for SystemClipboard {
+    fn written_serial(&mut self) -> u64 {
+        self.written
+    }
+
+    fn holds_write(&mut self, serial: u64) -> Option<bool> {
+        let latest = latest_write();
+        if *latest != serial {
+            return Some(false);
+        }
+        offer::owns(&mut self.offer, owner_token())
+    }
+}
+
+#[cfg(all(test, feature = "clipboard-system", unix, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    // A deferred read whose owner never answers leaves one worker behind, however often the paste is tried again: the
+    // next deferred read of the same clipboard fails at once. A read now still runs.
+    #[test]
+    fn deferred_reads_share_the_limit_on_a_silent_owner() {
+        let mut clipboard = SystemClipboard::new();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let first = clipboard.deferred()().bounded.run(std::time::Duration::ZERO, move || Ok(held.recv().is_ok()));
+        assert_eq!(first, Err(ClipboardError::TimedOut));
+        let second = clipboard.deferred()().bounded.run(std::time::Duration::MAX, || Ok(()));
+        assert_eq!(second, Err(ClipboardError::TimedOut));
+        assert_eq!(clipboard.bounded.run(std::time::Duration::MAX, || Ok(())), Ok(()));
+        release.send(()).unwrap();
     }
 }

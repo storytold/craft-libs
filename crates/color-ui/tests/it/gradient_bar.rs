@@ -156,6 +156,46 @@ fn rig_below(start: GradientStops, rules: StopRules, fields: bool, above: f32) -
     Rig { fixture, stops, seen }
 }
 
+#[trial]
+fn a_held_payload_that_stops_matching_loses_the_gradient_drop_mark() {
+    use std::cell::Cell;
+
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::{DragPreview, DropMark, Props as _, Show as _};
+    use craft_ui::runtime::drag;
+    use craft_ui::testing::pointer;
+
+    let generation = Rc::new(Cell::new(1_u32));
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    let (active, reported) = (generation.clone(), dropped.clone());
+    let mut stops = red_to_blue();
+    let mut fixture = Fixture::new(move |ui| {
+        IconButton::new(IconId::new("copy")).label("Source").drag_source(active.get(), DragPreview::None).show(ui);
+        let out = GradientEditor::new("Gradient", Bind::bound(&mut stops))
+            .fields(false)
+            .drop_target_where(|payload: &u32| *payload == active.get())
+            .show(ui);
+        reported.borrow_mut().extend(out.dropped);
+    });
+    fixture.settle();
+    let from = fixture.by_label("Source").expect("the drag source").center();
+    let first = fixture.by_label("Color stop 1 of 2").expect("the first stop").center();
+    let last = fixture.by_label("Color stop 2 of 2").expect("the last stop").center();
+    let over = first.lerp(last, 0.5);
+    fixture.drag_hold_at(from, over - from).settle();
+    assert!(matches!(drag::mark(fixture.ctx()), Some(DropMark::Line { .. })), "a matching payload shows the drop line");
+
+    generation.set(2);
+    fixture.frame(vec![]).settle();
+    assert!(drag::mark(fixture.ctx()).is_none(), "a now-stale payload has no drop line");
+    fixture.frame(vec![pointer::release(over)]).settle();
+    assert!(dropped.borrow().is_empty(), "a stale release is refused");
+
+    fixture.drag_at(from, over - from).settle();
+    assert_eq!(dropped.borrow().as_slice().iter().map(|(_, payload)| *payload).collect::<Vec<_>>(), [2], "the fresh payload still lands");
+}
+
 fn three() -> GradientStops {
     GradientStops::new(vec![
         ColorStop::new(0.0, RED).with_tag(1),

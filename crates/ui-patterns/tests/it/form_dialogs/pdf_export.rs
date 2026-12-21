@@ -6,7 +6,7 @@ use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportMode, PdfExport
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Vec2};
+use egui::{Context, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -257,6 +257,35 @@ fn the_rows_of_a_section_share_one_label_column() {
     }
 }
 
+/// The same dialog frame and footer remain in place while its pages change.
+#[trial]
+fn the_pdf_dialog_keeps_its_size_across_sections() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    for room in [Vec2::new(1400.0, 1000.0), Vec2::new(960.0, 460.0)] {
+        fixture.window(room).idle(10);
+        let rect = |fixture: &Fixture| {
+            craft_ui::testing::snapshot::layer_rects(fixture.ctx())
+                .into_iter()
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("the dialog is shown")
+        };
+        let initial = rect(&fixture);
+        for section in ["compression", "marks", "output", "advanced", "security", "summary", "general"] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!(section)), Ok(()));
+            fixture.idle(8);
+            assert_eq!(rect(&fixture), initial, "{section} in a {room:?} viewport");
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, room);
+            for label in ["Save PDF", "Cancel"] {
+                let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is present"));
+                assert!(screen.contains_rect(button.rect), "{section}: {label} at {:?} is reachable in {room:?}", button.rect);
+            }
+        }
+    }
+}
+
 /// "of characters used" reads on from the subset field, on its line.
 #[trial]
 fn the_subset_fields_suffix_stands_after_the_field() {
@@ -272,6 +301,43 @@ fn the_subset_fields_suffix_stands_after_the_field() {
     let suffix = fixture.texts().iter().find(|run| run.text == "of characters used").map(|run| run.rect).expect("the suffix is painted");
     assert!(suffix.min.x >= field.max.x, "the suffix starts after the field: {suffix:?} {field:?}");
     assert!((suffix.center().y - field.center().y).abs() <= 3.0, "on its line: {suffix:?} {field:?}");
+}
+
+/// Save Summary… stays where it is when the host's warnings change, and a press held while they change still saves the
+/// Summary, with the warnings it then shows.
+#[trial]
+fn save_summary_keeps_its_place_when_the_warnings_change() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("summary")), Ok(()));
+    let warn = |warnings: &[String]| host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").set_host_warnings(warnings.to_vec());
+    let saved = || host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").take_save_summary();
+
+    let checking = vec!["Checking the document".to_owned()];
+    let several: Vec<String> = (1..=3).map(|at| format!("Image {at} has a low resolution")).collect();
+    // More than the section has room for, so it scrolls.
+    let many: Vec<String> = (1..=60).map(|at| format!("Image {at} has a low resolution")).collect();
+    let none = Vec::new();
+    for (before, after) in [(&checking, &several), (&checking, &many), (&many, &checking), (&several, &none), (&none, &several)] {
+        let change = format!("{} warnings, then {}", before.len(), after.len());
+        warn(before);
+        fixture.idle(6);
+        let button = fixture.by_label("Save Summary…").expect("the button");
+        fixture.press(&button);
+        warn(after);
+        fixture.idle(6);
+        let now = fixture.by_label("Save Summary…").expect("the button");
+        assert_eq!(now.rect, button.rect, "{change}");
+        assert_eq!(saved(), None, "{change}: nothing is saved before the release");
+        fixture.release(&button).idle(1);
+        let text = saved().unwrap_or_else(|| panic!("{change}: the click saves the summary"));
+        let warned: Vec<&str> = text.lines().filter(|line| before.iter().chain(after).any(|warning| warning == line)).collect();
+        assert_eq!(warned, *after, "{change}: the saved warnings are the shown ones");
+    }
 }
 
 #[trial]

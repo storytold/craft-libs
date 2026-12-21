@@ -46,8 +46,8 @@ use craft_theme::Srgba;
 use craft_ui::canvas::{NavigationOptions, PixelRect, ViewCommands};
 use craft_ui::contract::{Bind, Commands as _, Pattern, Pending, Remember as _, ShowContainer as _};
 use craft_ui::dialog::{
-    FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView, FullWindowWorkspace,
-    FullWindowZoomBar, SideFooter, WorkspaceCx, WorkspacePass,
+    DrawnColors, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
+    FullWindowWorkspace, FullWindowZoomBar, SideFooter, WorkspaceCx, WorkspacePass,
 };
 use craft_ui::patterns::form_dialogs::FieldValue;
 use craft_ui::primitives::Checker;
@@ -149,6 +149,7 @@ pub struct FilterGalleryWorkspace {
     /// The user's navigation options and transparency grid.
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
+    drawn_colors: Option<DrawnColors>,
     /// Counts the changes of the stack: part of the preview job's key.
     revision: u64,
     /// The canvas view of the last pass: what `visible` reads.
@@ -174,6 +175,7 @@ impl FilterGalleryWorkspace {
             reported: selected,
             navigation: open.navigation,
             checkerboard: open.checkerboard,
+            drawn_colors: None,
             session: open.session,
             subject: open.subject,
             size: open.size,
@@ -344,7 +346,12 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                 let mut pick_path = None;
                 FullWindowSide::new(words.settings.clone()).headerless().show(ui, |ui, _| {
                     if let Some(effect) = workspace.session.effects.get(current) {
-                        let parameters = EffectParameters::new(current, effect, &index).show(ui);
+                        let parameters = EffectParameters::new(current, effect, &index);
+                        let parameters = match &workspace.drawn_colors {
+                            Some(drawn) => parameters.drawn_colors(drawn),
+                            None => parameters,
+                        }
+                        .show(ui);
                         changes.extend(parameters.change);
                         pick_color = parameters.pick_color;
                         pick_path = parameters.path;
@@ -428,6 +435,10 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
         }
         let result = dialog.output.result(|| workspace.session.clone());
         WorkspacePass::new(dialog.output.response, events).result(result).canvas(canvas)
+    }
+
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = drawn;
     }
 
     fn json_fields(&self, _source: &Self::Source) -> Option<Value> {

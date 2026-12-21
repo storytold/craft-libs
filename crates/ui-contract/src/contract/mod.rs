@@ -21,6 +21,7 @@ mod lazy;
 pub(crate) mod level;
 #[cfg(feature = "suite")]
 mod level_table;
+mod live_room;
 mod looks;
 mod memo;
 mod memo_view;
@@ -61,15 +62,15 @@ pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{scroll_extent, scroll_position};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
-    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
-    EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
-    ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
+    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename,
+    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
@@ -78,7 +79,7 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
     HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
+    PastEnd, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -92,11 +93,11 @@ pub use entry::{Entry, step_stop, step_stops};
 pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
-pub use hosted::{Hosted, HostedKey, Hosting};
+pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
-pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, rename_pending, request_rename, section_part};
+pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
 pub use items::{measure_item, show_item, show_item_in_flow};
@@ -105,12 +106,13 @@ pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
     GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk,
-    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows,
+    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
 #[cfg(feature = "suite")]
 pub use level::{Catalog, CatalogEntry, Level, StoryLayout, Surface, catalog, stale_table_rows, story_title};
+pub use live_room::LiveRoom;
 pub use looks::Looks;
 pub use memo::{MemoKey, MemoProps, Stateless};
 pub use memo_view::{MemoView, Outbox};
@@ -132,7 +134,7 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
-pub use text::{EDIT_MENU, drafts_parse, retire_drafts, with_draft_owner};
+pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
 use crate::runtime::env::Env;
@@ -564,6 +566,9 @@ pub trait Component: Meta + Sized {
         Flags::empty()
     }
 
+    /// The selection part whose primary click activates the component after paint.
+    const SELECTION_ACTIVATION: Option<craft_behavior::PartKey> = None;
+
     /// When a bound command fires; the default is a primary click or `Intent::Activate`.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.activation().is_some()
@@ -910,6 +915,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx.tokens, text, width))
     }
 
+    /// The width the empty state asks for where the collection takes its width from its content. The default is
+    /// `CollectionProps::empty` on one line.
+    fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx.tokens, text))
+    }
+
     /// Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as
     /// a `FreeLayout`'s items are): they keep their places under a right-to-left interface, and their nodes say so,
     /// as the nodes of `Props::ltr_axis` content do. False by default: body parts mirror with the collection.
@@ -923,6 +934,16 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Paints in the rows' space over the rows, where the `over` body parts lie, as `paint_body_under` paints under them.
     fn paint_body_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
+
+    /// Whether the collection has a body below its last row ([`Collection::show_tail_body`]). None by default.
+    fn has_tail_body(&self) -> bool {
+        false
+    }
+
+    /// Shows the body below the last row, or below the empty state, in the rows' space: it scrolls and clips with the
+    /// rows, its stops follow theirs, and its keys are its own. Its height is part of the content, measured as shown;
+    /// it does not count toward `max_rows`. Called while `has_tail_body` is true.
+    fn show_tail_body(&mut self, _ui: &mut Ui) {}
 
     /// The empty state at the rect the item step placed. The default shows `CollectionProps::empty`.
     fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
@@ -969,26 +990,26 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container in the flow of `ui`.
     fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Flow, place), &mut body, None)
+        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, None)
     }
 
     /// Shows the container at `rect`, with no allocation: a frame over a split or a layer the parent places.
     fn show_at<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
+        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
     }
 
     /// Shows the container at `rect` and takes that rect's room in the flow of `ui`: what is shown after it lies
     /// past it, as after [`show`](Self::show).
     fn show_at_taking_room<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        run::show_container_taking(&mut Some(self), ui, rect, &mut body)
+        run::show_container_taking(&mut run::container_slot(self), ui, rect, &mut body)
     }
 
     /// Measures the container with `body` without allocating: steps 1 to 5 under the id `show` would use next, with
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
-        run::measure_container(self, ui, proposal, &mut body)
+        run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
@@ -1010,7 +1031,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
             crate::runtime::egui::memory::unique("craft_ui::container_measure"),
             egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)).invisible(),
         );
-        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body))
+        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body, None, None))
     }
 
     /// The container id the next [`show`](Self::show) of the container in `ui` takes (its body's `BodyCx::id` is
@@ -1022,7 +1043,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
+        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
     }
 
     /// Shows the container at `rect` with rich tooltip content.
@@ -1034,7 +1055,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         tip: impl FnOnce(&mut Ui),
     ) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut Some(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
+        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
     }
 }
 

@@ -43,7 +43,7 @@ differently:
 
 | Field | Reports |
 |---|---|
-| `truncated` | The parse stopped at a limit that ends it (items, bytes kept, `SAVEDC` depth, clip paths), in the file or in an EMF+ metafile image drawn in it. |
+| `truncated` | The reader returned partial artwork after a limit stopped the parse or discarded an operation from a full path bracket. Truncation in a nested metafile also sets this flag. |
 | `dropped_images` | Images that were not read: bitmaps past a size, item, byte or decode limit or not decodable, EMF+ metafile images that do not parse or are nested too deep, and pattern or texture brushes whose bitmap was not read, a pen's brush included (counted when the brush or pen is created). An image with no pixels, or drawn from a source rectangle that selects none, is not counted. |
 | `ignored_clips` | Clip changes not applied as the file asks: `SELECTCLIPPATH` with `RGN_OR`, `RGN_XOR` or `RGN_DIFF`, EMF+ clips combined with XOR, exclude or complement, EMF+ unions drawn as the rectangle around both areas, and EMF+ clips whose area stands in for the one the file gives (a path that is not one convex figure, drawn as its rectangle, or a region built with XOR, exclude or complement). A change that cannot alter the clip is not counted: an area whose figures all lie on a line (except in an EMF+ complement of a clip that encloses some area, which would empty it), `RGN_OR` on a clip that is still the whole surface, and a union whose rectangle is no larger than the union. |
 | `unplayed_raster_ops` | Raster operations not played: bitmaps drawn as plain copies because their operation is not one of `SRCCOPY`, `SRCAND`, `SRCPAINT` and `SRCINVERT`, and operations without a source (such as `DSTINVERT` or `PATINVERT`) that are left out. |
@@ -212,7 +212,8 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 |---|---|---|
 | Items in a picture (CGM: 2^20, see its table) | 200,000 | The parse stops. |
 | Bytes of path points and pixels kept (pattern brushes, clip paths, EMF+ objects with the nested pictures they hold, and EMF+ clips included) | 256 MiB | The parse stops; an EMF+ object past it is not stored. |
-| Points in one path bracket; points in one record | 2,000,000 | The bracket stops growing; the record is left out. |
+| Operations in one path bracket | 2,000,000 | The bracket stops growing and sets `truncated` when an operation is discarded. |
+| Points in one record | 2,000,000 | An oversized record is left out. |
 | Object table slots | 4,096 | The object is not stored. |
 | `SAVEDC` depth | 1,024 | The parse stops. |
 | Clip paths nested on one device context | 32 | The parse stops. |
@@ -240,7 +241,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 
 A limit that stops the parse sets `Picture::truncated`, and a bitmap, metafile image or pattern
 brush whose pixels were not read is counted in `Picture::dropped_images`. These are not reported:
-the limits that cut a path, a string, a clip region, a pen style or an EMF+ point list or gradient
+oversized path records discarded at the per-record point limit, and the limits that cut a string, a clip region, a pen style or an EMF+ point list or gradient
 short, items left out by the clipping and masking limits, and an EMF+ continued object whose pieces
 never complete.
 

@@ -1,6 +1,6 @@
 //! Stories of the menu rows and the menu.
 
-use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
+use super::{Alternate, Menu, MenuFieldRow, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
 use crate::buttons::{Button, IconButton};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::display::Divider;
@@ -11,6 +11,7 @@ use crate::primitives::{DocRun, DocText, FacePaint};
 use crate::runtime::commands::EditCommands;
 use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::text::TextField;
 use craft_behavior::{Axis, IconId};
 use craft_keymap::Mods;
 use craft_theme::{ControlSize, Srgba};
@@ -321,6 +322,41 @@ fn menu_with_companion(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         output.clicked |= ran;
         output
     })
+}
+
+/// An export menu with a value row: the file name suffix is edited in the menu, which stays open while it is; the menu
+/// starts closed and its button opens it.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Menu with a value row")]
+fn menu_with_value_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    in_row(ui, |ui| {
+        let opener = Button::new("Export").show(ui);
+        let mut suffix = data.value("suffix", "_basecolor".to_owned()).clone();
+        let mut ran = false;
+        let shown = Menu::new("Export").open(data.bind("open", false)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            ran |= MenuItem::new("Export PNG").show(ui).ran;
+            ran |= MenuItem::new("Export EXR").show(ui).ran;
+            Divider::horizontal().show(ui);
+            Menu::field_row(ui, "Suffix", TextField::new("Suffix", Bind::bound(&mut suffix)));
+        });
+        *data.value("suffix", String::new()) = suffix;
+        let mut output = StoryOutput::from(shown.output);
+        output.clicked |= ran;
+        output
+    })
+}
+
+/// A value row on its own: its label and the field at its end.
+#[story(MenuFieldRow<'static>, covers = [Default], drive = Drive::Never)]
+fn menu_field_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let field = TextField::new("File suffix", Bind::bound(data.value("suffix", "_basecolor".to_owned())));
+    MenuFieldRow::new("Suffix", field, |_| {}).show(ui).into()
+}
+
+/// A disabled value row: its field is disabled with it.
+#[story(MenuFieldRow<'static>, covers = [], drive = Drive::Never)]
+fn menu_field_row_disabled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let field = TextField::new("File suffix", Bind::bound(data.value("suffix", "_basecolor".to_owned())));
+    MenuFieldRow::new("Suffix", field, |_| {}).enabled(false).show(ui).into()
 }
 
 /// The Edit menu of a context menu: shortcuts, icons, a disabled row, check and radio rows and submenus two deep.

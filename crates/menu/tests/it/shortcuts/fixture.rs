@@ -150,6 +150,12 @@ impl Rig {
             .collect()
     }
 
+    /// Whether a node of `role` is named exactly `name`.
+    pub(crate) fn has_role(&self, role: Role, name: &str) -> bool {
+        let tree = self.fixture.tree();
+        self.fixture.by_role(role).into_iter().any(|node| tree.name_of(node.node) == Some(name))
+    }
+
     pub(crate) fn has(&self, label: &str) -> bool {
         self.fixture.by_label(label).is_some()
     }
