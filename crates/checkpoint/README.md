@@ -25,9 +25,11 @@ storage, or that carry flags such as negation; a parameter whose saved state set
 (`torch.save` writes none, and Python reads one by position, where it can be new numbers), or with items set on it or on its storage; a
 tensor or parameter rebuild with arguments it cannot use, and tensors made any other way (such as a tensor with Python
 attributes, `torch._tensor._rebuild_from_type_v2`, or a quantized one); strings that are not UTF-8; checkpoints whose `byteorder` record is not `little`;
-archives with no `data.pkl`, more than one, or a file listed twice; a storage declared twice with two types or lengths; archives whose files do not match their CRC-32
-checksums. That includes checkpoints saved after `torch.serialization.set_crc32_options(False)`, which writes no
-checksums and which `torch.load` still reads: a caller that writes its own checkpoints leaves checksums on.
+archives with no `data.pkl`, more than one, or a file listed twice; a storage declared twice with two types or lengths; a file the
+reader reads whose bytes do not match its CRC-32 checksum. It reads only `data.pkl`, the `byteorder` record when there is one, and
+the storages of tensors that have elements, so those are the files whose checksums it checks: the rest of the archive is not read or
+verified. A checkpoint saved after `torch.serialization.set_crc32_options(False)`, which writes no checksums and which `torch.load`
+still reads, is refused the same way: a caller that writes its own checkpoints leaves checksums on.
 
 A checkpoint without a `byteorder` record is read as little-endian: the reader cannot tell the
 byte order of such a file itself. A tensor with no elements reads nothing, wherever its offset is. A key set twice in a dictionary keeps its last value, as in Python.
