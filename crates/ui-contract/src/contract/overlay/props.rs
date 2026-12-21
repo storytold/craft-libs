@@ -645,7 +645,7 @@ impl Overlay {
         self
     }
 
-    /// Fits a remembered resizable float to its current limits and room for this pass, preserving the saved size so
+    /// Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so
     /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
     pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
         self.fit_saved_layer_size_to_room = on;

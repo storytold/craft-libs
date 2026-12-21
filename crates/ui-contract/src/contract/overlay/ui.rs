@@ -100,6 +100,24 @@ impl<'a> OverlayUi<'a> {
         self.show_with(popup, overlay, None, &mut body)
     }
 
+    /// Measures the body content at the remembered popup's width, before restoring it. The caller supplies
+    /// the current allowed outer width and the padding outside the body. Returns `None` until the user has
+    /// chosen a size. This lets a popup find a current content minimum before its first restored display.
+    pub fn measure_remembered_body(
+        &mut self,
+        save: &SaveKey,
+        widths: std::ops::RangeInclusive<f32>,
+        padding: f32,
+        body: impl FnOnce(&mut Ui),
+    ) -> Option<egui::Vec2> {
+        let saved = crate::contract::body::saved_layer_size(self.ctx, save)?;
+        let width = (saved.x.max(*widths.start()).min(*widths.end()) - padding).max(0.0);
+        let installed = Env::install_for(&*self.ui, self.env.clone());
+        let size = crate::layout::measure_slot(self.ui, width, body);
+        Env::restore(self.ctx, installed);
+        Some(size)
+    }
+
     /// Shows the same anchored popup with its user-selected placement remembered under `save`.
     /// The overlay must enable resizing to let the user choose a size.
     pub fn show_remembered<R>(

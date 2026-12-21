@@ -16,6 +16,10 @@ const OPENER: &str = "Brush";
 const POPOVER: &str = "Brush presets";
 
 fn rig() -> Fixture {
+    rig_with_minimum(None)
+}
+
+fn rig_with_minimum(minimum: Option<Rc<Cell<Vec2>>>) -> Fixture {
     let open = Rc::new(Cell::new(false));
     let mut fixture = Fixture::new(move |ui| {
         ui.horizontal(|ui| {
@@ -27,12 +31,15 @@ fn rig() -> Fixture {
             }
             Popover::new(POPOVER, Bind::bound(&mut is_open))
                 .opened_by(&opener)
-                .overlay(|overlay| match overlay.place.clone() {
-                    Place::Anchored { anchor, .. } => overlay
-                        .place(Place::anchored(anchor, Side::Below, Align::Center))
-                        .opening_size(Vec2::new(200.0, 160.0))
-                        .resize_from_start(true),
-                    _ => overlay,
+                .overlay(|overlay| {
+                    let overlay = match overlay.place.clone() {
+                        Place::Anchored { anchor, .. } => overlay
+                            .place(Place::anchored(anchor, Side::Below, Align::Center))
+                            .opening_size(Vec2::new(200.0, 160.0))
+                            .resize_from_start(true),
+                        _ => overlay,
+                    };
+                    if let Some(minimum) = &minimum { overlay.min_size(minimum.get()).fit_saved_layer_size_to_room(true) } else { overlay }
                 })
                 .resizable(true)
                 .remember(SaveKey::new("craft_ui_tests.resize_from_start"))
@@ -98,4 +105,28 @@ fn a_clipped_popover_resizes_inward_from_its_displayed_edge() {
     fixture.idle(3);
     let narrower = rect_of(&fixture, POPOVER);
     assert!(narrower.width() < clipped.width() - 10.0, "the first inward drag changes the visible width");
+}
+
+/// Opt-in fitting raises a remembered anchored popup to its current content minimum, then restores the
+/// original user size when the content becomes smaller again.
+#[trial]
+fn a_remembered_anchored_popup_fits_a_new_minimum_without_overwriting_its_size() {
+    let minimum = Rc::new(Cell::new(Vec2::new(100.0, 100.0)));
+    let mut fixture = rig_with_minimum(Some(minimum.clone()));
+    open(&mut fixture);
+    let start = rect_of(&fixture, POPOVER);
+    fixture.drag_at(start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(60.0, 0.0));
+    fixture.idle(3);
+    let saved = rect_of(&fixture, POPOVER);
+    assert!(saved.width() > start.width() + 30.0);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    minimum.set(Vec2::new(saved.width() + 50.0, saved.height() + 40.0));
+    open(&mut fixture);
+    let fitted = rect_of(&fixture, POPOVER);
+    assert!(fitted.width() >= saved.width() + 48.0 && fitted.height() >= saved.height() + 38.0, "the raised minimum fits: {saved:?} -> {fitted:?}");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    minimum.set(Vec2::new(100.0, 100.0));
+    open(&mut fixture);
+    let restored = rect_of(&fixture, POPOVER);
+    assert!((restored.size() - saved.size()).length() < 2.0, "the remembered user size returns: {saved:?} -> {restored:?}");
 }

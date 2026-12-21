@@ -1720,7 +1720,7 @@ impl Component for FontPicker<'_> {
             star_column,
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
-            popup_pad: cx.tokens.space.pad.regular,
+            popup_pad: cx.tokens.space.pad.control,
         }
     }
 
