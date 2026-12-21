@@ -271,13 +271,13 @@ impl Limits {
         Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds }
     }
 
-    /// A remembered fitting float can be shown below its minimum when the room is too small.
+    /// A remembered fitting layer can be shown below its minimum when the room is too small.
     /// Only lower the floor on axes where resting placement has actually fitted the clamped saved size.
     fn for_layer(mut self, overlay: &crate::contract::Overlay, placement: &Placement, shown: Rect) -> Limits {
         if fits_saved_size(overlay)
             && overlay.placed.is_none()
             && overlay.placed_at.is_none()
-            && placement.pos.is_some()
+            && (placement.pos.is_some() || matches!(&overlay.place, Place::Anchored { .. }))
             && let Some(size) = placement.size
         {
             let clamped = overlay.size_limits.clamp(Vec2::from(size));
@@ -314,7 +314,7 @@ impl Limits {
 }
 
 fn fits_saved_size(overlay: &crate::contract::Overlay) -> bool {
-    overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_))
+    overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_) | Place::Anchored { .. })
 }
 
 /// The edge or corner the grip with direction (`dx`, `dy`) of `GRIPS` sits on.
@@ -622,7 +622,7 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // An opted-in fitting float, and a grip drag on a layer that keeps where it was left in this opening, start from
+        // An opted-in fitting layer, and a grip drag on a layer that keeps where it was left in this opening, start from
         // the host's displayed size; a move still leaves the remembered size unchanged below.
         let fit_saved_size = fits_saved_size(overlay);
         let shown = if fit_saved_size || (grip.is_some() && keeps_drop(overlay)) {
