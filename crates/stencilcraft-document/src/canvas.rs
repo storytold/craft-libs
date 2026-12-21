@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Board, DocError, Document, Shape};
+use crate::{Board, DocError, Document, RasterImage, Shape};
 
 /// Most pages a document may hold (the main board included).
 pub const MAX_PAGES: usize = 100;
@@ -507,6 +507,13 @@ impl Document {
         self.pages.iter().position(|p| p.rect().contains(center)).map_or(0, |i| i + 1)
     }
 
+    /// The page a placed image belongs to: the first extra page under its bounds centre,
+    /// else 0.
+    pub fn page_of_image(&self, image: &RasterImage) -> usize {
+        let center = kurbo::Point::new(image.x_mm + image.width_mm / 2.0, image.y_mm + image.height_mm / 2.0);
+        self.pages.iter().position(|p| p.rect().contains(center)).map_or(0, |i| i + 1)
+    }
+
     /// One page as its own document, ready to export or cut: the board is the page, and
     /// the shapes on that page are moved to its origin. `None` for an unknown page.
     pub fn page_document(&self, index: usize) -> Option<Document> {
@@ -523,12 +530,18 @@ impl Document {
         for shape in &mut out.shapes {
             shape.path.apply_affine(shift);
         }
+        out.images.retain(|image| self.page_of_image(image) == index);
+        for image in &mut out.images {
+            image.x_mm -= page.x_mm;
+            image.y_mm -= page.y_mm;
+        }
         let live: BTreeSet<u64> = out.shapes.iter().map(|s| s.id).collect();
+        let live_images: BTreeSet<u64> = out.images.iter().map(|i| i.id).collect();
         for layer in &mut out.layers {
             layer.members.retain(|id| live.contains(id));
         }
         for op in &mut out.operations {
-            op.members.retain(|id| live.contains(id));
+            op.members.retain(|id| live.contains(id) || live_images.contains(id));
         }
         out.groups = out.pruned_groups();
         Some(out)
