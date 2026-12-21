@@ -10,7 +10,7 @@ use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::text_budget::utf16_insert;
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, MoveMods, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
@@ -845,10 +845,13 @@ fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
 /// composition; every other part keeps its own Page behavior. A Page is rewritten only when its own event carries
 /// no modifier, so a modified Page stays with the app or the framework. A plain Page is rewritten as Command+Up /
 /// Command+Down before the widget runs, so it keeps its place among the pass's other caret keys and the last Page
-/// in a pass wins.
-fn page_keys(ctx: &Context, takes: bool) {
+/// in a pass wins. The part takes the moves those presses were routed as, so the scroll region around the field does
+/// not page as well and carry the field out of view.
+fn page_keys(ctx: &Context, intents: &mut Intents, takes: bool) {
     if takes {
         egui_input::translate_plain_pages_to_text_bounds(ctx);
+        let page = |mv, mods| matches!(mv, NavMove::PageUp | NavMove::PageDown) && mods == MoveMods::PLAIN;
+        while intents.take_move_where(page).is_some() {}
     }
 }
 
@@ -1206,7 +1209,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // egui's TextEdit has no Page handler, so a plain Page is rewritten as Command+Up / Command+Down before the
     // widget runs; the widget's own caret handling then applies it in event order with the pass's other keys. A
     // list, a step field, a live composition, or a modified Page (which belongs to the app/framework) keeps its behavior.
-    page_keys(ctx, pages_move_caret(&input, state, multiline));
+    let takes_pages = pages_move_caret(&input, state, multiline);
+    page_keys(ctx, input.intents, takes_pages);
     let shown = text_edit::show(input.ui, &env, edit);
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);

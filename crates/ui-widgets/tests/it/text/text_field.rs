@@ -982,6 +982,40 @@ fn the_wheel_over_a_focused_text_field_scrolls_the_form_around_it() {
     assert!((still.top() - field.rect.top()).abs() <= SNAP, "and the form stays put: {:?} to {still:?}", field.rect);
 }
 
+/// Page Down and Page Up in a focused multi-line field move its caret and leave the form around it where it is, with the
+/// field in view. In a single-line field, whose caret they don't move, they page the form.
+#[trial]
+fn page_keys_in_a_multiline_field_move_its_caret_and_not_the_form() {
+    for lines in [2, 1] {
+        let text = Rc::new(RefCell::new("first\nsecond".to_owned()));
+        if lines == 1 {
+            *text.borrow_mut() = "first".to_owned();
+        }
+        let caret = Rc::new(Cell::new(0));
+        let (shown, at) = (Rc::clone(&text), Rc::clone(&caret));
+        let mut fixture = scrolling_form(move |ui| {
+            let mut now = at.get();
+            TextField::new("Notes", Bind::bound(&mut *shown.borrow_mut())).lines(lines).caret(Bind::bound(&mut now)).id_salt("notes").show(ui);
+            at.set(now);
+        });
+        let field = fixture.by_label("Notes").expect("the Notes field");
+        fixture.click(&field).settle();
+        caret.set(0);
+        fixture.idle(2);
+        let top = |fixture: &Fixture| fixture.by_label("Notes").expect("the Notes field").rect.top();
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        if lines == 1 {
+            assert!(top(&fixture) < field.rect.top() - 1.0, "Page Down pages the form around a single-line field");
+            continue;
+        }
+        assert_eq!(caret.get(), text.borrow().len(), "Page Down moves the caret to the end");
+        assert!((top(&fixture) - field.rect.top()).abs() <= SNAP, "the form stays put on Page Down");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(caret.get(), 0, "Page Up moves the caret to the start");
+        assert!((top(&fixture) - field.rect.top()).abs() <= SNAP, "the form stays put on Page Up");
+    }
+}
+
 /// The wheel over a focused check box, which neither senses nor reads the wheel, scrolls the form around it; a range
 /// slider, which senses the wheel only while focused (`Sense::WHEEL_Y_FOCUSED`), still steps its focused thumb and
 /// keeps the form still.
