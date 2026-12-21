@@ -37,6 +37,7 @@ pub use tree::{FilterTree, FilterTreeLayout, FilterTreeOutput};
 pub use words::FilterGalleryWords;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_behavior::edit_history::Step;
@@ -163,6 +164,8 @@ pub struct FilterGalleryWorkspace {
     status: Pending<PreviewDone, String>,
     /// Events from calls outside `show`, reported by the next pass.
     queued: Vec<FilterGalleryEvent>,
+    /// The layer that requested each color, until the host answers its key.
+    color_targets: HashMap<String, LayerId>,
 }
 
 impl FilterGalleryWorkspace {
@@ -186,6 +189,7 @@ impl FilterGalleryWorkspace {
             view: FullWindowView::new(),
             status: Pending::default(),
             queued: Vec::new(),
+            color_targets: HashMap::new(),
         }
     }
 
@@ -208,19 +212,13 @@ impl FilterGalleryWorkspace {
     }
 
     /// The color the app picked for a [`FilterGalleryEvent::PickColor`] request: written into the request's
-    /// `key` of the selected effect (one undo step).
+    /// `key` of the effect that made the request, even if the selection changed (one undo step).
+    /// An answer for a deleted layer does nothing. Without a request for `key`, edits the selected effect.
     pub fn set_color(&mut self, key: &str, color: Srgba) {
-        let index = self.selected.min(self.session.effects.len().saturating_sub(1));
-        let before = self.session.clone();
-        let Some(effect) = self.session.effects.get_mut(index) else { return };
-        let mut fields = effect.fields.clone();
-        fields.set(key, FieldValue::Color(color.to_rgb_array()));
-        if fields == effect.fields {
-            return;
+        let layer = self.color_targets.remove(key).or_else(|| self.session.effects.get(self.clamped_selection()).map(|effect| effect.id));
+        if let Some(layer) = layer {
+            self.set_layer_fields(layer, [(key.to_owned(), FieldValue::Color(color.to_rgb_array()))]);
         }
-        effect.fields = fields.clone();
-        self.record(before, &Arc::from(key));
-        self.queued.push(FilterGalleryEvent::Stack(EffectChange::with_fields(index, fields)));
     }
 
     /// The answer to a [`FilterGalleryEvent::PickPath`]: writes `entries` into the fields of the layer `layer` as one
@@ -361,7 +359,10 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                     changes.extend(stack.change);
                     FullWindowStatus::of(&workspace.status).show(ui);
                 });
-                if let Some(request) = pick_color {
+                if let Some(request) = pick_color
+                    && let Some(layer) = workspace.session.effects.get(current).map(|effect| effect.id)
+                {
+                    workspace.color_targets.insert(request.key.clone(), layer);
                     workspace.queued.push(FilterGalleryEvent::PickColor(request));
                 }
                 if let Some(request) = pick_path
