@@ -7,7 +7,8 @@
 //! `WM_POINTERLEAVE`.
 //!
 //! [`pen_frames`] reads a pen's pressure, tilt, rotation, flags and the frames the system coalesced into one message;
-//! [`message_extra_info`] tells a real mouse's message from one Windows made from a pen or a touch.
+//! [`message_extra_info`] tells a real mouse's message from one Windows made from a pen or a touch;
+//! [`taken_point`] says where on the screen the posted message being handled was made.
 //!
 //! Moved from PhotoCraft (storytold/photocraft `crates/tablet/src/windows.rs`).
 
@@ -31,6 +32,8 @@ thread_local! {
     /// The handlers of this thread's live [`PointerHooks`], `None` when it has none. The hooks are thread-specific,
     /// so they only run on the thread that set these. Only that one guard sets and clears them.
     static HANDLERS: Cell<Option<(PostedHandler, SentHandler)>> = const { Cell::new(None) };
+    /// Where the message a [`PostedHandler`] is running for was made, for [`taken_point`].
+    static TAKEN: Cell<Option<CursorPoint>> = const { Cell::new(None) };
 }
 
 /// Why [`PointerHooks::install`] did not install the hooks.
@@ -205,6 +208,21 @@ pub fn pen_frames(pointer_id: u32) -> Vec<PenFrame> {
     vec![PenFrame::from(&info)]
 }
 
+/// A place the cursor was, in screen pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorPoint {
+    /// From the left of the primary display; negative to its left.
+    pub x: i32,
+    /// From the top of the primary display; negative above it.
+    pub y: i32,
+}
+
+/// Where the cursor was as the message the running [`PostedHandler`] was called for was made; `None` outside a
+/// handler.
+pub fn taken_point() -> Option<CursorPoint> {
+    TAKEN.with(Cell::get)
+}
+
 /// `GetMessageExtraInfo`: the extra information of the message the thread last took from its queue. A mouse message
 /// Windows made from a pen or a touch carries `MI_WP_SIGNATURE` in it.
 pub fn message_extra_info() -> isize {
@@ -219,7 +237,9 @@ unsafe extern "system" fn get_msg_proc(code: i32, w_param: usize, l_param: isize
         // SAFETY: for code >= 0 Windows passes in l_param a valid MSG taken from this thread's queue.
         let msg = unsafe { &*(l_param as *const MSG) };
         if let Some((posted, _)) = HANDLERS.with(Cell::get) {
+            TAKEN.with(|t| t.set(Some(CursorPoint { x: msg.pt.x, y: msg.pt.y })));
             posted(msg.message, msg.wParam, msg.lParam);
+            TAKEN.with(|t| t.set(None));
         }
     }
     // SAFETY: passes the parameters down the hook chain; the first parameter is ignored and may be null.
