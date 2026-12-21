@@ -412,7 +412,8 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
                 if !preserve_network {
                     return Err(Refused::Network);
                 }
-                if path.trim_matches(is_sep).is_empty() {
+                let share = path.strip_prefix(is_sep).and_then(|tail| tail.split(is_sep).next());
+                if host.contains(':') || share.is_none_or(str::is_empty) {
                     return Err(Refused::Invalid);
                 }
                 return Ok(format!("\\\\{host}{}", path.replace('/', "\\")));
@@ -427,6 +428,23 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
     if preserve_network && let Some(body) = path.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)) {
         let body = body.trim_start_matches(is_sep);
         if !explicit_unc || body.is_empty() {
+            return Err(Refused::Invalid);
+        }
+        let mut parts = body.split(is_sep);
+        let valid = match parts.next() {
+            Some("?") => match parts.next() {
+                Some(prefix) if prefix.eq_ignore_ascii_case("UNC") => {
+                    let host = parts.next().is_some_and(|host| !host.is_empty() && !host.contains(':'));
+                    let share = parts.next().is_some_and(|share| !share.is_empty());
+                    host && share
+                }
+                Some(prefix) => !prefix.is_empty(),
+                None => false,
+            },
+            Some(host) => !host.contains(':') && parts.next().is_some_and(|share| !share.is_empty()),
+            None => false,
+        };
+        if !valid {
             return Err(Refused::Invalid);
         }
         return Ok(format!("\\\\{}", body.replace('/', "\\")));
@@ -456,6 +474,9 @@ fn percent_decode(s: &str, strict_utf8: bool) -> Result<String, Refused> {
             run.push((h << 4) | l);
             rest = rest.get(3..).unwrap_or_default();
             continue;
+        }
+        if strict_utf8 && bytes.first() == Some(&b'%') {
+            return Err(Refused::Invalid);
         }
         match std::str::from_utf8(&run) {
             Ok(text) => out.push_str(text),

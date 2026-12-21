@@ -157,3 +157,18 @@ fn file_url_rejects_missing_unc_bodies_and_ambiguous_separators() {
     }
     assert_eq!(read_file_url("file:///tmp/a%2Fb").unwrap(), "/tmp/a/b");
 }
+
+#[test]
+fn file_url_requires_valid_escapes_and_network_components() {
+    let invalid = [
+        "file:///tmp/report%2G.pdf",
+        "file://host:445/share/x",
+        "file:////host/",
+        "file:////%3F/UNC/host/",
+        "file:////%3F/UNC/host:445/share/x",
+    ];
+    for input in invalid {
+        assert_eq!(read_file_url(input), Err(Refused::Invalid), "{input}");
+    }
+    assert_eq!(read_file_url("file:///tmp/100%25").unwrap(), "/tmp/100%");
+}
