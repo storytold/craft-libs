@@ -188,7 +188,9 @@ mod tests {
         let three = taps(3, 2);
         assert_eq!(three.first().unwrap().0, [2, 1, 0, 1]);
         assert_eq!(three.last().unwrap().0, [1, 2, 1, 0]);
-        assert!(taps(1, 4).iter().all(|(indices, _)| *indices == [0; 4]));
+        let single = taps(1, 4);
+        assert_eq!(single.len(), 4);
+        assert!(single.iter().all(|(indices, _)| *indices == [0; 4]));
     }
 
     #[test]
