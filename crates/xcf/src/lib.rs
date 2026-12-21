@@ -834,6 +834,9 @@ impl<'a> Xcf<'a> {
     /// the original records. An incomplete optional list returns its usable prefix.
     /// Reuse `budget` for cumulative source work, geometry and conservative merge staging.
     /// Shape limits apply per original list; `limits.paths` bounds the combined result.
+    /// A stop ends the ordered prefix across all path sources. Later lists
+    /// and standalone paths are omitted so a gap cannot look like a contiguous
+    /// sequence of source records. Inspect the returned scan's diagnostic.
     pub fn paths(
         &self,
         limits: records::paths::Limits,

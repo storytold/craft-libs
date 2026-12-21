@@ -388,7 +388,8 @@ impl<'a> Reader<'a, '_> {
                 continue;
             }
             let count = end - first;
-            let closed = end != points || closed;
+            // A kind-3 anchor starts another stroke. It carries no separate
+            // closure flag, so use the record's flag for every stroke.
             if count % 3 != if closed { 0 } else { 2 } {
                 return Err(StopReason::Malformed.into());
             }
@@ -895,6 +896,24 @@ mod tests {
         assert_eq!(scan.stopped, None);
         assert_eq!(scan.records[0].strokes.len(), 2);
         assert!(scan.records[0].strokes.iter().all(|stroke| stroke.closed && stroke.knots[0].anchor.position == [-4.0, 2.0]));
+    }
+
+    #[test]
+    fn legacy_split_does_not_close_an_open_stroke() {
+        let mut bytes = legacy_bytes(3, false);
+        let mut second = bytes[bytes.len() - 24..].to_vec();
+        second[..4].copy_from_slice(&3u32.to_be_bytes());
+        bytes[25..29].copy_from_slice(&4u32.to_be_bytes());
+        bytes.extend(second);
+
+        let scan = legacy(&bytes, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+        assert_eq!(scan.stopped, None);
+        let strokes = &scan.records[0].strokes;
+        assert_eq!(strokes.len(), 2);
+        for stroke in strokes {
+            assert!(!stroke.closed);
+            assert_eq!(stroke.knots[0].incoming, stroke.knots[0].anchor);
+        }
     }
 
     #[test]

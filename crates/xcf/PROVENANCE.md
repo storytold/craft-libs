@@ -282,6 +282,10 @@ already decoded. The previous 1/2 mapping remains available for all
 three record layouts. The kind-3 stroke delimiter remains accepted only
 in that alternate mapping as an existing compatibility policy. The
 fixture does not verify that delimiter or the earlier record layouts.
+As a reader policy, the delimiter only splits strokes. Each stroke uses
+the record's single closure flag and must have a matching point count.
+The open and closed split cases are hand-authored synthetic tests, not
+observations of producer behavior.
 No corpus binary is added to this crate.
 
 ## Text records and sample-transfer evidence still required
