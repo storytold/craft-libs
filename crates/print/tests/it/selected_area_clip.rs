@@ -494,7 +494,7 @@ fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailabl
     let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
     let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
     let sheet = |id, generation, crop: Rect| {
-        PrintSheet::new(paper_in.get(), image, egui::load::SizedTexture::new(egui::TextureId::User(id), vec2(20.0, 20.0)), "Synthetic".into())
+        PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(egui::TextureId::User(id), vec2(20.0, 20.0)), "Synthetic".into())
             .crop(PrintCrop::new(crop, vec2(0.01, 0.01)).unwrap())
             .crop_source(generation)
     };
@@ -505,7 +505,7 @@ fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailabl
     hosted.set_sheet(sheet(1, 1, feedback));
     assert_eq!(hosted.take_crops(), vec![feedback], "same-source feedback retains pending output");
     let unavailable =
-        PrintSheet::new(paper_in.get(), image, egui::load::SizedTexture::new(egui::TextureId::User(1), vec2(20.0, 20.0)), "Synthetic".into())
+        PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(egui::TextureId::User(1), vec2(20.0, 20.0)), "Synthetic".into())
             .crop_source(1);
     for replacement in [Some(sheet(2, 1, selected)), Some(sheet(1, 2, selected)), Some(unavailable), None] {
         hosted.set_sheet(sheet(1, 1, selected));
