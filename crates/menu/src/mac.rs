@@ -29,7 +29,9 @@
 //! - While a menu is open, changes wait until it closes, and the end of tracking wakes egui to apply them. With
 //!   [`MacOptions::update_while_open`] the start of tracking wakes egui too, so a frame runs while the menu is open,
 //!   and a change of labels, enabled or checked is made in place at once, so the open menu shows it; a change that
-//!   rebuilds menus still waits until it closes. [`NativeMenu::take_opened`] tells the app a menu opened.
+//!   rebuilds menus still waits until it closes. [`NativeMenu::take_opened`] tells the app a menu opened. The items
+//!   show the model's enabled state only while a menu is open; with none open every app item the gate allows is
+//!   enabled, so a key equivalent the state at the last opening disabled still reaches egui.
 //! - When AppKit refuses a rebuild, the menus as they were stay up and the same menus are tried
 //!   once more a second later ([`RebuildRetry`]), with no input needed; when that fails too, the
 //!   next change to the menus tries again.
@@ -73,6 +75,16 @@ pub struct MacOptions {
     /// menus still waits until the menu closes. An app that keeps its items' state out of the model (it asks it as
     /// rows are drawn, [`crate::MenuBarUi::state`]) turns it on and runs [`crate::apply_state`] when
     /// [`NativeMenu::take_opened`] reports an opening.
+    ///
+    /// On, the native items show the model's enabled state only while a menu tracks. Between openings the model keeps
+    /// the last opening's state, and AppKit passes no disabled item's key equivalent on, so with no menu open every
+    /// item [`crate::apply_state`] sets is enabled, as far as the gate allows ([`NativeMenu::set_gate`]): its key
+    /// equivalent reaches egui, whose keymap checks the command's state. The start and the end of tracking switch the
+    /// items in place. Labels and checked states always follow the model.
+    ///
+    /// AppKit posts the start of tracking for every `NSMenu` in the process (context menus, pop-up buttons in panels,
+    /// Services), so each of them wakes egui and comes back from [`NativeMenu::take_opened`]: one state pass per
+    /// opening.
     pub update_while_open: bool,
 }
 
@@ -409,6 +421,10 @@ impl Backend for Native {
 
     fn cancel_tracking(&mut self) {
         self.bar.cancel_tracking();
+    }
+
+    fn update_while_open(&self) -> bool {
+        self.update_while_open
     }
 }
 

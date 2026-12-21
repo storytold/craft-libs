@@ -129,12 +129,18 @@ one whose rows the function disables still opens, and shows them greyed. What el
 titles nor the state: the Help menu's search lists the model's labels, and the macOS layout gives ⌘, to the first item
 of a Settings submenu that the model enables. Context rows drawn inside a memoized view of the app's own show the state
 of the view's last run when it replays, so that view must run in every pass while the menu is open. The native macOS
-menu asks no such function; it shows the model's state, which `apply_state` sets. Such an app runs `apply_state`
-when `NativeMenu::take_opened` says a menu opened, then syncs as usual (see Per frame): the open menu shows that state
-from the frame after it opens. It installs the native menu with
-`mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`. A state that changes an item's kind (a plain
-item that `checked` first makes a check item) changes the menus' structure, and that rebuild waits until the menu closes:
-such an app runs `apply_state` once before `install_with`, so the installed menus already have their check items.
+menu asks no such function; it shows the model's state, which `apply_state` sets. Such an app installs the native menu
+with `mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`, runs `apply_state` when
+`NativeMenu::take_opened` says a menu opened, then syncs as usual (see Per frame): the open menu shows that state from
+the frame after it opens. Between openings the model keeps the last opening's state, and AppKit passes no disabled
+item's key equivalent on, so with no menu open the native menus show every item `apply_state` sets as enabled; the
+gate still greys what it forbids (see Per frame). A key the last opening disabled (⌘G with nothing selected then) still
+reaches egui, whose keymap checks the command's state. The start and the end of tracking switch the native items
+between the two in place. A key equivalent that comes back as a click (while a text field has the keys, or a shortcut
+the layout assigned) can name a command the app has disabled: the app checks a command's state before it runs it. A
+state that changes an item's kind (a plain item that `checked` makes a check item) changes the menus' structure, and
+that rebuild waits until the menu closes: such an app makes every item whose state can ever be checked a check item in
+its model, as `apply_keymap` does for toggle commands, so a state never changes an item's kind.
 
 ## Keyboard Shortcuts dialog
 
@@ -307,9 +313,12 @@ input needed (`RebuildRetry`). When that fails too, the next change to the menus
 AppKit's `NSMenuDidBeginTracking` and `NSMenuDidEndTracking` notifications say whether a menu is
 open (`craft_window::native_menu::menu_tracking()`, safe from any thread). Each begin comes back
 once as `Event::Opened`, and `NativeMenu::take_opened` reports it once, for an app that refreshes
-what a menu lists (a scripts folder) or its items' state as it opens. It changes nothing the menus
-show, so it does not re-sync them. With `update_while_open` the begin wakes egui, so that frame runs
-while the menu is open; until it has run, the menu shows the state of the last sync. A click on an
+what a menu lists (a scripts folder) or its items' state as it opens. It changes nothing the layout
+reads, so it does not lay the menus out again. With `update_while_open` the begin wakes egui, so that
+frame runs while the menu is open and its sync shows the model's enabled state; until it has run, the
+menu shows the state of the last sync. The notifications come for every `NSMenu` in the process
+(context menus, pop-up buttons, Services), so each of them counts as a menu opening: with
+`update_while_open`, one wake and one state pass each. A click on an
 item it shows enabled can therefore name a command the app has disabled since: the app checks a
 command's state before it runs it, as it does for any command.
 
@@ -338,7 +347,8 @@ Each frame, in this order:
 3. `take_clicks`, and run the commands it returns: the clicks since the last frame that the gate
    allows now. Minimize and Quit are already handled.
 4. `sync_with`, which lays the menus out again only when its key changed or a menu event
-   arrived, and re-syncs them in place when the gate changed.
+   arrived, and re-syncs them in place when the gate changed or, with `update_while_open`, a menu
+   started or stopped tracking.
 
 ```rust
 // In the frame:
