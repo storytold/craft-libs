@@ -372,9 +372,10 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, mov
         return false;
     }
     let host = super::WindowHost::of(ctx);
-    viewports::reported(ctx).into_iter().any(|(window, _)| {
+    viewports::reported(ctx).into_iter().any(|(window, listed)| {
         window != viewport
             && Some(window) != moved
+            && !listed.minimized
             && shown_palette_level(ctx, window) == top
             && PerViewport::<Record>::with_existing(ctx, window, |record| {
                 record.opener.is_none() && !record.passes_pointer && !record.facts.is_some_and(|facts| facts.minimized)
