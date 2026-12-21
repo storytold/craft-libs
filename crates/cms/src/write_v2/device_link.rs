@@ -15,14 +15,16 @@ pub struct RgbDeviceLink<'a> {
     /// ASCII copyright text, at most 1024 bytes, without NUL; may be empty.
     /// The required `cprt` tag is emitted even when no wording is supplied.
     pub copyright: &'a str,
-    /// Caller-supplied ICC date fields: year, month, day, hour, minute, second.
+    /// UTC creation time in ICC field order (year, month, day, hour, minute, second).
+    /// The year must be positive and seconds must be in 0..=59 (ICC 3.3 §5.2.1).
     pub date: [u16; 6],
 }
 
 impl<'a> RgbDeviceLink<'a> {
-    /// Create parameters with empty copyright text and an unspecified timestamp (all zero fields).
+    /// Create parameters with empty copyright text and a reproducible timestamp of
+    /// 1970-01-01 00:00:00 UTC. Set [`Self::date`] to record the actual creation time.
     pub fn new(table: &'a Clut, description: &'a str) -> Self {
-        Self { table, description, copyright: "", date: [0; 6] }
+        Self { table, description, copyright: "", date: [1970, 1, 1, 0, 0, 0] }
     }
 }
 
@@ -40,6 +42,14 @@ fn reserve(bytes: usize) -> Result<Vec<u8>, CmsError> {
 /// Only the bounded ASCII metadata is copied; the caller's CLUT is borrowed throughout.
 /// Existing matrix/TRC and generalized v4 encoders are unaffected.
 pub fn rgb_device_link(params: &RgbDeviceLink<'_>) -> Result<Vec<u8>, CmsError> {
+    let [year, month, day, hour, minute, second] = params.date;
+    if year == 0
+        || chrono::NaiveDate::from_ymd_opt(year.into(), month.into(), day.into())
+            .and_then(|date| date.and_hms_opt(hour.into(), minute.into(), second.into()))
+            .is_none()
+    {
+        return Err(invalid_arg("RGB DeviceLink requires a valid UTC creation date and time"));
+    }
     let table = params.table;
     let grid = table.grid();
     let size = grid.first().copied().ok_or_else(|| invalid_arg("missing RGB DeviceLink grid"))?;

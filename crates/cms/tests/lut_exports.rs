@@ -140,6 +140,38 @@ fn tags(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
 }
 
 #[test]
+fn device_link_writes_deterministic_utc_default_and_valid_override() {
+    let table = icc_table(&invert(2));
+    let mut params = RgbDeviceLink::new(&table, "clut-test");
+    let bytes = rgb_device_link(&params).unwrap();
+    assert_eq!(&bytes[24..36], &[7, 178, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]); // 1970-01-01 UTC
+    params.date = [2024, 2, 29, 23, 59, 59];
+    let bytes = rgb_device_link(&params).unwrap();
+    assert_eq!(&bytes[24..36], &[7, 232, 0, 2, 0, 29, 0, 23, 0, 59, 0, 59]);
+}
+
+#[test]
+fn device_link_rejects_invalid_utc_overrides() {
+    let table = icc_table(&invert(2));
+    let mut params = RgbDeviceLink::new(&table, "clut-test");
+    for date in [
+        [0; 6],
+        [0, 1, 1, 0, 0, 0],
+        [2024, 0, 1, 0, 0, 0],
+        [2024, 13, 1, 0, 0, 0],
+        [2024, 1, 0, 0, 0, 0],
+        [2024, 4, 31, 0, 0, 0],
+        [2023, 2, 29, 0, 0, 0],
+        [2024, 1, 1, 24, 0, 0],
+        [2024, 1, 1, 0, 60, 0],
+        [2024, 1, 1, 0, 0, 60],
+    ] {
+        params.date = date;
+        assert!(rgb_device_link(&params).is_err(), "{date:?}");
+    }
+}
+
+#[test]
 fn device_link_has_v21_rgb_header_and_measured_tag_types() {
     let table = icc_table(&invert(7));
     for copyright in ["", "(C) Copyright 2026 Example"] {
