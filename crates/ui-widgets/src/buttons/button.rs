@@ -11,7 +11,7 @@ use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
@@ -101,6 +101,16 @@ pub struct ButtonOutput {
     pub held: bool,
     /// The pointer's stay over the button: hovered, entered, left and clicked under the pointer.
     pub hover: Hover,
+    /// The primary press on the button as a gesture: `Begin` in the pass it goes down, `Update` while it is held,
+    /// `Commit` at its release and `Cancel` when it is cancelled; `None` with no primary press.
+    pub gesture: Option<GesturePhase>,
+    /// This pass's pointer motion while the button is held: from the press point in the pass the press becomes a drag,
+    /// the move of the pass after it; zero otherwise. The motions of a press sum to its travel. Only a button that
+    /// holds the pointer senses a drag, so only it reports motion.
+    pub drag_delta: Vec2,
+    /// The wheel share this pass's input gave a button that holds the pointer while it is held, in points; zero
+    /// otherwise. Taking it keeps the region behind from scrolling.
+    pub wheel: Vec2,
 }
 
 impl ButtonOutput {
@@ -115,8 +125,27 @@ impl ButtonOutput {
             (true, Some(activation)) => activation.mods,
             _ => Mods::NONE,
         };
-        let held = cx.press().phase.button_down() && cx.press().phase.start().is_some_and(|start| start.button == PointerButton::Primary);
-        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover() }
+        let phase = cx.press().phase;
+        let primary = phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        let held = phase.button_down() && primary;
+        // A press reports `Down` once, in the pass it opens, so a button's press begins there; its drag start goes on
+        // with the press.
+        let gesture = match phase {
+            _ if !primary => None,
+            PressPhase::Down { .. } => Some(GesturePhase::Begin),
+            PressPhase::Held { .. } | PressPhase::DragStart { .. } | PressPhase::Drag { .. } => Some(GesturePhase::Update),
+            PressPhase::Release { .. } => Some(GesturePhase::Commit),
+            PressPhase::Cancel { .. } => Some(GesturePhase::Cancel),
+            _ => None,
+        };
+        // The pass that starts the drag has moved past slop from the press point: it reports that travel, so the motions
+        // of a press sum to the whole of it.
+        let drag_delta = match phase {
+            PressPhase::DragStart { start, pos, .. } if primary => pos - start.origin,
+            PressPhase::Drag { delta, .. } if primary => delta,
+            _ => Vec2::ZERO,
+        };
+        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover(), gesture, drag_delta, wheel: Vec2::ZERO }
     }
 
     /// Whether the button was clicked this pass, by pointer or by key, by the framework's click rule. It stands in
@@ -165,6 +194,8 @@ pub struct Button<'a> {
     icon: Option<IconSpec<'a>>,
     /// A rendered picture in the leading icon's place, with the width of its box as a multiple of its height.
     picture: Option<(ThumbAspect, Picture<'a>)>,
+    /// The picture that is the whole face, in place of the label and icons (`Button::picture_face`).
+    face_picture: Option<Picture<'a>>,
     /// An icon at the reading end: the chevron of a button that opens a menu.
     #[prop(into)]
     trailing_icon: Option<IconSpec<'a>>,
@@ -229,6 +260,16 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
+    /// The button holds the pointer while it is held (a pad that moves something as it is dragged): the pointer is
+    /// hidden, a drag past the window edge keeps reporting motion (`ButtonOutput::drag_delta`), the wheel turned during
+    /// the press reaches the button (`ButtonOutput::wheel`), and the pointer comes back where the press began.
+    #[prop(flag)]
+    holds_pointer: bool,
+    /// When the button shows the default ring (`line.default_edge`), the mark of the button Enter presses now: while
+    /// focused unless its dialog footer sets otherwise.
+    #[style_key]
+    #[prop]
+    default_ring: super::DefaultRing,
 }
 
 impl<'a> Button<'a> {
@@ -238,6 +279,7 @@ impl<'a> Button<'a> {
             common: Common::new(),
             icon: None,
             picture: None,
+            face_picture: None,
             trailing_icon: None,
             loading: false,
             room_for: None,
@@ -254,6 +296,8 @@ impl<'a> Button<'a> {
             ink: TextInk::Normal,
             frame: super::ButtonFrame::Face,
             tight: false,
+            holds_pointer: false,
+            default_ring: super::DefaultRing::WhileFocused,
         }
         .label(label)
     }
@@ -280,9 +324,32 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// The button's face is `picture` alone, at the size the picture takes in the room the button's row gives it (its
+    /// `extent`: `PictureSize::Fill` or `Fit` to take the row's room), inside the button's padding: a preview that is
+    /// pressed to enlarge it. The label paints nothing and stays the accessible name; the surface keeps the button's
+    /// hover, press and selected looks. Replaces `icon` and `picture`.
+    pub fn picture_face(mut self, picture: Picture<'a>) -> Self {
+        // The button's name names the picture: shown unlabelled, it is no access node and senses nothing.
+        self.face_picture = Some(picture.label(Label::Empty));
+        self.icon = None;
+        self.picture = None;
+        self
+    }
+
     /// The face as it shows `label` in `style`, with `chord` after it: the painted text in its place when set.
     fn spec<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         self.face_of(self.painted.as_ref().map_or(label, Label::as_str), style, chord)
+    }
+
+    /// The character of the label its access key underlines in this pass: only while Alt is held, never on macOS,
+    /// whose Option types characters, and not over a painted text, which marks its own. The first character that
+    /// types the letter.
+    fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let letter = cx.resolved.access_key().filter(|_| self.painted.is_none())?;
+        if !cx.modifiers().alt || cx.env.shell().os.is_mac() {
+            return None;
+        }
+        cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
     /// The face showing `label` as it is, with `chord` after it: in the label role, unless `style` names another (a
@@ -321,7 +388,8 @@ impl<'a> Button<'a> {
 /// `IconButton`).
 pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleColor>, craft_theme::Stateful<StyleColor>) {
     let ink = match cx.surface_ink {
-        Ink::OnDark => cx.tokens.color.text.on_strong,
+        Ink::OnDark => cx.tokens.color.text.on_picture,
+        Ink::OnAccentFill => cx.tokens.color.text.on_accent_fill,
         Ink::Accent => cx.tokens.color.accent.text,
         _ => cx.tokens.color.text.normal,
     };
@@ -473,11 +541,15 @@ impl Component for Button<'_> {
             style.text.color = set_aside(&style.text.color);
             style.icon.color = set_aside(&style.icon.color);
         }
+        style.surface = face::default_ring(cx, style.surface, key.default_ring, key.frame);
         style
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
+        if let Some(picture) = self.face_picture.as_mut() {
+            return cx.child("picture", picture, cx.proposal);
+        }
+        let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));
         let spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         let icon_side = cx.style.icon.side;
         let shown = face::measure(cx, &spec, icon_side);
@@ -498,12 +570,17 @@ impl Component for Button<'_> {
         size
     }
 
+    /// A button that holds the pointer also senses the drag, whose motion it reports, and the wheel while held.
     fn sense(&self) -> Sense {
-        if self.loading { Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS }
+        match (self.loading, self.holds_pointer) {
+            (true, _) => Sense::FOCUS,
+            (false, false) => Sense::CLICK | Sense::FOCUS,
+            (false, true) => Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::WHEEL_HELD,
+        }
     }
 
     /// A loading button declares the slot of its spinner, which paints as the face of that part; any other button with
-    /// a picture declares the picture's box, where `paint` shows it.
+    /// a picture declares the picture's box, where `paint` shows it: the content box for a picture face.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (area, rtl) = (cx.content_rect, cx.flow.is_rtl());
         if self.loading {
@@ -512,8 +589,10 @@ impl Component for Button<'_> {
             if let Some(rect) = spinner {
                 cx.part(SPINNER, rect);
             }
+        } else if self.face_picture.is_some() {
+            cx.part(PICTURE, area);
         } else if self.picture.is_some() {
-            let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
+            let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));
             let lead = face::lead_rect(cx, &self.spec(cx.resolved.label, cx.style, chord.as_deref()), &cx.style.face, cx.style.icon.side, area, rtl);
             if let Some(rect) = lead {
                 cx.part(PICTURE, rect);
@@ -523,6 +602,10 @@ impl Component for Button<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        let phase = cx.press().phase;
+        if self.holds_pointer && phase.button_down() && phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
+            crate::runtime::pointer_hold::hold_pointer(&cx.ctx);
+        }
     }
 
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
@@ -554,15 +637,16 @@ impl Component for Button<'_> {
             ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
             ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
         }
-        let chord = self.chord_text(cx.command.as_deref(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
-        face::paint(
-            ui,
-            cx,
-            (&cx.style.text, &cx.style.icon),
-            &cx.style.face,
-            &self.spec(cx.resolved.label, cx.style, chord.as_deref()),
-            cx.content_rect,
-        );
+        if let Some(picture) = self.face_picture.take() {
+            if let Some(part) = cx.part_if_declared(PICTURE) {
+                let _ = ui.child("picture", part.rect, picture);
+            }
+            return;
+        }
+        let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.words::<DisplayWords>()));
+        let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
+        spec.mnemonic = self.shown_access_key(cx);
+        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
         }
@@ -572,7 +656,14 @@ impl Component for Button<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> ButtonOutput {
-        ButtonOutput::of(&cx, self.activated(&cx))
+    fn finish(self, mut cx: Cx<'_, Self>) -> ButtonOutput {
+        let mut output = ButtonOutput::of(&cx, self.activated(&cx));
+        if self.holds_pointer
+            && output.held
+            && let Some(wheel) = cx.take_wheel()
+        {
+            output.wheel = wheel.scroll;
+        }
+        output
     }
 }

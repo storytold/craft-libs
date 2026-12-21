@@ -1,10 +1,11 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook, ThumbRows,
-    ThumbSize, TrailingFace, TrailingPart,
+    CellStatus, HueTarget, LabelLeast, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook,
+    ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
 };
-use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
+use crate::buttons::Button;
+use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
 use crate::runtime::env::{Env, with_env};
@@ -180,6 +181,35 @@ fn list_row_trailing_items_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput
     show_as_only_item(ui, trailing_row()).into()
 }
 
+/// The narrow row with the short label least: the trailing items stay whole and the name elides first.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_trailing_items_narrow_short_label(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ui.set_max_width(ui.available_width() * 0.3);
+    show_as_only_item(ui, trailing_row().label_least(LabelLeast::Short)).into()
+}
+
+/// Texts with a short form: the mode tags of a theme row, the Dark one in the accent ink.
+fn short_forms_row() -> ListRow<'static> {
+    ListRow::new("Graphite Midnight").trailing_short("Light", IconId::new("sun"), "Light", false).trailing_short(
+        "Dark",
+        IconId::new("moon"),
+        "Dark",
+        true,
+    )
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_short_forms(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(ui, short_forms_row()).into()
+}
+
+/// The row too narrow for the full forms: every text with a short form shows it.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_short_forms_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ui.set_max_width(ui.available_width() * 0.25);
+    show_as_only_item(ui, short_forms_row()).into()
+}
+
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
 fn list_row_clamped_description_with_rail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let text = "Retouched the sky, then rebuilt the horizon from the second exposure and matched its grain and tone to the foreground";
@@ -323,16 +353,127 @@ fn list_row_status_cell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         (NAME, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
         (WARNINGS, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
     ];
-    // The columns are screen rects: under right-to-left the name column is at the right.
-    if Env::of(ui).view().direction().is_rtl() {
-        for (_, cell) in &mut cells {
-            *cell =
-                Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
-        }
-    }
+    in_reading_order(ui, &mut cells, left, width);
     let status = CellStatus::new(Tone::Warn, "2 warnings")
         .tip("The file has form fields that will be flattened.\nIts bookmarks point to pages that are not kept.")
         .action("Details");
     // The row spans its columns, as a list's row does: the reflection of its cells is the reflection in the row.
     show_as_only_item_across(ui, ListRow::new("report.pdf").cells(&cells).cell_status(WARNINGS, status), Rangef::new(left, left + width)).into()
+}
+
+/// Makes the column rects of `left..left + width`, laid out from the left, screen rects: under right-to-left the
+/// first column is at the right.
+fn in_reading_order(ui: &Ui, cells: &mut [(ColumnKey, Rect)], left: f32, width: f32) {
+    if Env::of(ui).view().direction().is_rtl() {
+        for (_, cell) in cells {
+            *cell =
+                Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
+        }
+    }
+}
+
+fn eye(on: bool) -> IconSpec<'static> {
+    IconSpec::svg(IconId::new(if on { "eye" } else { "eye_off" }))
+}
+
+/// Trailing toggles: one off, one on and revealed (it shows without hover while on), and a disabled part beside them.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_trailing_toggles(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Normal map").trailing_part(
+                TrailingPart::new(0),
+                TrailingFace::toggle_icons(eye(false), eye(true), false),
+                "Preview Normal map",
+            ),
+            ListRow::new("Ambient occlusion").trailing_part_revealed(
+                TrailingPart::new(0),
+                TrailingFace::toggle_icons(eye(false), eye(true), true),
+                "Preview Ambient occlusion",
+            ),
+            ListRow::new("Curvature")
+                .trailing_part(TrailingPart::new(0), TrailingFace::Icon(IconSpec::svg(IconId::new("settings"))), "Curvature options")
+                .part_enabled(TrailingPart::new(0), false),
+        ]
+    })
+}
+
+/// A warning badge on a thumbnail, with its tip.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let status = CellStatus::new(Tone::Warn, "Out of date").tip("The mesh changed after this map was baked.\nBake it again to update it.");
+    let row = ListRow::new("Ambient occlusion")
+        .thumb(ThumbSize::Medium, thumb)
+        .thumb_name(ThumbTarget::First, "Preview of {row}", Some("The baked map as it looks now".into()))
+        .thumb_status(status);
+    show_as_only_item(ui, row).into()
+}
+
+/// A thumbnail that acts as a button of its own, which opens and closes what it shows (a layer's effect stack): a
+/// focus stop of the row that reads out whether that is open.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let row = ListRow::new("Rust")
+        .thumb(ThumbSize::Medium, thumb)
+        .thumb_name(ThumbTarget::First, "Effects of {row}", None)
+        .thumb_button(ThumbTarget::First, Some(false));
+    show_as_only_item(ui, row).into()
+}
+
+/// A cell holding a stack of two controls, one over the other: the row is as tall as the stack.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_composite_cell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const BAKE: ColumnKey = ColumnKey::new("bake");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    let split = left + width * 0.5;
+    let mut cells = [
+        (NAME, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
+        (BAKE, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
+    ];
+    in_reading_order(ui, &mut cells, left, width);
+    let row = ListRow::new("Normal map").cells(&cells).cell_body(
+        BAKE,
+        Stack::new(),
+        |ui, _| {
+            let _ = Button::new("Bake").show(ui);
+            let _ = Button::new("Clear").show(ui);
+        },
+        |_| {},
+    );
+    show_as_only_item_across(ui, row, Rangef::new(left, left + width)).into()
+}
+
+/// A row outline, a thumbnail outline and a toggle glyph in a tone.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_outlines(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    let mut cells = [
+        (EYE, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(left + height, height))),
+        (NAME, Rect::from_min_max(Pos2::new(left + height, 0.0), Pos2::new(left + width, height))),
+    ];
+    in_reading_order(ui, &mut cells, left, width);
+    show_rows(ui, move || {
+        vec![
+            ListRow::new("Soloed layer").outline(Tone::Accent),
+            ListRow::new("Layer with mask").thumb(ThumbSize::Medium, thumb).extra_thumb(thumb).thumb_outline(ThumbTarget::Extra(0), Tone::Info),
+            ListRow::new("Toned toggle").cells(&cells).toggle(ToggleCell::eye(EYE, true).on_tone(Tone::Warn)),
+        ]
+    })
+}
+
+/// A row with a status look: an outdated resource reads in the danger tint with a thin danger border, its state also
+/// said in its detail line; an up-to-date one beside it has no status look.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_status_tone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            ListRow::new("Brushes.tcbrush").detail("Outdated").status_tone(Tone::Bad).id_salt("outdated").show(ui);
+            ListRow::new("Materials.mcmat").detail("Up to date").id_salt("current").show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }

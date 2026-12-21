@@ -17,6 +17,7 @@ use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, Sto
 
 fn gradient() -> LineGradient {
     LineGradient {
+        aspect_ratio: 1.0,
         line: GradientLine { start: Point::new(150.0, 230.0), end: Point::new(470.0, 150.0) },
         stops: GradientStops::new(vec![
             ColorStop::new(0.0, Srgba::rgb(0.13, 0.35, 0.72)),
