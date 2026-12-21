@@ -30,8 +30,9 @@
 //!   [`MacOptions::update_while_open`] the start of tracking wakes egui too, so a frame runs while the menu is open,
 //!   and a change of labels, enabled or checked is made in place at once, so the open menu shows it; a change that
 //!   rebuilds menus still waits until it closes. [`NativeMenu::take_opened`] tells the app a menu opened. The items
-//!   show the model's enabled state only while a menu is open; with none open every app item the gate allows is
-//!   enabled, so a key equivalent the state at the last opening disabled still reaches egui.
+//!   show the model's enabled state only while a menu is open; with none open every app item with a key equivalent
+//!   is enabled as far as the gate allows, so a key equivalent the state at the last opening disabled still reaches
+//!   egui. An item without one keeps the model's state.
 //! - When AppKit refuses a rebuild, the menus as they were stay up and the same menus are tried
 //!   once more a second later ([`RebuildRetry`]), with no input needed; when that fails too, the
 //!   next change to the menus tries again.
@@ -78,9 +79,10 @@ pub struct MacOptions {
     ///
     /// On, the native items show the model's enabled state only while a menu tracks. Between openings the model keeps
     /// the last opening's state, and AppKit passes no disabled item's key equivalent on, so with no menu open every
-    /// item [`crate::apply_state`] sets is enabled, as far as the gate allows ([`NativeMenu::set_gate`]): its key
-    /// equivalent reaches egui, whose keymap checks the command's state. The start and the end of tracking switch the
-    /// items in place. Labels and checked states always follow the model.
+    /// item [`crate::apply_state`] sets that has a key equivalent is enabled, as far as the gate allows
+    /// ([`NativeMenu::set_gate`]): its key equivalent reaches egui, whose keymap checks the command's state. An item
+    /// without a key equivalent keeps the model's state. The start and the end of tracking switch the items in place.
+    /// Labels and checked states always follow the model.
     ///
     /// AppKit posts the start of tracking for every `NSMenu` in the process (context menus, pop-up buttons in panels,
     /// Services), so each of them wakes egui and comes back from [`NativeMenu::take_opened`]: one state pass per
@@ -292,7 +294,7 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
             },
             Node::Item(it) => {
                 let id = native_id(&it.command, |id| targets.contains_key(id));
-                let shortcut = it.shortcut.as_ref().filter(|c| native_ok(c)).and_then(shortcut);
+                let shortcut = key_equivalent(it);
                 let checked = match it.kind {
                     ItemKind::Check(c) | ItemKind::Radio(c) => Some(c),
                     // AppKit's item has a tick or nothing, no mixed dash: the mixed mark shows as checked.
@@ -426,6 +428,15 @@ impl Backend for Native {
     fn update_while_open(&self) -> bool {
         self.update_while_open
     }
+
+    fn key_equivalent(&self, item: &Item) -> bool {
+        key_equivalent(item).is_some()
+    }
+}
+
+/// The key equivalent `it` gets: its shortcut when the driver makes it one ([`native_ok`]) and AppKit has one for its key.
+fn key_equivalent(it: &Item) -> Option<native::Shortcut> {
+    it.shortcut.as_ref().filter(|c| native_ok(c)).and_then(shortcut)
 }
 
 /// The key equivalent for a shortcut: `command` is ⌘ and `control` is ⌃, never folded together.

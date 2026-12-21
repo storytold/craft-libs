@@ -650,8 +650,9 @@ fn a_native_menu_opening_is_reported_once() {
 
 /// An app that brings its items' state up to date only when a menu opens leaves the model's enabled state stale
 /// once the menu closes, and AppKit passes no key equivalent of a disabled item on. With `update_while_open` the
-/// menus show the model's enabled state only while one tracks, and every app item the gate allows otherwise, updated
-/// in place as tracking starts and ends; without it they always show the model's.
+/// menus show the model's enabled state only while one tracks, and otherwise every app item with a key equivalent
+/// that the gate allows, updated in place as tracking starts and ends; an item without a key equivalent keeps the
+/// model's state. Without the option they always show the model's.
 #[trial]
 fn closed_menus_enable_the_items_a_stale_state_disabled() {
     for update_while_open in [true, false] {
@@ -660,10 +661,13 @@ fn closed_menus_enable_the_items_a_stale_state_disabled() {
         let mut menu = NativeMenu::new(Box::new(fake));
         let opts = LayoutOptions::new("Sample");
         let mut model = Tracked::new(sample(false, true));
-        // The state at the last opening: nothing to make new.
-        apply_state(&mut model, |c| ItemState::default().enabled(*c != cmd("file.new")));
+        // The state at the last opening: nothing to make new (⌘N), no extras (no shortcut), no layers panel (F7, a
+        // tool key and no key equivalent).
+        let off = [cmd("file.new"), cmd("view.extras"), cmd("panel.layers")];
+        apply_state(&mut model, |c| ItemState::default().enabled(!off.contains(c)));
         let build = || mac_layout(&model, &opts);
-        let new_enabled = |i: usize| synced.borrow()[i].find(&cmd("file.new")).unwrap().enabled;
+        let enabled = |i: usize, id: &str| synced.borrow()[i].find(&cmd(id)).unwrap().enabled;
+        let new_enabled = |i: usize| enabled(i, "file.new");
 
         menu.sync_with(&model, build);
         tracking.set(true);
@@ -679,6 +683,10 @@ fn closed_menus_enable_the_items_a_stale_state_disabled() {
         }
         assert_eq!(synced.borrow().len(), 4, "closed, open, closed, greyed");
         assert!(new_enabled(0) && new_enabled(2), "closed menus pass ⌘N on");
+        for i in [0, 2] {
+            assert!(!enabled(i, "view.extras"), "a row without a shortcut stays disabled in closed menus");
+            assert!(!enabled(i, "panel.layers"), "so does a row whose shortcut is no key equivalent");
+        }
         assert!(!new_enabled(1), "an open menu shows the model's state");
         assert!(!new_enabled(3), "the gate still greys");
         let synced = synced.borrow();

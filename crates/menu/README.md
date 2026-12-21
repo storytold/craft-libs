@@ -133,8 +133,9 @@ menu asks no such function; it shows the model's state, which `apply_state` sets
 with `mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`, runs `apply_state` when
 `NativeMenu::take_opened` says a menu opened, then syncs as usual (see Per frame): the open menu shows that state from
 the frame after it opens. Between openings the model keeps the last opening's state, and AppKit passes no disabled
-item's key equivalent on, so with no menu open the native menus show every item `apply_state` sets as enabled; the
-gate still greys what it forbids (see Per frame). A key the last opening disabled (⌘G with nothing selected then) still
+item's key equivalent on, so with no menu open the native menus show every item `apply_state` sets that has a key
+equivalent as enabled; an item without one keeps the model's state, and the gate still greys what it forbids (see Per
+frame). A key the last opening disabled (⌘G with nothing selected then) still
 reaches egui, whose keymap checks the command's state. The start and the end of tracking switch the native items
 between the two in place. A key equivalent that comes back as a click (while a text field has the keys, or a shortcut
 the layout assigned) can name a command the app has disabled: the app checks a command's state before it runs it. A
