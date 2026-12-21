@@ -14,6 +14,8 @@ struct Cleanup {
     group: Pid,
     reaped: bool,
     pipe: Option<std::process::ChildStdin>,
+    /// The anchor was released and reaped before the hand-over: only what is left of its group is waited for.
+    released: bool,
     lease: Option<Lease>,
     /// The worker's share of the scan folder the driver writes into, let go once its whole group has ended. The
     /// caller keeps its own share until it has collected the pages; the last share let go removes the folder.
@@ -82,13 +84,18 @@ fn waiter() -> io::Result<Supervisor> {
             }
             // A helper the driver started may outlive it and still write into the folder or use the device. The
             // anchor can only be waited for, so the folder and lease are kept until no other member of the group is left.
-            if job.folder.is_some() || job.lease.is_some() {
-                while group_has_members(job.group) {
+            let keeps = job.folder.is_some() || job.lease.is_some();
+            if !job.released {
+                while keeps && group_has_members(job.group) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
+                drop(job.pipe);
+                wait(job.group);
             }
-            drop(job.pipe);
-            wait(job.group);
+            // The listing can miss a member, so with the anchor reaped the group itself is asked: see [`group_remains`].
+            while keeps && group_remains(job.group) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             drop(job.folder);
             drop(job.lease);
         }
@@ -116,11 +123,24 @@ pub(super) fn group_lives(group: Pid, leader_counts: bool) -> bool {
 /// unknown, as does a listing that cannot be read or a group the system will not say. What waits on the group is kept
 /// while the answer is unknown, not let go.
 fn group_lives_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> bool {
+    members_in(proc, group, leader_counts) == Members::Living
+}
+
+/// What a process listing shows of a group: a member that lives, or may ([`group_lives_in`] says when that is
+/// unknown); members that have all ended and wait to be reaped; or none.
+#[derive(PartialEq)]
+enum Members {
+    Living,
+    Reaping,
+    Absent,
+}
+
+fn members_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> Members {
     let me = std::process::id();
-    let Ok(entries) = std::fs::read_dir(proc) else { return true };
-    let mut seen_self = false;
+    let Ok(entries) = std::fs::read_dir(proc) else { return Members::Living };
+    let (mut seen_self, mut reaping_seen) = (false, false);
     for entry in entries {
-        let Ok(entry) = entry else { return true };
+        let Ok(entry) = entry else { return Members::Living };
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()).and_then(Pid::from_raw) else { continue };
         seen_self |= u32::try_from(pid.as_raw_nonzero().get()).is_ok_and(|pid| pid == me);
         if !leader_counts && pid == group {
@@ -131,15 +151,34 @@ fn group_lives_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> bo
             Ok(of) if of.as_raw() == group.as_raw_nonzero().get() => {}
             Ok(_) => continue,
             Err(nix::errno::Errno::ESRCH) => continue,
-            Err(_) => return true,
+            Err(_) => return Members::Living,
         }
         match std::fs::read(entry.path().join("stat")) {
-            Ok(stat) if reaping(&stat) => {}
+            Ok(stat) if reaping(&stat) => reaping_seen = true,
             Err(e) if ended(&e) => {}
-            _ => return true,
+            _ => return Members::Living,
         }
     }
-    !seen_self
+    match (seen_self, reaping_seen) {
+        (false, _) => Members::Living,
+        (true, true) => Members::Reaping,
+        (true, false) => Members::Absent,
+    }
+}
+
+/// Whether a process may still be in `group`, asked once the group's anchor has been reaped, when an empty signal to
+/// the group reaches only what is left of it. A listing can miss a member: a restricted /proc (`hidepid=2`) does not
+/// list another user's process, and one started while the listing was read may not be in it. The signal reaches
+/// those too, so only "no such process" says the group has ended; denied, a member lives under another user. It
+/// also reaches a member that has ended and waits to be reaped, which it may never be, so a group whose listed
+/// members all wait to be reaped has ended as well. Once a group has ended its number can go to a new one, which is
+/// then taken for this one: what waits on the group is kept for longer, never let go early.
+fn group_remains(group: Pid) -> bool {
+    group_remains_in(std::path::Path::new("/proc"), group)
+}
+
+fn group_remains_in(proc: &std::path::Path, group: Pid) -> bool {
+    !matches!(rustix::process::test_kill_process_group(group), Err(rustix::io::Errno::SRCH)) && members_in(proc, group, true) != Members::Reaping
 }
 /// Whether reading a process's /proc entry failed because the process has ended.
 fn ended(error: &io::Error) -> bool {
@@ -306,7 +345,7 @@ impl DriverChild {
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
 /// caller's callback panics, stop its process group. If the driver is still stopping after the grace period, or
 /// another member of its group outlives a kill, the reserved worker keeps the lease, and a share of the scan folder,
-/// until no member of the group is left; the folder
+/// until no member of the group is left, one the process listing does not show included; the folder
 /// is removed once the caller has collected its pages too. If only the anchor is, the worker reaps it and the lease and
 /// folder stay with the caller. Neither driver exit nor pipe closure ends the group: a
 /// helper it started may still hold them, or may have closed them and run on. So the group is killed unless the
@@ -424,13 +463,16 @@ impl Driver<'_> {
     }
 
     /// How the driver ended, if it has, leaving it unreaped. A host that ignores SIGCHLD lets the system reap it first:
-    /// its status is lost (ECHILD), and the error says it has ended. The anchor still holds the group's number.
+    /// its status is lost (ECHILD), and the error says it has ended. The anchor still holds the group's number. How it
+    /// ended is lost too, and a signal from outside may have ended it during its job, so a scanning driver leaves the
+    /// check a kill here would ([`Driver::before_kill`]).
     pub(super) fn exited(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.reaped {
             return Ok(None);
         }
         let seen = waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).map_err(|e| {
             if e == rustix::io::Errno::CHILD {
+                self.ended_by_signal();
                 self.reaped = true;
             }
             io::Error::from(e)
@@ -494,8 +536,9 @@ impl Driver<'_> {
     /// end does not show that the job ended: its lease is told that the device takes no job until the app has checked
     /// that it is idle. That is done here, before the lease can go to the reserved worker, so every way to the kill
     /// leaves the check: a stop the driver did not obey, a supervision that failed, and an unwind through the caller.
-    /// The driver is looked at without being reaped or marked, so the kill goes on as it would have. One that has
-    /// ended, or that the system reaped first, ended by itself and leaves no check.
+    /// The driver is looked at without being reaped or marked, so the kill goes on as it would have. One seen to have
+    /// ended did so by itself and leaves no check; one the system reaped first has lost how it ended, and leaves its
+    /// check where that is seen ([`Driver::exited`]), as the kill then does.
     fn before_kill(&mut self) {
         if !self.scanning || self.unconfirmed.is_some() || self.reaped {
             return;
@@ -507,8 +550,9 @@ impl Driver<'_> {
         self.leave_check();
     }
 
-    /// A signal this scan did not send ended the scanning driver, as when the system kills it: that shows no more of
-    /// the scanner's job than a kill made here, so it leaves the same check with the device's lease.
+    /// A signal this scan did not send ended the scanning driver, as when the system kills it, or how it ended is
+    /// lost: that shows no more of the scanner's job than a kill made here, so it leaves the same check with the
+    /// device's lease.
     pub(super) fn ended_by_signal(&mut self) {
         if self.scanning && self.unconfirmed.is_none() {
             self.leave_check();
@@ -533,11 +577,18 @@ impl Driver<'_> {
     /// lease and a share of the folder go too: the caller keeps its own share to collect the pages. Once only the
     /// anchor is left, they stay with the caller, which can still end the lease cleanly and remove the folder.
     fn hand_off(&mut self, pending: bool) -> io::Result<()> {
+        self.give(pending, false)
+    }
+
+    /// [`Driver::hand_off`]; `released` says the anchor was released and reaped here first, so the worker waits only
+    /// for what is left of the group.
+    fn give(&mut self, pending: bool, released: bool) -> io::Result<()> {
         let job = Cleanup {
             pid: self.pid,
             group: self.group,
             reaped: self.reaped,
             pipe: self.anchor.stdin.take(),
+            released,
             lease: if pending { self.lease.as_deref_mut().and_then(Option::take) } else { None },
             folder: if pending { self.folder.clone() } else { None },
         };
@@ -583,9 +634,15 @@ impl Driver<'_> {
         while matches!(self.anchor.try_wait(), Ok(None)) {
             if Instant::now() >= deadline {
                 let _ = self.hand_off(false);
-                break;
+                return;
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        // The process listing can miss a member of the group, so with the anchor reaped the group itself is asked
+        // ([`group_remains`]). What is left of it keeps the lease and a share of the folder with the worker, as a
+        // driver still stopping does.
+        if group_remains(self.group) {
+            let _ = self.give(true, true);
         }
     }
 }
@@ -1067,6 +1124,76 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!busy() && !path.exists(), "the worker kept the lease or folder after the group ended");
+    }
+
+    #[test]
+    fn a_member_left_when_the_anchor_is_released_keeps_the_lease_and_folder_with_the_worker() {
+        let key = format!("left-at-release-{}", line!());
+        let mut lease = Some(crate::guard::lease(&key).unwrap());
+        let (mut driver, input) = driver_with_helper();
+        driver.lease = Some(&mut lease);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        driver.hold_folder(folder);
+        // The driver alone ends, and the group is released with no look at the process listing, as after one that
+        // did not show the helper: the group itself still says a member is left.
+        let _ = rustix::process::kill_process(driver.pid, Signal::KILL);
+        driver.reap();
+        let kept = driver.finish();
+        let busy = || crate::guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy);
+        let (held, present) = (busy(), path.exists());
+        // The helper reads the test's input, so it ends with it.
+        drop(input);
+        assert!(kept.is_none(), "the caller got the folder while a member of the group still ran");
+        assert!(held && present, "the lease or folder was let go while a member of the group still ran");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (busy() || path.exists()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!busy() && !path.exists(), "the worker kept the lease or folder after the group ended");
+    }
+
+    #[test]
+    fn a_member_no_listing_shows_keeps_its_group_until_it_has_ended() {
+        // A listing that shows this process and no other, as a restricted /proc (`hidepid=2`) gives of another
+        // user's processes.
+        let proc = tempfile::tempdir().unwrap();
+        std::fs::create_dir(proc.path().join(std::process::id().to_string())).unwrap();
+        let mut member = Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
+        let group = Pid::from_raw(i32::try_from(member.id()).unwrap()).unwrap();
+        let (listed, hidden) = (group_lives_in(proc.path(), group, true), group_remains_in(proc.path(), group));
+        drop(member.stdin.take());
+        // Ended and not yet reaped, it still takes a signal; the system's own listing shows that it only waits.
+        let _ = waitid(WaitId::Pid(group), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT);
+        let waiting = group_remains_in(std::path::Path::new("/proc"), group);
+        let _ = member.wait();
+        let gone = group_remains_in(proc.path(), group);
+        assert!(!listed, "the stand-in listing showed the member");
+        assert!(hidden, "a member no listing showed did not keep its group");
+        assert!(!waiting, "a member that only waits to be reaped kept its group");
+        assert!(!gone, "a group with no process left still counted");
+    }
+
+    #[test]
+    fn a_scanning_driver_whose_status_the_system_took_leaves_the_check_a_kill_would() {
+        // Another wait reaps each driver first, as the system does on a host that ignores SIGCHLD. The loss is seen
+        // when the driver is looked at, or only at the kill.
+        for (scanning, looked_at) in [(true, true), (true, false), (false, true)] {
+            let key = format!("status-taken-{scanning}-{looked_at}");
+            let mut lease = Some(crate::guard::lease(&key).unwrap());
+            let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", "exit 0"])).unwrap();
+            driver.lease = Some(&mut lease);
+            driver.scanning = scanning;
+            let reaped = waitid(WaitId::Pid(driver.pid), WaitIdOptions::EXITED);
+            assert!(reaped.is_ok_and(|seen| seen.is_some()), "the stand-in for the system did not reap the driver");
+            if looked_at {
+                let seen = driver.exited();
+                assert!(seen.as_ref().is_err_and(lost), "{seen:?}");
+            } else {
+                let _ = driver.signal(Signal::KILL);
+            }
+            assert_eq!(driver.unconfirmed().is_some(), scanning, "scanning {scanning}, looked at {looked_at}");
+        }
     }
 
     #[test]

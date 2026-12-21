@@ -1242,6 +1242,10 @@ impl Scanner {
                     // The header measures wire bytes; the reader may yield decoded bytes.
                     let identity = res.headers().get("Content-Encoding").is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"));
                     let chunked = res.version() != ureq::http::Version::HTTP_10 && chunked_encoding(res.headers());
+                    // ureq built with gzip support, which another crate of a build can turn on, decodes a compressed
+                    // response though identity was asked for, removes both headers and gives no length, and its
+                    // public interface does not say how the response was framed. Such a response is read as one
+                    // with no stated length, which never keeps a document a cancel may have cut short.
                     let close_delimited = !chunked && !res.headers().contains_key("Content-Length");
                     let body = res.body_mut();
                     let length = body.content_length().filter(|n| *n > 0 && identity && !chunked);

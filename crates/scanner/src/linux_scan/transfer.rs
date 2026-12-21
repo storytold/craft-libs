@@ -786,14 +786,21 @@ pub(super) fn close_folder(folder: tempfile::TempDir) -> io::Result<()> {
         }
         Ok(())
     });
-    match emptied {
-        Ok(()) => folder.close(),
-        Err(error) => {
-            // What is left stays, marker included.
-            let _ = folder.keep();
-            Err(error)
-        }
+    // The folder is removed here, step by step, so what is left of it stays, marker included.
+    let path = folder.keep();
+    emptied?;
+    let marker = path.join(GROUP_FILE);
+    let named = fs::read(&marker);
+    if named.is_ok() {
+        fs::remove_file(&marker)?;
     }
+    fs::remove_dir(&path).inspect_err(|_| {
+        // The folder itself could not be removed, as where the directory above it takes no change: it gets its
+        // marker back.
+        if let Ok(named) = &named {
+            let _ = fs::write(&marker, named);
+        }
+    })
 }
 
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
@@ -1540,6 +1547,27 @@ mod tests {
             fs::remove_dir_all(&path).unwrap();
             assert!(marked, "a folder left with a page in it no longer says whose it was (marker made first: {marker_first})");
         }
+    }
+
+    #[test]
+    fn a_scan_folder_that_cannot_itself_be_removed_gets_its_marker_back() {
+        use std::os::unix::fs::PermissionsExt;
+        // The directory above takes no change, so the scan folder's contents can be deleted and the folder cannot.
+        let above = tempfile::tempdir().unwrap();
+        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(above.path()).unwrap();
+        let path = folder.path().to_path_buf();
+        fs::write(path.join(GROUP_FILE), "1 1 0 x").unwrap();
+        fs::write(path.join(page_name(1)), WHOLE_PNG).unwrap();
+        fs::set_permissions(above.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let removed = close_folder(folder);
+        fs::set_permissions(above.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        if removed.is_ok() {
+            // Whoever may delete from any directory, as root may, has nothing left to check.
+            let _ = craft_testkit::skip::skip("this user can delete from a directory it may not write", craft_testkit::skip::REQUIRED_VAR);
+            return;
+        }
+        assert!(!path.join(page_name(1)).exists(), "the page was left though it could be deleted");
+        assert_eq!(fs::read_to_string(path.join(GROUP_FILE)).ok().as_deref(), Some("1 1 0 x"), "a folder left in place no longer says whose it was");
     }
 
     #[test]
