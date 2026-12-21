@@ -6,7 +6,7 @@
 use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
 use super::shell::{base_shell, os_of};
-use super::viewport::{ViewportOpen, show_viewport, take_close_request, yield_to_inline_popup};
+use super::viewport::{SizeOwner, ViewportOpen, show_viewport, take_close_request, yield_to_inline_popup};
 use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
 use crate::runtime::egui::{areas, files, input as raw_input, pass, viewports};
 use crate::runtime::frame::{PerViewport, WindowInput, window_input};
@@ -460,7 +460,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         id,
         title: &title,
         size: Some(place.size()),
-        follows_size: true,
+        size_owner: SizeOwner::Caller,
         save: None,
         spec: &spec,
         limits: (None, None),
