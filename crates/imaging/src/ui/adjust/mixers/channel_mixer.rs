@@ -6,7 +6,7 @@ use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchShape};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Entry, Gap, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Icon, Text};
-use craft_ui::form::{Field, Help, SliderField};
+use craft_ui::form::{AfterSlider, Field, FieldDecimals, Help, SliderField};
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
@@ -132,6 +132,8 @@ fn mixer_row(
         .id_salt(field.key)
         .step(1.0)
         .wheel_step(1.0)
+        .field_decimals(FieldDecimals::Fixed(0))
+        .after_slider(AfterSlider::FocusNumber)
         .select_on_focus();
     if context.dynamic_color_sliders()
         && let AdjustTrack::Colors(stops) = &field.track

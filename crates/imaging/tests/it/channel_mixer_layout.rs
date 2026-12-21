@@ -95,14 +95,33 @@ fn channel_mixer_monochrome_precedes_sources_and_has_one_gray_output() {
 
 #[trial]
 fn channel_mixer_source_and_constant_fields_use_plain_integers() {
-    let start = ChannelMixer::new([-25.0, 26.0, 0.0, -13.0], [0.0, 100.0, 0.0, 0.0], [0.0, 0.0, 100.0, 0.0], None);
+    // A preset can supply fractions: formatting the idle fields must not change the model.
+    let start = ChannelMixer::new([-25.4, 26.4, 0.0, -13.4], [0.0, 100.0, 0.0, 0.0], [0.0, 0.0, 100.0, 0.0], None);
     let (mut fixture, value) = editor(start);
     for (label, text) in [("Red", "-25"), ("Green", "26"), ("Blue", "0"), ("Constant", "-13")] {
         let field = target(&fixture, Role::SPIN_BUTTON, label);
         assert_eq!(fixture.tree().value_of(field.node), Some(text), "{label}");
     }
+    assert_eq!(*value.borrow(), start, "display rounding does not edit the imported mix");
     type_into(&mut fixture, "Constant", "-37");
     assert_eq!(value.borrow().red, [-25.0, 26.0, 0.0, -37.0]);
+}
+
+#[trial]
+fn channel_mixer_slider_release_selects_its_number_for_typing() {
+    for (label, index, drag) in [("Red", 0, false), ("Constant", 3, true)] {
+        let (mut fixture, value) = editor(ChannelMixer::default());
+        let slider = target(&fixture, Role::SLIDER, label);
+        if drag {
+            fixture.drag_at(slider.rect.center(), vec2(slider.rect.width() * 0.2, 0.0)).settle();
+        } else {
+            fixture.click(&slider).settle();
+        }
+        let number = target(&fixture, Role::SPIN_BUTTON, label);
+        assert_eq!(fixture.tree().focused_key(), number.node, "{label} number takes focus on slider release");
+        fixture.type_text("17").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(value.borrow().red[index], 17.0, "{label} typing replaces the selected number");
+    }
 }
 
 #[trial]
