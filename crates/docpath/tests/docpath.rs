@@ -149,3 +149,11 @@ fn file_url_preserves_network_and_verbatim_paths() {
     assert_eq!(read_file_url("file:///%3F/images/a.png").unwrap(), "/?/images/a.png");
     assert_eq!(read_file_url("file:///tmp/%E9"), Err(Refused::Invalid));
 }
+
+#[test]
+fn file_url_rejects_missing_unc_bodies_and_ambiguous_separators() {
+    for input in ["file:////", "file://///", "file://localhost//", "file:///%2Ftmp", "file:///%5Ctmp"] {
+        assert_eq!(read_file_url(input), Err(Refused::Invalid), "{input}");
+    }
+    assert_eq!(read_file_url("file:///tmp/a%2Fb").unwrap(), "/tmp/a/b");
+}

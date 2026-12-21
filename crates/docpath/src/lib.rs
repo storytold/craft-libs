@@ -359,7 +359,8 @@ fn has_scheme(s: &str) -> bool {
 /// Decode a file URL into a stored path without opening or resolving the file.
 ///
 /// Remote authorities become UNC hosts. Verbatim Windows paths retain their prefix.
-/// Percent escapes must be UTF-8. Call a resolver separately to enforce access policy.
+/// Percent escapes must be UTF-8. Only literal separators define the authority and UNC prefix.
+/// Call a resolver separately to enforce access policy.
 pub fn read_file_url(url: &str) -> Result<String, Refused> {
     let (scheme, rest) = url.split_once(':').ok_or(Refused::Url)?;
     if !scheme.eq_ignore_ascii_case("file") {
@@ -374,19 +375,32 @@ fn file_url_path(rest: &str) -> Result<String, Refused> {
 }
 
 fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Refused> {
+    use std::borrow::Cow;
+
+    fn component(text: &str, decode: bool) -> Result<Cow<'_, str>, Refused> {
+        let value = if decode { Cow::Owned(percent_decode(text, true)?) } else { Cow::Borrowed(text) };
+        if value.chars().any(is_bad_char) { Err(Refused::Invalid) } else { Ok(value) }
+    }
+
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let decoded = percent_decode(rest, preserve_network)?;
-    if decoded.is_empty() || decoded.chars().any(is_bad_char) {
+    let source = if preserve_network { Cow::Borrowed(rest) } else { Cow::Owned(percent_decode(rest, false)?) };
+    if source.is_empty() {
         return Err(Refused::Invalid);
     }
-    let mut chars = decoded.chars();
-    let path = match (chars.next(), chars.next()) {
+    let unc_body = |text: &str| text.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)).is_some();
+    let mut chars = source.chars();
+    let (path, explicit_unc) = match (chars.next(), chars.next()) {
         (Some(a), Some(b)) if is_sep(a) && is_sep(b) => {
             let after = chars.as_str();
-            let (host, path) = match after.find(is_sep) {
+            let (host, raw_path) = match after.find(is_sep) {
                 Some(i) => after.split_at(i),
                 None => (after, ""),
             };
+            let host = component(host, preserve_network)?;
+            let path = component(raw_path, preserve_network)?;
+            if preserve_network && host.chars().any(is_sep) {
+                return Err(Refused::Invalid);
+            }
             // `file://C:/x` and `file://C|/x` name the drive path `C:/x`.
             let mut h = host.chars();
             if let (Some(l), Some(':' | '|'), None) = (h.next(), h.next(), h.next())
@@ -406,12 +420,16 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
             if path.is_empty() {
                 return Err(Refused::Invalid);
             }
-            path
+            (path, unc_body(raw_path))
         }
-        _ => decoded.as_str(),
+        _ => (component(&source, preserve_network)?, false),
     };
     if preserve_network && let Some(body) = path.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)) {
-        return Ok(format!("\\\\{}", body.trim_start_matches(is_sep).replace('/', "\\")));
+        let body = body.trim_start_matches(is_sep);
+        if !explicit_unc || body.is_empty() {
+            return Err(Refused::Invalid);
+        }
+        return Ok(format!("\\\\{}", body.replace('/', "\\")));
     }
     // `/C:/x` and `/C|/x` name the drive path `C:/x`.
     let mut chars = path.chars();
@@ -422,7 +440,7 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
     {
         return Ok(format!("{l}:{}", chars.as_str()));
     }
-    Ok(path.to_string())
+    Ok(path.into_owned())
 }
 
 /// Percent-decode a `file:` URL path. A run of escapes that is not UTF-8 is read as Windows-1252,
