@@ -2,7 +2,7 @@
 //! changes, and packs tiles without a caption closer than captioned ones.
 
 use craft_behavior::{IconId, keyed};
-use craft_ui::contract::ShowCollection as _;
+use craft_ui::contract::{Props as _, ShowCollection as _, Sizing};
 use craft_ui::primitives::IconSpec;
 use craft_ui::testing::{Fixture, pointer, trial, widest_runs};
 use craft_ui::tile_grid::{CaptionPlace, Tile, TileActionPlace, TileGrid};
@@ -26,6 +26,46 @@ fn band_tile_check_does_not_cover_its_picture() {
     fixture.room(Vec2::new(600.0, 400.0)).settle();
     let check = fixture.by_role(craft_ui::contract::Role::CHECK_BOX).first().expect("page check").rect;
     assert!(check.bottom() <= picture.get().top(), "check {check:?} overlaps picture {:?}", picture.get());
+}
+
+/// The pointer over a grid tile's picture reports where along it the pointer is, so a host can scrub the item's media
+/// by hovering: further along the picture reads further along.
+#[trial]
+fn hovering_a_grid_tiles_picture_reports_how_far_along_it_the_pointer_is() {
+    use craft_ui::contract::CollectionEvent;
+    use craft_ui::tile_grid::TilePartEvent;
+    use std::cell::RefCell;
+    let picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let painted = Rc::clone(&picture);
+    let scrubs = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&scrubs);
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&KEYS[..2], |key: &usize| *key);
+        // A media bin's grid: its tiles rename, delete and reorder by drag.
+        let grid = TileGrid::new("Clips").detail_line().rename(true).deletable(true).reorder(craft_ui::contract::ReorderRule::new());
+        let out = grid.show_items(ui, &source, &mut |key, _| {
+            let (painted, first) = (Rc::clone(&painted), *key == 0);
+            Tile::new(format!("Clip {key}")).thumb(craft_ui::list::ThumbAspect::SQUARE, move |_, rect| {
+                if first {
+                    painted.set(rect);
+                }
+            })
+        });
+        seen.borrow_mut().extend(out.response.events.into_iter().filter_map(|event| match event {
+            CollectionEvent::Item(0, TilePartEvent::Scrub(fraction)) => Some(fraction),
+            _ => None,
+        }));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let rect = picture.get();
+    let mut along = |fraction: f32| {
+        scrubs.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(egui::pos2(rect.left() + rect.width() * fraction, rect.center().y))]).settle();
+        scrubs.borrow().last().copied()
+    };
+    let early = along(0.25).expect("hovering the picture a quarter in scrubs");
+    let late = along(0.75).expect("hovering it three quarters in scrubs");
+    assert!(early < late, "further along the picture reads further along: {early} then {late}");
 }
 
 fn icon_grid(content_cells: bool) -> Fixture {
@@ -58,6 +98,33 @@ fn content_cells_fit_the_icons_and_keep_their_measure() {
     assert!(widest_runs(cells.ctx()).is_empty(), "a pointer move measured the tiles again: {:?}", widest_runs(cells.ctx()));
 }
 
+/// A content-sized grid of `count` icon cells that asks for nine columns, with an empty text.
+fn nine_columns(count: usize) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&KEYS[..count], |key: &usize| *key);
+        let grid = TileGrid::new("Icons")
+            .caption(CaptionPlace::None)
+            .content_cells()
+            .card_columns(9)
+            .sizing(Sizing::Content)
+            .empty("No icons match.")
+            .rows_stamp(1);
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Icon {key}")).icon(IconSpec::svg(IconId::new("settings"))));
+    });
+    fixture.room(Vec2::new(1600.0, 400.0));
+    fixture.settle();
+    fixture
+}
+
+/// With no tiles there is no cell to size the asked columns from: an empty content-cell grid is no wider than the same
+/// grid with its columns full, not as wide as the columns of thumbnail cards.
+#[trial]
+fn an_empty_content_cell_grid_asks_no_wider_than_its_full_columns() {
+    let width = |fixture: &Fixture| fixture.by_label("Icons").expect("the grid has a node").rect.width();
+    let (full, empty) = (nine_columns(9), nine_columns(0));
+    assert!(width(&empty) <= width(&full), "the empty grid ({}) is wider than its full columns ({})", width(&empty), width(&full));
+}
+
 fn photo_grid(caption: CaptionPlace) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let source = keyed(&KEYS, |key: &usize| *key);
@@ -79,4 +146,50 @@ fn bare_tiles_pack_closer_than_captioned_tiles() {
     };
     let (bare, captioned) = (photo_grid(CaptionPlace::None), photo_grid(CaptionPlace::Below));
     assert!(pitch(&bare) < pitch(&captioned), "bare tiles sit closer than captioned ones");
+}
+
+/// A thumbnail grid of `count` tiles with no content version, in a row that does not give it a width when `in_row`,
+/// else on its own with `Sizing::Content`: the fixture, and how many tiles the grid built in one settled frame.
+fn unstamped_grid(count: usize, in_row: bool) -> (Fixture, usize) {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Row;
+    let keys: Vec<usize> = (0..count).collect();
+    let built = Rc::new(Cell::new(0usize));
+    let counted = Rc::clone(&built);
+    let mut fixture = Fixture::new(move |ui| {
+        let show = |ui: &mut egui::Ui| {
+            let source = keyed(&keys, |key: &usize| *key);
+            let grid = TileGrid::new("Glyphs").caption(CaptionPlace::None);
+            let grid = if in_row { grid } else { grid.sizing(Sizing::Content) };
+            let _ = grid.show_items(ui, &source, &mut |key, _| {
+                counted.set(counted.get() + 1);
+                Tile::new(format!("Glyph {key}"))
+            });
+        };
+        if in_row {
+            Row::new().show(ui, |ui, _| show(ui));
+        } else {
+            show(ui);
+        }
+    });
+    fixture.room(Vec2::new(360.0, 600.0)).settle();
+    built.set(0);
+    fixture.frame(Vec::new());
+    (fixture, built.get())
+}
+
+/// Thumbnail cards take their size from the zoom, so a grid that takes its width from its content builds the tiles in
+/// view only: a source ten times longer builds no more tiles in a frame, and the first tile still shows.
+#[trial]
+fn a_thumbnail_grid_sized_from_its_content_builds_only_the_tiles_in_view() {
+    for in_row in [true, false] {
+        let (short, short_built) = unstamped_grid(100, in_row);
+        let (_, long_built) = unstamped_grid(1000, in_row);
+        assert!(short_built > 0, "the frame builds the tiles in view (in a row: {in_row})");
+        assert!(short_built < 100, "a frame builds fewer tiles than the grid's 100: {short_built} (in a row: {in_row})");
+        assert_eq!(long_built, short_built, "a grid of 1000 tiles builds as many tiles in a frame as one of 100 (in a row: {in_row})");
+        let first = short.by_label("Glyph 0").expect("the first tile has a node");
+        assert!(short.visible(&first).is_some(), "the first tile is in view (in a row: {in_row})");
+        assert!(first.rect.width() > 0.0, "the grid gives its first tile room (in a row: {in_row})");
+    }
 }

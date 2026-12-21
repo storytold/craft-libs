@@ -172,9 +172,10 @@ impl Cacheable for Mask {
     ) {
         // Under RGB blending a mask source group is written like a content group, so
         // keeping the content role there leaves object deduplication as it was.
-        let role = match sc.serialize_settings().group_color_space {
-            GroupColorSpace::Rgb => GroupRole::Content,
-            GroupColorSpace::Cmyk => GroupRole::MaskSource,
+        let role = match (sc.serialize_settings().group_color_space, self.custom_bbox.is_some()) {
+            (GroupColorSpace::Rgb, true) => GroupRole::GradientOpacity,
+            (GroupColorSpace::Rgb, false) => GroupRole::Content,
+            (GroupColorSpace::Cmyk, _) => GroupRole::MaskSource,
         };
         let x_object = sc.register_cacheable(
             chunk_container,

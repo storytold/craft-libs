@@ -309,6 +309,34 @@ fn a_tool_that_claims_the_alt_tap_gets_it() {
     assert!(matches!(seen[..], [ToolKey::AltTap]), "{seen:?}");
 }
 
+/// Alt held while the wheel turns over the canvas (Alt+wheel zooms) is no tap: a tool that claims the tap (a pen that
+/// cycles its action on it) gets none when Alt comes up, and gets the next lone tap.
+#[trial]
+fn an_alt_wheel_zoom_is_no_alt_tap() {
+    let (mut canvas, ..) = session(false);
+    canvas.tool_mut().taps = true;
+    canvas.fixture().settle();
+    let over = canvas.canvas().center();
+    canvas.move_to(over);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    canvas
+        .fixture()
+        .frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)])
+        .frame(vec![wheel])
+        .frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)])
+        .settle();
+    assert!(canvas.tool().seen.is_empty(), "Alt released after a wheel turn is no tap: {:?}", canvas.tool().seen);
+    canvas.fixture().frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)]).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    let seen = &canvas.tool().seen;
+    assert!(matches!(seen[..], [ToolKey::AltTap]), "the next lone tap reaches the tool: {seen:?}");
+}
+
 /// Escape reaches the active tool as `Cancel` with nothing focused and with the canvas focused, so a tool steps back
 /// out of what it holds (a comment or fill tool leaves for Select) without a gesture to cancel.
 #[trial]
@@ -500,4 +528,66 @@ fn a_claimed_key_under_a_held_pointer_drags_again() {
     canvas.fixture().frame(vec![key_release(Key::Backtick, Modifiers::NONE)]).frame(Vec::new());
     let seen = canvas.tool().backtick.clone();
     assert!(seen.ends_with(&[false, true, false]), "the press and the release each drag once: {seen:?}");
+}
+
+/// A tool that records, on each drag, whether its rebindable holds are held: S that Shift may join (a stencil hold
+/// whose drag Shift snaps), S alone, and `?`, a shifted symbol.
+#[derive(Default)]
+struct Holds {
+    busy: bool,
+    seen: Vec<[bool; 3]>,
+}
+
+impl CanvasTool for Holds {
+    fn claims(&self) -> ToolClaims {
+        if self.busy { ToolClaims::NONE.keyboard() } else { ToolClaims::NONE }
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.busy = true;
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let s = Chord::new(Mods::NONE, ChordKey::S);
+        let question = Chord::new(Mods::NONE, ChordKey::Questionmark);
+        self.seen.push([cx.held_chord(&s, Mods::SHIFT), cx.held_chord(&s, Mods::NONE), cx.held_chord(&question, Mods::NONE)]);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.busy = false;
+    }
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        matches!(key, ToolKey::Kept(_))
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the holds' form")
+    }
+}
+
+/// A rebindable hold is a chord matched as a shortcut's press is (production TextureCraft's keymap holds): a held key
+/// with an extra modifier ends a hold that does not allow it and keeps one that does, and a shifted symbol is held
+/// when its key is down with Shift, whatever key position typed it.
+#[trial]
+fn a_held_chord_reads_modifiers_and_shifted_symbols_as_a_shortcut_press_does() {
+    let mut canvas = ToolFixture::new("Document", Holds::default());
+    canvas.fixture().settle();
+    let at = canvas.canvas().center() + egui::vec2(40.0, 0.0);
+    canvas.press_at(canvas.canvas().center()).move_to(at);
+    let last = |canvas: &ToolFixture<Holds>| canvas.tool().seen.last().copied().unwrap_or_default();
+    canvas.fixture().frame(vec![key_press(Key::S, Modifiers::NONE)]).frame(Vec::new());
+    assert_eq!(last(&canvas), [true, true, false], "S alone holds both S holds");
+    canvas.fixture().frame(vec![egui::Event::ModifiersChanged(Modifiers::SHIFT)]).frame(Vec::new());
+    assert_eq!(last(&canvas), [true, false, false], "Shift joining keeps only the hold that allows it");
+    canvas.fixture().frame(vec![key_release(Key::S, Modifiers::SHIFT)]).frame(Vec::new());
+    let slash =
+        egui::Event::Key { key: Key::Questionmark, physical_key: Some(Key::Slash), pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
+    canvas.fixture().frame(vec![slash]).frame(Vec::new());
+    assert_eq!(last(&canvas), [false, false, true], "Shift and the slash key hold the question mark");
 }

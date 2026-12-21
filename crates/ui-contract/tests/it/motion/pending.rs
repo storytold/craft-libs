@@ -5,7 +5,7 @@ use craft_host::{AppInfo, Host, Jobs, ManualJobs};
 use craft_ui::contract::{Common, Component, Cx, Job, Pending, Remember as _, Role, Show as _};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::memory::{Stage, global};
-use craft_ui::testing::{Frames, measuring_run, trial};
+use craft_ui::testing::{Frames, hold_job_wakes, measuring_run, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::Response;
 use std::cell::RefCell;
@@ -118,4 +118,133 @@ fn a_measuring_run_leaves_a_landed_result_for_the_next_real_pass() {
     polled(&mut frames, true, &attempts, false);
     assert_eq!(polled(&mut frames, false, &attempts, false), Pending::Ready(7));
     assert_eq!(attempts.load(Ordering::Relaxed), 1, "submitted once");
+}
+
+/// The result of `"k"` under a stage the memoized view below owns, once it is ready.
+fn memo_poll(_: &mut (), ui: &mut egui::Ui) -> Option<u32> {
+    let mut stage = Stage::open(ui.ctx(), global("pending.trial", "memo"));
+    let ready = match stage.pending("k", || Job::new(|_, _| Ok::<u32, String>(7))) {
+        Pending::Ready(value) => Some(*value),
+        _ => None,
+    };
+    stage.finish();
+    ready
+}
+
+// A memoized view that read a loading result runs in the pass after the job lands, takes the result, and replays from
+// then on: the landing reaches it although none of its props changed.
+#[trial]
+fn a_memoized_view_runs_when_its_pending_result_lands() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs};
+    use std::rc::Rc;
+    let jobs = Arc::new(ManualJobs::new());
+    let seen: Rc<RefCell<Option<u32>>> = Rc::default();
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(result) = MemoView::new("pending view", (), memo_poll).show(ui) {
+            *shown.borrow_mut() = result;
+        }
+    });
+    fixture.host(host_over(jobs.clone()));
+    fixture.room(egui::Vec2::new(200.0, 100.0)).settle().idle(2);
+    assert_eq!(*seen.borrow(), None, "loading until the job runs");
+    assert_eq!(jobs.waiting(), 1, "submitted once");
+    let runs = |fixture: &Fixture, wanted: MemoRun| last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == wanted).count();
+    jobs.run_all();
+    fixture.frame(Vec::new());
+    assert!(runs(&fixture, MemoRun::Ran) > 0, "the landing runs the view");
+    assert_eq!(*seen.borrow(), Some(7), "and it shows the result");
+    fixture.idle(2);
+    assert_eq!(runs(&fixture, MemoRun::Ran), 0, "a view showing a landed result replays");
+    assert_eq!(*seen.borrow(), Some(7));
+}
+
+// A job without progress reports that ends after the pass read its slot, and calls its wake only after the end hook
+// disarmed it (a lane thread that is late), still gets the pass that shows its result: the end hook took its marker.
+#[trial]
+fn a_job_that_ends_after_its_slot_was_read_asks_for_a_pass() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    frames.idle(3, |ui| {
+        poll_stage(ui, false, &attempts, false);
+    });
+    assert!(!frames.repaint_requested(), "a loading result asks for nothing");
+    let held = RefCell::new(None);
+    frames.frame(Vec::new(), |ui| {
+        assert_eq!(poll_stage(ui, false, &attempts, false), Pending::Loading { progress: None }, "the pass reads it loading");
+        let (ran, wakes) = hold_job_wakes(|| jobs.run_next());
+        assert!(ran, "the job ends in the same pass");
+        *held.borrow_mut() = Some(wakes);
+    });
+    if let Some(wakes) = held.into_inner() {
+        wakes.release();
+    }
+    assert!(frames.repaint_requested(), "the finished job asks for the pass that takes its result");
+    assert_eq!(polled(&mut frames, false, &attempts, false), Pending::Ready(7), "that pass shows it");
+}
+
+/// The queue of pending jobs and a job's progress live in the context's memory and hold the context only while jobs
+/// are queued or running, so a context whose job landed is freed when the app drops it.
+#[trial]
+fn a_context_whose_pending_job_landed_is_freed_when_dropped() {
+    let jobs = Arc::new(ManualJobs::new());
+    let seen = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    let mut show = |ui: &mut egui::Ui| {
+        Thumbnail { common: Common::new(), seen: &seen }.show(ui);
+    };
+    frames.idle(2, &mut show);
+    jobs.run_all();
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().last(), Some(&Pending::Ready(7)), "the result landed");
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// A mark in `frames`' context memory that goes when the context is freed.
+fn freed_watch(frames: &Frames) -> std::sync::Weak<()> {
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    watch
+}
+
+/// A context whose only job was dropped before it ran, because its owner stopped asking for it, is freed when the app
+/// drops it after that pass: the queue ends the job without a result and without a wake.
+#[trial]
+fn a_context_whose_queued_job_was_dropped_is_freed_when_dropped() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let watch = freed_watch(&frames);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    polled(&mut frames, false, &attempts, false);
+    assert_eq!(attempts.load(Ordering::Relaxed), 1, "the job is submitted");
+    frames.frame(Vec::new(), |ui| {
+        Stage::open(ui.ctx(), global("pending.trial", "owner")).finish();
+    });
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// A context whose only job panicked is freed when the app drops it, with no pass after the panic: the queue ends the
+/// job without a result and without a wake.
+#[trial]
+fn a_context_whose_pending_job_panicked_is_freed_when_dropped() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let watch = freed_watch(&frames);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    polled(&mut frames, false, &attempts, true);
+    jobs.run_all();
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
 }

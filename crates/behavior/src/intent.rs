@@ -200,6 +200,15 @@ pub enum Intent {
     Open,
     /// Close the dropdown of a dropdown opener.
     Close,
+    /// The release of a key that went down while the window had it, in arrival order with the presses around it.
+    #[non_exhaustive]
+    Release {
+        /// The key that went up.
+        key: craft_keymap::Key,
+        /// Where the pointer was when the key went up: its last position before the release, `None` when the window
+        /// has not seen the pointer.
+        pointer: Option<emath::Pos2>,
+    },
     /// An AccessKit action with no intent of its own.
     Access(AccessRequest),
 }
@@ -218,6 +227,11 @@ impl Intent {
     /// `MoveItem` toward the front when `front`, all the way when `all_the_way`.
     pub const fn move_item(front: bool, all_the_way: bool) -> Intent {
         Intent::MoveItem { front, all_the_way }
+    }
+
+    /// `Release` of `key`, with the pointer at `pointer`.
+    pub const fn release(key: craft_keymap::Key, pointer: Option<emath::Pos2>) -> Intent {
+        Intent::Release { key, pointer }
     }
 
     /// Whether `self` and `other` are the same kind of intent, whatever their data.
