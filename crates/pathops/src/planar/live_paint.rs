@@ -436,9 +436,14 @@ impl SegGrid {
     /// The listings of the cells within `r` of `p`, a column of cells of one level at a time, with
     /// the number of cells in the column.
     fn listed(&self, p: Point, r: f64) -> impl Iterator<Item = (&[Listing], usize)> {
+        self.listed_in(kurbo::Rect::from_points(p, p).inflate(r, r))
+    }
+
+    /// The listings for a rectangular window, one column at a time.
+    fn listed_in(&self, window: kurbo::Rect) -> impl Iterator<Item = (&[Listing], usize)> {
         self.levels.windows(2).enumerate().filter(|(_, at)| at[0] < at[1]).flat_map(move |(level, at)| {
             let of_level = self.listings.get(at[0]..at[1]).unwrap_or_default();
-            let ((x0, y0), (x1, y1)) = (self.cell_at(Point::new(p.x - r, p.y - r), level), self.cell_at(Point::new(p.x + r, p.y + r), level));
+            let ((x0, y0), (x1, y1)) = (self.cell_at(window.origin(), level), self.cell_at(Point::new(window.x1, window.y1), level));
             (x0..=x1).map(move |x| {
                 let start = of_level.partition_point(|l| l.0 < (level, x, y0));
                 let end = of_level.partition_point(|l| l.0 <= (level, x, y1));
@@ -580,12 +585,14 @@ fn gap_from(
 /// (an end that lies on no path) to the nearest point of any path, its own included, at most
 /// `max_gap` away, unless the paths already join the two along a way less than `GAP_DETOUR` times
 /// the gap's length. Each gap is a pair of points: the loose end, then where it closes to. A gap
-/// between two loose ends that close to each other is listed once. Disjoint closed
+/// between two loose ends that close to each other is listed once. Closed
 /// contours are also joined at a near approach found by sampling and refinement
-/// of their curves, at most one bridge per pair. Already touching contours need
-/// no bridge, and neither does a near approach that an open subpath already runs
-/// across from end to end of the bridge. If the closed-contour search exceeds its
-/// work budget, this returns only loose-end gaps, and if the loose-end search exceeds
+/// of their curves, at most one bridge per pair. For contours that touch, a bridge
+/// requires the channel at the approach to widen past `max_gap` in both directions
+/// before reaching a touch or an open subpath that already crosses the channel.
+/// An open subpath that spans the approach itself also takes the place of a bridge.
+/// If the closed-contour search exceeds its work budget, this returns only loose-end
+/// gaps, and if the loose-end search exceeds
 /// its own, only closed-contour gaps; [`try_find_gaps`] and
 /// [`try_live_paint_with_gaps`] report either limit.
 pub fn find_gaps(shapes: &[Shape], max_gap: f64) -> Vec<[Point; 2]> {
@@ -788,11 +795,18 @@ fn gap_work(left: &mut usize, amount: usize) -> Result<(), TooManyPieces> {
 /// contacts within `eps` count as joined. The shared work limit bounds this search.
 fn segments_touch(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<bool, TooManyPieces> {
     if let (PathSeg::Line(a), PathSeg::Line(b)) = (a, b) {
+        gap_work(left, 1)?;
         let (u, v, offset) = (a.p1 - a.p0, b.p1 - b.p0, b.p0 - a.p0);
         let det = u.cross(v);
         if det != 0.0 && det.is_finite() {
             let (s, t) = (offset.cross(v) / det, offset.cross(u) / det);
-            return Ok((0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t));
+            if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+                return Ok(true);
+            }
+        }
+        if det.is_finite() {
+            let [p, q] = nearest_of_lines(a, b);
+            return Ok(p.distance(q) <= eps);
         }
     }
     let mut pending = vec![(a, b)];
@@ -893,16 +907,78 @@ fn nearest_pair(a: PathSeg, b: PathSeg) -> (f64, [Point; 2]) {
     best
 }
 
-/// One temporary bridge at a near approach of each pair of disjoint closed
-/// contours. Intersecting or already touching contours need no bridge, nor a near
-/// approach that an open subpath already runs across ([`spanned`]). In x order
-/// distant contours are skipped; the work cap bounds nested/dense artwork too.
+/// Part of a contour for [`closed_gaps`]: a segment and the range of its parameter.
+type Span = (usize, f64, f64);
+
+/// What [`near_approach`] finds between two pieces of segments.
+enum Near {
+    /// They touch.
+    Touch,
+    /// They come within the gap: the distance and the two nearest points.
+    Gap(f64, [Point; 2]),
+    /// They stay farther apart than the gap.
+    Far,
+}
+
+/// How near two pieces of segments that do not cross come, as [`nearest_pair`] measures it (512
+/// units of `left`), or exactly for two lines when `exact_lines` is set (1 unit).
+fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines: bool, left: &mut usize) -> Result<Near, TooManyPieces> {
+    let (reported, pair) = if let (true, PathSeg::Line(a), PathSeg::Line(b)) = (exact_lines, s, t) {
+        gap_work(left, 1)?;
+        let pair = nearest_of_lines(a, b);
+        (pair[0].distance(pair[1]), pair)
+    } else {
+        gap_work(left, 512)?;
+        nearest_pair(s, t)
+    };
+    let distance = pair[0].distance(pair[1]);
+    Ok(if reported <= eps || distance <= eps {
+        Near::Touch
+    } else if distance <= max_gap {
+        Near::Gap(distance, pair)
+    } else {
+        Near::Far
+    })
+}
+
+/// The nearest points of two lines that do not cross: an end of one and its nearest point on the
+/// other, the first of `a`'s start, `a`'s end, `b`'s start and `b`'s end where several are as near,
+/// as for two parallel lines.
+fn nearest_of_lines(a: kurbo::Line, b: kurbo::Line) -> [Point; 2] {
+    use kurbo::ParamCurveNearest;
+    let on = |l: kurbo::Line, p: Point| l.eval(l.nearest(p, 1e-12).t);
+    let pairs = [[a.p0, on(b, a.p0)], [a.p1, on(b, a.p1)], [on(a, b.p0), b.p0], [on(a, b.p1), b.p1]];
+    let mut best = pairs[0];
+    for pair in pairs {
+        if pair[0].distance(pair[1]) < best[0].distance(best[1]) {
+            best = pair;
+        }
+    }
+    best
+}
+
+/// The maximum number of halvings of two touching segments when separating the touch from the
+/// pieces that do not touch.
+const TOUCH_DEPTH: u32 = 6;
+
+/// The maximum number of halvings of a pair of pieces, not both lines, whose nearest approach was
+/// rejected, when looking for another approach of the same pieces. Each halving measures up to
+/// four pairs again.
+const RETRY_DEPTH: u32 = 3;
+
+/// One temporary bridge at a near approach of each pair of closed contours. Disjoint
+/// contours are bridged at their nearest approach unless an open subpath spans it.
+/// For contours that touch, the search considers local minima in distance order and
+/// takes the first unspanned approach whose channel widens on both sides of the gap.
+/// The work budget bounds both the subdivision and the channel walks.
 fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64, left: &mut usize) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     let mut closed: Vec<_> = tracks.iter().filter(|t| t.closed).collect();
     closed.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    let mut segment_boxes = vec![None; closed.len()];
+    let search = ChannelSearch { tracks, grid, limits: (max_gap, eps) };
     let mut gaps = vec![];
     for (i, a) in closed.iter().enumerate() {
-        for b in closed.iter().skip(i + 1) {
+        for (j, b) in closed.iter().enumerate().skip(i + 1) {
             if b.bounds.x0 > a.bounds.x1 + max_gap {
                 break;
             }
@@ -913,44 +989,605 @@ fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64,
             if !boxes_meet(a.bounds.inflate(max_gap, max_gap), b.bounds) {
                 continue;
             }
-            let mut best: Option<(f64, [Point; 2])> = None;
-            let mut joined = false;
-            'segments: for &s in &a.segs {
-                for &t in &b.segs {
-                    gap_work(left, 1)?;
-                    if !boxes_meet(s.bounding_box().inflate(max_gap, max_gap), t.bounding_box()) {
-                        continue;
-                    }
-                    if segments_touch(s, t, eps, left)? {
-                        joined = true;
-                        break 'segments;
-                    }
-                    gap_work(left, 512)?;
-                    let (reported, pair) = nearest_pair(s, t);
-                    if reported <= eps {
-                        joined = true;
-                        break 'segments;
-                    }
-                    let distance = pair[0].distance(pair[1]);
-                    if distance.is_finite() && best.as_ref().is_none_or(|(d, _)| distance < *d) {
-                        best = Some((distance, pair));
-                    }
-                    if distance <= eps {
-                        break 'segments;
-                    }
-                }
-            }
-            if !joined
-                && let Some((distance, pair)) = best
-                && distance > eps
-                && distance <= max_gap
-                && !spanned(tracks, grid, pair, eps, left)?
-            {
+            let (earlier, later) = segment_boxes.split_at_mut(j);
+            let a_boxes = earlier[i].get_or_insert_with(|| sorted_boxes(a));
+            let b_boxes = later[0].get_or_insert_with(|| sorted_boxes(b));
+            if let Some(pair) = pair_gap((a, a_boxes), (b, b_boxes), &search, left)? {
                 gaps.push(pair);
             }
         }
     }
     Ok(gaps)
+}
+
+/// A contour's segments for [`closed_gaps`]: (segment, box) by the left edge of the box, and the
+/// width of the widest box.
+type SortedBoxes = (Vec<(usize, kurbo::Rect)>, f64);
+
+/// The [`SortedBoxes`] of contour `o`.
+fn sorted_boxes(o: &Track) -> SortedBoxes {
+    let mut boxes: Vec<_> = o.segs.iter().enumerate().map(|(k, s)| (k, s.bounding_box())).collect();
+    boxes.sort_unstable_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    // Round outward so a box that reaches the window's left edge stays in the search.
+    let widest = boxes.iter().map(|(_, bounds)| bounds.width()).fold(0.0, f64::max).next_up();
+    (boxes, widest)
+}
+
+/// Two nearby pieces of segments and their spans.
+type Apart = (PathSeg, PathSeg, Span, Span);
+
+/// Pending approaches ordered by distance, segment indices, and the starts of their spans.
+type Approaches = std::collections::BTreeMap<(u64, usize, usize, u64, u64), ([Point; 2], Apart, u32)>;
+
+/// The bridge [`closed_gaps`] puts between closed contours `a` and `b`, if any.
+fn pair_gap(
+    a_bank @ (a, _): Bank<'_>,
+    b_bank @ (b, b_boxes): Bank<'_>,
+    search: &ChannelSearch<'_>,
+    left: &mut usize,
+) -> Result<Option<[Point; 2]>, TooManyPieces> {
+    let ChannelSearch { tracks, grid, limits: limits @ (_, eps) } = *search;
+    let (mut touch, apart) = touching_pieces((a, b, b_boxes), limits, left)?;
+    // Contours whose segments touch measure line pairs exactly, since shared edges give many of
+    // them; contours apart measure every pair with `nearest_pair`, which picks their bridge.
+    let exact_lines = touch;
+    let mut approaches = Approaches::new();
+    for pieces in apart {
+        gap_work(left, 1)?;
+        touch |= queue_approach(pieces, 0, (limits, exact_lines), &mut approaches, left)?;
+    }
+    while let Some((_, (pair, pieces, depth))) = approaches.pop_first() {
+        gap_work(left, 1)?;
+        if !touch {
+            return Ok((!spanned(tracks, grid, pair, eps, left)?).then_some(pair));
+        }
+        let (s, t, sa, sb) = pieces;
+        if stays_nearest((a, sa.0, pair[0]), (b, sb.0, pair[1]))
+            && stays_nearest((b, sb.0, pair[1]), (a, sa.0, pair[0]))
+            && !spanned(tracks, grid, pair, eps, left)?
+            && channel_opens(a_bank, b_bank, [sa.0, sb.0], pair, search, left)?
+        {
+            return Ok(Some(pair));
+        }
+        if depth < RETRY_DEPTH && !matches!((s, t), (PathSeg::Line(_), PathSeg::Line(_))) {
+            retry_approach(pieces, depth + 1, (limits, exact_lines), &mut approaches, left)?;
+        }
+    }
+    Ok(None)
+}
+
+/// Measures a pair and queues its gap, or reports that the pieces touch.
+fn queue_approach(
+    pieces @ (s, t, (ks, s0, _), (kt, t0, _)): Apart,
+    depth: u32,
+    (limits, exact_lines): ((f64, f64), bool),
+    approaches: &mut Approaches,
+    left: &mut usize,
+) -> Result<bool, TooManyPieces> {
+    match near_approach(s, t, limits, exact_lines, left)? {
+        Near::Touch => Ok(true),
+        Near::Gap(distance, pair) => {
+            approaches.insert((distance.to_bits(), ks, kt, s0.to_bits(), t0.to_bits()), (pair, pieces, depth));
+            Ok(false)
+        }
+        Near::Far => Ok(false),
+    }
+}
+
+/// Queues the approaches of the nearby half pairs of a rejected pair.
+fn retry_approach(
+    (s, t, sa, sb): Apart,
+    depth: u32,
+    measure @ ((max_gap, _), _): ((f64, f64), bool),
+    approaches: &mut Approaches,
+    left: &mut usize,
+) -> Result<(), TooManyPieces> {
+    for (sp, sa) in halve_piece(s, sa) {
+        gap_work(left, 1)?;
+        let window = sp.bounding_box().inflate(max_gap, max_gap);
+        for (tp, sb) in halve_piece(t, sb) {
+            gap_work(left, 1)?;
+            if boxes_meet(window, tp.bounding_box()) {
+                queue_approach((sp, tp, sa, sb), depth, measure, approaches, left)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Segments whose boxes can meet the window, using the greatest box width to bound the x search.
+fn boxes_in_window((boxes, widest): &SortedBoxes, window: kurbo::Rect) -> &[(usize, kurbo::Rect)] {
+    let lo = (window.x0 - *widest).next_down();
+    let end = boxes.partition_point(|(_, bounds)| bounds.x0 <= window.x1);
+    let start = boxes[..end].partition_point(|(_, bounds)| bounds.x0 < lo);
+    &boxes[start..end]
+}
+
+/// Reports whether the contours touch and collects nearby pieces that do not touch.
+fn touching_pieces(
+    (a, b, b_boxes): (&Track, &Track, &SortedBoxes),
+    limits @ (max_gap, eps): (f64, f64),
+    left: &mut usize,
+) -> Result<(bool, Vec<Apart>), TooManyPieces> {
+    let mut touch = false;
+    let mut apart = vec![];
+    for (ks, &s) in a.segs.iter().enumerate() {
+        gap_work(left, 1)?;
+        let window = s.bounding_box().inflate(max_gap, max_gap);
+        for &(kt, bounds) in boxes_in_window(b_boxes, window) {
+            gap_work(left, 1)?;
+            if !boxes_meet(window, bounds) {
+                continue;
+            }
+            let t = b.segs[kt];
+            let pieces = (s, t, (ks, 0.0, 1.0), (kt, 0.0, 1.0));
+            if segments_touch(s, t, eps, left)? {
+                touch = true;
+                touching_pieces_of(pieces, limits, TOUCH_DEPTH, &mut apart, left)?;
+            } else {
+                apart.push(pieces);
+            }
+        }
+    }
+    Ok((touch, apart))
+}
+
+/// Subdivides touching pairs to collect nearby pieces that do not touch. Stops at
+/// the depth limit or when one piece lies along the other.
+fn touching_pieces_of(
+    (s, t, sa, sb): Apart,
+    limits @ (max_gap, eps): (f64, f64),
+    remaining: u32,
+    apart: &mut Vec<Apart>,
+    left: &mut usize,
+) -> Result<(), TooManyPieces> {
+    if remaining == 0 {
+        return Ok(());
+    }
+    // Straight pieces can be checked before splitting. For curves, check the halves
+    // so three isolated contacts on the original piece do not stop the first split.
+    let check_overlap = remaining < TOUCH_DEPTH || matches!((s, t), (PathSeg::Line(_), PathSeg::Line(_)));
+    if check_overlap && (lies_along(s, t, eps) || lies_along(t, s, eps)) {
+        return Ok(());
+    }
+    for (sp, sa) in halve_piece(s, sa) {
+        gap_work(left, 1)?;
+        let window = sp.bounding_box().inflate(max_gap, max_gap);
+        for (tp, sb) in halve_piece(t, sb) {
+            gap_work(left, 1)?;
+            if boxes_meet(window, tp.bounding_box()) {
+                let pieces = (sp, tp, sa, sb);
+                if segments_touch(sp, tp, eps, left)? {
+                    touching_pieces_of(pieces, limits, remaining - 1, apart, left)?;
+                } else {
+                    apart.push(pieces);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Halves a piece and retains the two halves' parameter ranges on the original segment.
+fn halve_piece(s: PathSeg, span: Span) -> [(PathSeg, Span); 2] {
+    let [first, second] = halve_span(span);
+    [(s.subsegment(0.0..0.5), first), (s.subsegment(0.5..1.0), second)]
+}
+
+/// Splits a span at the midpoint of its parameter range.
+fn halve_span((k, start, end): Span) -> [Span; 2] {
+    let mid = start.midpoint(end);
+    [(k, start, mid), (k, mid, end)]
+}
+
+/// Checks whether both ends and the midpoint of `s` are within `eps` of `t`.
+fn lies_along(s: PathSeg, t: PathSeg, eps: f64) -> bool {
+    use kurbo::ParamCurveNearest;
+    let limit = eps * eps;
+    t.nearest(s.start(), 1e-9).distance_sq <= limit
+        && t.nearest(s.end(), 1e-9).distance_sq <= limit
+        && t.nearest(s.eval(0.5), 1e-9).distance_sq <= limit
+}
+
+/// Does the distance from closed contour `o` to the other contour stop falling at `p` (on segment
+/// `k` of `o`), both ways along `o`? `q` is the nearest point of the other contour, on its segment
+/// `j`. A way falls when `o` leaves `p` heading towards `q`, or when a short step along it comes
+/// nearer segment `j` or one of its neighbors, which finds shallow slopes. On the slope beside a
+/// place where two contours touch, the nearest point of a piece is the end towards the touch, and
+/// the way towards the touch falls.
+fn stays_nearest((o, k, p): (&Track, usize, Point), (other, j, q): (&Track, usize, Point)) -> bool {
+    use kurbo::ParamCurveNearest;
+    let n = o.segs.len();
+    let Some(s) = o.segs.get(k) else { return false };
+    let t = s.nearest(p, 1e-9).t;
+    let back = if t > 1e-9 { (*s, t, false) } else { (o.segs[(k + n - 1) % n], 1.0, false) };
+    let on = if t < 1.0 - 1e-9 { (*s, t, true) } else { (o.segs[(k + 1) % n], 0.0, true) };
+    let away = p - q;
+    let distance = away.hypot();
+    // Allow for coordinate rounding in the direction of the gap, where it affects distance
+    // to first order.
+    let scale = (p.x.abs() + q.x.abs()) * (away.x / distance).abs() + (p.y.abs() + q.y.abs()) * (away.y / distance).abs();
+    let lower = (distance - 8.0 * f64::EPSILON * (distance + scale)).max(0.0);
+    let m = other.segs.len();
+    let nearby = [j, (j + m - 1) % m, (j + 1) % m];
+    [back, on].into_iter().all(|(s, t, forward)| {
+        let Some(dir) = leaving(s, t, forward) else { return true };
+        let speed = dir.hypot();
+        if dir.dot(away) < -1e-6 * speed * distance {
+            return false;
+        }
+        let step = (distance / speed).min(1e-3);
+        let next = if forward { t + step } else { t - step };
+        let sample = s.eval(next.clamp(0.0, 1.0));
+        nearby.iter().all(|&j| other.segs[j].nearest(sample, 1e-9).distance_sq >= lower * lower)
+    })
+}
+
+/// The direction segment `s` leaves the point at `t` by, going `forward` or back: its tangent
+/// there, or, where that has no length (a handle on its anchor), the way to a point a thousandth
+/// of the segment on. None for a segment of no length.
+fn leaving(s: PathSeg, t: f64, forward: bool) -> Option<kurbo::Vec2> {
+    use kurbo::ParamCurveDeriv;
+    let sign = if forward { 1.0 } else { -1.0 };
+    let tangent = s.to_cubic().deriv().eval(t).to_vec2() * sign;
+    if tangent.hypot() > 1e-12 {
+        return Some(tangent);
+    }
+    let chord = s.eval((t + sign * 1e-3).clamp(0.0, 1.0)) - s.eval(t);
+    (chord.hypot() > 0.0).then_some(chord)
+}
+
+type Bank<'a> = (&'a Track, &'a SortedBoxes);
+
+struct ChannelSearch<'a> {
+    tracks: &'a [Track],
+    grid: Option<&'a SegGrid>,
+    limits: (f64, f64),
+}
+
+/// Checks whether either bank reaches a widening before a closure on each side of the approach.
+fn channel_opens(
+    a: Bank<'_>,
+    b: Bank<'_>,
+    [ka, kb]: [usize; 2],
+    [p, q]: [Point; 2],
+    search: &ChannelSearch<'_>,
+    left: &mut usize,
+) -> Result<bool, TooManyPieces> {
+    use kurbo::ParamCurveNearest;
+    let ta = a.0.segs[ka].nearest(p, 1e-9).t;
+    let tb = b.0.segs[kb].nearest(q, 1e-9).t;
+    let same_order = channel_directions((a.0, ka, ta), (b.0, kb, tb), q - p);
+    for forward in [false, true] {
+        gap_work(left, 1)?;
+        if !walk_channel(a.0, ka, ta, forward, b, search, left)? && !walk_channel(b.0, kb, tb, forward == same_order, a, search, left)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Pairs the two directions on each bank by preferring more positively aligned directions,
+/// then stronger alignment. Each pairing uses the tangents or the side of the gap line.
+fn channel_directions(a: (&Track, usize, f64), b: (&Track, usize, f64), gap: kurbo::Vec2) -> bool {
+    let [ab, af] = [departure(a, false), departure(a, true)];
+    let [bb, bf] = [departure(b, false), departure(b, true)];
+    let same = [direction_score(ab, bb, gap), direction_score(af, bf, gap)];
+    let opposite = [direction_score(ab, bf, gap), direction_score(af, bb, gap)];
+    let rank = |[a, b]: [f64; 2]| (u8::from(a > 0.0) + u8::from(b > 0.0), a + b);
+    rank(same) >= rank(opposite)
+}
+
+/// Scores a pairing by tangent alignment. When both tangents are perpendicular to the gap line,
+/// either tangent has zero length, or their dot product is zero, short steps determine alignment.
+fn direction_score((a, a_step): (kurbo::Vec2, kurbo::Vec2), (b, b_step): (kurbo::Vec2, kurbo::Vec2), gap: kurbo::Vec2) -> f64 {
+    let dot = a.dot(b);
+    if dot.abs() > 1e-12 && gap.dot(a).abs().max(gap.dot(b).abs()) > 1e-12 * gap.hypot() {
+        return dot;
+    }
+    let (a_side, b_side) = (gap.cross(a_step), gap.cross(b_step));
+    if a_side == 0.0 || b_side == 0.0 {
+        0.0
+    } else if a_side.is_sign_positive() == b_side.is_sign_positive() {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// Gets the unit tangent and a short step in one direction, using the neighboring segment
+/// when the approach is at the end of the current segment in that direction.
+fn departure((bank, k, t): (&Track, usize, f64), forward: bool) -> (kurbo::Vec2, kurbo::Vec2) {
+    use kurbo::ParamCurveDeriv;
+    let count = bank.segs.len();
+    let (k, t) = if forward && t >= 1.0 - 1e-9 {
+        ((k + 1) % count, 0.0)
+    } else if !forward && t <= 1e-9 {
+        ((k + count - 1) % count, 1.0)
+    } else {
+        (k, t)
+    };
+    let seg = bank.segs[k];
+    let sign = if forward { 1.0 } else { -1.0 };
+    let tangent = seg.to_cubic().deriv().eval(t).to_vec2() * sign;
+    let length = tangent.hypot();
+    let unit = if length > 1e-12 { tangent / length } else { kurbo::Vec2::ZERO };
+    let step = seg.eval((t + sign * 1e-3).clamp(0.0, 1.0)) - seg.eval(t);
+    (unit, step)
+}
+
+/// Visits the directed pieces of one circuit of `a` from the approach.
+fn walk_channel(
+    a: &Track,
+    k: usize,
+    t: f64,
+    forward: bool,
+    other: Bank<'_>,
+    search: &ChannelSearch<'_>,
+    left: &mut usize,
+) -> Result<bool, TooManyPieces> {
+    let count = a.segs.len();
+    for offset in 0..=count {
+        gap_work(left, 1)?;
+        let (index, start, end) = if forward {
+            ((k + offset) % count, if offset == 0 { t } else { 0.0 }, if offset == count { t } else { 1.0 })
+        } else {
+            ((k + count - offset) % count, if offset == count { t } else { 0.0 }, if offset == 0 { t } else { 1.0 })
+        };
+        if start < end {
+            let piece = a.segs[index].subsegment(start..end);
+            let directed = if forward { piece } else { piece.reverse() };
+            if let Some(open) = walk_piece(directed, other, search, left)? {
+                return Ok(open);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// What a directed piece of a channel shows about the walk.
+enum ChannelStep {
+    Narrow,
+    Open,
+    Touch,
+    Split,
+}
+
+/// Finds the first widening or closure along a directed piece, subdividing in walk order.
+fn walk_piece(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, left: &mut usize) -> Result<Option<bool>, TooManyPieces> {
+    let mut pending = vec![piece];
+    while let Some(piece) = pending.pop() {
+        gap_work(left, 1)?;
+        match channel_step(piece, other, search, left)? {
+            ChannelStep::Narrow => {}
+            ChannelStep::Open => return Ok(Some(true)),
+            ChannelStep::Touch => return Ok(Some(false)),
+            ChannelStep::Split => {
+                pending.push(piece.subsegment(0.5..1.0));
+                pending.push(piece.subsegment(0.0..0.5));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Checks a piece for widening and closure. The midpoint distance plus the radius bounds
+/// distance throughout. A straight segment also covers a whole straight piece when it is near
+/// both ends ([`line_covers_piece`]). Once the radius is at most one eighth of `max_gap`, the
+/// distances at the piece's ends and midpoint classify the width without further subdivision:
+/// open when any of them is past `max_gap`. Contacts and open paths across the piece close the
+/// channel.
+fn channel_step(
+    piece: PathSeg,
+    other_bank @ (b, boxes): Bank<'_>,
+    search: &ChannelSearch<'_>,
+    left: &mut usize,
+) -> Result<ChannelStep, TooManyPieces> {
+    let (max_gap, eps) = search.limits;
+    let bounds = piece.bounding_box();
+    let mid = piece.eval(0.5);
+    let radius = (mid.x - bounds.x0).max(bounds.x1 - mid.x).hypot((mid.y - bounds.y0).max(bounds.y1 - mid.y));
+    let window = bounds.inflate(max_gap, max_gap);
+    let touch_window = bounds.inflate(eps, eps);
+    let mut near = f64::INFINITY;
+    let mut ends = [f64::INFINITY; 2];
+    let mut covered_by_line = false;
+    let mut touch = false;
+    for &(k, bounds) in boxes_in_window(boxes, window) {
+        gap_work(left, 1)?;
+        if !boxes_meet(window, bounds) {
+            continue;
+        }
+        let other = b.segs[k];
+        near = near.min(point_distance(other, mid));
+        ends = [ends[0].min(point_distance(other, piece.start())), ends[1].min(point_distance(other, piece.end()))];
+        covered_by_line |= line_covers_piece(piece, other, search.limits);
+        if !touch && boxes_meet(touch_window, bounds) {
+            touch = segments_touch(piece, other, eps, left)?;
+        }
+    }
+    let narrow = covered_by_line || near + radius <= max_gap;
+    let small = radius <= max_gap / 8.0;
+    if !narrow && !small && near <= max_gap {
+        return Ok(ChannelStep::Split);
+    }
+    let blocked = touch || near <= eps || (near.is_finite() && piece_spanned(piece, other_bank, search, left)?);
+    let wide = near.max(ends[0]).max(ends[1]) > max_gap && !narrow;
+    Ok(match (blocked, narrow || small, wide) {
+        (true, true, _) => ChannelStep::Touch,
+        (true, false, _) => ChannelStep::Split,
+        (false, _, true) => ChannelStep::Open,
+        (false, _, false) => ChannelStep::Narrow,
+    })
+}
+
+/// Checks for an open subpath that crosses from the walked piece to the other bank.
+fn piece_spanned(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, left: &mut usize) -> Result<bool, TooManyPieces> {
+    let Some(grid) = search.grid else { return Ok(false) };
+    let window = piece.bounding_box().inflate(search.limits.1, search.limits.1);
+    let mut candidates = std::collections::BTreeSet::new();
+    gap_work(left, grid.wide.len())?;
+    candidates.extend(grid.wide.iter().copied().filter(|&(j, _)| !search.tracks[j].closed));
+    for (run, _) in grid.listed_in(window) {
+        gap_work(left, run.len() + 1)?;
+        candidates.extend(run.iter().map(|l| l.1).filter(|&(j, _)| !search.tracks[j].closed));
+    }
+    for (j, k) in candidates {
+        gap_work(left, 1)?;
+        let open = search.tracks[j].segs[k];
+        if !boxes_meet(window, open.bounding_box()) {
+            continue;
+        }
+        for [p, _] in bank_contacts(piece, open, search.limits.1, left)? {
+            gap_work(left, 1)?;
+            if crosses_to_bank(p, other, grid, search, left)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Finds a short open path from `p` to the other bank near the channel. Looks for contacts
+/// along that bank as well as at its closest point so an oblique crossing can close the channel.
+fn crosses_to_bank(p: Point, (bank, boxes): Bank<'_>, grid: &SegGrid, search: &ChannelSearch<'_>, left: &mut usize) -> Result<bool, TooManyPieces> {
+    let (max_gap, eps) = search.limits;
+    let window = kurbo::Rect::from_points(p, p).inflate(max_gap, max_gap);
+    let mut width = f64::INFINITY;
+    for &(k, bounds) in boxes_in_window(boxes, window) {
+        gap_work(left, 1)?;
+        if boxes_meet(window, bounds) {
+            width = width.min(point_distance(bank.segs[k], p));
+        }
+    }
+    if width > max_gap {
+        return Ok(false);
+    }
+    let reach = GAP_DETOUR * width + 2.0 * eps;
+    let from = contacts(search.tracks, grid, p, eps, left)?;
+    let near = grid.near_charged(p, reach, left)?;
+    for (j, k) in near {
+        gap_work(left, 1)?;
+        let on = &from[from.partition_point(|&(track, _)| track < j)..from.partition_point(|&(track, _)| track <= j)];
+        if !on.is_empty() && reaches_bank((j, k), (p, reach), (bank, boxes), on, search, left)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Checks an open segment for a nearby contact on the opposite bank and measures the route to it.
+fn reaches_bank(
+    (j, k): (usize, usize),
+    (p, reach): (Point, f64),
+    (bank, boxes): Bank<'_>,
+    from: &[(usize, Place)],
+    search: &ChannelSearch<'_>,
+    left: &mut usize,
+) -> Result<bool, TooManyPieces> {
+    use kurbo::ParamCurveNearest;
+    let eps = search.limits.1;
+    let track = &search.tracks[j];
+    let open = track.segs[k];
+    let reach_box = kurbo::Rect::from_points(p, p).inflate(reach, reach);
+    let open_box = open.bounding_box().inflate(eps, eps);
+    if !boxes_meet(reach_box, open_box) {
+        return Ok(false);
+    }
+    let window = reach_box.intersect(open_box);
+    for &(i, bounds) in boxes_in_window(boxes, window) {
+        gap_work(left, 1)?;
+        if !boxes_meet(window, bounds) {
+            continue;
+        }
+        for [q, on_open] in bank_contacts(bank.segs[i], open, eps, left)? {
+            gap_work(left, 1)?;
+            if p.distance(q) > reach {
+                continue;
+            }
+            let to = [(j, (k, open.nearest(on_open, 1e-9).t))];
+            let way = |_, a, b, left: &mut usize| track.along(track.mark(a), track.mark(b), reach, left);
+            if joined(from, &to, reach, place_order, way, left)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Finds contacts between a bank piece and an open segment. Line intersections give
+/// interior contacts directly. Nearest points also find contacts within the joining tolerance.
+fn bank_contacts(bank: PathSeg, open: PathSeg, eps: f64, left: &mut usize) -> Result<Vec<[Point; 2]>, TooManyPieces> {
+    let (line, seg, reverse) = match (bank, open) {
+        (PathSeg::Line(line), _) => (line, open, false),
+        (_, PathSeg::Line(line)) => (line, bank, true),
+        _ => {
+            gap_work(left, 512)?;
+            let (distance, pair) = nearest_pair(bank, open);
+            return Ok((distance <= eps).then_some(pair).into_iter().collect());
+        }
+    };
+    let order = |a, b| if reverse { [b, a] } else { [a, b] };
+    let mut contacts = Vec::new();
+    gap_work(left, 1)?;
+    for hit in seg.intersect_line(line) {
+        gap_work(left, 1)?;
+        let a = line.eval(hit.line_t.clamp(0.0, 1.0));
+        let b = seg.eval(hit.segment_t.clamp(0.0, 1.0));
+        if a.distance(b) <= eps {
+            contacts.push(order(a, b));
+        }
+    }
+    if contacts.is_empty() {
+        let [a, b] = if let PathSeg::Line(other) = seg {
+            nearest_of_lines(line, other)
+        } else {
+            gap_work(left, 512)?;
+            nearest_pair(PathSeg::Line(line), seg).1
+        };
+        if a.distance(b) <= eps {
+            contacts.push(order(a, b));
+        }
+    }
+    Ok(contacts)
+}
+
+/// The distance from `p` to its nearest point on `s`.
+fn point_distance(s: PathSeg, p: Point) -> f64 {
+    use kurbo::ParamCurveNearest;
+    s.nearest(p, 1e-9).distance_sq.sqrt()
+}
+
+/// Checks whether the entire piece lies within `max_gap` of `other` when both are straight
+/// ([`straight`]): the distance from a point moving along one line to another line is greatest at
+/// an end.
+/// A curve counts with `2 * eps` added for its distance from its chord.
+fn line_covers_piece(piece: PathSeg, other: PathSeg, (max_gap, eps): (f64, f64)) -> bool {
+    let margin = if matches!((piece, other), (PathSeg::Line(_), PathSeg::Line(_))) { 0.0 } else { 2.0 * eps };
+    let (Some(piece), Some(other)) = (straight(piece, eps), straight(other, eps)) else { return false };
+    let other = PathSeg::Line(other);
+    point_distance(other, piece.p0) + margin <= max_gap && point_distance(other, piece.p1) + margin <= max_gap
+}
+
+/// The chord of `s` when `s` lies within `eps` of it: a line, or a curve whose control points lie
+/// within `eps` of the chord and between its ends.
+fn straight(s: PathSeg, eps: f64) -> Option<kurbo::Line> {
+    let (chord, inner) = match s {
+        PathSeg::Line(line) => return Some(line),
+        PathSeg::Quad(q) => (kurbo::Line::new(q.p0, q.p2), [q.p1, q.p1]),
+        PathSeg::Cubic(c) => (kurbo::Line::new(c.p0, c.p3), [c.p1, c.p2]),
+    };
+    let axis = chord.p1 - chord.p0;
+    let len = axis.hypot();
+    if len <= eps || !len.is_finite() {
+        return None;
+    }
+    let on_chord = |p: Point| {
+        let v = p - chord.p0;
+        let along = v.dot(axis) / len;
+        (v.cross(axis) / len).abs() <= eps && (-eps..=len + eps).contains(&along)
+    };
+    inner.into_iter().all(on_chord).then_some(chord)
 }
 
 /// Does an open subpath pass within `eps` of both ends of `gap`, along a way less than
