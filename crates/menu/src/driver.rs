@@ -193,6 +193,11 @@ impl Dispatch {
         event
     }
 
+    pub(crate) fn windowless_shortcuts(&self) -> bool {
+        let gate = self.lock().gate;
+        gate.no_window && !gate.recording_shortcut
+    }
+
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -599,6 +599,9 @@ fn with_no_window_a_key_equivalent_is_a_click() {
     assert_eq!(chosen(&dispatch), Event::Key(cmd_n), "in a window, the key press");
     menu.set_gate(Gate::default().no_window(true));
     assert_eq!(chosen(&dispatch), Event::Click("file.new".into()), "with none, the command");
+    menu.set_gate(Gate::default().no_window(true).recording_shortcut(true));
+    assert_eq!(chosen(&dispatch), Event::Key(cmd_n), "the recorder still receives the key");
+    menu.set_gate(Gate::default().no_window(true));
     let shifted = chord("Cmd+Shift+N");
     let actual = dispatch.chosen(&cmd("file.new"), Some(&shifted), false, true, held([true, false, false, false]), None);
     assert_eq!(actual, Event::Key(cmd_n), "a mismatched menu row must not run");

@@ -1348,10 +1348,11 @@ pub fn take_peer_quit(ctx: &Context) -> bool {
     }
     let mut waiting = false;
     for (id, facts) in viewports::reported(ctx) {
-        if focus::commit_pending_in(ctx, id) {
-            waiting = true;
-        } else if focus::draft_held_in(ctx, id) {
-            focus::commit_focused_in(ctx, id);
+        let committing = focus::commit_pending_in(ctx, id);
+        if committing || focus::draft_held_in(ctx, id) {
+            if !committing {
+                focus::commit_focused_in(ctx, id);
+            }
             if facts.minimized || !facts.visible {
                 viewports::raise(ctx, id);
             } else {
