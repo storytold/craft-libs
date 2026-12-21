@@ -449,7 +449,7 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
     let go_on = || if steps(0, 0) { Ok(()) } else { Err(TraceError::Cancelled) };
     if params.mode == Mode::Logo {
         go_on()?;
-        return logo::trace_logo(&src, params, max_anchors).map(Begun::Done);
+        return logo::trace_logo(&src, params, max_anchors, steps).map(Begun::Done);
     }
     // The colour Ignore Color leaves out, if not white.
     let ignore = match &params.ignore_color {
