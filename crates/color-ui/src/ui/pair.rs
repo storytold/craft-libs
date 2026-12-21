@@ -895,7 +895,8 @@ impl Glyph for PairGlyph {
                 let draw_square = |painter: &Painter, rect: Rect, paint: Option<Srgba>| {
                     painter.rect(rect, corner, paint.map_or(Color32::TRANSPARENT, Color32::from), edge, StrokeKind::Inside);
                     if paint.is_none() {
-                        painter.line_segment([rect.left_bottom(), rect.right_top()], edge);
+                        let points = if mirrored { [rect.right_bottom(), rect.left_top()] } else { [rect.left_bottom(), rect.right_top()] };
+                        painter.line_segment(points, edge);
                     }
                 };
                 let front_rect = square(FRONT_AT, FRONT_AT + SQUARE);

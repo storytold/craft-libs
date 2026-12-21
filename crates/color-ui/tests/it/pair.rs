@@ -170,16 +170,45 @@ fn the_default_button_shows_the_hosts_colors_and_still_activates() {
     });
     fixture.room(vec2(200.0, 200.0)).settle();
     let button = fixture.by_label("Default").expect("the Default button");
-    let shapes = flat(fixture.frame_shapes());
-    for color in [front, back] {
-        assert!(
-            shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect)
-            if rect.fill == egui::Color32::from(color) && button.rect.contains_rect(rect.rect))),
-            "the custom color appears inside the default button"
-        );
-    }
+    let shapes = fixture.frame_clipped_shapes();
+    let placed = |color: Srgba| {
+        shapes.iter().find_map(|(clip, shape)| match shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::from(color) && button.rect.contains_rect(rect.rect) => {
+                let visible = rect.rect.intersect(*clip);
+                visible.is_positive().then_some(rect.rect)
+            }
+            _ => None,
+        })
+    };
+    let front_at = placed(front).expect("the front color is visible inside the default button");
+    let back_at = placed(back).expect("the back color is visible inside the default button");
+    assert!(front_at.min.x < back_at.min.x && front_at.min.y < back_at.min.y, "the front color is the top-left square");
     fixture.click_at(button.rect.center()).settle();
     assert!(activated.get(), "the default button still reports its command");
+}
+
+#[trial]
+fn the_default_buttons_no_color_diagonal_mirrors_with_the_wells() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(|ui| {
+            let wells = [PairWell::new("Fill", Srgba::WHITE), PairWell::new("Stroke", Srgba::BLACK)];
+            SwatchPair::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+                .default_button("Default")
+                .default_button_colors([None, Some(Srgba::WHITE)])
+                .popover(false)
+                .show(ui);
+        });
+        fixture.direction(direction).room(vec2(200.0, 200.0)).settle();
+        let button = fixture.by_label("Default").expect("the Default button").rect;
+        let shapes = fixture.frame_clipped_shapes();
+        let diagonal = shapes.iter().find_map(|(_, shape)| match shape {
+            egui::Shape::LineSegment { points, .. } if points.iter().all(|p| button.contains(*p)) => Some(*points),
+            _ => None,
+        });
+        let [a, b] = diagonal.expect("the No Color glyph draws a diagonal inside the button");
+        let slope = (a.x - b.x) * (a.y - b.y);
+        assert!(if direction == Direction::Rtl { slope > 0.0 } else { slope < 0.0 }, "the diagonal follows the direction of the pair");
+    }
 }
 
 /// A popover that opens with the pair as its first stop puts the focus on the active well, as Tab into the pair does:
