@@ -33,10 +33,14 @@ fn a_sheet_attaches_to_its_parent_and_ends() {
     assert_eq!(parent.sheets().count(), 1);
     parent.endSheet(&sheet);
     let next = attach();
-    assert!(!end_sheet(first), "delayed cleanup must spare the new attachment");
+    assert!(!end_sheet(&first), "delayed cleanup must spare the new attachment");
     assert_eq!(sheet.sheetParent().as_deref(), Some(&*parent));
     sheet.setTitle(&NSString::from_str("Renamed"));
-    assert!(end_sheet(next));
+    std::thread::scope(|scope| {
+        assert!(!scope.spawn(|| end_sheet(&next)).join().unwrap());
+    });
+    assert_eq!(sheet.sheetParent().as_deref(), Some(&*parent));
+    assert!(end_sheet(&next));
     assert!(sheet.sheetParent().is_none() && parent.attachedSheet().is_none());
     println!("a_sheet_attaches_to_its_parent_and_ends ... ok");
 }

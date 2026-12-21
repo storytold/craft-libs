@@ -295,8 +295,9 @@ pub fn begin_sheet(parent: &str, sheet: &str) -> Option<Sheet> {
 }
 
 /// Ends just the attachment returned by [`begin_sheet`], even if the window was renamed.
-/// AppKit can end it independently before the dialog's cleanup runs.
-pub fn end_sheet(sheet: Sheet) -> bool {
+/// Call on the main thread. A call on another thread returns false and leaves the handle
+/// available for a retry. AppKit can also end the attachment independently.
+pub fn end_sheet(sheet: &Sheet) -> bool {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
         let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
