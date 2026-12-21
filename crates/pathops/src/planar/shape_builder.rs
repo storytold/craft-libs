@@ -122,6 +122,52 @@ pub fn shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) ->
     (arrangement, report)
 }
 
+/// Like [`shape_builder_with_gap_report`], but exposes line pieces from mixed paths as well.
+///
+/// Open contours cut faces independently of the closed contours in the same input. The returned
+/// face sources and piece keys still index the original input slice. Callers can process both
+/// the faces and the line pieces for a mixed input.
+pub fn shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f64) -> (BuilderArrangement, GapSearchReport) {
+    mixed_line_arrangement(shapes, edges, gap_report(shapes, gap))
+}
+
+/// The mixed-line arrangement, failing when the gap search exceeds its work budget.
+pub fn try_shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
+    let report = match gap_distance(shapes, gap) {
+        Some(gap) => GapSearchReport { searched: true, gaps: try_find_gaps(shapes, gap)?, ..Default::default() },
+        None => GapSearchReport::default(),
+    };
+    Ok(mixed_line_arrangement(shapes, edges, report))
+}
+
+fn mixed_line_arrangement(shapes: &[Shape], edges: bool, report: GapSearchReport) -> (BuilderArrangement, GapSearchReport) {
+    let mut owners = Vec::new();
+    let mut contours = Vec::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        let (closed, open): (Vec<_>, Vec<_>) = shape.path.subpaths.iter().cloned().partition(|sp| sp.closed);
+        for subpaths in [closed, open] {
+            if !subpaths.is_empty() {
+                owners.push(i);
+                contours.push(Shape::new(PathData::new(subpaths), shape.rule, i as u64));
+            }
+        }
+    }
+    let (mut result, _, used_fallback) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes));
+    if used_fallback {
+        return (result, report);
+    }
+    for face in &mut result.regions {
+        for source in &mut face.sources {
+            *source = owners[*source];
+        }
+        face.sources.dedup();
+    }
+    for piece in result.lines.iter_mut().chain(&mut result.lines_under).chain(&mut result.edges) {
+        piece.key = owners[piece.key as usize] as u64;
+    }
+    (result, report)
+}
+
 /// [`shape_builder_with_gap_report`], failing before building the map if either gap search
 /// exceeds its work budget. The planar map retains its normal fallback and segment cap.
 pub fn try_shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
@@ -148,6 +194,17 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
 }
 
 fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
+    let (arrangement, capped, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes));
+    (arrangement, capped)
+}
+
+fn builder_from_gaps_impl(
+    shapes: &[Shape],
+    edges: bool,
+    gaps: &[[Point; 2]],
+    precision: f64,
+    fallback: Option<&[Shape]>,
+) -> (BuilderArrangement, bool, bool) {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
     let mut capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
@@ -171,10 +228,11 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
         })
         .filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
     let Some((faces, pieces, under)) = planar else {
-        if capped && !fallback {
-            return (BuilderArrangement::default(), true);
+        if capped && fallback.is_none() {
+            return (BuilderArrangement::default(), true, true);
         }
-        return (BuilderArrangement { regions: filled_regions(shapes, precision), ..Default::default() }, capped);
+        let regions = filled_regions(fallback.unwrap_or(shapes), precision);
+        return (BuilderArrangement { regions, ..Default::default() }, capped, true);
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
@@ -201,7 +259,7 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
         edges: if edges { outline } else { Vec::new() },
         lines_under: if has_open { under } else { Vec::new() },
     };
-    (arrangement, false)
+    (arrangement, false, false)
 }
 
 /// The regions of the shapes' filled areas. A shape that fills nothing (open paths that enclose no

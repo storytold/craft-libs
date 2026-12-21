@@ -498,6 +498,21 @@ fn shape_builder_lines_cut_regions() {
 }
 
 #[test]
+fn shape_builder_can_identify_lines_from_a_mixed_input() {
+    let mut shape = rect(0.0, 0.0, 100.0, 50.0, 7);
+    shape.path.subpaths.extend(line((40.0, -20.0), (60.0, 70.0), 8).path.subpaths);
+    let shapes = [shape];
+    assert!(shape_builder(&shapes, true).lines.is_empty());
+    let (arrangement, _) = shape_builder_with_mixed_lines(&shapes, true, 0.0);
+    assert_eq!(arrangement.regions.len(), 2);
+    assert!(arrangement.regions.iter().all(|r| r.sources == [0]));
+    assert_eq!(arrangement.lines.len(), 3);
+    assert!(arrangement.lines.iter().all(|piece| piece.key == 0 && !piece.path.is_closed()));
+    assert!(!arrangement.edges.is_empty());
+    assert!(arrangement.edges.iter().all(|piece| piece.key == 0));
+}
+
+#[test]
 fn shape_builder_keeps_the_pieces_of_a_line_under_an_outline_in_front() {
     // A line whose left half lies under the bottom edge of a rectangle in front of it.
     let s = [line((0.0, 50.0), (200.0, 50.0), 0), rect(0.0, 0.0, 100.0, 50.0, 1)];
