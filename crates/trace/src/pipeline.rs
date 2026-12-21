@@ -585,7 +585,8 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
         .collect();
     // Every layer is left out although a listed color matches one: Ignore Color left those out.
     let keep_ignored = !listed.is_empty() && layers.is_empty() && order.iter().any(|&ci| is_kept(q.palette[ci], &listed));
-    let tones = bw_tones(img, &q);
+    // Only Black and White traces read the paper and ink tones. Color and grayscale use their palette.
+    let tones = if params.mode == Mode::BlackAndWhite { bw_tones(img, &q) } else { [255.0, 0.0] };
     let params = params.clone();
     Ok(Begun::Layers(Box::new(Prepared {
         src,
