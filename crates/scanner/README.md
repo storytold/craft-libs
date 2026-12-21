@@ -171,7 +171,7 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
 
 - Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
   process. Other processes, including another instance of the same app, can still submit a scan.
-- Inspect `check_before_retry()` on `Acquisition`, `SaneScan` and `ScanError`. A returned `DeviceCheck`
+- Inspect `check_before_retry()` on `Acquisition`, `SaneScan`, `TwainScan` and `ScanError`. A returned `DeviceCheck`
   means the previous submission or release is unconfirmed; on Linux, that the driver was killed
   while it still ran, or ended in a way the scan could not see, which can leave its job open on the scanner. Keep the documents that arrived.
   The same device key remains blocked after cooldown (`ErrorKind::CheckRequired`). Only after
