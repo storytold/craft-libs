@@ -102,7 +102,7 @@ impl LayerStyleOutput {
             draft.page = page;
         }
         // List actions ran on the pass's copy of the draft. Deleting the dragged instance moves the page off it.
-        draft.end_left_pattern_drag();
+        draft.end_left_drags();
         if let Some(channel) = self.blend_if_channel {
             draft.blend_if_channel = channel;
         }
