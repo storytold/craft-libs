@@ -2391,9 +2391,13 @@ fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
         let rows = vec![
             Param::new("custom", "Custom", ParamKind::bool(false)),
             Param::new("advanced", "Advanced", ParamKind::bool(false)),
+            Param::new("show-grid-control", "Show Grid Control", ParamKind::bool(true)),
+            Param::new("hidden-toggle", "Hidden Toggle", ParamKind::bool(false)).shown(false).in_footer("Still Hidden"),
             Param::new("grid", "Show Grid", ParamKind::bool(false))
                 .enabled_when("custom", true)
                 .and_enabled_when_in("advanced", [true])
+                .visible_when("show-grid-control", true)
+                .on_change(|fields| fields.set("grid-changed", true))
                 .in_footer("Hide Grid"),
         ];
         ParamDialog::new("conditional-grid", "Grid", rows).values(Bind::bound(fields))
@@ -2401,6 +2405,7 @@ fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
     let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "conditional-grid", DialogFields::new(), build));
     let grid = || on_dialog(&host, |dialog| dialog.fields().bool("grid")).flatten();
     fixture.idle(6);
+    assert!(fixture.by_label("Hidden Toggle").is_none());
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "custom", json!(true)), Ok(()));
     fixture.idle(6);
     let button = fixture.by_label("Show Grid").expect("the footer button stays visible");
@@ -2420,10 +2425,20 @@ fn a_footer_toggle_takes_input_only_while_all_its_conditions_hold() {
     assert_ne!(grid(), Some(true), "a queued flip is dropped once its condition no longer holds");
 
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "advanced", json!(true)), Ok(()));
+    fixture.settle();
+    let button = fixture.by_label("Show Grid").expect("the footer button is visible");
+    fixture.press(&button).release(&button);
+    assert_ne!(grid(), Some(true), "the flip waits for the next pass");
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "show-grid-control", json!(false)), Ok(()));
+    fixture.settle();
+    assert_ne!(grid(), Some(true), "a queued flip is dropped when its footer button becomes hidden");
+    assert!(fixture.by_label("Show Grid").is_none());
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "show-grid-control", json!(true)), Ok(()));
     fixture.idle(6);
     let button = fixture.by_label("Show Grid").expect("the footer button is enabled again");
     fixture.click(&button).idle(6);
     assert_eq!(grid(), Some(true));
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().bool("grid-changed")).flatten(), Some(true));
     assert!(fixture.by_label("Hide Grid").is_some());
 }
 
