@@ -364,10 +364,10 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 /// Whether a palette window of the app stands over `viewport`'s at the desktop point `desktop`: a shown palette window
 /// at the top level holds the point and `viewport`'s is not one, so the point shows that palette and not `viewport`'s
 /// window. The palette holds the point anywhere on its window, title bar and frame included. A window opened from another
-/// (a popup or menu), one the pointer passes through, a minimized one and `moved`, the window a drag moves, which the
-/// drop looks through, are not counted. Two palettes have no order the app knows, so neither covers the other. A
-/// layer of `viewport`'s lifted above the palettes that holds the point and takes the pointer shows `viewport`'s window
-/// there.
+/// (a popup or menu), `moved`, the window a drag moves, which the drop looks through, and a window that takes no pointer
+/// on the desktop ([`takes_desktop_pointer`]) are not counted. Two palettes have no order the app knows, so neither covers
+/// the other. A layer of `viewport`'s lifted above the palettes that holds the point and takes the pointer on the desktop
+/// shows `viewport`'s window there.
 pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, moved: Option<ViewportId>) -> bool {
     let top = Some(egui::WindowLevel::AlwaysOnTop);
     if shown_palette_level(ctx, viewport) == top {
@@ -375,11 +375,9 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, mov
     }
     let host = super::WindowHost::of(ctx);
     let reported = viewports::reported(ctx);
-    let lifted_over = reported.iter().any(|(window, _)| {
-        PerViewport::<Record>::with_existing(ctx, *window, |record| {
-            record.lifted && record.opener == Some(viewport) && !record.is_hidden() && !record.passes_pointer && !record.awaiting_first_paint
-        })
-        .unwrap_or(false)
+    let lifted_over = reported.iter().any(|(window, listed)| {
+        takes_desktop_pointer(ctx, *window, listed)
+            && PerViewport::<Record>::with_existing(ctx, *window, |record| record.lifted && record.opener == Some(viewport)).unwrap_or(false)
             && host.desktop_in(*window, desktop).is_some()
     });
     if lifted_over {
@@ -388,14 +386,22 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, mov
     reported.into_iter().any(|(window, listed)| {
         window != viewport
             && Some(window) != moved
-            && !listed.minimized
+            && takes_desktop_pointer(ctx, window, &listed)
             && shown_palette_level(ctx, window) == top
-            && PerViewport::<Record>::with_existing(ctx, window, |record| {
-                record.opener.is_none() && !record.passes_pointer && !record.facts.is_some_and(|facts| facts.minimized)
-            })
-            .unwrap_or(false)
+            && PerViewport::<Record>::with_existing(ctx, window, |record| record.opener.is_none()).unwrap_or(false)
             && host.desktop_on(window, desktop)
     })
+}
+
+/// Whether `window`, which the root's input lists with the facts `listed`, shows on the desktop and takes the pointer
+/// there: neither that listing nor the window's own pass reports it minimized, the app's state shows it, its first pass
+/// has run and the pointer does not pass through it. A window the app keeps no record of is not counted.
+fn takes_desktop_pointer(ctx: &Context, window: ViewportId, listed: &viewports::Facts) -> bool {
+    !listed.minimized
+        && PerViewport::<Record>::with_existing(ctx, window, |record| {
+            !record.is_hidden() && !record.awaiting_first_paint && !record.passes_pointer && !record.facts.is_some_and(|facts| facts.minimized)
+        })
+        .unwrap_or(false)
 }
 
 /// The level `window` was last built at when it is a shown palette window other than one showing a lifted layer;

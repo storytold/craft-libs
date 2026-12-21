@@ -4702,6 +4702,10 @@ struct MenuUnderPalette {
     events: RefCell<Vec<Event>>,
     /// Records the key window the palette sees.
     key_window: Cell<Option<ViewportId>>,
+    /// Whether the palette's body starts a drag of its own when the pointer drags on it.
+    drag_source: Cell<bool>,
+    /// The pointer the main window gets for a drag that started in another window.
+    foreign: Cell<Option<Pos2>>,
 }
 
 impl MenuUnderPalette {
@@ -4735,6 +4739,8 @@ impl MenuUnderPalette {
             files: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             key_window: Cell::new(None),
+            drag_source: Cell::new(false),
+            foreign: Cell::new(None),
         };
         bed.windows.root_info(ViewportInfo {
             focused: Some(true),
@@ -4774,7 +4780,16 @@ impl MenuUnderPalette {
             });
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
                 self.key_window.set(Some(WindowHost::of(ui.ctx()).key_window()));
+                if self.drag_source.get() {
+                    let source = ui.interact(ui.max_rect(), egui::Id::unique("palette drag source"), egui::Sense::drag());
+                    if source.drag_started() {
+                        let env = craft_ui::runtime::env::Env::of(ui);
+                        let preview = craft_ui::runtime::drag::DragPreview::None;
+                        craft_ui::runtime::drag::start(ui.ctx(), source.id, &env.view(), Arc::new(7_u32), Vec::new(), preview);
+                    }
+                }
             });
+            self.foreign.set(craft_ui::runtime::drag::cross_window_pointer(ui.ctx(), ViewportId::ROOT));
             if self.open.get() {
                 let mut props = menu_layer();
                 if let Mount::Layer(overlay) = &mut props.mount {
@@ -5197,6 +5212,37 @@ fn a_click_on_a_root_menu_above_a_palette_runs_its_row() {
     bed.frame(vec![]);
     bed.frame(vec![]);
     assert_eq!(bed.closed.borrow().first(), Some(&CloseReason::Outside), "a press in the palette closes the menu");
+}
+
+/// A drag from the palette over the main window's menu, which shows in a window above the palette, reaches the main
+/// window there; once the menu's window is minimized, the palette covers the main window at that point again.
+#[trial]
+fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimized() {
+    let bed = MenuUnderPalette::in_windows(on_x11());
+    bed.drag_source.set(true);
+    let Some(palette) = bed.frame(vec![]).builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("tool")).map(|(id, _)| *id) else {
+        panic!("the palette shows")
+    };
+    // The palette lies at the main window's content origin, so a point has the same coordinates in both windows.
+    let from = Pos2::new(250.0, 250.0);
+    for events in [vec![moved(from)], vec![press(from)], vec![moved(from - Vec2::splat(20.0))], vec![moved(from - Vec2::splat(40.0))]] {
+        bed.windows.send(palette, events);
+        bed.frame(vec![]);
+    }
+    bed.open.set(true);
+    bed.frame(vec![]);
+    let window = bed.window();
+    let row = bed.row.borrow().rect.center();
+    bed.windows.send(palette, vec![moved(row)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert!(bed.foreign.get().is_some(), "the menu's window shows the main window over the palette at the row");
+    bed.windows.own_info(window, ViewportInfo { minimized: Some(true), ..bed.windows.facts(window) });
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert_eq!(bed.foreign.get(), None, "with the menu's window minimized, the palette covers the main window at the row");
+    bed.windows.send(palette, vec![release(row)]);
+    bed.frame(vec![]);
 }
 
 /// The first wheel event in a lifted menu can arrive before the lift reports mouse movement.
