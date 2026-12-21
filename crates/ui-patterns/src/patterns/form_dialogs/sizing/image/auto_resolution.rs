@@ -166,10 +166,8 @@ impl StackDialog for HostedAutoResolution {
             .automation_key(KEY)
             .show(ui, |ui, _, ruling| {
                 FieldGroup::new(title.clone()).show(ui, |ui, _| {
-                    if let Some((mut notice, field)) = screen_row(ui, &words, ruling) {
-                        // The range is always printed to three places, even at its whole-number end.
-                        notice.decimals = 3..=3;
-                        self.alert = Some(HostedAlert::new(Alert::range(title.clone(), &notice, &Env::of(ui))));
+                    if let Some((alert, field)) = screen_row(ui, &words, ruling) {
+                        self.alert = Some(alert);
                         self.alert_return = Some(field);
                     }
                     quality_row(ui, &words, ruling);
@@ -191,7 +189,7 @@ impl StackDialog for HostedAutoResolution {
     }
 }
 
-fn screen_row(ui: &mut Ui, words: &SizingWords, ruling: &mut ScreenRuling) -> Option<(crate::text::RangeAlert, Id)> {
+fn screen_row(ui: &mut Ui, words: &SizingWords, ruling: &mut ScreenRuling) -> Option<(HostedAlert, Id)> {
     let entries = [
         Entry::new(ScreenUnit::LinesPerInch, words.lines_per_inch.clone()),
         Entry::new(ScreenUnit::LinesPerCentimeter, words.lines_per_centimetre.clone()),
@@ -219,7 +217,14 @@ fn screen_row(ui: &mut Ui, words: &SizingWords, ruling: &mut ScreenRuling) -> Op
                     if let Some(unit) = units.events.ended().and_then(|event| event.value()).copied() {
                         ruling.unit = unit;
                     }
-                    shown.out_of_range.map(|alert| (alert, shown.edit.response.id))
+                    let (mut notice, emptied) =
+                        shown.out_of_range.map(|alert| (alert, false)).or_else(|| shown.emptied.map(|alert| (alert, true)))?;
+                    // Both notices use the field's full precision, including whole-number endpoints.
+                    notice.decimals = 3..=3;
+                    let env = Env::of(ui);
+                    let title = words.auto_resolution_title.clone();
+                    let alert = if emptied { Alert::invalid_entry(title, &notice, &env) } else { Alert::range(title, &notice, &env) };
+                    Some((HostedAlert::new(alert), shown.edit.response.id))
                 })
                 .inner
                 .flatten()

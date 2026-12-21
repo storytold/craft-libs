@@ -149,8 +149,8 @@ pub struct LinkedSize {
     typed: Option<Typed>,
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
-    /// Only Fit To retains its unrounded pixels and fitting resolution, before dividing into inches.
-    fitted_paper: Option<([Option<f64>; 2], f64)>,
+    /// Each fitted side retains its exact pixels and anchor resolution before dividing into inches.
+    fitted_paper: Option<[Option<(f64, f64)>; 2]>,
 }
 
 impl LinkedSize {
@@ -236,7 +236,7 @@ impl LinkedSize {
             return self.paper(None);
         }
         self.paper = Some([pixels[0] / self.ppi, pixels[1] / self.ppi]);
-        self.fitted_paper = Some(([Some(pixels[0]), Some(pixels[1])], self.ppi));
+        self.fitted_paper = Some(pixels.map(|side| Some((side, self.ppi))));
         self
     }
 
@@ -263,12 +263,12 @@ impl LinkedSize {
             Side::Height => height,
         };
         Some(match self.fitted_paper {
-            Some((pixels, fitted_ppi)) => {
-                let retained = match side {
-                    Side::Width => pixels[0],
-                    Side::Height => pixels[1],
+            Some(anchors) => {
+                let (pixels, anchor_ppi) = match side {
+                    Side::Width => anchors[0],
+                    Side::Height => anchors[1],
                 }?;
-                retained * (ppi / fitted_ppi)
+                pixels * (ppi / anchor_ppi)
             }
             None => along(paper) * ppi,
         })
@@ -507,8 +507,19 @@ impl LinkedSize {
             return;
         }
         if self.resampling {
-            self.paper =
-                Some([Side::Width, Side::Height].map(|side| self.paper_side(side).unwrap_or_else(|| pixels_along(self.current, side) / self.ppi)));
+            let sides = [Side::Width, Side::Height];
+            let preserved = sides.map(|side| self.paper_side(side));
+            let pixels = sides.map(|side| pixels_along(self.current, side));
+            if let Some(anchors) = &mut self.fitted_paper {
+                // A discarded or obsolete side now owns the current pixel size and resolution.
+                // Keep the other side's original fractional pixels if its exact fit still stands.
+                for (axis, anchor) in anchors.iter_mut().enumerate() {
+                    if preserved[axis].is_none() {
+                        *anchor = Some((pixels[axis], self.ppi));
+                    }
+                }
+            }
+            self.paper = Some(std::array::from_fn(|axis| preserved[axis].unwrap_or(pixels[axis] / self.ppi)));
         }
         self.set_ppi(pixels_per_inch, true);
     }
@@ -606,7 +617,7 @@ impl LinkedSize {
             if self.sides_scale_together() || !self.resampling {
                 self.paper = None;
                 self.fitted_paper = None;
-            } else if let Some((pixels, _)) = &mut self.fitted_paper {
+            } else if let Some(pixels) = &mut self.fitted_paper {
                 match side {
                     Side::Width => pixels[0] = None,
                     Side::Height => pixels[1] = None,
