@@ -15,6 +15,16 @@ fn crossings_are_sparse_counts() {
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
 
+#[test]
+fn polar_grid_spokes_divide_the_outer_ring_without_gap_detection() {
+    for (width, height, skew) in [(890.82, 890.82, 0.0), (890.82, 500.0, 12.0)] {
+        let grid = shapes::polar_grid(Rect::new(0.0, 0.0, width, height), (0, 0.0), (30, skew), false);
+        let shapes: Vec<_> = grid.into_iter().enumerate().map(|(i, path)| Shape::new(path, FillRule::NonZero, i as u64)).collect();
+        let (regions, _) = live_paint(&shapes);
+        assert_eq!(regions.len(), 30, "{width} × {height}, skew {skew}");
+    }
+}
+
 fn line(a: (f64, f64), b: (f64, f64), key: u64) -> Shape {
     Shape::new(PathData::single(SubPath::polyline(&[Point::new(a.0, a.1), Point::new(b.0, b.1)], false)), FillRule::NonZero, key)
 }
