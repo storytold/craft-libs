@@ -1,4 +1,6 @@
-use crate::function::{Clamper, Function, StitchingBounds, TupleVec, Values, interpolate};
+use crate::function::{
+    Clamper, Function, StitchingBounds, StitchingLimits, TupleVec, Values, interpolate,
+};
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Object;
@@ -82,6 +84,13 @@ impl Type3 {
         self.clamper.clamp_output(&mut evaluated);
 
         Some(evaluated)
+    }
+
+    pub(super) fn limits(&self) -> Option<StitchingLimits<'_>> {
+        Some(StitchingLimits {
+            domain: *self.clamper.domain.first()?,
+            ranges: self.clamper.range.as_deref(),
+        })
     }
 
     // PdfCraft patch (backport of hayro 0.8).
