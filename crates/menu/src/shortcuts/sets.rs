@@ -70,9 +70,10 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
     let words = env.text.words();
     let set_label = words.set.as_str().to_owned();
     // The name New Set… and Save on a built-in's edits suggest: "<set> Copy", the set as the row shows it (#14329).
-    let shown = if modified { words.set_modified.fill(&[("set", active.as_str())]) } else { active.clone() };
+    let active_label = env.set_label(&active);
+    let shown = if modified { words.set_modified.fill(&[("set", active_label.as_str())]) } else { active_label };
     let copy_name = words.set_copy.fill(&[("set", shown.as_str())]);
-    let entries: Vec<Entry<String>> = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect();
+    let entries: Vec<Entry<String>> = names.iter().map(|n| Entry::new(n.clone(), env.set_label(n))).collect();
     let mut picked = active.clone();
     let mut export_pick = None;
     Row::new().enabled(idle).show(ui, |ui, _| {
