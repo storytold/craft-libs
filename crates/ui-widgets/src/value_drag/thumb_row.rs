@@ -12,20 +12,20 @@ use super::track::{self, Pick, Press, Scale, SliderScale, ThumbRing, TrackFace, 
 use super::words::ValueDragWords;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, Outcome, PaintUi, PartsCx,
-    Pointer as _, Remember as _, Role, WordSetCx as _,
+    Pointer as _, Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{DataWidth, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::Name;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TrackLook};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, TextLook, TrackLook};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
-    HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
+    EditEvent, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
 };
 use craft_keymap::Mods;
-use craft_theme::{Rgba, Stateful, States};
+use craft_theme::{Opacity, Rgba, Stateful, States};
 use egui::{CornerRadius, Pos2, Rangef, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
 
@@ -66,6 +66,14 @@ pub struct ThumbRowStyle {
     span_muted: StyleColor,
     /// The thickness of a span.
     span: f32,
+    /// The height of [`SpanFace::Blocks`].
+    block: f32,
+    /// The line a [`SpanFace::Blocks`] thumb draws: `stroke.medium`, `stroke.thick` under the pointer and pressed.
+    block_line: Stateful<f32>,
+    #[style(text)]
+    caption: TextLook,
+    series: [DataColor; 8],
+    caption_gap: f32,
 }
 
 /// How a thumb's value is kept among the row's other values.
@@ -126,25 +134,65 @@ pub enum SpanInk {
     Faint,
     /// The theme's muted text colour.
     Muted,
+    /// The span in `data.series[n]`, `n` from 0 to 7.
+    Series(u8),
 }
 
 /// A band along the row from one thumb to another, under the thumbs' tips: the extent of a hue range and of its
 /// full-strength part. In a wrapping row it runs forward from `from` round to `to`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ThumbSpan {
-    /// The thumb the span starts at.
-    pub from: usize,
-    /// The thumb the span ends at.
-    pub to: usize,
+    /// Where the span starts.
+    pub from: SpanEnd,
+    /// Where the span ends.
+    pub to: SpanEnd,
     /// Its ink.
     pub ink: SpanInk,
+    /// A caption centred in the span, dropped when it does not fit.
+    pub caption: Option<Label>,
+}
+
+/// How a row with spans draws them and its thumbs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpanFace {
+    /// A thin band under the thumbs' tips, the thumbs triangles: a hue range.
+    #[default]
+    Strip,
+    /// Blocks two controls tall that the thumbs split, each thumb a line across them with its value text at the top
+    /// beside it: the bands of a multiband effect between its crossovers.
+    Blocks,
+}
+
+/// An end of a [`ThumbSpan`]: a thumb, or an end of the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpanEnd {
+    /// The thumb at this index.
+    Thumb(usize),
+    /// The start of the row.
+    Start,
+    /// The end of the row.
+    End,
 }
 
 impl ThumbSpan {
     /// A span from thumb `from` to thumb `to` in `ink`.
     pub const fn new(from: usize, to: usize, ink: SpanInk) -> Self {
-        ThumbSpan { from, to, ink }
+        ThumbSpan { from: SpanEnd::Thumb(from), to: SpanEnd::Thumb(to), ink, caption: None }
+    }
+
+    /// A span between two ends, which may be the row's start or end, in `ink`.
+    pub fn between(from: SpanEnd, to: SpanEnd, ink: SpanInk) -> Self {
+        ThumbSpan { from, to, ink, caption: None }
+    }
+
+    /// Centres `caption` in the span, dropped when it does not fit.
+    #[must_use]
+    pub fn caption(mut self, caption: Label) -> Self {
+        self.caption = Some(caption);
+        self
     }
 }
 
@@ -180,6 +228,8 @@ pub struct Thumb {
     falling: bool,
     split: bool,
     alt_reports: bool,
+    locked: bool,
+    opens: bool,
 }
 
 impl Thumb {
@@ -200,7 +250,16 @@ impl Thumb {
             falling: false,
             split: false,
             alt_reports: false,
+            locked: false,
+            opens: false,
         }
+    }
+
+    /// A double click or Enter on this thumb reports [`ThumbRowOutput::opened`] instead of the reset.
+    #[must_use]
+    pub fn opens(mut self) -> Self {
+        self.opens = true;
+        self
     }
 
     /// The triangle's fill, a colour from data; the theme's knob colour by default.
@@ -240,6 +299,15 @@ impl Thumb {
         self
     }
 
+    /// With `on`, the thumb shows a value set elsewhere (a parameter driven by an input or a function): it keeps its
+    /// place and look, shows its value on hover, takes no press, key, focus or reset, and its node is read-only. A
+    /// press near it moves the nearest thumb that is not locked.
+    #[must_use]
+    pub const fn locked(mut self, on: bool) -> Self {
+        self.locked = on;
+        self
+    }
+
     /// The thumb is split into two halves and the next thumb of the row is its high half: this one is the low half,
     /// drawn as the left half of a triangle; the next one only brings its own face, range and order. The pair's
     /// values `[low, high]` sit in consecutive entries with `low <= high`.
@@ -249,6 +317,10 @@ impl Thumb {
     /// half alone by the plain step: Alt is not the fine scale on a split thumb. Where the halves coincide they draw
     /// as one triangle, and a press takes the half on its side of the tip. A row does not combine a split thumb with
     /// wrapping.
+    ///
+    /// Several split thumbs that are [`Order::Free`] pass each other. A press takes the one nearest the pointer; where
+    /// two share a place, each draws on one side of the tip (two triangles: the first on the low side) and a press
+    /// takes the one on its side.
     #[must_use]
     pub fn split(mut self) -> Self {
         self.split = true;
@@ -343,6 +415,46 @@ impl<const N: usize> RowRules<'_, N> {
         if self.thumbs[i].split { Some(i + 1).filter(|j| *j < N) } else { i.checked_sub(1).filter(|j| self.thumbs[*j].split) }
     }
 
+    /// Whether the row holds several split thumbs that pass each other: a Blend If bar's two sliders.
+    fn free_pairs(&self) -> bool {
+        self.wrap.is_none() && self.thumbs.iter().all(|t| t.order == Order::Free) && self.thumbs.iter().filter(|t| t.split).count() > 1
+    }
+
+    /// The half of a triangle each thumb draws with the thumbs at `values`; none is a whole one. A split pair draws two
+    /// halves, or one triangle where they coincide. Where split thumbs pass each other, a triangle that another pair
+    /// shares its place with keeps the side the other leaves free: of two triangles, the first pair takes the low side.
+    /// Two halves of different pairs on one side of one place likewise part: the later pair's half moves to the free
+    /// side.
+    fn halves(&self, values: &[f64; N]) -> [Option<Half>; N] {
+        let own: [Option<Half>; N] = std::array::from_fn(|i| match self.partner(i) {
+            Some(j) if values[i] != values[j] => Some(if j > i { Half::Low } else { Half::High }),
+            _ => None,
+        });
+        if !self.free_pairs() {
+            return own;
+        }
+        std::array::from_fn(|i| {
+            if let Some(half) = own[i] {
+                // A half of another pair at the same place on the same side: the later pair's half takes the other.
+                let clash = (0..i).any(|k| values[k] == values[i] && own[k] == Some(half) && self.partner(i) != Some(k));
+                return Some(match (clash, half) {
+                    (false, half) => half,
+                    (true, Half::Low) => Half::High,
+                    (true, Half::High) => Half::Low,
+                });
+            }
+            let j = self.partner(i)?;
+            let others = || (0..N).filter(move |&k| k != i && k != j && values[k] == values[i]);
+            let taken = |half| others().any(|k| own[k] == Some(half));
+            match (taken(Half::Low), taken(Half::High)) {
+                (true, false) => Some(Half::High),
+                (false, true) => Some(Half::Low),
+                (false, false) => others().find(|&k| self.partner(k).is_some()).map(|k| if k > i { Half::Low } else { Half::High }),
+                (true, true) => None,
+            }
+        })
+    }
+
     /// `value` in a wrapping row: from the start of `scale`, less than a period on.
     fn wrapped(&self, scale: &Scale, value: f64) -> f64 {
         self.wrap.map_or(value, |period| wrap_value(value, scale.min, period))
@@ -379,7 +491,7 @@ impl<const N: usize> RowRules<'_, N> {
         let scale = self.scale_of(i);
         let open = if self.wrap.is_some() { (f64::NEG_INFINITY, f64::INFINITY) } else { (scale.min, scale.max) };
         if self.push && self.wrap.is_none() {
-            let (lowest, highest) = self.push_room();
+            let (lowest, highest) = self.push_room(values, i);
             return (lowest[i], highest[i]);
         }
         let Order::Between { below, above, gap } = self.thumbs[i].order else { return open };
@@ -409,10 +521,12 @@ impl<const N: usize> RowRules<'_, N> {
     }
 
     /// The lowest and the highest value each thumb can take in a row that pushes: the range's ends, less the gaps of
-    /// the thumbs it would push ahead of it.
-    fn push_room(&self) -> ([f64; N], [f64; N]) {
-        let mut lowest: [f64; N] = std::array::from_fn(|i| self.scale_of(i).min);
-        let mut highest: [f64; N] = std::array::from_fn(|i| self.scale_of(i).max);
+    /// the thumbs it would push ahead of it. A locked thumb other than `moving` stays at its value in `values`, so it
+    /// bounds the thumbs that would push it.
+    fn push_room(&self, values: &[f64; N], moving: usize) -> ([f64; N], [f64; N]) {
+        let fixed = |k: usize| self.thumbs[k].locked && k != moving;
+        let mut lowest: [f64; N] = std::array::from_fn(|k| if fixed(k) { values[k] } else { self.scale_of(k).min });
+        let mut highest: [f64; N] = std::array::from_fn(|k| if fixed(k) { values[k] } else { self.scale_of(k).max });
         let orders = self.orders();
         for _ in 0..N {
             for &(a, b, gap) in &orders {
@@ -437,7 +551,9 @@ impl<const N: usize> RowRules<'_, N> {
                 if to[a] + gap <= to[b] {
                     continue;
                 }
-                let (fixed_a, fixed_b) = (moved.contains(&a), moved.contains(&b));
+                // A locked thumb is never pushed: the bounds kept the move clear of it.
+                let fixed = |k: usize| moved.contains(&k) || self.thumbs[k].locked;
+                let (fixed_a, fixed_b) = (fixed(a), fixed(b));
                 if fixed_a && fixed_b {
                     continue;
                 }
@@ -533,7 +649,8 @@ impl<const N: usize> RowRules<'_, N> {
 
     /// The split partner a move of thumb `i` takes along: none when the thumb is not split or moves `alone`.
     fn taken_along(&self, i: usize, alone: bool) -> Option<usize> {
-        self.partner(i).filter(|_| !alone)
+        // A locked partner is a stationary boundary, not taken along.
+        self.partner(i).filter(|j| !alone && !self.thumbs[*j].locked)
     }
 
     /// Where a move of thumb `i` may take it: with its partner, if it takes one, or else alone among the others.
@@ -653,6 +770,8 @@ struct Layout<'r, const N: usize> {
     /// The press moves only the half of a split thumb it grabs.
     alone: bool,
     off: OffThumbs,
+    /// A thumb's drawn width.
+    width: f32,
 }
 
 impl<'r, const N: usize> Layout<'r, N> {
@@ -664,7 +783,7 @@ impl<'r, const N: usize> Layout<'r, N> {
             Some(period) if rules.scale.span() > 0.0 => ((right - left) as f64 * period / rules.scale.span()) as f32,
             _ => 0.0,
         };
-        Layout { rules, left, right, rtl, pick: Pick { reach, overlap: thumb.x, period, span: false }, alone, off }
+        Layout { rules, left, right, rtl, pick: Pick { reach, overlap: thumb.x, period, span: false }, alone, off, width: thumb.x }
     }
 
     fn x_of(&self, value: f64) -> f32 {
@@ -685,11 +804,58 @@ impl<'r, const N: usize> Layout<'r, N> {
     /// press.
     fn press(&self, values: &[f64; N], x: f32) -> Option<Press> {
         let xs = self.xs(values);
-        let press = self.side_of_tip(self.pick.press(&xs, x)?, &xs, x);
+        // A locked thumb keeps its place but no press picks it: the pick runs over the unlocked thumbs, and its
+        // indices map back to row indices before anything else reads them.
+        let unlocked: Vec<usize> = (0..N).filter(|&i| !self.rules.thumbs[i].locked).collect();
+        let unlocked = self.slider_under(values, &xs, unlocked, x);
+        let open: Vec<f32> = unlocked.iter().map(|&i| xs[i]).collect();
+        let picked = match self.pick.press(&open, x)? {
+            Press::Grab(i) => Press::Grab(unlocked[i]),
+            Press::Jump(i) => Press::Jump(unlocked[i]),
+            Press::Either { first, last } => Press::Either { first: unlocked[first], last: unlocked[last] },
+            Press::Span => Press::Span,
+        };
+        // The half on the press's side of a split pair's tip, unless that half is locked.
+        let press = match self.side_of_tip(picked, &xs, x) {
+            Press::Grab(i) | Press::Jump(i) if self.rules.thumbs[i].locked => picked,
+            tipped => tipped,
+        };
         match (press, self.off) {
             (Press::Jump(_), OffThumbs::Ignore) => None,
             _ => Some(press),
         }
+    }
+
+    /// Of the thumbs in `open`, those a press at `x` chooses among. Where split thumbs pass each other they are the two
+    /// halves of one of them: the thumb drawn under the pointer, or when none or several are, the one nearest the
+    /// pointer, and of thumbs at one place the one drawn on the pointer's side of the tip. Other rows choose among all
+    /// of `open`.
+    fn slider_under(&self, values: &[f64; N], xs: &[f32; N], open: Vec<usize>, x: f32) -> Vec<usize> {
+        if !self.rules.free_pairs() {
+            return open;
+        }
+        let halves = self.rules.halves(values);
+        let under: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let (left, right) = span(xs[i], self.width, halves[i], self.rtl);
+                (left..=right).contains(&x)
+            })
+            .collect();
+        if let [only] = under[..] {
+            let partner = self.rules.partner(only);
+            return open.into_iter().filter(|&i| i == only || Some(i) == partner).collect();
+        }
+        let among = if under.is_empty() { &open } else { &under };
+        let Some(nearest) = among.iter().copied().min_by(|&a, &b| (x - xs[a]).abs().total_cmp(&(x - xs[b]).abs())) else { return open };
+        let low_side = if self.rtl { x > xs[nearest] } else { x <= xs[nearest] };
+        let side = if low_side { Half::Low } else { Half::High };
+        let mut drawn = open.iter().copied().filter(|&i| xs[i] == xs[nearest] && halves[i].is_none_or(|half| half == side));
+        // The last is painted on top.
+        let top = drawn.next_back().unwrap_or(nearest);
+        let partner = self.rules.partner(top);
+        open.into_iter().filter(|&i| i == top || Some(i) == partner).collect()
     }
 
     /// `press` on a split thumb whose halves coincide, drawn as one triangle at `xs`, as a press on the half on the
@@ -711,11 +877,14 @@ impl<'r, const N: usize> Layout<'r, N> {
     /// The pieces of `span` along the row, as x ranges: between its thumbs, and in a wrapping row forward from the
     /// first round to the second, in two pieces when that passes the end of the range.
     fn span_xs(&self, values: &[f64; N], span: &ThumbSpan) -> Vec<(f32, f32)> {
-        if span.from >= N || span.to >= N {
-            return Vec::new();
-        }
-        let (a, b) = (self.at(values, span.from), self.at(values, span.to));
         let scale = &self.rules.scale;
+        let end = |end| match end {
+            SpanEnd::Thumb(i) if i < N => Some(self.at(values, i)),
+            SpanEnd::Thumb(_) => None,
+            SpanEnd::Start => Some(scale.min),
+            SpanEnd::End => Some(scale.max),
+        };
+        let (Some(a), Some(b)) = (end(span.from), end(span.to)) else { return Vec::new() };
         let pieces = if self.rules.wrap.is_some() && b < a { vec![(a, scale.max), (scale.min, b)] } else { vec![(a.min(b), a.max(b))] };
         pieces
             .into_iter()
@@ -742,10 +911,14 @@ impl<'r, const N: usize> Layout<'r, N> {
         let rules = &self.rules;
         let from = rules.placed(anchor);
         let placed_at = if rules.anchored.is_some() { rules.aim(&from, i, self.at(&from, i)) } else { self.at(&from, i) };
-        let travel = Travel { track: self.left..self.right, units: rules.scale.min..=rules.scale.max, rtl: self.rtl };
+        let nonlinear = rules.wrap.is_none() && rules.scale.kind() != SliderScale::Linear;
+        let units = if nonlinear { 0.0..=1.0 } else { rules.scale.min..=rules.scale.max };
+        let travel = Travel { track: self.left..self.right, units, rtl: self.rtl, axis: craft_behavior::Axis::X };
         // Alt moves one half of a split thumb alone: that drag is not scaled finer.
         let fine = !click && !rules.thumbs[i].alt_reports && !(self.alone && rules.partner(i).is_some());
-        let Some(at) = travel.value(press, placed_at, state, fine) else { return out };
+        let origin = if nonlinear { rules.scale.position(placed_at) } else { placed_at };
+        let Some(at) = travel.value(press, origin, state, fine) else { return out };
+        let at = if nonlinear { rules.scale.at_position(at) } else { at };
         let value = rules.thumbs[i].follow.map_or(at, |f| (f.value_at)(&from, at));
         // A jump in a wrapping row goes the short way round, in an anchored row forward from the first thumb.
         let value = if press.grabs() || rules.wrap.is_none() {
@@ -810,6 +983,9 @@ pub struct ThumbHold {
 pub struct ThumbRowOutput<const N: usize> {
     /// The row's edit.
     pub edit: EditResponse<[Mixed<f64>; N]>,
+    /// Each moved thumb's own part of the row's edit, in order: the thumb's index and its event, in the row's
+    /// gesture. A span drag names every thumb; the whole-row events stay in `edit`.
+    pub thumb_events: Vec<(usize, EditEvent<f64>)>,
     /// The drag in progress: its thumb and the modifiers held, so an editor can show what Alt means on a thumb that
     /// asked for [`Thumb::alt_reports`]. `None` when no drag runs.
     pub held: Option<ThumbHold>,
@@ -817,6 +993,11 @@ pub struct ThumbRowOutput<const N: usize> {
     /// thumb sits at one end of it at the range minimum and at the other at the maximum (the right end under a
     /// right-to-left flow). An editor places a plot or bar over it so the thumbs line up with what they edit.
     pub travel: Rangef,
+    /// Where each thumb's centre sits horizontally, as the row draws it: a following thumb where its function places
+    /// it, mirrored under a right-to-left flow. An editor lines up what it prints per thumb with these.
+    pub xs: [f32; N],
+    /// The index of the `opens` thumb a double click or Enter opened this pass; `None` otherwise.
+    pub opened: Option<usize>,
 }
 
 impl<const N: usize> Outcome for ThumbRowOutput<N> {
@@ -879,10 +1060,21 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Bands along the row between thumbs, under their tips; none by default.
     #[prop]
     spans: &'a [ThumbSpan],
-    /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
-    /// the thumbs point up at it.
+    /// How the spans and thumbs draw: a strip under triangles (the default) or blocks split by lines.
     #[prop]
+    span_face: SpanFace,
+    /// The row's track mapping (`Log` for frequencies); steps stay linear. A wrapping row uses `Linear`.
+    #[prop]
+    scale: SliderScale,
+    /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
+    #[prop]
+    value_texts: Option<[Label; N]>,
+    /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
+    /// The `opens` thumb this pass's double click or Enter opened, for [`ThumbRowOutput::opened`].
+    opened: Option<usize>,
+    /// The press, key or value step behind this pass's edit: the thumbs `thumb_events` names.
+    pressed: Option<Press>,
 }
 
 /// The values of a row whose binding is mixed as a whole: every part is mixed.
@@ -918,23 +1110,33 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             neighbours: Neighbours::Stop,
             off_thumbs: OffThumbs::Jump,
             spans: &[],
+            span_face: SpanFace::Strip,
+            scale: SliderScale::Linear,
+            value_texts: None,
             track_face: None,
+            opened: None,
+            pressed: None,
         }
+    }
+
+    /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
+    /// the thumbs point up at it. A face paints left to right in either direction, so the row keeps its axis's
+    /// left-to-right order under a right-to-left interface ([`Props::ltr_axis`]) and each thumb stays under the colour
+    /// of its value.
+    #[must_use]
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
     }
 
     /// What the values of this row may be.
     pub fn rules(&self) -> RowRules<'_, N> {
-        let scale = Scale::new(&self.range, self.step, SliderScale::Linear);
+        let wrapping = self.wrap || self.anchor.is_some();
+        debug_assert!(!wrapping || self.scale == SliderScale::Linear, "a wrapping row uses a linear scale");
+        let scale = Scale::new(&self.range, self.step, if wrapping { SliderScale::Linear } else { self.scale });
         let wrap = (self.wrap || self.anchor.is_some()).then_some(scale.span()).filter(|period| *period > 0.0);
         let anchored = self.anchor.filter(|a| wrap.is_some() && a.first < N);
         RowRules { thumbs: &self.thumbs, scale, wrap, anchored, push: self.neighbours == Neighbours::Push }
-    }
-
-    fn halves(&self, rules: &RowRules<'_, N>, shown: &[f64; N]) -> [Option<Half>; N] {
-        std::array::from_fn(|i| match rules.partner(i) {
-            Some(j) if shown[i] != shown[j] => Some(if j > i { Half::Low } else { Half::High }),
-            _ => None,
-        })
     }
 }
 
@@ -965,12 +1167,31 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             span_faint: cx.color(colors.text.faint),
             span_muted: cx.color(colors.text.muted),
             span: cx.tokens.size.ramp.groove,
+            block: control.height * 2.0,
+            block_line: {
+                let (medium, thick) = (cx.tokens.stroke.medium, cx.tokens.stroke.thick);
+                Stateful::new(medium).off(States::new(medium, thick, thick, medium))
+            },
+            caption: track::mark_text(cx),
+            series: colors.data.series.map(|color| DataColor::new(egui::Color32::from(craft_theme::Srgba::from(color.faded(Opacity::SPAN))))),
+            caption_gap: cx.tokens.space.gap.tight,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let groove = if self.track_face.is_some() { cx.style.track.thickness } else { 0.0 };
-        Vec2::new(cx.style.length, cx.icon() + groove)
+        let caption_height = self
+            .spans
+            .iter()
+            .filter_map(|span| span.caption.as_ref())
+            .map(|caption| {
+                let text = cx.env.resolve(caption);
+                cx.layout(&TextRun::new(text.as_str()).role(cx.style.caption.role)).size().y
+            })
+            .fold(0.0_f32, f32::max);
+        let height = cx.icon().max(caption_height);
+        let height = if self.span_face == SpanFace::Blocks { height.max(cx.style.block) } else { height };
+        Vec2::new(cx.style.length, height + groove)
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -1001,7 +1222,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let groove = self.track_face.is_some().then_some(cx.style.track.thickness);
         let thumbs = band(rect, groove);
         let top = thumbs.top();
-        let halves = self.halves(&rules, &shown);
+        let halves = rules.halves(&shown);
         if let Some(thickness) = groove {
             // The groove spans the thumbs' travel, so the end thumbs' tips sit on its ends.
             let span = travel(rect, cx.style.thumb.x);
@@ -1010,7 +1231,20 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         cx.part(ROW, rect).sense(Sense::CLICK | Sense::DRAG).value_part().pointer_only("the arrow keys step the focused thumb");
         for i in 0..N {
             let (left, right) = span(xs[i], size.x, halves[i], cx.flow.is_rtl());
-            let thumb = Rect::from_min_size(pos2(left, top), Vec2::new(right - left, size.y));
+            // A blocks thumb is its split line, the row's height tall.
+            let height = if self.span_face == SpanFace::Blocks { (rect.bottom() - top).max(size.y) } else { size.y };
+            let thumb = Rect::from_min_size(pos2(left, top), Vec2::new(right - left, height));
+            if rules.thumbs[i].locked {
+                // Driven from elsewhere: the thumb takes no press and no focus, tells its value on hover, and its node
+                // is read-only. The style has no read-only look, so it draws as an unlocked thumb.
+                let text = rules.scale_of(i).text(&cx.env.units(), shown[i]);
+                cx.part(Thumb::PART.at(i as u64), thumb)
+                    .sense(Sense::HOVER)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .flags(Flags::READ_ONLY)
+                    .tooltip(text);
+                continue;
+            }
             let part = cx
                 .part(Thumb::PART.at(i as u64), thumb)
                 .sense(Sense::DRAG)
@@ -1018,8 +1252,12 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 .focusable()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
-            if rules.thumbs[i].reset.is_some() {
-                part.own_reset();
+            // An `opens` thumb takes its own double click even with no default: the pipeline would otherwise reset the
+            // whole row.
+            let part = if rules.thumbs[i].reset.is_some() || rules.thumbs[i].opens { part.own_reset() } else { part };
+            // Enter opens an `opens` thumb; on any other thumb it stays for the host (a dialog's default button).
+            if rules.thumbs[i].opens {
+                part.activates(ActivateKeys::Enter);
             }
         }
     }
@@ -1029,6 +1267,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // `rules` borrows `self`, so the press is collected here and stored once the rules are done.
+        let mut pressed = self.pressed;
         let rules = self.rules();
         let (rect, rtl, reach, off) = (cx.rect, cx.flow.is_rtl(), cx.style.hit, self.off_thumbs);
         let size = cx.style.thumb;
@@ -1042,6 +1282,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                     let layout = Layout::new(rules, rect, size, rtl, reach, press.mods.alt, off);
                     if let Some(picked) = layout.press(&rules.placed(&row), start.origin.x) {
                         let thumb = picked.thumb(start.origin.x, pos.x);
+                        pressed = Some(thumb.map_or(picked, Press::Grab));
                         *cx.memory::<Held>() = Held { anchor: row.to_vec(), press: Some(picked), thumb, mods: press.mods };
                         if let Some(thumb) = thumb {
                             cx.focus_part(Thumb::PART.at(thumb as u64));
@@ -1053,6 +1294,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 PressPhase::Drag { start, pos, .. } => {
                     let held = cx.memory::<Held>().clone();
                     if let Some(picked) = held.press {
+                        pressed = Some(picked.thumb(start.origin.x, pos.x).map_or(picked, Press::Grab));
                         let now = cx.memory::<Held>();
                         now.thumb = picked.thumb(start.origin.x, pos.x);
                         now.mods = press.mods;
@@ -1065,6 +1307,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 PressPhase::Release { start, click, .. } => {
                     if cx.gesture().is_some() {
                         let held = cx.memory::<Held>().clone();
+                        pressed = held.thumb.map(Press::Grab).or(held.press);
                         if let (Some(picked), Ok(anchor)) = (held.press, <[Mixed<f64>; N]>::try_from(held.anchor)) {
                             let layout = Layout::new(rules, rect, size, rtl, reach, press.mods.alt, off);
                             cx.propose(layout.moved(&anchor, picked, &press, false));
@@ -1075,6 +1318,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                         // a tap on a thumb moves none. A second click is the reset, which the pipeline applies.
                         let layout = Layout::new(rules, rect, size, rtl, reach, false, off);
                         if let Some(picked @ Press::Jump(thumb)) = layout.press(&rules.placed(&row), start.origin.x) {
+                            pressed = Some(picked);
                             if off == OffThumbs::Jump
                                 && let Some(&target) = layout.moved(&row, picked, &press, true)[thumb].same()
                             {
@@ -1084,37 +1328,78 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                         }
                     }
                 }
+                PressPhase::Cancel { .. } => {
+                    let held = cx.memory::<Held>();
+                    pressed = held.thumb.map(Press::Grab).or(held.press);
+                }
                 _ => {}
             }
         }
         let current = |cx: &Cx<'_, Self>| cx.value().cloned().unwrap_or_else(all_mixed);
+        // Kept apart from `self` while `rules` borrows it; stored on each way out.
+        let mut opened = None;
         if let Some(part) = cx.reset_part().filter(|part| part.key == Thumb::PART)
-            && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N)
-            && let Some(value) = rules.thumbs[thumb].reset
+            && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N && !rules.thumbs[*i].locked)
         {
-            cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+            // The pipeline hands a double click and the Reset key alike to an `own_reset` part; on an `opens` thumb
+            // the double click opens instead, told apart by the part's own press.
+            if rules.thumbs[thumb].opens && cx.part(part).press.double_pressed() {
+                opened = Some(thumb);
+            } else if let Some(value) = rules.thumbs[thumb].reset {
+                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+                pressed = Some(Press::Grab(thumb));
+            }
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
         for thumb in 0..N {
-            if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running) {
+            if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running && !rules.thumbs[thumb].locked) {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
+                pressed = Some(Press::Grab(thumb));
             }
         }
-        let focused = cx.active_part().filter(|part| part.key == Thumb::PART).and_then(|part| part.index).map(|i| i as usize).filter(|i| *i < N);
-        let Some(thumb) = focused else { return };
+        let focused = cx
+            .active_part()
+            .filter(|part| part.key == Thumb::PART)
+            .and_then(|part| part.index)
+            .map(|i| i as usize)
+            .filter(|i| *i < N && !rules.thumbs[*i].locked);
+        let Some(thumb) = focused else {
+            self.opened = opened;
+            self.pressed = pressed;
+            return;
+        };
         let falling = rules.thumbs[thumb].falling;
         let direction = |mv: NavMove| if falling { against(mv) } else { mv };
         while let Some((mv, mods)) = cx.intents().take_move() {
             if !running {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Move(direction(mv), mods)), &current(&*cx)));
+                pressed = Some(Press::Grab(thumb));
             }
         }
-        if let Some(wheel) = cx.take_wheel().filter(|_| !running) {
-            // A falling thumb moves the way the wheel points, so its value goes the other way.
-            let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
+        let wheel = if running {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
+        // A share without scroll (part of a notch, or a gesture's end) leaves the row, a mixed thumb included.
+        if let Some(mut wheel) = wheel.filter(|wheel| wheel.scroll.x != 0.0 || wheel.scroll.y != 0.0) {
+            // A falling thumb moves the way the wheel points, so its value goes the other way; the share keeps its
+            // notches.
+            if falling {
+                wheel.scroll = -wheel.scroll;
+            }
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
+            pressed = Some(Press::Grab(thumb));
         }
+        // Enter reaches the row only on an `opens` thumb, whose part declares it; on any other thumb it stays for the
+        // host. The pass has already turned its `Activate` intent into the keyed activation.
+        if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
+            opened = Some(thumb);
+        }
+        self.opened = opened;
+        self.pressed = pressed;
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1138,7 +1423,12 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             };
             let node = access.node(Thumb::PART.at(i as u64), Role::SLIDER);
             node.name = named(cx.resolved.label, name);
-            node.numeric = Some(numeric.step(step).wraps(rules.wrap.is_some()));
+            node.automation_key(&format!("thumb.{i}"));
+            let numeric = numeric.step(step).wraps(rules.wrap.is_some());
+            node.numeric = Some(match &self.value_texts {
+                Some(texts) => numeric.text(cx.env.resolve(&texts[i]).as_str()),
+                None => numeric,
+            });
         }
     }
 
@@ -1161,24 +1451,58 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .and_then(|at| layout.press(&shown, at.x));
         let thumbs = band(cx.rect, self.track_face.is_some().then_some(style.track.thickness));
         let top = thumbs.top();
-        let halves = self.halves(&rules, &shown);
+        let halves = rules.halves(&shown);
+        let span_height = self
+            .spans
+            .iter()
+            .filter_map(|span| span.caption.as_ref())
+            .map(|caption| {
+                let text = cx.env.resolve(caption);
+                draw.layout(&TextRun::new(text.as_str()).role(style.caption.role), f32::INFINITY).size().y
+            })
+            .fold(style.span, f32::max);
+        let blocks = self.span_face == SpanFace::Blocks;
+        let span_height = if blocks { (thumbs.bottom() - top).max(span_height) } else { span_height };
         for span in self.spans {
-            let ink = match span.ink {
-                SpanInk::Faint => style.span_faint,
-                SpanInk::Muted => style.span_muted,
-            };
             for (left, right) in layout.span_xs(&shown, span) {
-                draw.fill(&PaintShape::Rect(Rect::from_x_y_ranges(left..=right, top..=top + style.span), CornerRadius::ZERO), ink);
+                let rect = Rect::from_x_y_ranges(left..=right, top..=top + span_height);
+                let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
+                match span.ink {
+                    SpanInk::Faint => draw.fill(&shape, style.span_faint),
+                    SpanInk::Muted => draw.fill(&shape, style.span_muted),
+                    SpanInk::Series(n) => {
+                        if let Some(color) = style.series.get(n as usize) {
+                            draw.data_fill(&shape, *color);
+                        }
+                    }
+                }
+                if let Some(caption) = &span.caption {
+                    let text = cx.env.resolve(caption);
+                    let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                    let size = draw.layout(&run, f32::INFINITY).size();
+                    if size.x <= rect.width() {
+                        draw.text(Rect::from_center_size(rect.center(), size), &run);
+                    }
+                }
             }
         }
         for i in 0..N {
             // Coinciding halves are one triangle, which the low half draws.
-            if halves[i].is_none() && rules.partner(i).is_some_and(|j| j < i) {
+            if rules.partner(i).is_some_and(|j| j < i && shown[i] == shown[j]) {
+                continue;
+            }
+            let part = Thumb::PART.at(i as u64);
+            let state = cx.core.part_state_lit(part, track::lit(running, hovered, i));
+            if blocks {
+                let line = PaintShape::Path(vec![pos2(xs[i], top), pos2(xs[i], thumbs.bottom())]);
+                let width = DataWidth::points(state.resolve(&style.block_line));
+                match rules.thumbs[i].face {
+                    Some(face) => draw.stroke(&line, width, face),
+                    None => draw.stroke(&line, width, state.resolve(&style.face)),
+                }
                 continue;
             }
             let points = triangle(pos2(xs[i], top), size, halves[i], cx.flow.is_rtl());
-            let part = Thumb::PART.at(i as u64);
-            let state = cx.core.part_state_lit(part, track::lit(running, hovered, i));
             style.ring.paint_pointer(&draw, &points, state.resolve(&style.ring.color));
             let shape = PaintShape::Polygon(points);
             match rules.thumbs[i].face {
@@ -1187,12 +1511,54 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             }
             draw.stroke(&shape, StrokeWidth::Thin, state.resolve(&style.edge));
         }
+        if let Some(texts) = &self.value_texts {
+            for i in 0..N {
+                let text = cx.env.resolve(&texts[i]);
+                let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                let size = draw.layout(&run, f32::INFINITY).size();
+                // beside a blocks thumb's line, beside a triangle's edge otherwise
+                let half = if blocks { 0.0 } else { style.thumb.x / 2.0 };
+                let after = xs[i] + half + style.caption_gap;
+                let x = if after + size.x <= cx.rect.right() { after } else { xs[i] - half - style.caption_gap - size.x };
+                let x = x.clamp(cx.rect.left(), (cx.rect.right() - size.x).max(cx.rect.left()));
+                draw.text(Rect::from_min_size(pos2(x, top), size), &run);
+            }
+        }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> ThumbRowOutput<N> {
         let running = cx.gesture().is_some();
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
-        ThumbRowOutput { edit: cx.edit_response(), held, travel }
+        let rules = self.rules();
+        let row = cx.value().cloned().unwrap_or_else(all_mixed);
+        let layout = Layout::new(rules, cx.rect, cx.style.thumb, cx.flow.is_rtl(), cx.style.hit, false, self.off_thumbs);
+        let xs = layout.xs(&rules.placed(&row));
+        let edit = cx.edit_response();
+        let moved: Vec<usize> = self.pressed.map_or_else(Vec::new, |press| (0..N).filter(|&i| press.moves(i)).collect());
+        let thumb_events = edit
+            .events
+            .iter()
+            .flat_map(|event| moved.iter().filter_map(move |&thumb| thumb_event(event, thumb).map(|event| (thumb, event))))
+            .collect();
+        ThumbRowOutput { edit, thumb_events, held, travel, xs, opened: self.opened }
     }
+}
+
+/// Thumb `thumb`'s own part of the row's `event`: its value in the same gesture. `None` for a value event whose thumb
+/// value is mixed.
+fn thumb_event<const N: usize>(event: &EditEvent<[Mixed<f64>; N]>, thumb: usize) -> Option<EditEvent<f64>> {
+    let part = |whole: &Mixed<[Mixed<f64>; N]>| match whole {
+        Mixed::Same(parts) => parts[thumb],
+        Mixed::Mixed => Mixed::Mixed,
+    };
+    let value = |parts: &[Mixed<f64>; N]| parts[thumb].same().copied();
+    Some(match event {
+        EditEvent::Begin { id, before, label, doc_key, .. } => EditEvent::begin(*id, part(before), label.clone(), *doc_key),
+        EditEvent::Update { id, value: parts, .. } => EditEvent::update(*id, value(parts)?),
+        EditEvent::Commit { id, before, after, .. } => EditEvent::commit(*id, part(before), value(after)?),
+        EditEvent::Cancel { id, reason, before, .. } => EditEvent::cancel(*id, *reason, before.as_ref().map(part)),
+        EditEvent::Set { before, after, label, doc_key, .. } => EditEvent::set(part(before), value(after)?, label.clone(), *doc_key),
+        _ => return None,
+    })
 }

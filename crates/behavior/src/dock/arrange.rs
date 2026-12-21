@@ -33,7 +33,9 @@ pub enum Arrangement {
     ConsolidateAllToTabs,
     /// Floating windows stepped from the top left ([`cascade_rects`](crate::placement::cascade_rects)).
     Cascade,
-    /// Every document in an even grid of cells, floating windows docked first.
+    /// Every document in an even grid of cells filled column by column, floating windows docked
+    /// first; while nothing is docked and two or more floating windows each hold one document,
+    /// the windows stay floating, one per cell.
     Tile,
     /// The active document into a floating window.
     FloatInWindow,
@@ -65,23 +67,50 @@ impl Arrangement {
         }
     }
 
-    /// Whether the entry is enabled with `documents` open and `floating` floating windows:
-    /// n-up needs at least two documents, Float in Window a docked one, Consolidate a second
-    /// group or a floating window, the Match entries at least two documents.
+    /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
+    /// `floating` floating document windows, with one document window per document. A host that can show a
+    /// document in more than one window (New Window for Document) passes its window count to
+    /// [`enabled_with_windows`](Self::enabled_with_windows) instead.
     pub fn enabled(self, documents: usize, groups: usize, floating: usize) -> bool {
+        self.enabled_with_windows(documents, documents, groups, floating)
+    }
+
+    /// Whether the entry is enabled with `documents` documents open in `windows` document windows (every tab of a
+    /// docked group and of a floating window, so a second window of a document counts again), `groups` docked
+    /// document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up needs
+    /// four document windows and 6-up six, Consolidate All to Tabs and the Match entries work from one
+    /// document, Cascade needs a floating document window, Float in Window a docked one. No entry greys because of
+    /// how the documents are split up, so `groups` decides nothing: Consolidate All to Tabs is also enabled with a
+    /// single tab group.
+    pub fn enabled_with_windows(self, documents: usize, windows: usize, _groups: usize, floating: usize) -> bool {
         match self {
-            Self::ConsolidateAllToTabs => groups > 1 || floating > 0,
+            Self::ConsolidateAllToTabs => documents > 0,
             Self::FloatInWindow => documents > floating,
             Self::NewWindowForDocument => documents > 0,
-            Self::TileAllVertically | Self::TileAllHorizontally | Self::Cascade | Self::Tile | Self::FloatAllInWindows => documents > 0,
-            _ => documents > 1,
+            Self::TileAllVertically | Self::TileAllHorizontally | Self::Tile | Self::FloatAllInWindows => documents > 0,
+            // Cascade steps floating windows only: greyed while every document is tabbed or tiled.
+            Self::Cascade => floating > 0,
+            Self::TwoUpVertical | Self::TwoUpHorizontal => documents >= 2,
+            Self::ThreeUpVertical | Self::ThreeUpHorizontal | Self::ThreeUpStacked => documents >= 3,
+            // Measured by document windows, not documents: greyed with three, 4-up enabled from four and
+            // 6-up from six; three documents plus a second window of one of them enable 4-up only.
+            Self::FourUp => windows >= 4,
+            Self::SixUp => windows >= 6,
+            // Match Rotation is enabled from one document too, where it changes nothing.
+            Self::MatchRotation | Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
 }
 
-/// The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All
-/// Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two
-/// stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
+pub(super) fn tile_columns(panes: usize) -> usize {
+    (panes.max(1) as f32).sqrt().ceil() as usize
+}
+
+/// The cells of an n-up, Tile All or Tile arrangement inside `area`, in reading order except
+/// Tile's. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one
+/// left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2. Tile gives a
+/// grid of about √n columns filled column by column, as Photoshop's does: with six documents,
+/// cells 0 and 1 make the first column, 2 and 3 the second, 4 and 5 the third.
 pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>> {
     if n < 2 {
         return None;
@@ -109,8 +138,10 @@ pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<V
         Arrangement::FourUp => grid(2, 2, 4),
         Arrangement::SixUp => grid(3, 2, 6),
         Arrangement::Tile => {
-            let cols = (n as f32).sqrt().ceil() as usize;
-            grid(cols, n.div_ceil(cols), n)
+            let cols = tile_columns(n);
+            let rows = n.div_ceil(cols);
+            let (w, h) = (area.width() / cols as f32, area.height() / rows as f32);
+            (0..n).map(|i| Rect::from_min_size(area.min + vec2((i / rows) as f32 * w, (i % rows) as f32 * h), vec2(w, h))).collect()
         }
         _ => return None,
     })

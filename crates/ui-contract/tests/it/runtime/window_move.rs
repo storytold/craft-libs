@@ -218,3 +218,23 @@ fn a_full_window_container_in_its_own_window_moves_and_resizes_it() {
     let sent = drag(pos2(WINDOW.x - 1.0, WINDOW.y / 2.0), vec2(-20.0, 0.0), |events| rig.frame(&windows, vec![], events));
     assert_eq!(resizes(&sent), [ResizeDirection::East], "a drag of the right edge resizes the window: {sent:?}");
 }
+
+/// Where an edge grip and a corner grip meet, the corner wins: a drag a pixel or two in from a corner of a window the
+/// app frames resizes it from that corner, on both axes, and a drag in the middle of an edge resizes it from that edge
+/// only.
+#[trial]
+fn a_corner_grip_wins_over_the_edges_it_meets() {
+    let (w, h) = (ROOT.x, ROOT.y);
+    let cases = [
+        (pos2(2.0, 2.0), vec2(10.0, 10.0), ResizeDirection::NorthWest),
+        (pos2(w - 2.0, 2.0), vec2(-10.0, 10.0), ResizeDirection::NorthEast),
+        (pos2(2.0, h - 2.0), vec2(10.0, -10.0), ResizeDirection::SouthWest),
+        (pos2(w - 2.0, h - 2.0), vec2(-10.0, -10.0), ResizeDirection::SouthEast),
+        (pos2(w - 1.0, h / 2.0), vec2(-20.0, 0.0), ResizeDirection::East),
+        (pos2(w / 2.0, h - 1.0), vec2(0.0, -20.0), ResizeDirection::South),
+    ];
+    for (at, by, direction) in cases {
+        let (sent, _) = root_drag(WindowChrome::Integrated, at, by);
+        assert_eq!(resizes(&sent), [direction], "a drag at {at:?} resizes from {direction:?}: {sent:?}");
+    }
+}

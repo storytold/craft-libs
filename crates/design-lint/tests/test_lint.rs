@@ -1,0 +1,210 @@
+//! Integration tests of craft-design-lint: the rules for tests that pass on one system or by luck of timing, or check
+//! nothing (`test/temp-path-text` and the other rules of `test-lint`).
+//!
+//! Every rule has a reject fixture, which must fail with that rule alone, and an accept fixture with the nearest sound
+//! tests, which must give no finding.
+
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::path::{Path, PathBuf};
+
+use craft_design_lint::{
+    COMMITTED_TEXT, CONTROL_CLICK, NO_ASSERTION, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, analyze_tests, check_tests,
+};
+
+/// Each rule, its fixture's name, and the lines it reports in the reject fixture.
+const RULES: [(&str, &str, &[usize]); 6] = [
+    (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
+    (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
+    (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
+    (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
+    (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
+    (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
+];
+
+fn fixture(dir: &str, name: &str) -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-lint").join(dir).join(name)).unwrap()
+}
+
+/// The rule and line of every finding in a test file of `crates/x`, where a checkout may convert every file but those
+/// in `fixed`.
+fn hits(src: &str, fixed: &[&str]) -> Vec<(&'static str, usize)> {
+    let converts = |path: &Path| !fixed.contains(&path.to_string_lossy().replace('\\', "/").as_str());
+    analyze_tests(src, Path::new("crates/x/tests/it/t.rs"), true, &converts).into_iter().map(|f| (f.rule, f.line)).collect()
+}
+
+#[test]
+fn every_reject_fixture_fails_with_its_rule() {
+    let mut wrong = Vec::new();
+    for (rule, name, lines) in RULES {
+        // `include_str!` resolves from the file's folder, `crates/x/tests/it`.
+        let src = fixture("reject", name).replace("\"../../../docs", "\"../../../../docs");
+        let expected: Vec<_> = lines.iter().map(|&line| (rule, line)).collect();
+        let found = hits(&src, &[]);
+        if found != expected {
+            wrong.push(format!("{name}: expected {expected:?}, found {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn accept_fixtures_give_no_finding() {
+    for (_, name, _) in RULES {
+        assert_eq!(hits(&fixture("accept", name), &[]), [], "{name}");
+    }
+}
+
+#[test]
+fn a_committed_file_with_fixed_line_endings_can_be_compared() {
+    let src = fixture("reject", "committed-text.rs").replace("\"../../../docs", "\"../../../../docs");
+    assert_eq!(hits(&src, &["docs/color-tokens.md"]), []);
+}
+
+/// Two committed files match on every checkout only when a checkout converts both or neither.
+#[test]
+fn two_committed_files_need_the_same_line_endings() {
+    let test = |right: &str| format!("#[test]\nfn t() {{\n    let other = {right};\n    assert_eq!(include_str!(\"a.txt\"), other);\n}}\n");
+    let (a, b) = ("crates/x/tests/it/a.txt", "crates/x/tests/it/b.txt");
+    for right in ["include_str!(\"b.txt\")", "upper(include_str!(\"b.txt\"))"] {
+        let src = test(right);
+        assert_eq!(hits(&src, &[]), [], "{right}");
+        assert_eq!(hits(&src, &[a, b]), [], "{right}");
+        assert_eq!(hits(&src, &[b]), [(COMMITTED_TEXT, 4)], "{right}");
+    }
+    assert_eq!(hits(&test("include_str!(\"b.txt\")"), &[a]), [(COMMITTED_TEXT, 4)]);
+}
+
+#[test]
+fn code_outside_tests_is_not_checked() {
+    let src = "pub fn pause() {\n    std::thread::sleep(WAIT);\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::thread::sleep(WAIT);\n        assert!(done());\n    }\n}\n";
+    let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
+    assert_eq!(found, [(SLEEP, 9)]);
+}
+
+#[test]
+fn a_marker_names_its_rule_and_needs_a_reason() {
+    let test = |marker: &str| format!("#[test]\nfn t() {{\n    {marker}\n    std::thread::sleep(WAIT);\n    assert!(done());\n}}\n");
+    assert_eq!(hits(&test("// test/sleep: allow(the pause is what the test measures)"), &[]), []);
+    assert_eq!(hits(&test("// test/sleep: allow()"), &[]), [(TEST_MARKER, 3), (SLEEP, 4)]);
+    assert_eq!(hits(&test("// test/sleep: allow"), &[]), [(TEST_MARKER, 3), (SLEEP, 4)]);
+    assert_eq!(hits(&test("// test/no-assertion: allow(another rule)"), &[]), [(TEST_MARKER, 3), (SLEEP, 4)]);
+    let above = "// test/sleep: allow(every pause here is measured)\n#[test]\nfn t() {\n    std::thread::sleep(WAIT);\n    std::thread::sleep(WAIT);\n    assert!(done());\n}\n";
+    assert_eq!(hits(above, &[]), []);
+}
+
+/// A folder of its own for this test process, removed when the value drops.
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let root = std::env::temp_dir().join(format!("craft-design-lint-test-lint-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (rel, src) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, src).unwrap();
+        }
+        Self(root)
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn the_nearest_gitattributes_decides_whether_a_checkout_converts_a_file() {
+    let src = concat!(
+        "#[test]\nfn t() {\n",
+        "    assert_eq!(include_str!(\"data/plain.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/fixed.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/deep/fixed.csv\"), made());\n",
+        "    assert_eq!(include_str!(\"data/again.csv\"), made());\n",
+        "    assert_eq!(include_str!(\"data/one-line.txt\"), made());\n",
+        "    assert_eq!(include_bytes!(\"data/binary\"), made());\n",
+        "    assert_eq!(include_str!(\"data/auto.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"../../../design/notes/fixed.md\"), made());\n",
+        "    assert_eq!(include_str!(\"data/with space.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/one.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/one.tzt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/v7.md\"), made());\n",
+        "    assert_eq!(include_str!(\"data/va.md\"), made());\n",
+        "}\n"
+    );
+    let tree = Tree::new(
+        "attributes",
+        &[
+            (".gitattributes", "# notes\ncrates/a/tests/data/fixed.txt text eol=lf\nauto.txt text eol=lf\ncrates/*/tests/**/*.csv -text\n"),
+            (
+                "crates/a/tests/data/.gitattributes",
+                "again.csv text=auto\nauto.txt text=auto\n\"with space.txt\" text eol=lf\none.t[xy]t text eol=lf\nv[!a-f].md text eol=lf\n",
+            ),
+            ("crates/a/tests/data/one.txt", "a\nb\n"),
+            ("crates/a/tests/data/one.tzt", "a\nb\n"),
+            ("crates/a/tests/data/v7.md", "a\nb\n"),
+            ("crates/a/tests/data/va.md", "a\nb\n"),
+            ("crates/a/tests/data/with space.txt", "a\nb\n"),
+            ("crates/a/tests/data/auto.txt", "a\nb\n"),
+            ("design/notes/.gitattributes", "*.md text eol=lf\n"),
+            ("design/notes/fixed.md", "a\nb\n"),
+            ("crates/a/tests/t.rs", src),
+            ("crates/a/tests/data/plain.txt", "a\nb\n"),
+            ("crates/a/tests/data/fixed.txt", "a\nb\n"),
+            ("crates/a/tests/data/deep/fixed.csv", "a\nb\n"),
+            ("crates/a/tests/data/again.csv", "a\nb\n"),
+            ("crates/a/tests/data/one-line.txt", "a"),
+            ("crates/a/tests/data/binary", "a\n\0b\n"),
+        ],
+    );
+    let found: Vec<_> = check_tests(&tree.0).unwrap().findings.iter().map(|f| (f.rule, f.line)).collect();
+    assert_eq!(found, [3, 6, 13, 15].map(|line| (COMMITTED_TEXT, line)));
+}
+
+#[test]
+fn helpers_of_the_crates_tests_and_of_test_kits_count_as_assertions() {
+    let calls = |name: &str| format!("#[test]\nfn t() {{\n    {name}(1);\n}}\n");
+    let tree = Tree::new(
+        "helpers",
+        &[
+            ("crates/a/tests/it/kit.rs", "pub fn same(n: u8) {\n    deeper(n);\n}\nfn deeper(n: u8) {\n    assert_eq!(n, 1);\n}\n"),
+            ("crates/a/tests/it/near.rs", &calls("same")),
+            ("crates/a/tests/it/own.rs", &format!("{}fn same(n: u8) {{\n    print(n);\n}}\n", calls("same"))),
+            ("crates/a/tests/it/wraps.rs", &format!("{}fn same(n: u8) {{\n    kit::same(n);\n}}\n", calls("same"))),
+            ("crates/b/tests/it/far.rs", &calls("same")),
+            ("crates/b/tests/it/kit_user.rs", &calls("sweep")),
+            ("crates/b/tests/it/product.rs", &calls("parse")),
+            ("crates/c/src/tests.rs", &format!("#[path = \"support.rs\"]\nmod support;\n{}", calls("loaded"))),
+            ("crates/c/src/support.rs", "pub fn loaded(n: u8) {\n    assert_eq!(n, 1);\n}\n"),
+            ("crates/b/src/lib.rs", "pub fn parse(n: u8) {\n    read(n).unwrap();\n}\n"),
+            (
+                "crates/media-testkit/src/lib.rs",
+                "pub fn sweep(n: u8) {\n    assert_ne!(n, 0);\n}\nimpl Dir {\n    pub fn new(n: u8) -> Self {\n        Self::made(n)\n    }\n    fn made(n: u8) -> Self {\n        assert_ne!(n, 0);\n        Dir\n    }\n    pub fn holds(&self, n: u8) {\n        assert_eq!(n, 1);\n    }\n}\n",
+            ),
+            ("crates/ui-test-kit/src/lib.rs", "pub fn shows(n: u8) {\n    assert_ne!(n, 0);\n}\n"),
+            ("crates/b/tests/it/ui_kit_user.rs", &calls("shows")),
+            ("crates/b/tests/it/hostile_params.rs", &calls("parse")),
+            ("crates/b/tests/it/same_type.rs", &calls("Dir::new")),
+            ("crates/b/tests/it/other_type.rs", &calls("Parser::new")),
+            ("crates/b/tests/it/method.rs", &calls("dir().holds")),
+            ("crates/b/tests/it/free.rs", &calls("holds")),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule)).collect();
+    let silent = ["a/tests/it/own", "b/tests/it/far", "b/tests/it/free", "b/tests/it/other_type", "b/tests/it/product"]
+        .map(|name| (format!("crates/{name}.rs"), NO_ASSERTION));
+    assert_eq!(found, silent);
+}
+
+/// The repository's own test code stays within `design/test-lint.toml`. CI runs the same check on every pull request
+/// with `cargo run -p craft-design-lint -- time-bounds`.
+#[test]
+fn repository_tests_stay_within_the_baseline() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let report = check_tests(&root).unwrap();
+    let result = craft_design_lint::Baseline::load(&root.join(TEST_LINT_BASELINE)).unwrap().check(&report);
+    assert_eq!(result.exit_code(), 0, "{}", result.render());
+}
