@@ -1831,6 +1831,7 @@ dependencies = [
  "craft-cdr",
  "craft-cfb",
  "craft-cloud",
+ "craft-cloud-google-drive",
  "craft-cloud-local",
  "craft-cloud-ui",
  "craft-cms",
