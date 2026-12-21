@@ -94,6 +94,38 @@ fn focus_list(frames: &mut Frames, seen: &Seen, show: &mut impl FnMut(&mut Ui)) 
     frames.idle(2, &mut *show);
 }
 
+/// The end of each row remains clickable until the list actually needs its vertical scroll bar.
+#[trial]
+fn the_end_of_a_row_picks_it_only_while_the_scroll_bar_is_absent() {
+    for count in [6, ROWS] {
+        let words = Count(count);
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::<usize>::single(0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let mut held = selection.borrow().clone();
+                let list = List::new(SelectMode::Single).id_salt("list").selection(Bind::bound(&mut held));
+                seen.take(list.show_items(ui, &words, &mut |_, _| Row::new()));
+                *selection.borrow_mut() = held;
+            });
+        };
+        frames.idle(3, &mut show);
+        let first = seen.range().start;
+        let view = seen.rect.get();
+        // On the long list this is on the scroll bar track below the thumb.
+        let at = view.right_top() + Vec2::new(-3.0, ROW_H * 4.5);
+        pointer::click(&mut frames, at, &mut show);
+        frames.idle(3, &mut show);
+        if count == ROWS {
+            assert!(seen.range().start > first, "the visible track pages the list");
+            assert_eq!(selection.borrow().items, vec![0], "paging leaves the selection alone");
+        } else {
+            assert_eq!(selection.borrow().items, vec![4], "the click reaches the row under the pointer");
+        }
+    }
+}
+
 /// A list inside a scrolling panel takes the wheel while it can scroll and hands a gesture that starts at its end to the
 /// panel.
 #[trial]

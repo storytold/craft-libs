@@ -317,14 +317,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             return;
         }
         let view = self.below_header(pcx.content_rect);
-        let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
-        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
         if self.horizontal_bar > 0.0 {
             let look = bar_look(pcx.tokens, pcx.env, true);
             let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
             pcx.scroll_with(SCROLL_X, lane, Axis::X, span, look.min_thumb);
         }
         self.offset = self.in_range(self.offset, view.height());
+        // Only a visible scrollbar owns clicks along the edge of a row.
+        if !self.shows_bar(view) {
+            return;
+        }
+        let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
+        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
         let span = ScrollSpan::new(
             self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
             self.offset..self.offset + f64::from(view.height()),
