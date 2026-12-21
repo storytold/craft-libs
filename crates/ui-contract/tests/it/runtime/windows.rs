@@ -2174,10 +2174,10 @@ fn a_dialog_opened_from_a_dialogs_window_comes_in_front_of_it() {
     }
     let raised = told
         .iter()
-        .position(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
+        .rposition(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
         .unwrap_or_else(|| panic!("the nested dialog's window comes in front: {told:?}"));
     assert!(
-        told.iter().position(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
+        told.iter().rposition(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
         "the nested dialog's window comes in front once it shows: {told:?}"
     );
     assert!(
@@ -2256,10 +2256,10 @@ fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
         assert_eq!(opens, Some(Some(false)), "{before:?}: the dialog's window opens hidden while the palette stands above it");
         assert_eq!(
             told.iter().map(|(_, window, command)| (*window, command.clone())).collect::<Vec<_>>(),
-            [("palette", level(normal)), ("dialog", ViewportCommand::Visible(true)), ("dialog", level(on_top)), ("dialog", level(normal))],
+            [("palette", level(normal)), ("dialog", level(on_top)), ("dialog", ViewportCommand::Visible(true))],
             "{before:?}: the palette leaves its level, then the dialog's window shows and comes in front of it"
         );
-        assert!(told[0].0 < told[1].0, "{before:?}: the palette is lowered in a completed frame before the dialog is shown: {told:?}");
+        assert!(told[0].0 < told[2].0, "{before:?}: the palette is lowered in a completed frame before the dialog is shown: {told:?}");
         assert_eq!(
             settle(false).1.into_iter().map(|(_, window, command)| (window, command)).collect::<Vec<_>>(),
             [("palette", level(on_top))],
@@ -2295,7 +2295,7 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
         frame(false, false);
     }
     assert_eq!(raises(8, false), 1, "raised once above the palette the dialog lowered");
-    assert_eq!(raises(8, true), 1, "raised once more above the palette that opened under it");
+    assert_eq!(raises(8, true), 0, "the dialog stays above the second palette without another raise");
     windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
     assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
