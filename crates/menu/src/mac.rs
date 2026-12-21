@@ -337,6 +337,10 @@ impl Backend for Native {
             // these menus again, so `drain` applies them in the frame the end of tracking wakes ([`native::Wake`]).
             let in_place = self.update_while_open && self.bar.update_in_place(&lower(bar).0);
             self.pending = if in_place { None } else { Some(bar.clone()) };
+            if in_place {
+                // The installed menus took this bar, as a successful rebuild would: an earlier failure no longer stands.
+                self.retry = RebuildRetry::default();
+            }
             return;
         }
         self.pending = None;

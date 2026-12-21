@@ -132,7 +132,9 @@ of the view's last run when it replays, so that view must run in every pass whil
 menu asks no such function; it shows the model's state, which `apply_state` sets. Such an app runs `apply_state`
 when `NativeMenu::take_opened` says a menu opened, then syncs as usual (see Per frame): the open menu shows that state
 from the frame after it opens. It installs the native menu with
-`mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`.
+`mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`. A state that changes an item's kind (a plain
+item that `checked` first makes a check item) changes the menus' structure, and that rebuild waits until the menu closes:
+such an app runs `apply_state` once before `install_with`, so the installed menus already have their check items.
 
 ## Keyboard Shortcuts dialog
 

@@ -52,8 +52,8 @@ pub fn rows_with_icons(ui: &mut Ui, nodes: &[Node], icon: fn(&Item) -> Option<Ic
 /// [`rows`], with each item's state asked of `state` as its row is drawn, for an app that keeps no state in the
 /// model ([`crate::apply_state`]). The state's enabled, checked and title combine with the item as `apply_state`
 /// combines them: `checked` makes a plain item a check item and selects or clears a radio item, a mixed item keeps its
-/// dash, and a title replaces the label, except on the items whose label the layout writes (About, Settings, Quit). The
-/// built-in items are not asked.
+/// dash, and a title replaces the label, except on items tagged About, Settings or Quit, whose label the bar's layout
+/// writes: a context menu keeps their label too. The built-in items are not asked.
 ///
 /// Only the rows drawn are asked, each time they are drawn. The rows of a closed submenu are not, so a submenu row is
 /// greyed by the model alone (its own `enabled` and the items the model disables): a submenu whose rows `state`
