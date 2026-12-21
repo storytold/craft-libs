@@ -15,6 +15,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the CPU. The new `white_balance_steps` (with `BalanceStep`, `BALANCE_STEPS` and `FIX_GRID`) describes the stage for
   a GPU implementation. `white_balance_gains` is unchanged. Part of storytold/photocraft#12228.
 
+### craft-pathops: a point inside a thin curved wall
+
+- `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
+  a wall of 1. It returned `None`, so Live Paint gave the wall no sources and `FaceMerger` fell back to uniting the
+  faces.
+- `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
+  the shape.
+
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
 - On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
@@ -31,6 +39,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-ui-canvas: edge autoscroll moves at a deep zoom
+
+- `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
+  points instead of document units. A view zoomed in past about 2,000x scrolls during a slow edge drag, where it stood
+  still.
+- Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
+  screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
 
 ### craft-ui-contract: a live room in a memoized view
 

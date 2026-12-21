@@ -456,6 +456,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
+    /// Decimal places for text input, independent of step and scrub precision. The readout uses them up to twelve
+    /// places unless a codec or fixed display supplies its format. Whole-only input still rounds to whole numbers,
+    /// including at a fractional range end.
+    #[prop]
+    typing_decimals: Option<usize>,
     /// The precision used for wheel offsets and scrubs.
     offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
@@ -685,6 +690,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             derived_word: None,
             commit_decimals: None,
+            typing_decimals: None,
             offset_precision: OffsetPrecision::Shown,
             whole_only: false,
             refuse_typed_decimal: false,
@@ -1051,6 +1057,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if self.whole_only { Some(0) } else { self.commit_decimals }
     }
 
+    /// Text input can keep a precision of its own; whole-only input retains its stronger rule.
+    fn typed_places(&self) -> Option<usize> {
+        if self.whole_only { Some(0) } else { self.typing_decimals.or(self.commit_decimals) }
+    }
+
     /// Whether the field counts percent: it shows its sign right after the number.
     fn is_percent(&self) -> bool {
         self.custom_codec().is_none() && self.shown_kind() == Some(UnitKind::Percent)
@@ -1106,7 +1117,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 (Some(lengths), None) => units.length_reader(lengths),
                 _ => units.reader(self.shown_kind()),
             };
-            let max_decimals = self.display_max_decimals.or(self.max_decimals);
+            let max_decimals = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
             let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
             if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
                 codec.fixed()
@@ -1171,9 +1182,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: None,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
-            exact_ends: matches!(self.offset_precision, OffsetPrecision::Stored(_)),
+            exact_ends: match self.typing_decimals {
+                Some(_) => !self.whole_only,
+                None => matches!(self.offset_precision, OffsetPrecision::Stored(_)),
+            },
             truncate: self.truncate_typed,
-            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
@@ -1589,14 +1603,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// value, in shown units too.
     fn range_alert(&self, typed: f64, kept: Option<f64>) -> RangeAlert {
         let rule = self.rule();
-        let decimals = self.shown_decimals(self.display_max_decimals.or(self.max_decimals));
+        let decimals = self.shown_decimals(self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals));
         RangeAlert {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
             // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
             // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
-            whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
+            whole: self.typed_places() == Some(0) || (self.typing_decimals.is_none() && self.decimals() == 0 && *decimals.end() == 0),
             unit: self.custom_unit().cloned(),
             unit_kind: self.shown_kind(),
             decimals,

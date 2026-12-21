@@ -2275,6 +2275,19 @@ impl BodyHooks<'_> {
         bars: &mut Vec2,
     ) -> Option<Vec2> {
         let mut region = self.scroll_region(run, scroll, body_ui, at);
+        // An enclosing field labels the viewport, whose first line stays at its top. The
+        // scrolled descendants would otherwise report a moving baseline and displace the
+        // viewport itself. Labels opened inside the scroll region still line up normally.
+        if run.real && scroll.vertical_on() && self.last_extent.1 > region.seen.height() + 0.5 && scope::in_label(run.ctx) {
+            let env = crate::primitives::text::TextEnv {
+                tokens: &run.env.tokens,
+                direction: run.env.text_direction,
+                ink: crate::style::ink_color(&run.env.tokens, run.env.ink),
+                fonts: crate::fonts::stack_facts(run.ctx),
+            };
+            let line = crate::primitives::TextRun::new("x").layout(run.ctx, &env, f32::INFINITY);
+            scope::record_line(run.ctx, region.seen, Some(region.seen.top() + line.first_baseline), None);
+        }
         let (body, settle) = (&mut *self.body, &self.settle);
         layout::run_body_measured(&mut region.ui, &region.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
             shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), labels, |ui| body(ui, bcx))
@@ -2822,7 +2835,9 @@ impl BodyHooks<'_> {
     /// reserves its width before the body is measured again.
     fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
-        let reserve = self.squeezed && footer_in_end(&self.props);
+        // Side actions must be known before retaining the body's width-dependent measurement. Keep the
+        // existing bounded two-run strategy: adaptive footer content cannot create an unbounded retry loop.
+        let reserve = footer_in_end(&self.props);
         let (took, kept) =
             crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y <= fits && !reserve);
         if kept {

@@ -157,6 +157,15 @@ pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: 
     true
 }
 
+/// Queues a native widget rect in the points of its own layer.
+pub(crate) fn queue_native_reveal(ctx: &Context, owner: Id, response: &egui::Response) {
+    if !reset_in_pass(ctx, owner) {
+        pass_state::with::<Reveals, _>(ctx, |reveals| {
+            reveals.0.push(Reveal { owner, to: RevealTo::Rect(response.rect), from: Some(response.layer_id) });
+        });
+    }
+}
+
 /// Queues a reveal request for `owner`.
 #[cfg(feature = "testing")]
 pub(crate) fn queue_reveal(ctx: &Context, owner: Id, rect: Rect) {

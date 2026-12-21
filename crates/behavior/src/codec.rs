@@ -639,7 +639,21 @@ impl NumberCodec {
         };
         match read {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
-            Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
+            Err(rejected) => {
+                let numeric_start = trimmed
+                    .chars()
+                    .next()
+                    .is_some_and(|c| crate::quantity::digit(c).is_some() || matches!(c, '+' | '-' | '.' | ',' | '(' | '*' | '/' | '×' | '÷'));
+                let alternate_mark = match self.reader.decimal_separator() {
+                    '.' => Some(','),
+                    ',' => Some('.'),
+                    _ => None,
+                };
+                if self.strict && alternate_mark.is_some_and(|mark| trimmed.contains(mark)) && numeric_start {
+                    return Err(rejected);
+                }
+                self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected)
+            }
         }
     }
 
@@ -822,6 +836,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn strict_decimal_rejects_malformed_numeric_custom_fallback_but_keeps_words_and_primary_grammar() {
+        for (decimal, group, malformed) in [('.', ',', ["12x,5", "12,abc"]), (',', '.', ["12x.5", "12.abc"])] {
+            let reader = Reader::new().decimal(decimal).group(group);
+            let custom = |text: &str| match text {
+                "12x,5" | "12,abc" | "12x.5" | "12.abc" | "v,2" | "12alias" => Some(42.0),
+                _ => None,
+            };
+            let strict = NumberCodec::new(reader.clone(), 2).strict_decimal().or_parse(custom);
+            for text in malformed {
+                assert_eq!(strict.parse(text, &None), Err(NotAValue), "{decimal}: malformed numeric text must not fall through");
+            }
+            assert_eq!(strict.parse("v,2", &None), Ok(Some(42.0)), "{decimal}: nonnumeric aliases still reach the fallback");
+            assert_eq!(
+                strict.parse("12alias", &None),
+                Ok(Some(42.0)),
+                "{decimal}: numeric aliases without the alternate mark still reach the fallback"
+            );
+            assert_eq!(NumberCodec::new(reader, 2).or_parse(custom).parse(malformed[0], &None), Ok(Some(42.0)), "non-strict fallback is unchanged");
+        }
+
+        let primary = NumberCodec::new(Reader::new(), 2).strict_decimal().parse_with(|text| (text == "12x,5").then_some(7.0));
+        assert_eq!(primary.parse("12x,5", &None), Ok(Some(7.0)), "the authoritative parser remains the complete grammar");
+    }
     #[test]
     fn whole_percent_plus_requires_the_absolute_reader_opt_in() {
         let whole = NumberCodec::default().whole_percent_typing();

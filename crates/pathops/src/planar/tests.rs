@@ -15,6 +15,16 @@ fn crossings_are_sparse_counts() {
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
 
+#[test]
+fn polar_grid_spokes_divide_the_outer_ring_without_gap_detection() {
+    for (width, height, skew) in [(890.82, 890.82, 0.0), (890.82, 500.0, 12.0)] {
+        let grid = shapes::polar_grid(Rect::new(0.0, 0.0, width, height), (0, 0.0), (30, skew), false);
+        let shapes: Vec<_> = grid.into_iter().enumerate().map(|(i, path)| Shape::new(path, FillRule::NonZero, i as u64)).collect();
+        let (regions, _) = live_paint(&shapes);
+        assert_eq!(regions.len(), 30, "{width} × {height}, skew {skew}");
+    }
+}
+
 fn line(a: (f64, f64), b: (f64, f64), key: u64) -> Shape {
     Shape::new(PathData::single(SubPath::polyline(&[Point::new(a.0, a.1), Point::new(b.0, b.1)], false)), FillRule::NonZero, key)
 }
@@ -299,6 +309,64 @@ fn a_line_ending_on_an_edge_splits_the_shape() {
     }
 }
 
+/// A circle of radius `r` about the origin, its first anchor turned by `turn`.
+fn turned_circle(r: f64, turn: f64) -> BezPath {
+    Affine::rotate(turn) * kurbo::Circle::new((0.0, 0.0), r).to_path(1e-6)
+}
+
+/// A ring of outer radius `size` whose wall is `wall` thick. The counter's anchors sit between those
+/// of the outline, so a coarse flattening bends the two curves differently.
+fn thin_ring(size: f64, wall: f64) -> PathData {
+    let mut ring = turned_circle(size, 0.1);
+    ring.extend(turned_circle(size - wall, 0.13).reverse_subpaths());
+    PathData::from_bezpath(&ring)
+}
+
+/// A curved wall much thinner than the shape is large has a point inside it.
+#[test]
+fn a_thin_curved_ring_has_an_interior_point() {
+    for (size, wall) in [(1000.0, 1.0), (1000.0, 0.05), (1000.0, 0.005), (10.0, 0.001)] {
+        let p = interior_point(&thin_ring(size, wall)).unwrap_or_else(|| panic!("no point in the {wall} wall of a ring of {size}"));
+        let r = p.to_vec2().hypot();
+        assert!(size - wall < r && r < size, "{p:?} is {r} from the middle of a ring of {size} with a wall of {wall}");
+    }
+}
+
+/// The wall of a thin ring is a face its shape covers, and merges back as itself.
+#[test]
+fn a_thin_curved_ring_is_a_face_its_shape_covers() {
+    let s = [Shape::new(thin_ring(1000.0, 0.05), FillRule::NonZero, 0)];
+    let (faces, _) = live_paint(&s);
+    assert_eq!(faces.len(), 2, "the wall and the counter");
+    let [wall] = at(&faces, 999.975, 0.0)[..] else { panic!("one face holds the middle of the wall") };
+    assert_eq!(wall.sources, [0]);
+    let [counter] = at(&faces, 0.0, 0.0)[..] else { panic!("one face holds the middle of the ring") };
+    assert!(counter.sources.is_empty(), "{:?}", counter.sources);
+    let p = interior_point(&wall.path).expect("a point in the wall");
+    let merged = map(&s, true).unwrap().merge(&[p], &crate::pathfinder::cover(&[wall], s.len()), None).expect("the wall found again");
+    let [got, want] = [&merged, &s[0].path].map(|p| crate::area(p, FillRule::NonZero));
+    assert!((got - want).abs() < 0.01 * want, "{got}, not {want}");
+}
+
+/// The side that an open subpath leaves out closes it, on whichever side of the shape it is.
+#[test]
+fn an_open_path_has_an_interior_point() {
+    for mirror in [1.0, -1.0] {
+        let triangle = open(&[(0.0, 0.0), (100.0 * mirror, 50.0), (0.0, 100.0)], 0).path;
+        let p = interior_point(&triangle).unwrap_or_else(|| panic!("no point, mirrored by {mirror}"));
+        let x = p.x * mirror;
+        assert!(0.0 < x && x < 2.0 * p.y.min(100.0 - p.y), "{p:?}");
+    }
+}
+
+/// A path that encloses nothing has no interior point.
+#[test]
+fn a_path_without_an_inside_has_no_interior_point() {
+    assert_eq!(interior_point(&PathData::default()), None);
+    assert_eq!(interior_point(&line((0.0, 0.0), (0.0, 100.0), 0).path), None);
+    assert_eq!(interior_point(&line((0.0, 0.0), (100.0, 0.0), 0).path), None);
+}
+
 #[test]
 fn nothing_or_garbage_gives_an_empty_map() {
     assert_eq!(live_paint(&[]), (vec![], vec![]));
@@ -437,6 +505,21 @@ fn shape_builder_lines_cut_regions() {
     assert_eq!(regions.len(), 1);
     assert!(regions[0].sources.is_empty() && regions[0].top().is_none());
     assert_eq!(lines.len(), 9);
+}
+
+#[test]
+fn shape_builder_can_identify_lines_from_a_mixed_input() {
+    let mut shape = rect(0.0, 0.0, 100.0, 50.0, 7);
+    shape.path.subpaths.extend(line((40.0, -20.0), (60.0, 70.0), 8).path.subpaths);
+    let shapes = [shape];
+    assert!(shape_builder(&shapes, true).lines.is_empty());
+    let (arrangement, _) = shape_builder_with_mixed_lines(&shapes, true, 0.0);
+    assert_eq!(arrangement.regions.len(), 2);
+    assert!(arrangement.regions.iter().all(|r| r.sources == [0]));
+    assert_eq!(arrangement.lines.len(), 3);
+    assert!(arrangement.lines.iter().all(|piece| piece.key == 0 && !piece.path.is_closed()));
+    assert!(!arrangement.edges.is_empty());
+    assert!(arrangement.edges.iter().all(|piece| piece.key == 0));
 }
 
 #[test]
