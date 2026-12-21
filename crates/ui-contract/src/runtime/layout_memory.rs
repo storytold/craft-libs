@@ -2552,6 +2552,7 @@ pub(crate) fn end_hook(ctx: &Context) {
     let moment = Moment::of(ctx);
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     let (wanted, ask, gated) = with(ctx, &moment, |memory| {
+        let gated_before = memory.gated_count;
         memory.settle_handed(moment.frame, tolerance);
         // A hole no run of the pass checked (its body did not measure: a row dropped it by the served layout) leaves
         // the transcript around it unproven: it measures again.
@@ -2570,6 +2571,13 @@ pub(crate) fn end_hook(ctx: &Context) {
                 memory.stamp_change(id);
                 memory.gate();
             }
+        }
+        if memory.gated_count != gated_before {
+            // A change gated here, after the pass's run records have closed, cannot note its gated
+            // fact into them, so a closed record could replay the stale placement it was dropped for.
+            // Ask the discard pass instead: its fresh runs supersede the closed records, as they did
+            // before the gate for these backstop paths.
+            memory.ask = true;
         }
         let wanted = std::mem::take(&mut memory.ask);
         let gated = std::mem::take(&mut memory.gated);
