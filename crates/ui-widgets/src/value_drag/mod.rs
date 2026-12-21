@@ -22,3 +22,29 @@ pub use thumb_row::{
 };
 pub use track::{SliderScale, TAB_WIDTH_IN_HEIGHTS, TrackFace};
 pub use words::ValueDragWords;
+
+/// In the Shift-fine binding Command (Ctrl off macOS) takes a large step.
+/// On macOS the key table reports Command+Arrow as a line or document
+/// boundary. Home and End carry no command there and stay boundaries.
+pub(crate) fn fine_arrow_move(
+    mut movement: craft_behavior::NavMove,
+    mut mods: craft_behavior::MoveMods,
+    mac: bool,
+) -> (craft_behavior::NavMove, craft_behavior::MoveMods) {
+    use craft_behavior::{Granularity, NavMove};
+
+    if mac && mods.lead {
+        movement = match (movement, mods.by) {
+            (NavMove::Start, Granularity::Line) => NavMove::Back,
+            (NavMove::End, Granularity::Line) => NavMove::Forward,
+            (NavMove::Start, Granularity::Document) => NavMove::Up,
+            (NavMove::End, Granularity::Document) => NavMove::Down,
+            _ => movement,
+        };
+    }
+    if !mods.fine && matches!(movement, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward) {
+        mods.fine = mods.extend;
+        mods.extend = mods.lead && !mods.fine;
+    }
+    (movement, mods)
+}

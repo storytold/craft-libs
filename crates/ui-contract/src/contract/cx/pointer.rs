@@ -273,6 +273,16 @@ impl Pointer for CxCore<'_> {
 }
 
 impl CxCore<'_> {
+    /// For a field that took both scroll axes, the pass's ordered vertical turns
+    /// in lines and whether each used Shift. A horizontal Shift turn counts too.
+    /// A blocked, empty or off-field share contributes no changes.
+    pub fn field_wheel_turns(&self, wheel: &Wheel, page_lines: f32) -> Vec<(f64, bool)> {
+        if wheel.scroll == Vec2::ZERO || !wheel.at.is_some_and(|at| self.visible.contains(at)) {
+            return Vec::new();
+        }
+        crate::runtime::egui::input::field_turns(&self.ctx, page_lines)
+    }
+
     /// Whether the held press that opened this component's popup is over the visible part of the component.
     pub fn opening_drag_over(&self) -> bool {
         let screen = areas::layer_to_screen(&self.ctx, self.response.layer_id) * self.visible;

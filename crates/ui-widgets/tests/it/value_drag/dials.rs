@@ -125,6 +125,40 @@ fn shift_can_fine_tune_a_dial_without_changing_its_page_step() {
     assert!(angle(&dial) - start > regular, "Page Up still takes a large step");
 }
 
+#[trial]
+fn fine_dial_arrows_keep_home_and_end_distinct_from_large_command_steps() {
+    use craft_host::target::Os;
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let mut dial = shown(|ui, data| {
+            AngleDial::new(data.bind("angle", 0.5))
+                .label("Pitch")
+                .range(0.0..=1.0)
+                .step(0.001)
+                .key_step(0.01)
+                .drag(DialDrag::Relative)
+                .shift_fine_arrows(true)
+                .show(ui)
+                .into()
+        });
+        dial.os(os).settle();
+        key(&mut dial, Key::Tab, Modifiers::NONE);
+        let start = angle(&dial);
+        key(&mut dial, Key::PageUp, Modifiers::NONE);
+        let page = angle(&dial);
+        assert!(page > start);
+        for (lower, raise) in [(Key::ArrowDown, Key::ArrowUp), (Key::ArrowLeft, Key::ArrowRight)] {
+            key(&mut dial, lower, Modifiers::COMMAND);
+            assert_eq!(angle(&dial), start, "{os:?} {lower:?} reverses one page");
+            key(&mut dial, raise, Modifiers::COMMAND);
+            assert_eq!(angle(&dial), page, "{os:?} {raise:?} moves one page");
+        }
+        key(&mut dial, Key::End, Modifiers::NONE);
+        assert!(angle(&dial) > page);
+        key(&mut dial, Key::Home, Modifiers::NONE);
+        assert!(angle(&dial) < start);
+    }
+}
+
 /// A fixed angular Page step sent a normalized pan dial straight to its end. Relative dials use their own
 /// coarse step across different scales, while a pointing dial still pages by an octant.
 #[trial]

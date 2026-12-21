@@ -389,6 +389,75 @@ fn shift_can_fine_tune_a_number_without_changing_the_page_step() {
     assert!((rig.value().unwrap() - START - (plain - fine)).abs() < 1e-9);
 }
 
+#[trial]
+fn fine_number_arrows_leave_horizontal_commands_to_the_caret_and_step_vertically_by_a_page() {
+    use craft_host::target::Os;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let value = Rc::new(Cell::new(110.25));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            NumberField::named("Tempo", Bind::bound(&mut now)).step(1.0).fixed_decimals(3).step_keeps_decimals().shift_fine_arrows(true).show(ui);
+            shown.set(now);
+        });
+        fixture.os(os).settle();
+        let field = fixture.by_label("Tempo").expect("the tempo field");
+        fixture.click(&field).settle();
+        let start = value.get();
+        fixture.key(Key::ArrowLeft, Modifiers::COMMAND).settle();
+        assert_eq!(value.get(), start, "{os:?} horizontal caret motion");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        let page = value.get();
+        assert!(page > start);
+        fixture.key(Key::ArrowDown, Modifiers::COMMAND).settle();
+        assert_eq!(value.get(), start, "{os:?} command down reverses one page");
+        fixture.key(Key::ArrowUp, Modifiers::COMMAND).settle();
+        assert_eq!(value.get(), page, "{os:?} command up moves one page");
+    }
+}
+
+#[trial]
+fn proportional_field_wheel_preserves_fractional_turns_and_each_events_shift_state() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(50.0_f64));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        with_env(
+            ui,
+            |env| env.wheel = Some(WheelScope::Free),
+            |ui| {
+                NumberField::named("Speed", Bind::bound(&mut now)).range(0.0..=100.0).step(1.0).fixed_decimals(3).proportional_wheel().show(ui);
+            },
+        );
+        shown.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Speed").expect("the speed field");
+    fixture.frame(vec![Event::PointerMoved(field.center())]);
+    let wheel = |y, modifiers| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, y),
+        modifiers,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    let base = value.get();
+    fixture.frame(vec![wheel(0.25, Modifiers::NONE)]);
+    let quarter = value.get() - base;
+    assert!(quarter > 0.0 && quarter < 1.0);
+    fixture.frame(vec![wheel(1.0, Modifiers::SHIFT), wheel(1.0, Modifiers::NONE)]);
+    let mixed = value.get();
+    assert!((mixed - base - quarter * 5.4).abs() < 1e-9);
+    fixture.idle(4);
+    assert_eq!(value.get(), mixed);
+}
+
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
 #[trial]
 fn horizontal_arrows_move_the_caret_and_leave_the_value() {

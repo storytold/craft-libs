@@ -478,11 +478,17 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
-    /// Shift+Up and Shift+Down take the same fine step as Alt where the field can show it.
+    /// Where the field can show fine steps, Shift+Up and Shift+Down step finely like Alt,
+    /// and Ctrl+Up and Ctrl+Down (Command on macOS) take large steps.
     /// Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
     /// step buttons, the wheel and assistive steps keep their own bindings.
     #[prop]
     shift_fine_arrows: bool,
+    /// On a continuous field under the pointer, apply fractional wheel turns immediately.
+    /// Shift gives a tenth of the ordinary step. A page turns three steps. Does not
+    /// override bar rules, whole steps or a custom stepper.
+    #[prop(flag)]
+    proportional_wheel: bool,
     /// Dialog arrow keys add from the current value (Shift ten steps), including Alt and Ctrl. Page keys do
     /// nothing, including in this field's popup slider; Alt+Down steps instead of opening it. Pointer, wheel,
     /// accessibility, custom steppers and fields without this opt-in retain their existing rules.
@@ -736,6 +742,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_scrubbed: false,
             step_keeps_decimals: false,
             shift_fine_arrows: false,
+            proportional_wheel: false,
             dialog_step_keys: false,
             whole_steps: false,
             step_from_typed: false,
@@ -1536,7 +1543,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
         let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
-        let wheel = if wheel_rule == WheelRule::Scaled && !refused { cx.take_value_wheel() } else { cx.take_wheel() };
+        let proportional =
+            self.proportional_wheel && wheel_rule == WheelRule::Scaled && !self.whole_steps && !self.whole_only && self.stepper.is_none();
+        let wheel = if wheel_rule == WheelRule::Scaled && !refused && !proportional { cx.take_value_wheel() } else { cx.take_wheel() };
         if let Some(wheel) = wheel {
             // A focused field that applies on commit steps a pending draft as its keys do: from the draft, in the text.
             // A draft that reads as no number (all of it deleted) steps from the value, still in the text.
@@ -1588,6 +1597,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                         Some((raw, checked))
                     })
                 }),
+                None if proportional => {
+                    let mut next = from;
+                    for (turns, shift) in cx.field_wheel_turns(&wheel, 3.0) {
+                        next = rule.settle(next + turns * if shift { fine_step } else { step });
+                    }
+                    (next != from).then(|| self.store_landing(next)).and_then(|next| self.write_number(next)).map(V::of_number)
+                }
                 None if self.whole_steps => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
                     .and_then(|turn| {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
@@ -1632,13 +1648,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    fn move_step(&self, mv: NavMove, mut mods: MoveMods, keyed: bool, fine_shows: bool) -> Option<(i32, f64)> {
+    fn move_step(&self, mv: NavMove, mods: MoveMods, keyed: bool, fine_shows: bool) -> Option<(i32, f64)> {
         if self.dialog_step_keys && matches!(mv, NavMove::PageUp | NavMove::PageDown) {
             return None;
-        }
-        if self.shift_fine_arrows && fine_shows && !self.dialog_step_keys && mods.extend && !mods.fine && matches!(mv, NavMove::Up | NavMove::Down) {
-            mods.extend = false;
-            mods.fine = true;
         }
         // Whole-step dialog modifiers belong to the built-in additive path, not a host's custom ladder.
         let scale =
@@ -1678,6 +1690,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         }
         while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
+            // Left and Right belong to the text caret, including Command+Left and Command+Right.
+            let (mv, mods) = if self.shift_fine_arrows && key_fine && !self.dialog_step_keys && !keyed {
+                crate::value_drag::fine_arrow_move(mv, mods, cx.env.os().is_mac())
+            } else {
+                (mv, mods)
+            };
             // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
             let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
             let (invalid, empty) = cx
@@ -1864,6 +1882,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// A drag on the body scrubs a field that is not in edit, unless only the label scrubs; the wheel steps the value.
     fn sense(&self) -> Sense {
         let sense = Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL_Y;
+        let sense = if self.proportional_wheel { sense | Sense::WHEEL_X } else { sense };
         if self.label_scrub_only { sense } else { sense | Sense::DRAG }
     }
 

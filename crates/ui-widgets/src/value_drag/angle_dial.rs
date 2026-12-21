@@ -265,7 +265,7 @@ pub struct AngleDial<'a> {
     /// in this mode moves at least one grid step.
     #[prop(quantity = "degrees")]
     key_step: Option<f64>,
-    /// Whether Shift+Arrow takes the same fine step as Alt+Arrow. Defaults to false.
+    /// Whether Shift+Arrow steps finely like Alt+Arrow and Ctrl+Arrow (Command on macOS) coarsely. Defaults to false.
     /// Pressing both modifiers still takes a regular step. Page keys, wheel and pointer input are unchanged.
     #[prop]
     shift_fine_arrows: bool,
@@ -770,12 +770,10 @@ impl Component for AngleDial<'_> {
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         // The spatial group owns the arrow keys. An accessibility increment or decrement is
         // also a Forward or Back move, but adjusts the value in either reading direction.
-        while let Some((mv, mut mods, horizontal_key)) = cx.intents().take_keyed_move() {
+        while let Some((mv, mods, horizontal_key)) = cx.intents().take_keyed_move() {
+            let (mv, mods) =
+                if self.shift_fine_arrows && !self.spatial { super::fine_arrow_move(mv, mods, cx.env.os().is_mac()) } else { (mv, mods) };
             let arrow = horizontal_key || matches!(mv, NavMove::Up | NavMove::Down);
-            if self.shift_fine_arrows && arrow && mods.extend && !mods.fine {
-                mods.extend = false;
-                mods.fine = true;
-            }
             if let Some(next) = self.key(now, mv, mods, rtl && horizontal_key).filter(|_| !running && !(self.spatial && arrow)) {
                 cx.set(next);
                 now = Some(next);
