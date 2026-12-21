@@ -123,11 +123,24 @@ pub(super) fn group_lives(group: Pid, leader_counts: bool) -> bool {
 /// unknown, as does a listing that cannot be read or a group the system will not say. What waits on the group is kept
 /// while the answer is unknown, not let go.
 fn group_lives_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> bool {
+    members_in(proc, group, leader_counts) == Members::Living
+}
+
+/// What a process listing shows of a group: a member that lives, or may ([`group_lives_in`] says when that is
+/// unknown); members that have all ended and wait to be reaped; or none.
+#[derive(PartialEq)]
+enum Members {
+    Living,
+    Reaping,
+    Absent,
+}
+
+fn members_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> Members {
     let me = std::process::id();
-    let Ok(entries) = std::fs::read_dir(proc) else { return true };
-    let mut seen_self = false;
+    let Ok(entries) = std::fs::read_dir(proc) else { return Members::Living };
+    let (mut seen_self, mut reaping_seen) = (false, false);
     for entry in entries {
-        let Ok(entry) = entry else { return true };
+        let Ok(entry) = entry else { return Members::Living };
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()).and_then(Pid::from_raw) else { continue };
         seen_self |= u32::try_from(pid.as_raw_nonzero().get()).is_ok_and(|pid| pid == me);
         if !leader_counts && pid == group {
@@ -138,27 +151,45 @@ fn group_lives_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> bo
             Ok(of) if of.as_raw() == group.as_raw_nonzero().get() => {}
             Ok(_) => continue,
             Err(nix::errno::Errno::ESRCH) => continue,
-            Err(_) => return true,
+            Err(_) => return Members::Living,
         }
         match std::fs::read(entry.path().join("stat")) {
-            Ok(stat) if reaping(&stat) => {}
+            Ok(stat) if reaping(&stat) => reaping_seen = true,
             Err(e) if ended(&e) => {}
-            _ => return true,
+            _ => return Members::Living,
         }
     }
-    !seen_self
+    match (seen_self, reaping_seen) {
+        (false, _) => Members::Living,
+        (true, true) => Members::Reaping,
+        (true, false) => Members::Absent,
+    }
 }
 
 /// Whether a process may still be in `group`, asked once the group's anchor has been reaped, when an empty signal to
 /// the group reaches only what is left of it. A listing can miss a member: a restricted /proc (`hidepid=2`) does not
 /// list another user's process, and one started while the listing was read may not be in it. The signal reaches
 /// those too, so only "no such process" says the group has ended; denied, a member lives under another user. It
-/// also reaches a member that has ended and waits to be reaped, and no listing shows that such a member is the only
-/// one left, so it keeps the group until its parent has reaped it: the system does so at once for a helper whose
-/// driver is gone. Once a group has ended its number can go to a new one, which is then taken for this one. Either
-/// way, what waits on the group is kept for longer, never let go early.
+/// also reaches a member that has ended and waits to be reaped, which its new parent may never do. So a group whose
+/// listed members all wait to be reaped has ended as well, but only where the listing leaves no one out
+/// ([`lists_everyone`]): elsewhere such a member keeps the group until it is reaped. Once a group has ended its
+/// number can go to a new one, which is then taken for this one. Either way, what waits on the group is kept for
+/// longer, never let go early.
 fn group_remains(group: Pid) -> bool {
+    group_remains_in(std::path::Path::new("/proc"), group)
+}
+
+fn group_remains_in(proc: &std::path::Path, group: Pid) -> bool {
     !matches!(rustix::process::test_kill_process_group(group), Err(rustix::io::Errno::SRCH))
+        && !(lists_everyone(proc) && members_in(proc, group, true) == Members::Reaping)
+}
+
+/// Whether `proc` lists other users' processes as well as this user's; a restricted one (`hidepid=2`) leaves them
+/// out. Process 1 tells: where it runs under another user, so that an empty signal to it is denied, and is listed,
+/// nothing is left out. Nothing is for root either. Anywhere else that is unknown, and counts as left out.
+fn lists_everyone(proc: &std::path::Path) -> bool {
+    rustix::process::geteuid().is_root()
+        || (matches!(rustix::process::test_kill_process(Pid::INIT), Err(rustix::io::Errno::PERM)) && proc.join("1").exists())
 }
 /// Whether reading a process's /proc entry failed because the process has ended.
 fn ended(error: &io::Error) -> bool {
@@ -637,7 +668,7 @@ impl Driver<'_> {
             std::thread::sleep(Duration::from_millis(5));
         }
         // The process listing can miss a member of the group, so with the anchor reaped the group itself is asked
-        // ([`group_remains`]). A member that has ended counts until it is reaped, which takes the system a moment.
+        // ([`group_remains`]). A member that has ended may count until it is reaped, which takes the system a moment.
         // What is left after that keeps the lease and a share of the folder with the worker, as a driver still
         // stopping does.
         let deadline = Instant::now() + CLEANUP_GRACE;
@@ -1166,16 +1197,23 @@ pub(super) mod tests {
         std::fs::create_dir(proc.path().join(std::process::id().to_string())).unwrap();
         let mut member = Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
         let group = Pid::from_raw(i32::try_from(member.id()).unwrap()).unwrap();
-        let (listed, hidden) = (group_lives_in(proc.path(), group, true), group_remains(group));
+        let (listed, hidden) = (group_lives_in(proc.path(), group, true), group_remains_in(proc.path(), group));
         drop(member.stdin.take());
-        // Ended and not yet reaped, it keeps the group: no listing shows that it is the only member left.
+        // Ended and not yet reaped, it still takes a signal. The system's own listing, which leaves no one out, shows
+        // that it only waits; the same line in the stand-in, which does not list process 1, shows no such thing,
+        // except to root, from whom nothing is left out.
         let _ = waitid(WaitId::Pid(group), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT);
-        let waiting = group_remains(group);
+        let entry = proc.path().join(member.id().to_string());
+        std::fs::create_dir(&entry).unwrap();
+        std::fs::write(entry.join("stat"), format!("{} (cat) Z 1", member.id())).unwrap();
+        let waiting = group_remains_in(std::path::Path::new("/proc"), group);
+        let waiting_unseen = group_remains_in(proc.path(), group);
         let _ = member.wait();
-        let gone = group_remains(group);
+        let gone = group_remains_in(proc.path(), group);
         assert!(!listed, "the stand-in listing showed the member");
         assert!(hidden, "a member no listing showed did not keep its group");
-        assert!(waiting, "a member not yet reaped did not keep its group");
+        assert!(!waiting, "a member that only waits to be reaped kept its group");
+        assert!(waiting_unseen || rustix::process::geteuid().is_root(), "a listing that leaves processes out showed a group ended");
         assert!(!gone, "a group with no process left still counted");
     }
 
