@@ -67,7 +67,9 @@ const ESCAPE: Chord = Chord::plain(Key::Escape);
 pub struct GroupExpansion {
     /// The group parameter's stable key.
     pub key: String,
-    /// Zero-based occurrence of this key, matching the section disclosure identity.
+    /// Zero-based tab index for a tab's rows. Shared and standalone rows have no tab.
+    pub tab: Option<usize>,
+    /// Zero-based occurrence of this key among section heads within this row set, including hidden heads.
     pub repeat: usize,
     /// Whether its body is open after this pass's disclosure input.
     pub expanded: bool,
@@ -119,6 +121,14 @@ pub struct ParamRowsOutput {
 }
 
 impl ParamRowsOutput {
+    /// Tag observations before combining a tab's rows with the shared rows.
+    pub(crate) fn on_tab(mut self, tab: usize) -> Self {
+        for group in &mut self.groups {
+            group.tab = Some(tab);
+        }
+        self
+    }
+
     /// This output and `later`'s, of rows shown after these in the same pass over the same values: the later rows'
     /// values and requests win, and the edited rows of both are kept.
     pub(crate) fn merged(mut self, later: ParamRowsOutput) -> ParamRowsOutput {
@@ -1000,7 +1010,7 @@ impl<'p> Pass<'p> {
                     && !crate::runtime::measure::active(ui.ctx())
                     && let Some(expanded) = shown.output.expanded
                 {
-                    self.groups.push(GroupExpansion { key: head.key.clone(), repeat, expanded });
+                    self.groups.push(GroupExpansion { key: head.key.clone(), tab: None, repeat, expanded });
                 }
             }
             Head::Rule => {

@@ -1541,7 +1541,7 @@ impl DialogRows<'_> {
             if let Some(note) = tab.note.as_ref().filter(|_| tab.read_only) {
                 Notice::new(Tone::Info, note.clone()).layout(NoticeLayout::Inline).show(ui);
             }
-            merge_rows(&mut out, self.group(ui, &tab.title, &tab.params, tab.read_only, values));
+            merge_rows(&mut out, self.group(ui, &tab.title, &tab.params, tab.read_only, values).on_tab(*shown));
         }
         if self.place == SharedRows::Below && !shared.is_empty() {
             merge_rows(&mut out, self.group(ui, title, shared, false, values));
@@ -1922,7 +1922,7 @@ impl HostedParamDialog {
     }
 
     /// Actual states of visible groups that opted into reporting, observed in the latest non-measuring pass.
-    /// These are presentation metadata and are never included in `json_fields` or accepted command values.
+    /// Identify a group by its tab, key and repeat. These observations never enter `json_fields` or accepted command values.
     pub fn groups(&self) -> &[GroupExpansion] {
         &self.groups
     }

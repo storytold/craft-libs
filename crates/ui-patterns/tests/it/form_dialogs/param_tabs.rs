@@ -113,3 +113,28 @@ fn a_tabbed_form_can_scroll_its_last_field_above_the_footer() {
     let ok = fixture.by_label("OK").expect("footer button").rect;
     assert!(last.top() >= 0.0 && last.bottom() <= ok.top(), "last option {last:?} must be in view above the footer {ok:?}");
 }
+
+#[trial]
+fn shared_and_tab_groups_with_the_same_key_keep_distinct_identities_across_tab_switches() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "groups", DialogFields::new(), |fields| {
+        let rows = |key: &'static str, open| {
+            vec![Param::group("Advanced").initially_open(open).report_group_expansion(), Param::new(key, key, ParamKind::bool(false))]
+        };
+        ParamDialog::new("groups", "Groups", rows("Shared", true))
+            .tabs(vec![ParamTab::new("First", rows("A", false)), ParamTab::new("Second", rows("B", false))])
+            .values(Bind::bound(fields))
+    }));
+    for tab in [0, 1, 0] {
+        on_dialog(&host, |dialog| dialog.set_tab(tab));
+        fixture.idle(4);
+        let groups = on_dialog(&host, |dialog| dialog.groups().to_vec()).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].key, groups[1].key);
+        assert_eq!((groups[0].tab, groups[0].repeat, groups[0].expanded), (None, 0, true));
+        assert_eq!((groups[1].tab, groups[1].repeat, groups[1].expanded), (Some(tab), 0, false));
+    }
+}
