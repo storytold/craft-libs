@@ -5,6 +5,15 @@
 The scanner originates in [PdfCraft's network-scan crate](https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan)
 under MIT OR Apache-2.0.
 
+## In-app agent window
+
+`crates/agent` (`craft-agent`) is copied from FigCraft's in-app agent, storytold/figcraft
+`crates/agent/src/{bridge,cli,lib,mcp_http,neutral,readonly,session,skills}.rs` and
+`crates/ui-egui/src/chat.rs` at commit `f533b99c4247a59361053dc99c989ff48f6e2281`, by BFlat
+(@bflatastic), Mochamad Aufa (@mad-af) and NetterSilver (@Silvertree2010), licensed MIT OR
+Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
+`AgentContext` traits) and its panel rebuilt on craft-ui components.
+
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)

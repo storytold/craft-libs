@@ -349,7 +349,9 @@ impl SaneJob {
     /// enforce a disk quota. The folder is removed when the scan ends, and the warning or
     /// error names it if that fails; a driver still stopping keeps it until it stops, and
     /// the warning or error says so. One left that way, or by a process that ended first,
-    /// may contain document files, and the app deletes it.
+    /// may contain document files, and the app deletes it. Choose a directory in which no
+    /// other user can rename or replace the scan folder: its pages are read by path, and
+    /// only that each is a whole PNG file is checked of what is found there.
     pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
         self.acquire_with_in(spool_root, command, cancelled, report)
     }
@@ -511,9 +513,11 @@ impl SaneJob {
                 if exited.is_none()
                     && let Some(status) = driver.exited()?
                 {
-                    // A signal ended the driver and no stop here sent it: the driver did not end the scanner's job
-                    // itself, so the device waits for its check. It is noted now, as the wait for the pipe may fail.
-                    if std::os::unix::process::ExitStatusExt::signal(&status).is_some() && stopping.is_none() {
+                    // A signal ended the driver, and it is not the interrupt a stop here sent: the driver did not
+                    // end the scanner's job itself, so the device waits for its check. It is noted now, as the wait
+                    // for the pipe may fail.
+                    let interrupt = nix::sys::signal::Signal::SIGINT as i32;
+                    if std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|signal| stopping.is_none() || signal != interrupt) {
                         driver.ended_by_signal();
                     }
                     exited = Some((status, now));
@@ -768,11 +772,42 @@ pub fn scan_folder_in_use(folder: &Path) -> bool {
     (owner != std::process::id() && owner_runs()) || exists(rustix::process::test_kill_process_group(group))
 }
 
+/// Remove a scan folder, its marker last. A removal that stops part-way, at a file that cannot be deleted or when
+/// the process ends, then leaves a folder that still says whose it was, so [`scan_folder_in_use`] can say it is free
+/// once those processes have ended: a folder without its marker counts as in use for good.
+pub(super) fn close_folder(folder: tempfile::TempDir) -> io::Result<()> {
+    let emptied = fs::read_dir(folder.path()).and_then(|entries| {
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name() == std::ffi::OsStr::new(GROUP_FILE) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() { fs::remove_dir_all(entry.path())? } else { fs::remove_file(entry.path())? }
+        }
+        Ok(())
+    });
+    // The folder is removed here, step by step, so what is left of it stays, marker included.
+    let path = folder.keep();
+    emptied?;
+    let marker = path.join(GROUP_FILE);
+    let named = fs::read(&marker);
+    if named.is_ok() {
+        fs::remove_file(&marker)?;
+    }
+    fs::remove_dir(&path).inspect_err(|_| {
+        // The folder itself could not be removed, as where the directory above it takes no change: it gets its
+        // marker back.
+        if let Ok(named) = &named {
+            let _ = fs::write(&marker, named);
+        }
+    })
+}
+
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
 /// may contain scanned documents.
 fn remove_folder(folder: tempfile::TempDir) -> Option<String> {
     let name = folder.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    folder.close().err().map(|error| {
+    close_folder(folder).err().map(|error| {
         format!("Could not remove the scan folder {name} ({error}). Delete it from the temporary directory, or the one the app chose: it may contain scanned documents.")
     })
 }
@@ -815,7 +850,7 @@ fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: boo
         scan.warn(ScanError::cancelled().message().to_owned());
     }
     if !hardware.dpi.is_empty() {
-        let one = (hardware.dpi.as_slice() == ["--resolution"])
+        let one = (hardware.dpi.len() == 1)
             .then(|| {
                 let mut pages = scan.files.iter().map(|(_, page)| png_dpi(page));
                 let (first, y) = pages.next()??;
@@ -1480,6 +1515,62 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_folder_whose_removal_stops_part_way_keeps_its_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        // A memory file system lists a folder in the order its entries were made, or the reverse, so with the marker
+        // made first and then last, one of the two removals meets it before the page that cannot be deleted.
+        // Where there is none this test can write into, the temporary directory stands in.
+        let memory = Path::new("/dev/shm");
+        let parent = Some(memory).filter(|dir| tempfile::Builder::new().tempdir_in(dir).is_ok()).map_or_else(std::env::temp_dir, Path::to_path_buf);
+        for marker_first in [true, false] {
+            let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(&parent).unwrap();
+            let path = folder.path().to_path_buf();
+            let mark = || fs::write(path.join(GROUP_FILE), "1 1 0 x").unwrap();
+            if marker_first {
+                mark();
+            }
+            // A page in a directory that takes no change cannot be deleted.
+            let locked = path.join("locked");
+            fs::create_dir(&locked).unwrap();
+            fs::write(locked.join(page_name(1)), WHOLE_PNG).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+            if !marker_first {
+                mark();
+            }
+            if close_folder(folder).is_ok() {
+                // Whoever may delete from any directory, as root may, has nothing left to check, or to restore.
+                let _ = craft_testkit::skip::skip("this user can delete from a directory it may not write", craft_testkit::skip::REQUIRED_VAR);
+                return;
+            }
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+            let marked = path.join(GROUP_FILE).exists();
+            fs::remove_dir_all(&path).unwrap();
+            assert!(marked, "a folder left with a page in it no longer says whose it was (marker made first: {marker_first})");
+        }
+    }
+
+    #[test]
+    fn a_scan_folder_that_cannot_itself_be_removed_gets_its_marker_back() {
+        use std::os::unix::fs::PermissionsExt;
+        // The directory above takes no change, so the scan folder's contents can be deleted and the folder cannot.
+        let above = tempfile::tempdir().unwrap();
+        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(above.path()).unwrap();
+        let path = folder.path().to_path_buf();
+        fs::write(path.join(GROUP_FILE), "1 1 0 x").unwrap();
+        fs::write(path.join(page_name(1)), WHOLE_PNG).unwrap();
+        fs::set_permissions(above.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let removed = close_folder(folder);
+        fs::set_permissions(above.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        if removed.is_ok() {
+            // Whoever may delete from any directory, as root may, has nothing left to check.
+            let _ = craft_testkit::skip::skip("this user can delete from a directory it may not write", craft_testkit::skip::REQUIRED_VAR);
+            return;
+        }
+        assert!(!path.join(page_name(1)).exists(), "the page was left though it could be deleted");
+        assert_eq!(fs::read_to_string(path.join(GROUP_FILE)).ok().as_deref(), Some("1 1 0 x"), "a folder left in place no longer says whose it was");
+    }
+
+    #[test]
     fn png_density_cannot_confirm_a_separate_y_axis() {
         let hardware = Hardware { dpi: vec!["--resolution", "--y-resolution"], ..Hardware::default() };
         let scan = confirmed(scanned(Some(11811)), &hardware, 300, false);
@@ -1517,6 +1608,10 @@ mod tests {
         // Unchanged: as chosen, and nothing said.
         let same = confirmed(scanned(Some(11811)), &hardware, 300, false);
         assert!(same.dpi == 300.0 && same.warning.is_none(), "{} {:?}", same.dpi, same.warning);
+        // A driver with an option for one axis only: the pages show both axes, as they do for the one option.
+        let one_axis = Hardware { dpi: vec!["--x-resolution"], ..Hardware::default() };
+        let other = confirmed(scanned(Some(23622)), &one_axis, 300, false);
+        assert!((other.dpi - 600.0).abs() < 1.0 && other.warning.is_some(), "{} {:?}", other.dpi, other.warning);
     }
 
     #[test]
@@ -1679,6 +1774,49 @@ mod tests {
         assert_eq!(scan.files.len(), 1);
         let refused = guard::lease(&device).err().expect("the device waits for its check");
         assert!(scan.check_before_retry().is_some(), "the scan names no check though a signal ended its driver while it ran");
+        assert_eq!(refused.check_before_retry(), scan.check_before_retry(), "the device's next job is not held for that check");
+    }
+
+    #[test]
+    fn a_driver_another_signal_ended_after_a_stop_was_asked_leaves_a_check_that_the_scanner_is_idle() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let device = format!("sane-test-{}", line!());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // One page arrives and the next begins. Asked to stop, the driver does not end the job: a kill ends it,
+        // long before this scan's own kill would.
+        cmd.args([
+            "-c",
+            r#"trap 'kill -9 $$' INT
+                printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
+                echo 'Scanned page 1. (scanner status = 0)' >&2
+                echo 'Scanning page 2' >&2
+                while :; do sleep 0.05; done"#,
+        ]);
+        let stop = AtomicBool::new(false);
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            )
+            .expect("the completed page is kept");
+        assert_eq!(scan.files.len(), 1);
+        let refused = guard::lease(&device).err().expect("the device waits for its check");
+        assert!(scan.check_before_retry().is_some(), "the scan names no check though a kill ended its driver after the stop");
         assert_eq!(refused.check_before_retry(), scan.check_before_retry(), "the device's next job is not held for that check");
     }
 

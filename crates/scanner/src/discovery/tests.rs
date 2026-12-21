@@ -726,6 +726,32 @@ fn a_name_of_255_bytes_before_its_terminating_zero_is_read_and_asked_and_one_mor
 }
 
 #[test]
+fn a_short_name_behind_a_long_chain_of_pointers_is_read() {
+    // `local` at 12, owning a record outside the internet class (ignored) whose data, at 29, is 129 pointers: the
+    // first to `local`, each of the others to the one before it. None adds a label.
+    let mut reply = vec![0, 0, 0x84, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+    reply.extend(b"\x05local\x00");
+    reply.extend([0, 16, 0, 2, 0, 0, 0, 120]);
+    let pointer = |to: usize| [0xc0 | (to >> 8) as u8, to as u8];
+    reply.extend(258u16.to_be_bytes());
+    reply.extend(pointer(12));
+    for hop in 1..129 {
+        reply.extend(pointer(29 + 2 * (hop - 1)));
+    }
+    // The SRV record, owned by `Desk.local`, whose target is a pointer to the last of them: 130 pointers to `local`.
+    reply.extend([4, b'D', b'e', b's', b'k', 0xc0, 12]);
+    reply.extend(SRV.to_be_bytes());
+    reply.extend([0, 1, 0, 0, 0, 120, 0, 8, 0, 0, 0, 0, 0, 80]);
+    reply.extend(pointer(29 + 2 * 128));
+    let records = dns::records(&reply).expect("the reply reads");
+    assert_eq!(
+        records.iter().map(|r| &r.data).collect::<Vec<_>>(),
+        [&Data::Service { host: "local".into(), port: 80 }],
+        "a short name was refused for the pointers it was read through"
+    );
+}
+
+#[test]
 fn a_long_name_compressed_through_earlier_names_is_read_whole() {
     // Three names the reply gives first, as the owners of records outside the internet class (ignored):
     // `local` at 12, `a.local` at 29 and `a.a.local` at 43, each but the first compressed through the one before.

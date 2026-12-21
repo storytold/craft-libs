@@ -352,9 +352,15 @@ impl SaneScanner {
                     }
                 }
                 // What the job sets is read back too: a driver may move one selection when a later option is set. Only
-                // a value the listing gives counts against it: an option the readback lists as inactive, or does not
-                // list, says nothing of what the driver will use, and some drivers mark a selection inactive while
-                // they keep it. The scan reports such settings as unconfirmed, as it does every hardware setting.
+                // a value the listing gives counts against it. An option the readback lists as inactive says nothing
+                // of what the driver will use, and some drivers mark a selection inactive while they keep it: the
+                // scan then reports that setting as unconfirmed, as it does every hardware setting.
+                let unread = |options: &[&str]| {
+                    job.iter()
+                        .filter_map(|operand| operand.split_once('='))
+                        .any(|(option, _)| options.contains(&option) && Options(&listing).inactive(option))
+                };
+                let unread = (unread(&["--source", "--duplex", "--adf-mode"]), unread(&["--mode"]));
                 for (option, sent) in job.iter().filter_map(|operand| operand.split_once('=')) {
                     if ["--source", "--mode", "--duplex", "--adf-mode"].contains(&option)
                         && Options(&listing).current(option).is_some_and(|kept| !kept.eq_ignore_ascii_case(sent))
@@ -400,7 +406,7 @@ impl SaneScanner {
                 if !moved {
                     let straightening =
                         m.deskew.as_deref().and_then(|option| Options(&listing).current(option)).map(|v| v.eq_ignore_ascii_case("yes"));
-                    return Ok(Ok((job, straightening)));
+                    return Ok(Ok((job, straightening, unread)));
                 }
             }
             Ok(Err(short()))
@@ -431,7 +437,7 @@ impl SaneScanner {
                     Err(error) => Err(error),
                 };
                 match covered {
-                    Ok((check, straightening)) => {
+                    Ok((check, straightening, unread)) => {
                         return Ok(SaneJob {
                             args: check,
                             glass: None,
@@ -454,11 +460,19 @@ impl SaneScanner {
                             // The options no setting was sent for may change before the scan; the result confirms
                             // what the pages show and reports the rest as unconfirmed.
                             hardware: Hardware {
-                                dpi: if m.dpi_readback.iter().any(|key| !m.dpi_flags.contains(key)) { m.dpi_readback.clone() } else { Vec::new() },
+                                // A driver with an option for one axis only says nothing of the other axis, so the
+                                // pages' own density is read for it too.
+                                dpi: if m.dpi_readback.iter().any(|key| !m.dpi_flags.contains(key))
+                                    || matches!(m.dpi_readback.as_slice(), ["--x-resolution"] | ["--y-resolution"])
+                                {
+                                    m.dpi_readback.clone()
+                                } else {
+                                    Vec::new()
+                                },
                                 deskew: m.deskew.clone().filter(|_| deskew.is_none()),
                                 // Its duplex switch included: that decides whether a feeder scans one side or two.
-                                source: m.expected.iter().any(|(option, _)| matches!(*option, "--source" | "--duplex" | "--adf-mode")),
-                                colour: m.expected.iter().any(|(option, _)| *option == "--mode"),
+                                source: unread.0 || m.expected.iter().any(|(option, _)| matches!(*option, "--source" | "--duplex" | "--adf-mode")),
+                                colour: unread.1 || m.expected.iter().any(|(option, _)| *option == "--mode"),
                                 size: sizes.iter().any(|&(_, index, ..)| index.is_none()),
                             },
                             device: self.device.clone().unwrap_or_else(|| format!("sane:{}", self.id)),
@@ -480,7 +494,7 @@ const SIZE_TOLERANCE_MM: f64 = 0.5;
 
 /// A job's operands once its read-back covers the paper, with whether the driver's own straightening reads on
 /// (`None` when its listing does not say); or why it cannot.
-type Covered = Result<(Vec<String>, Option<bool>), ScanError>;
+type Covered = Result<(Vec<String>, Option<bool>, (bool, bool)), ScanError>;
 
 /// A size in millimetres as a scanimage operand: three decimals at most, without trailing zeros.
 fn millimetres(value: f64) -> String {
@@ -895,9 +909,29 @@ mod geometry_tests {
             };
             scanner.prepare_with(Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
         };
-        assert!(prepare("ADF").is_ok());
+        assert!(!prepare("ADF").expect("a source the driver keeps").hardware.source, "a source read back as sent was left unconfirmed");
         let refused = prepare("Flatbed").err().expect("a source the driver changed is refused");
         assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+        // Read back as inactive, the source is neither refused nor confirmed.
+        let unread = prepare("inactive").expect("a source the driver lists as inactive is still scanned");
+        assert!(unread.hardware.source, "a source the driver did not read back was taken as confirmed");
+    }
+
+    #[test]
+    fn a_resolution_option_for_one_axis_leaves_the_pages_to_show_the_resolution() {
+        let (scanner, _) = SaneScanner::open_with(
+            "test",
+            "Test scanner",
+            || false,
+            |_, _| Ok("--source Flatbed [Flatbed]\n--mode Gray [Gray]\n--x-resolution 100|300|600dpi [300]\n".into()),
+        )
+        .expect("a glass");
+        let validate = |args: &[String], _: &dyn Fn() -> bool| {
+            Ok(if args.iter().any(|a| a == "--all-options") { "--x-resolution 100|300|600dpi [300]\n".to_owned() } else { String::new() })
+        };
+        let job = scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate);
+        let job = job.expect("a driver with one resolution option scans");
+        assert!(!job.hardware.dpi.is_empty(), "the axis the driver has no option for was taken as scanned at the chosen resolution");
     }
 
     #[test]

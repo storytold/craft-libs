@@ -6,6 +6,7 @@ use crate::runtime::egui::areas;
 use crate::runtime::memory::{MemoryStage, SaveKey, sub};
 use crate::runtime::windows::{self};
 use crate::style::UiTokens;
+use craft_behavior::overlay::Side;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -44,20 +45,37 @@ pub(crate) fn placement_id(id: Id) -> Id {
 
 /// Where the user left a layer hung from its anchor in its current opening, in the session tier: the size goes to the
 /// layer's placement store, the position only here, so it never reaches the saved tier and the next opening drops it.
+/// With the position goes the side of its anchor the layer stood on: placed at the position, the layer has no anchor
+/// side of its own, and its grips keep the side's pins (`window::Pinned`).
 #[derive(Clone, Copy, Default)]
 struct Dropped {
     pos: Option<[f32; 2]>,
+    side: Option<Side>,
 }
 
 fn dropped_id(id: Id) -> Id {
     sub(id, "dropped")
 }
 
-/// Whether the layer of `overlay` keeps where the user dropped it (`Dropped`): a movable layer hung from its anchor
-/// whose caller gives no offset. A caller that offsets the place keeps the move itself, so the layer follows its anchor
-/// at the caller's offset.
-fn keeps_drop(overlay: &crate::contract::Overlay) -> bool {
-    overlay.movable && matches!(overlay.place, Place::Anchored { offset: None, .. })
+/// The side of its anchor the layer `id` stood on when the user left it where it is in this opening ([`Dropped`]).
+pub(super) fn dropped_side(ctx: &Context, id: Id) -> Option<Side> {
+    let dropped = MemoryStage::peek_session::<Dropped>(ctx, dropped_id(id));
+    dropped.pos.and(dropped.side)
+}
+
+/// Forgets where the user left the layer `id` in its last opening: a layer that resizes from its start edge and that the
+/// user cannot move calls it as it appears, also when it opens again during its exit fade, so each opening centres it
+/// on its anchor at its saved size.
+pub(crate) fn forget_drop(ctx: &Context, id: Id) {
+    crate::runtime::memory::forget(ctx, dropped_id(id));
+}
+
+/// Whether the layer of `overlay` keeps where the user dropped it (`Dropped`): a layer hung from its anchor whose caller
+/// gives no offset and that is movable, or resizes from its start edge (`Overlay::resize_from_start`), so a resize by
+/// its end edge does not centre it again under the pointer. A caller that offsets the place keeps the move itself, so
+/// the layer follows its anchor at the caller's offset.
+pub(super) fn keeps_drop(overlay: &crate::contract::Overlay) -> bool {
+    (overlay.movable || overlay.resize_from_start) && matches!(overlay.place, Place::Anchored { offset: None, .. })
 }
 
 /// The one store of a layer's placement: the saved tier when `save` is set, else shown memory. A layer whose overlay
@@ -100,6 +118,16 @@ impl<'s> PlacementSlot<'s> {
         }
     }
 
+    /// The side of its anchor the layer stood on where the user left it in this opening ([`Dropped`]), read through the
+    /// stage: once the slot is read, the stage holds it and [`dropped_side`] no longer sees it.
+    pub(super) fn retained_side(&mut self) -> Option<Side> {
+        if self.controlled.is_some() || !self.anchored || !self.keeps_drop {
+            return None;
+        }
+        let dropped = *self.stage.session::<Dropped>(dropped_id(self.id));
+        dropped.pos.and(dropped.side)
+    }
+
     /// Stores `placement`. A movable layer hung from its anchor keeps the position for this opening only: a cancel
     /// that restores the placement from before its first move or resize puts it back on its anchor. One the user
     /// cannot move, or whose caller offsets it, keeps no position, so it follows its anchor.
@@ -109,7 +137,11 @@ impl<'s> PlacementSlot<'s> {
         }
         if self.anchored {
             if self.keeps_drop {
-                self.stage.session::<Dropped>(dropped_id(self.id)).pos = placement.pos;
+                let side = crate::runtime::overlay::placed_side(self.stage.ctx(), self.id);
+                let dropped = self.stage.session::<Dropped>(dropped_id(self.id));
+                dropped.pos = placement.pos;
+                // Placed at its position, the layer reports no side: the one it stood on before stays.
+                dropped.side = side.or(dropped.side);
             }
             *self.stored() = Placement { pos: None, ..placement };
         } else {

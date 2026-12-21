@@ -38,8 +38,9 @@ pub enum ErrorKind {
     Other,
 }
 
-/// A single eSCL submission whose end could not be confirmed. Every copy identifies
-/// only this submission, so a late acknowledgement cannot clear a later job.
+/// A single scanner job whose end could not be confirmed: an eSCL submission, or the job of a Linux
+/// scanner driver that was killed while it ran or whose end was not seen. Every copy identifies
+/// only this job, so a late acknowledgement cannot clear a later one.
 #[derive(Clone, Debug)]
 pub struct DeviceCheck(std::sync::Arc<std::sync::atomic::AtomicBool>);
 

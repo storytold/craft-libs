@@ -22,6 +22,7 @@ pub(crate) mod long_value;
 pub(crate) mod new_document;
 pub(crate) mod new_document_orientation;
 pub(crate) mod param_tabs;
+pub(crate) mod param_targets;
 pub(crate) mod params;
 pub(crate) mod password;
 pub(crate) mod path_row;
@@ -35,3 +36,5 @@ pub(crate) mod scale_styles_menu;
 pub(crate) mod section_list;
 pub(crate) mod size_model;
 pub(crate) mod text_edit_menu;
+
+pub mod wrapped_focus;

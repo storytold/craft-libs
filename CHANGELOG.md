@@ -29,6 +29,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
 
+### craft-ui-canvas: edge autoscroll moves at a deep zoom
+
+- `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
+  points instead of document units. A view zoomed in past about 2,000x scrolls during a slow edge drag, where it stood
+  still.
+- Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
+  screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
+
 ### craft-ui-contract: a live room in a memoized view
 
 - `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
@@ -1435,14 +1443,18 @@ Breaking (migrate as shown):
   may still be running waits for its check, as a settings change does on Windows. A rest alone does not refuse them.
   `SaneScanner::open_with_device_id` opens under a physical device ID, so opening is also refused beside another
   route's job on that device.
-  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions. A page is returned
+  A scan folder's marker is removed last, so a folder whose removal stops part-way still says whose it was.
+  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions, and the pages' own
+  density then says what the scan's resolution was. A source, colour or sides setting the driver reads back as
+  inactive is reported as unconfirmed. A page is returned
   only when its chunks make a whole PNG file, checksums included; the image itself is not decoded.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
   scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
   "unsupported" when no setting survives; a page size and orientation
   are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
   error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
-  with it; a file the final list cannot name is read from the scan folder, and the list's failure keeps Windows'
+  with it; a file the final list cannot name is read from the scan folder, when the job completed, and the list's
+  failure keeps Windows'
   code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
   out; the file limit, when it falls among complete files created at one moment, keeps those up to it; a final list
   that names no file no longer costs the completed files still in the scan folder; a file known to be completed
@@ -1454,11 +1466,16 @@ Breaking (migrate as shown):
   kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
   says so in its warning; a page saved before a stop that the final list names is read again from its file, so
   bytes saved while the driver was still writing it are not returned, also when a later entry of the list cannot
-  be read; and a settings change is refused
+  be read; such a page whose file is still there and cannot be read again is tried once more, then keeps its saved
+  bytes and fails the list; a file the final list names that cannot be read no longer costs the other completed
+  files still in the scan folder, and one that is gone leaves its place to no file the driver had not finished; a
+  completed page that still cannot be read when a stopped scan returns is said in the warning; and a settings
+  change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
-  the route check, and checking an alternative leaves a verified address at least half of it; a cancel the scanner
+  the route check, and checking an alternative, also one that passes, leaves a verified address at least half of
+  it; a job the scanner reports cancelled keeps a feeder fault reported with it in its reason; a cancel the scanner
   reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
   has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
   nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
@@ -1470,8 +1487,8 @@ Breaking (migrate as shown):
   network's scanners out; a scanner whose host name has a backslash in it, or is as long as DNS allows, is
   listed; and an eSCL scanner known to count pages whose count is larger than the documents received, with no PDF
   inspector to count their pages, returns its PDFs with a `warning` that the scan could not be confirmed complete.
-- A Linux scanner driver that a signal ends while it scans, with no stop asked for, leaves the device waiting for
-  its check (`check_before_retry`), as a driver killed here does.
+- A Linux scanner driver that a signal ends while it scans, with no stop asked for or by another signal than the
+  interrupt a stop sent, leaves the device waiting for its check (`check_before_retry`), as a driver killed here does.
 
 ## v0.1.0 — 2026-10-12
 

@@ -9,8 +9,11 @@ during cancellation by waiting on a private pipe. It receives no scanner data. T
 only after the group is ready. Neither program ships with this crate. `SaneJob::acquire` has
 `scanimage` write its pages to a unique folder under the process temporary directory;
 `SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
-independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
-write past them between checks. The crate removes the folder when the scan ends, and the warning or
+independently enforced storage quota. Choose a directory in which no other user can rename or replace
+the scan folder: its pages are read by path, and only that each is a whole PNG file is checked of what
+is found there. The crate's limits apply to returned data: `scanimage` can
+write past them between checks. The crate removes the folder when the scan ends, its marker last, so
+a removal that stops part-way leaves a folder that still says whose it was, and the warning or
 error names it if that fails. A driver still stopping then keeps its folder until no process of its
 group is left; the warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
 first, remains under the chosen directory and may contain document files. The driver runs in its own
@@ -105,7 +108,14 @@ process. A folder left to be removed once its driver stops, which then cannot be
   its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
   It keeps that place when the list could be read only in part, too.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
-  open, is read again once the job has stopped.
+  open, is read again once the job has stopped, or three seconds after the stop was asked for when
+  Windows has not confirmed it by then. A page that no read has given by the time the scan
+  returns is not in it: `warning` says so, and its file goes with the scan folder when the job ends.
+  A file the final list cannot name is looked for in the scan folder only when the job completed:
+  after a stop or a failure, a file the driver had not finished could be taken for it. Windows
+  documents no promise that a completed job's folder holds only finished files, so a page taken
+  this way is not a confirmed one: `warning` says the pages rest on Windows' count, and to check
+  that each is whole.
   A final list that names no file, or fewer files than Windows counted as completed, does not cost
   those still in the scan folder: they are read before the folder is removed, each in its place
   among the listed pages, and `warning` says so. A counted file the driver has removed is not there
@@ -114,7 +124,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   taken in the order they were created. Microsoft does not document that files complete in that
   order: a driver that finished a later file first could leave an unfinished page among those kept.
   The count names no file, so `warning` says when a scan's pages rest on it alone; a final list that
-  names every kept page confirms them, and nothing is said then.
+  names every kept page confirms them once each has been read again from the file it names, and
+  nothing is said then. A kept page whose file is gone, or cannot be read again, keeps the warning.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
   the paper has stopped moving. Check the actual source before giving device guidance.
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
@@ -161,8 +172,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
 - Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
   process. Other processes, including another instance of the same app, can still submit a scan.
 - Inspect `check_before_retry()` on `Acquisition`, `SaneScan` and `ScanError`. A returned `DeviceCheck`
-  means the previous submission or release is unconfirmed; on Linux, that the driver had to be killed
-  while it still ran, which can leave its job open on the scanner. Keep the documents that arrived.
+  means the previous submission or release is unconfirmed; on Linux, that the driver was killed
+  while it still ran, or ended in a way the scan could not see, which can leave its job open on the scanner. Keep the documents that arrived.
   The same device key remains blocked after cooldown (`ErrorKind::CheckRequired`). Only after
   independently verifying that the scanner is idle, call `DeviceCheck::confirm_idle()`. This
   acknowledges that job only. It sends no request and does not shorten the cooldown. The check
@@ -190,6 +201,11 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
 - Explicit addresses may resolve to loopback, link-local or private addresses (RFC 1918, IPv6 unique local).
   Proxies are off, redirects are refused, and a job location must stay inside the scanner's scan service.
 - Capability XML is read up to 2 MiB, a document up to 128 MiB, a job up to 512 MiB and 512 documents.
+- Documents are asked for uncompressed (`Accept-Encoding: identity`). Where the HTTP library decodes a
+  compressed response all the same, as when another crate of the build turns on its gzip support, it no
+  longer says how the response was framed. Such a document is read as one with no stated length: a cancel
+  while it arrives gives `ErrorKind::Cancelled` without that document, as for a response the scanner ends by
+  closing the connection.
 - A capability query never starts a job. Creating a job is never retried, since a timed-out request may
   already be feeding paper. A feeder that jams after delivering documents keeps the complete transfers
   and explains how the job ended in `warning`.

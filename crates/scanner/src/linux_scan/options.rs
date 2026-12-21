@@ -36,6 +36,13 @@ impl<'a> Options<'a> {
         choices.split('|').map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('[')).collect()
     }
 
+    /// Whether the listing gives the option as one the driver has and does not use now.
+    pub fn inactive(&self, key: &str) -> bool {
+        self.0.lines().any(|line| {
+            line.trim_start().strip_prefix(key).is_some_and(|rest| (rest.starts_with(' ') || rest.starts_with("[=")) && rest.ends_with("[inactive]"))
+        })
+    }
+
     pub fn current(&self, key: &str) -> Option<&'a str> {
         without_flags(self.value(key)?).rsplit_once(" [")?.1.strip_suffix(']')
     }
