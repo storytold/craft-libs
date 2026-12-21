@@ -1,6 +1,7 @@
 //! Outlines of curves (`PCvD` node lists), parametric shapes (`Shpe` objects) and compounds, in
 //! node space.
 
+use crate::Error;
 use crate::model::{Affine, Path, Point, Reader, SubPath};
 use crate::stream::{ObjId, Tag, Value};
 
@@ -47,9 +48,17 @@ impl OutlineBudget {
 
 /// The node-space outline of a curve, shape or compound node, and whether it fills even-odd.
 /// Instances (master-page or symbol copies) take the geometry of their master.
-pub(crate) fn outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine) -> Option<(Path, bool)> {
+///
+/// Many layers can share one object, and each call decodes it again: the outline, or what was decoded
+/// of one that could not be read, is charged to the document's work, and fails the read beyond it.
+pub(crate) fn outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine) -> Result<Option<(Path, bool)>, Error> {
     let mut budget = OutlineBudget { active: Vec::new(), visits: MAX_OUTLINE_VISITS, work: MAX_NODES, failed: false };
-    bounded_outline(r, id, class, world, &mut budget)
+    let outline = bounded_outline(r, id, class, world, &mut budget);
+    r.budget.spend(match &outline {
+        Some((path, _)) => path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum(),
+        None => MAX_NODES - budget.work,
+    })?;
+    Ok(outline)
 }
 
 fn bounded_outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &mut OutlineBudget) -> Option<(Path, bool)> {
