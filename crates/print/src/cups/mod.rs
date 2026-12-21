@@ -66,6 +66,9 @@ const GROUP_END: u8 = 0x03;
 const GROUP_PRINTER: u8 = 0x04;
 const TAG_INTEGER: u8 = 0x21;
 const TAG_BOOLEAN: u8 = 0x22;
+const TAG_TEXT_WITH_LANGUAGE: u8 = 0x35;
+const TAG_NAME_WITH_LANGUAGE: u8 = 0x36;
+const TAG_TEXT: u8 = 0x41;
 const TAG_NAME: u8 = 0x42;
 const TAG_KEYWORD: u8 = 0x44;
 const TAG_URI: u8 = 0x45;
@@ -934,6 +937,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The text of a `nameWithLanguage` or `textWithLanguage` value: a language and a text, each after
+/// its length as a non-negative SIGNED-SHORT (RFC 8010 §3.9), with nothing after them.
+fn text_with_language(value: &[u8]) -> Option<&[u8]> {
+    let mut r = Reader { bytes: value, pos: 0 };
+    let mut part = || {
+        let len = i16::from_be_bytes(r.array()?);
+        r.take(usize::try_from(len).ok()?)
+    };
+    let (_language, text) = (part()?, part()?);
+    (r.pos == value.len()).then_some(text)
+}
+
 fn check_queue_limit(max_queues: usize) -> Result<(), Error> {
     if !(1..=MAX_DISCOVERY_QUEUES).contains(&max_queues) {
         return Err(Error::Spool("CUPS discovery queue limit must be 1 through 65536".into()));
@@ -984,8 +999,14 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
             // requested here are never collections) are refused, not guessed.
             0x10..=0x33 | 0x35..=0x4A => {
                 let (name, value) = r.attribute().ok_or_else(malformed)?;
+                let value = match (group, name, tag) {
+                    (GROUP_PRINTER, "printer-name" | "printer-info", TAG_TEXT_WITH_LANGUAGE | TAG_NAME_WITH_LANGUAGE) => {
+                        text_with_language(value).ok_or_else(malformed)?
+                    }
+                    _ => value,
+                };
                 match (group, name, tag) {
-                    (GROUP_PRINTER, "printer-name", TAG_NAME) => {
+                    (GROUP_PRINTER, "printer-name", TAG_NAME | TAG_NAME_WITH_LANGUAGE) => {
                         if let Some(printer) = std::str::from_utf8(value).ok().filter(|n| !n.is_empty() && n.len() <= MAX_NAME) {
                             if names.len() >= max_queues {
                                 return Err(Error::Spool("too many CUPS destinations".into()));
@@ -997,7 +1018,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
                             names.push(printer.to_string());
                         }
                     }
-                    (GROUP_PRINTER, "printer-info", 0x41 | TAG_NAME) => {
+                    (GROUP_PRINTER, "printer-info", TAG_TEXT | TAG_NAME | TAG_TEXT_WITH_LANGUAGE | TAG_NAME_WITH_LANGUAGE) => {
                         // Human descriptions are text, not queue identifiers. Their u16
                         // wire length and the whole-response MAX_BODY cap bound allocation.
                         queue.info = std::str::from_utf8(value).map_err(|_| malformed())?.to_owned();
