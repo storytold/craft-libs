@@ -1756,7 +1756,10 @@ fn a_custom_row_and_its_nested_rows_draw_the_hosts_drawn_color() {
             if let Some(drawn) = cx.drawn_colors() {
                 rows = rows.drawn_colors(drawn);
             }
-            rows.show(ui).response
+            let shown = rows.show(ui);
+            assert!(shown.values.is_none(), "rendering the nested row leaves its input values unchanged");
+            assert!(!shown.changed && shown.events.is_empty(), "rendering the nested row records no edits");
+            shown.response
         })
         .companions(["tint", "green"])
         .full_width();
