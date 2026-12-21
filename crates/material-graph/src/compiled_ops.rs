@@ -29,7 +29,7 @@ pub const SPECS: &[Spec] = &[
         kind: "curve_keys",
         req: &["in"],
         opt: &[],
-        doc: "tone curve from Bezier keys: n, then per key k xk yk (point) lxk lyk (left handle) rxk ryk (right handle); ramp=1 draws the curve left to right instead of applying it",
+        doc: "tone curve from Bezier keys: n (at most 1024), then per key k xk yk (point) lxk lyk (left handle) rxk ryk (right handle); ramp=1 draws the curve left to right instead of applying it",
     },
     Spec {
         kind: "triangle_strips",
@@ -69,7 +69,12 @@ pub fn compute(kind: &str, id: u32, n: &Node, ins: &BTreeMap<String, Rc<Tex>>, s
     let need = |slot: &str| -> Result<&Tex, Error> { ins.get(slot).map(|r| r.as_ref()).ok_or_else(|| Error::MissingInput(id, slot.to_string())) };
     Ok(Some(match kind {
         "curve_keys" => {
-            let keys: Vec<CurveKey> = (0..f("n", 0.0).max(0.0) as usize)
+            // more keys than the table has entries could not show in it
+            let count = f("n", 0.0);
+            if count > CURVE_TABLE as f32 {
+                return Err(Error::BadParam(id, format!("more than {CURVE_TABLE} curve keys")));
+            }
+            let keys: Vec<CurveKey> = (0..count.max(0.0) as usize)
                 .map(|k| {
                     let g = |name: &str| f(&format!("{name}{k}"), 0.0);
                     CurveKey { point: [g("x"), g("y")], left: [g("lx"), g("ly")], right: [g("rx"), g("ry")] }
@@ -479,6 +484,15 @@ mod tests {
         let t = &Graph::parse(g).unwrap_or_else(|e| panic!("{e}")).evaluate(Some(64)).unwrap()["o"];
         assert!(t.px[10 * 64 + 1][0] > 0.9 && t.px[10 * 64 + 62][0] < 0.1, "{:?}", t.px[10 * 64 + 1]);
         assert_eq!(t.px[3 * 64 + 40], t.px[60 * 64 + 40]);
+    }
+
+    #[test]
+    fn a_key_count_from_a_hostile_text_is_refused() {
+        for n in ["1e6", "inf"] {
+            let g = format!("size 16\nnode 1 color r=0 g=0 b=0\nnode 2 curve_keys in=@1 n={n}\noutput o 2\n");
+            let r = Graph::parse(&g).unwrap_or_else(|e| panic!("{e}")).evaluate(Some(16));
+            assert!(matches!(r, Err(Error::BadParam(2, _))), "n={n}: {:?}", r.map(|o| o.len()));
+        }
     }
 
     fn eval(body: &str) -> Tex {
