@@ -535,13 +535,6 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
         clear_background(&mut labels, w, h, &ignored);
         labels
     });
-    // Whether any of a palette entry's pixels are left after the background.
-    let mut remains = vec![false; q.palette.len()];
-    for &l in cleared.iter().flatten() {
-        if let Some(r) = remains.get_mut(l as usize) {
-            *r = true;
-        }
-    }
     let (counts, boxes) = label_extents(&q.labels, cleared.as_deref().unwrap_or(&q.labels), w, q.palette.len());
     // Layers bottom → top: largest area first.
     let mut order: Vec<usize> = (0..q.palette.len()).filter(|&i| counts[i] > 0).collect();
@@ -570,8 +563,9 @@ fn prepare<'a>(src: Source<'a>, params: &TraceParams, max_anchors: usize, steps:
     // left out (see `Layers::ignored`).
     let left_out = left_out(&q.palette, params, ignore, &listed);
     let dropped = |ci: usize| {
-        (params.ignore_white && is_ignored(q.palette[ci], ignore) && !remains.get(ci).copied().unwrap_or(false))
-            || left_out.get(ci).copied().unwrap_or(false)
+        // The traced box is present exactly when some pixels of this color remain after clearing.
+        let remains = cleared.is_some() && boxes.get(ci).is_some_and(Option::is_some);
+        (params.ignore_white && is_ignored(q.palette[ci], ignore) && !remains) || left_out.get(ci).copied().unwrap_or(false)
     };
     let layers: Vec<(usize, usize)> = order.iter().copied().enumerate().filter(|&(_, ci)| !dropped(ci)).collect();
     // The listed colors that match none of the colors found.
