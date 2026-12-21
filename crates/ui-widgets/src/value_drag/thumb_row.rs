@@ -679,7 +679,7 @@ impl<const N: usize> RowRules<'_, N> {
     /// Translate between a wrapping row's stored coordinates and its accessible numerical coordinates.
     fn access_number(&self, i: usize, number: f64, offset: f64) -> f64 {
         match self.wrap {
-            Some(period) if offset != 0.0 => self.wrapped(&self.scale_of(i), number + offset.rem_euclid(period)),
+            Some(period) if offset.is_finite() && offset != 0.0 => self.wrapped(&self.scale_of(i), number + offset.rem_euclid(period)),
             _ => number,
         }
     }
@@ -1077,6 +1077,10 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
     #[prop]
     value_texts: Option<[Label; N]>,
+    /// Offsets the reported numbers of a wrapping row without moving its thumbs. Setting an
+    /// accessible number applies the inverse offset; pointer input and the bound values keep
+    /// their own coordinates. Rows that do not wrap ignore this offset.
+    #[prop(must_use, quantity = "offset in the wrapping value's units")]
     access_wrap_offset: f64,
     /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
@@ -1137,15 +1141,6 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
     pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
         self.track_face = Some(face);
         self.ltr_axis()
-    }
-
-    /// Offsets the reported numbers of a wrapping row without moving its thumbs. Setting an
-    /// accessible number applies the inverse offset; pointer input and the bound values keep
-    /// their own coordinates. Rows that do not wrap ignore this offset.
-    #[must_use]
-    pub fn access_wrap_offset(mut self, offset: f64) -> Self {
-        self.access_wrap_offset = if offset.is_finite() { offset } else { 0.0 };
-        self
     }
 
     /// What the values of this row may be.
