@@ -63,9 +63,10 @@ pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
 }
 
 /// Does the dictionary forbid `w` ([`forbidden`]) or the same spelling in other characters
-/// ([`Script::same_spelling`]), as typed or without its joiners?
+/// ([`Script::same_spelling`]), as typed or without its joiners? The other characters are found
+/// in `w` as typed and as the dictionary reads it ([`spellings_of`]).
 fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
-    let same = |x: &str| (script.same_spelling)(x).iter().any(|s| forbidden(d, s));
+    let same = |x: &str| spellings_of(script.same_spelling, d, x).any(|s| forbidden(d, &s));
     forbidden(d, w) || same(w) || (w.contains(crate::indic::is_joiner) && same(&w.replace(crate::indic::is_joiner, "")))
 }
 
@@ -78,8 +79,18 @@ fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
 fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
     let listed = |w: &str| d.check(w) || crate::in_user_dictionary(&w.to_lowercase());
     let variants = variants && !forbids_spelling(script, d, w);
-    let spelled = |x: &str| listed(x) || (variants && (script.variants)(x).iter().any(|v| listed(v)));
+    let spelled = |x: &str| listed(x) || (variants && spellings_of(script.variants, d, x).any(|v| listed(&v)));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
+}
+
+/// `spellings` of `x` as typed, then of `x` without the dictionary's `IGNORE` characters, as the
+/// dictionary reads it, when that differs. Typed, a spelling keeps what the user dictionary
+/// stores and what `ICONV` converts before the lookup drops those characters; without them, its
+/// letters are next to each other as in the dictionary's entries.
+fn spellings_of(spellings: fn(&str) -> Vec<String>, d: &AffixDict, x: &str) -> impl Iterator<Item = String> {
+    let read = d.without_ignored(x);
+    let read = if read == x { Vec::new() } else { spellings(&read) };
+    spellings(x).into_iter().chain(read)
 }
 
 /// A language's script, messages and choices for [`check`].

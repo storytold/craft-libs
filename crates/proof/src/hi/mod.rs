@@ -173,6 +173,16 @@ mod tests {
         // A dictionary that lists a word in a mix of the two forms knows it without the nukta.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nइ\u{095B}्ज\u{093C}त\n", &[]).unwrap();
         assert!(is_correct_with(&d, "इज्जत"));
+        // The other forms are those of the word as the dictionary reads it, without its IGNORE
+        // characters: here the forbidden क़ख़ग़ is still forbidden typed with an x after क.
+        let d =
+            AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nIGNORE x\n", "2\nक\u{093C}\u{0959}ग\u{093C}\n\u{0958}ख\u{093C}ग\u{093C}/F\n", &[])
+                .unwrap();
+        assert!(!is_correct_with(&d, "कx\u{093C}ख\u{093C}ग\u{093C}"));
+        // A word with more nukta letters than are mixed in every way is still found all one way
+        // or all the other.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "\u{095B}\u{095B}\u{095B}\u{095B}\u{095B}"));
         crate::hold_dictionary_tests();
         install_dictionary("SET UTF-8\n", dic).unwrap();
         let text = "ज\u{093C}रा मजा बाग।";

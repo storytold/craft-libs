@@ -99,6 +99,16 @@ impl AffixDict {
         self.is_forbidden(&self.normalize(w))
     }
 
+    /// `w` without the `IGNORE` characters, as [`Self::check`] drops them. `ICONV` is left to the
+    /// lookup, so a spelling built from this one is converted once; dropping them again changes
+    /// nothing.
+    pub(crate) fn without_ignored<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
+        if !w.contains(|c| self.ignore.contains(&c)) {
+            return std::borrow::Cow::Borrowed(w);
+        }
+        std::borrow::Cow::Owned(w.chars().filter(|c| !self.ignore.contains(c)).collect())
+    }
+
     /// Flag set of the stem `w`, whatever flags it carries.
     pub(super) fn stem_set(&self, w: &str) -> Option<&[u16]> {
         self.stem_lookup(w).map(|(_, set)| set)

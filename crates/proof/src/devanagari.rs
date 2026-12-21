@@ -44,7 +44,10 @@ const LOAN_LETTERS: [char; 5] = ['\u{0915}', '\u{0916}', '\u{0917}', '\u{091C}',
 /// Most loan letters in a word whose nukta is tried on and off: each one doubles the lookups.
 const MAX_LOAN_LETTERS: usize = 4;
 
-/// Most nukta letters in a word whose two forms are mixed in every way ([`nukta_forms`]).
+/// Most nukta letters in a word whose two forms are mixed in every way ([`nukta_forms`]): each
+/// one doubles the forms. A word with more is matched only all one way or all the other, so a
+/// dictionary entry with more nukta letters, in mixed forms, is found only as listed. Hindi words
+/// have far fewer.
 const MAX_MIXED_NUKTA_LETTERS: usize = 4;
 
 /// `w` in the other characters a dictionary may list it in: each of its nukta letters
