@@ -209,7 +209,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 && self.truncate_display.is_none()
                 && self.lengths.is_none()
                 && !self.round_trip_f32;
-            if let Some(decimals) = self.display_max_decimals.filter(|_| shows_decimals) {
+            if let Some(decimals) = self.display_max_decimals.or(self.typing_decimals).filter(|_| shows_decimals) {
                 slider = slider.text_decimals(decimals.min(12));
             }
             let slider = match grid {

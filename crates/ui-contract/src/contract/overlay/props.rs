@@ -306,6 +306,9 @@ pub struct Overlay {
     /// Whether an anchored `OverlayFit::Resizable` layer with no saved size opens at [`size`](Self::size) instead of taking
     /// the room its anchor leaves; the size is then the layer's own until the user resizes it.
     pub opens_at_size: bool,
+    /// Whether a layer hung centred from its anchor holds only its start edge across its side against a resize
+    /// ([`resize_from_start`](Self::resize_from_start)).
+    pub resize_from_start: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -360,6 +363,7 @@ impl Overlay {
             cap_floor: None,
             opening_height: None,
             opens_at_size: false,
+            resize_from_start: false,
             full_window: false,
         }
     }
@@ -617,6 +621,15 @@ impl Overlay {
     pub fn opening_size(mut self, size: Vec2) -> Overlay {
         self.size = Some(size);
         self.opens_at_size = true;
+        self
+    }
+
+    /// Sets whether a layer hung centred from its anchor (`Align::Center`) holds only its start edge across its side
+    /// (the left one, the right one under right to left) against a resize, instead of both: the user resizes it by its
+    /// end edge too, a resize keeps the start edge where it stands for the rest of that opening, and the next opening
+    /// centres it on its anchor again at the new size. A layer that is not centred holds its edges as before.
+    pub fn resize_from_start(mut self, on: bool) -> Overlay {
+        self.resize_from_start = on;
         self
     }
 
