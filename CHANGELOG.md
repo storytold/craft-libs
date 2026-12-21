@@ -1423,6 +1423,10 @@ Breaking (migrate as shown):
   `SaneScanner::open` and `SaneScanner::prepare` start a driver that opens the scanner, so they take the device's
   slot first: they return `Busy` while a job of the device runs in this process, and `CheckRequired` while one that
   may still be running waits for its check, as a settings change does on Windows. A rest alone does not refuse them.
+  `SaneScanner::open_with_device_id` opens under a physical device ID, so opening is also refused beside another
+  route's job on that device.
+  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions. A page is returned
+  only when its chunks make a whole PNG file, checksums included; the image itself is not decoded.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
   scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
   "unsupported" when no setting survives; a page size and orientation
@@ -1435,7 +1439,7 @@ Breaking (migrate as shown):
   before a stop is read again after it also when later files were created at its moment; a kept file the driver still
   had open as the stop was asked for is read again once the job has stopped; a final list that names fewer files
   than Windows counted no longer costs the completed files still in the scan folder, which are kept in their places
-  with a warning; and a settings change is refused
+  with a warning; a link put in a scan file's place is refused, not followed; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
@@ -1446,7 +1450,9 @@ Breaking (migrate as shown):
   routes, and reports `Unsupported` where the system cannot bind a socket to an interface; a timed read from a
   discovered scanner that a signal interrupts is tried again within the time left, not reported as unreachable; and
   a hostname route for one advertised address connects to that address, also when a lookup of the name would return
-  only another of the host's addresses; and the document size limit holds for the PDF an inspector returns as well.
+  only another of the host's addresses; the document size limit holds for the PDF an inspector returns as well; and
+  discovery counts the services and hosts it remembers for each link, so one network's records cannot keep another
+  network's scanners out.
 
 ## v0.1.0 — 2026-10-12
 

@@ -106,8 +106,26 @@ impl SaneScanner {
     }
 
     pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
-        let probes = Probes::hold(id, None)?;
-        Self::open_with(id, name, cancelled, |args, stop| options(id, args, stop, &probes))
+        Self::open_under(id, name, None, cancelled)
+    }
+
+    /// [`SaneScanner::open`] for a driver whose physical device is already known, such as a
+    /// [`crate::discovery::Device`]'s `id`. Opening starts the driver to read and try the scanner's settings, and
+    /// under the driver's own name alone that could run beside a job another route has on the device: with the ID
+    /// it is also refused while such a job runs, or waits for its check, in this process. The scanner it returns is
+    /// the one [`SaneScanner::with_device_id`] gives.
+    pub fn open_with_device_id(id: &str, name: &str, device: &str) -> Result<(Self, Capabilities), ScanError> {
+        Self::open_with_device_id_until(id, name, device, || false)
+    }
+
+    pub fn open_with_device_id_until(id: &str, name: &str, device: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
+        Self::open_under(id, name, Some(device), cancelled)
+    }
+
+    fn open_under(id: &str, name: &str, device: Option<&str>, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
+        let probes = Probes::hold(id, device)?;
+        let (scanner, capabilities) = Self::open_with(id, name, cancelled, |args, stop| options(id, args, stop, &probes))?;
+        Ok((Self { device: device.map(str::to_owned), ..scanner }, capabilities))
     }
 
     fn open_with(
@@ -613,10 +631,16 @@ mod geometry_tests {
             assert_eq!(scanner.prepare(settings).err().map(|e| e.kind()), Some(ErrorKind::Busy), "{taken}");
             job.unused();
         }
-        // Opening knows only the driver's own name, which every job of the driver holds.
+        // Opening holds the driver's own name, which every job of the driver has, and a device ID given with it.
         let job = guard::lease(&own).unwrap();
         assert_eq!(SaneScanner::open(&scanner.id, "desk").err().map(|e| e.kind()), Some(ErrorKind::Busy));
         job.unused();
+        for taken in [&own, &device] {
+            let job = guard::lease(taken).unwrap();
+            let opened = SaneScanner::open_with_device_id(&scanner.id, "desk", &device);
+            assert_eq!(opened.err().map(|e| e.kind()), Some(ErrorKind::Busy), "{taken}");
+            job.unused();
+        }
         // A job that may still be running waits for its check: the refusal names it.
         let check = crate::DeviceCheck::pending();
         let mut job = guard::lease(&device).unwrap();

@@ -73,9 +73,8 @@ impl<'a> Options<'a> {
             return (vec![0], Vec::new(), flags);
         }
         for &key in keys {
-            let Some(line) = self.value(key) else {
-                return (Vec::new(), Vec::new(), Vec::new());
-            };
+            // An axis the driver has no option for is neither set nor required: it may offer only one of the two.
+            let Some(line) = self.value(key) else { continue };
             let current = self.current(key).unwrap_or("").trim_end_matches("dpi");
             if let Ok(v) = current.parse() {
                 preferred.push(v);
@@ -590,6 +589,15 @@ mod tests {
         assert_eq!(fixed_y.dpi(), (vec![400], vec!["--resolution"]), "a fixed Y axis allows only its own value");
         assert_eq!(Options("--resolution 100|300dpi [300]\n--y-resolution 300dpi [inactive]").dpi(), (vec![100, 300], vec!["--resolution"]));
     }
+    #[test]
+    fn a_driver_with_one_axis_resolution_option_keeps_its_resolutions() {
+        for key in ["--x-resolution", "--y-resolution"] {
+            let listing = format!("{key} 100|200|300dpi [300]");
+            assert_eq!(Options(&listing).dpi(), (vec![100, 200, 300], vec![key]), "{key}");
+            assert!(Mode::from_options(Source::Glass, Colour::Gray, vec![], &Options(&listing)).is_some(), "{key}");
+        }
+    }
+
     #[test]
     fn fixed_defaults_do_not_invent_paper_sizes_or_resolution_switches() {
         let mode = Mode::from_options(Source::DeviceDefault, Colour::DeviceDefault, vec![], &Options("")).unwrap();
