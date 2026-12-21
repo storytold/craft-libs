@@ -451,7 +451,18 @@ pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]])
                     .flat_map(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |xx| (xx, yy)))
                     .filter(|&(xx, yy)| (xx, yy) != (x, y))
                     .filter_map(|(xx, yy)| pix.get(yy * w + xx).filter(|p| p[3] > 0.98));
-                if neighbours.all(|q| dist2(c, rgb255(q)) < 100.0) {
+                let flat_at = |xx: isize, yy: isize| {
+                    let (Ok(xx), Ok(yy)) = (usize::try_from(xx), usize::try_from(yy)) else { return false };
+                    xx < w && yy < h && pix.get(yy * w + xx).is_some_and(|q| q[3] > 0.98 && dist2(c, rgb255(q)) < 100.0)
+                };
+                // Adjacent flat strokes may have different colours. A run of three matching
+                // pixels in any direction still supplies a solid sample along the stroke.
+                let flat_run = || {
+                    [(1, 0), (0, 1), (1, 1), (1, -1)]
+                        .into_iter()
+                        .any(|(dx, dy)| (-2..=0).any(|start| (start..start + 3).all(|k| flat_at(x as isize + dx * k, y as isize + dy * k))))
+                };
+                if neighbours.all(|q| dist2(c, rgb255(q)) < 100.0) || flat_run() {
                     flat += 1;
                 }
             }
@@ -549,6 +560,20 @@ mod tests {
             });
             assert_eq!(flat_fraction(&pix, 24, 24, &palette), 0.0);
         }
+    }
+
+    #[test]
+    fn adjacent_thin_strokes_of_different_flat_colours_remain_flat_art() {
+        let palette = [[30, 90, 200], [210, 40, 50]];
+        let pix = blocks(24, 24, |x, y| {
+            if (8..10).contains(&x) && (3..21).contains(&y) {
+                let [r, g, b] = palette[x - 8];
+                [r, g, b, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        assert!(flat_fraction(&pix, 24, 24, &palette) > 0.99);
     }
 
     #[test]
