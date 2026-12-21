@@ -4,7 +4,7 @@ use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
-use super::{LeadAlign, ListRow, ProgressLayout, StripeLook};
+use super::{LabelLeast, LeadAlign, ListRow, ProgressLayout, StripeLook};
 use crate::buttons::{ControlPlace, Link};
 use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
@@ -70,19 +70,19 @@ pub(super) struct Sizes {
 
 /// The width of a table's leading label column (`ListRow::chip_column`): the chip's slot and the gap after it.
 pub(crate) fn chip_column_width(cx: &StyleCx<'_>) -> f32 {
-    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false);
+    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false, LabelLeast::Standard);
     sizes.icon + sizes.gap
 }
 
 /// The width of a table's chip strip (`ListRow::chip_strip`): the chip's slot with the row's padding at each side, so
 /// the chip stands centred in it.
 pub(crate) fn chip_strip_width(cx: &StyleCx<'_>) -> f32 {
-    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false);
+    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false, LabelLeast::Standard);
     sizes.icon + 2.0 * sizes.pad
 }
 
 impl Sizes {
-    pub(super) fn of(cx: &StyleCx<'_>, role: TypeRole, rows: RowHeight, sub_row: bool) -> Sizes {
+    pub(super) fn of(cx: &StyleCx<'_>, role: TypeRole, rows: RowHeight, sub_row: bool, label_least: LabelLeast) -> Sizes {
         let (control, tokens) = (cx.control(), cx.tokens);
         let thumbs = &tokens.size.thumb;
         let small = cx.control_of(ControlSize::Sm);
@@ -109,7 +109,10 @@ impl Sizes {
             pad: if place { tokens.space.pad.roomy } else { control.pad_x },
             gap: if place { control.gap.max(tokens.space.gap.section) } else { control.gap },
             trailing_pad: tokens.space.pad.regular,
-            min_label: MIN_LABEL_HEIGHTS * control.height,
+            min_label: match label_least {
+                LabelLeast::Standard => MIN_LABEL_HEIGHTS * control.height,
+                LabelLeast::Short => small.height,
+            },
             thumbs: [thumbs.sm, thumbs.md, thumbs.lg],
             thumb_pad: if tight { tokens.space.gap.tight } else { tokens.space.gap.stack },
             thumb_frame: tokens.stroke.thin,
@@ -223,7 +226,7 @@ impl ListRow<'_> {
     /// The height of a tree's row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item layout of a
     /// tree of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Tree, false).height(thumb, 1.0, detail)
+        Sizes::of(cx, TypeRole::Body, RowHeight::Tree, false, LabelLeast::Standard).height(thumb, 1.0, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at
@@ -240,6 +243,9 @@ pub(super) struct ItemWidth {
     pub(super) width: f32,
     pub(super) least: f32,
     pub(super) optional: bool,
+    /// The width of the item's short form (`ListRow::trailing_short`), the width the row gives it when the label lacks
+    /// room for the full forms.
+    pub(super) short: Option<f32>,
 }
 
 /// The measured widths a row is placed by.
@@ -303,6 +309,8 @@ pub(super) struct Placed {
     pub(super) label: Rect,
     pub(super) chip: Option<Rect>,
     pub(super) items: Vec<Option<Rect>>,
+    /// The texts with a short form show it: the label lacked room for the full forms.
+    pub(super) short: bool,
     /// The row's least width: the label at its least, the required items at theirs.
     pub(super) min_width: f32,
     /// The row's least width with every trailing item, optional ones included, at its width where the row has room.
@@ -399,15 +407,16 @@ impl ListRow<'_> {
         }
     }
 
-    /// Takes the toggle columns, their keys, the ones that do not flip in this row, the columns' alignments and the press the collection holds on the row from
-    /// the facts it recorded for this row: an end-aligned column's text ends at the cell's end (mirrored in a
-    /// right-to-left interface) and a numeric column's figures are tabular.
+    /// Takes the toggle columns, their keys, the ones that do not flip in this row, the columns' alignments and cuts and
+    /// the press the collection holds on the row from the facts it recorded for this row: an end-aligned column's text
+    /// ends at the cell's end (mirrored in a right-to-left interface), a numeric column's figures are tabular and a
+    /// line too long for its cell is cut as its column says.
     pub(super) fn adopt_facts(&mut self, env: &EnvView<'_>, id: egui::Id) {
         if let Some(facts) = env.facts_of(id) {
             self.toggle_columns.clone_from(&facts.toggles);
             self.toggle_keys.clone_from(&facts.toggle_keys);
             self.closed_toggles.clone_from(&facts.closed_toggles);
-            self.aligns = facts.aligns.iter().map(|(key, align, tabular)| (key.clone(), halign(*align), *tabular)).collect();
+            self.aligns = facts.aligns.iter().map(|(key, align, tabular, wrap)| (key.clone(), halign(*align), *tabular, *wrap)).collect();
             if self.pressed.is_none() {
                 self.pressed.clone_from(&facts.pressed);
             }
@@ -535,7 +544,11 @@ impl ListRow<'_> {
             .iter()
             .map(|trailing| {
                 let width = width(&trailing.item);
-                ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional }
+                let short = match &trailing.item {
+                    TrailingItem::Text { short: Some(_), .. } => Some(sizes.icon),
+                    _ => None,
+                };
+                ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional, short }
             })
             .collect();
         let lead = self.lead.as_ref().map(|column| {
@@ -654,9 +667,21 @@ impl ListRow<'_> {
         }
     }
 
-    /// The alignment of a column's text and whether its figures are tabular.
-    pub(super) fn align_of(&self, column: &ColumnKey) -> (HAlign, bool) {
-        self.aligns.iter().find(|(key, ..)| key == column).map_or((HAlign::Start, false), |(_, align, numeric)| (*align, *numeric))
+    /// The alignment of a column's text, whether its figures are tabular and how a line too long for its cell is cut.
+    pub(super) fn align_of(&self, column: &ColumnKey) -> (HAlign, bool, Wrap) {
+        self.aligns
+            .iter()
+            .find(|(key, ..)| key == column)
+            .map_or((HAlign::Start, false, Wrap::Elide), |(_, align, numeric, cut)| (*align, *numeric, *cut))
+    }
+
+    /// Where the thumbnail status badge lies: a status-icon-sized square inside the first thumbnail at its end-bottom corner
+    /// (mirrored in a right-to-left interface), so it adds no height. `None` without a status or a thumbnail.
+    pub(super) fn badge_slot(&self, placed: &Placed, sizes: &Sizes, rtl: bool) -> Option<Rect> {
+        let thumb = placed.first.filter(|_| self.thumb_status.is_some())?;
+        let side = sizes.mark.min(thumb.width()).min(thumb.height());
+        let x = if rtl { thumb.left() } else { thumb.right() - side };
+        Some(Rect::from_min_size(Pos2::new(x, thumb.bottom() - side), Vec2::splat(side)))
     }
 
     /// The look of the text cell of `column`.
@@ -690,7 +715,7 @@ impl ListRow<'_> {
         } else {
             sizes
         };
-        let items = &widths.items;
+        let full = &widths.items;
         let moved;
         let cells_of = if self.sub_row {
             let toggle = |key: &ColumnKey| self.toggle_columns.contains(key) || self.toggles.iter().any(|toggle| toggle.column == *key);
@@ -725,13 +750,26 @@ impl ListRow<'_> {
         let base = sizes.pad + lead_chip + self.stripe_room(sizes);
         let indent_full = self.indent_full(sizes);
         let end = band_width - sizes.trailing_pad;
-        let required: f32 = items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum();
+        let required = |items: &[ItemWidth]| -> f32 { items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum() };
+        // The short forms take over together once the full forms leave the label less than its least width.
+        let short =
+            full.iter().any(|item| item.short.is_some()) && end - required(full) - (base + indent_full + column + leading_width) < sizes.min_label;
+        let shortened: Vec<ItemWidth>;
+        let items: &[ItemWidth] = if short {
+            shortened = full.iter().map(|item| item.short.map_or(*item, |width| ItemWidth { width, least: width, ..*item })).collect();
+            &shortened
+        } else {
+            full
+        };
+        let required = required(items);
         let mut used = required;
         let mut kept: Vec<bool> = items.iter().map(|item| !item.optional).collect();
+        // An optional item stays while it fits at its least beside the required items at their widths; the shrink
+        // step below narrows it, so it drops only where even its least would take the label's least width.
         for (at, item) in items.iter().enumerate() {
-            if item.optional && end - (used + item.width + sizes.gap) - (base + indent_full + column + leading_width) >= sizes.min_label {
+            if item.optional && end - (used + item.least + sizes.gap) - (base + indent_full + column + leading_width) >= sizes.min_label {
                 kept[at] = true;
-                used += item.width + sizes.gap;
+                used += item.least + sizes.gap;
             }
         }
         // A row that lacks room for the label's least width narrows its kept items and its indent by the shrink rule of
@@ -810,10 +848,10 @@ impl ListRow<'_> {
             .filter_map(|(at, ..)| columns.iter().find(|(column, _)| *column == self.toggles[*at].column))
             .map(|(_, cell)| if rtl { cell.left() } else { cell.right() })
             .collect();
-        let least: f32 = widths.items.iter().filter(|item| !item.optional).map(|item| item.least + sizes.gap).sum();
+        let least: f32 = full.iter().filter(|item| !item.optional).map(|item| item.short.unwrap_or(item.least) + sizes.gap).sum();
         let min_width = lead + trail + base + column + leading_width + sizes.min_label + least + sizes.trailing_pad;
         // Every item, optional ones included: at its ideal width the row shows everything.
-        let all: f32 = widths.items.iter().map(|item| item.width + sizes.gap).sum();
+        let all: f32 = full.iter().map(|item| item.width + sizes.gap).sum();
         let ideal_width = min_width - least + all;
         let label = match &self.document {
             // Centred document text centres on the row, not on what the leading parts leave it: the label keeps the same
@@ -840,6 +878,7 @@ impl ListRow<'_> {
             extras,
             label,
             items,
+            short,
             min_width,
             ideal_width,
         }

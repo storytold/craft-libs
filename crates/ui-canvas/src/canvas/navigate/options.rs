@@ -59,6 +59,8 @@ pub struct NavigationOptions {
     pub touchpad_glide: bool,
     /// What the middle button does over the canvas background. `Pan`.
     pub middle_button: craft_behavior::MiddleButton,
+    /// Whose a middle press on the canvas background is: the canvas's own navigation, or the tool's. `Canvas`.
+    pub middle_press: MiddlePress,
     /// The middle-button scroll runs the other way. Off.
     pub invert_middle: bool,
     /// Wheel and pinch zoom run the other way, on a canvas without a view too. Off.
@@ -68,6 +70,20 @@ pub struct NavigationOptions {
     /// A wheel or pinch zoom with the pointer off the document (on the pasteboard) keeps the point under the pointer
     /// still instead of the document's nearest point. Off.
     pub zoom_at_pointer_off_document: bool,
+}
+
+/// Whose a middle press on a canvas with a view is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MiddlePress {
+    /// The canvas's: a middle drag pans the view or the press latches an autoscroll, as [`NavigationOptions::middle_button`]
+    /// says, and the tool never sees it.
+    #[default]
+    Canvas,
+    /// The tool's: the canvas neither pans nor autoscrolls on the middle button, and the tool host offers the press to
+    /// the tool (`CanvasTool::takes`) like any other, as on a canvas without a view (an app whose middle drag zooms
+    /// on one platform: TextureCraft's 2D view on macOS).
+    Tool,
 }
 
 /// How a middle-button autoscroll runs: its speed, what its release does and what ends it.
@@ -130,6 +146,7 @@ impl Default for NavigationOptions {
             eased_wheel_zoom: false,
             touchpad_glide: false,
             middle_button: craft_behavior::MiddleButton::default(),
+            middle_press: MiddlePress::Canvas,
             invert_middle: false,
             invert_wheel_zoom: false,
             middle_autoscroll: MiddleAutoscrollFeel::Edge,

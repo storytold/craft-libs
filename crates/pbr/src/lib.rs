@@ -75,7 +75,7 @@ use rayon::prelude::*;
 
 pub use brdf::{MAX_SPECULAR, MIN_DIRECT_ROUGHNESS, Material, Visibility, try_environment_brdf};
 #[cfg(feature = "materialx")]
-pub use convert_materialx::try_from_materialx;
+pub use convert_materialx::{try_from_factored_materialx, try_from_materialx};
 #[cfg(feature = "mesh")]
 pub use convert_mesh::try_from_mesh;
 pub use environment::{ColorEncoding, ENVIRONMENTS, EnvImage, Environment, MAX_RADIANCE, default_environment, dir_of, uv_of};
