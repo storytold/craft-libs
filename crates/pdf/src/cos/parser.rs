@@ -301,22 +301,31 @@ impl<'a> Lexer<'a> {
     }
 
     /// The dictionary starting at `<<`. A nested one that the document has met before, byte for
-    /// byte at the same depth, is the earlier parse; it counts the same nodes against the budget.
+    /// byte at the same depth, is the earlier parse; it counts the same nodes against the budget
+    /// and records the same syntax repairs.
     fn dict_at(&mut self, depth: usize) -> Result<Object, CosError> {
         let start = self.pos;
         let shared = self.shared.filter(|_| depth > 0);
-        if let Some((dict, len, nodes)) = shared.and_then(|s| s.find(self.data, start, depth)) {
-            self.pos = start.saturating_add(len).min(self.data.len());
-            self.nodes = self.nodes.saturating_add(nodes);
+        if let Some(found) = shared.and_then(|s| s.find(self.data, start, depth)) {
+            self.pos = start.saturating_add(found.len).min(self.data.len());
+            self.nodes = self.nodes.saturating_add(found.nodes);
             self.large_child = true;
             if self.over_budget() {
                 return Err(self.err("object too large"));
             }
-            return Ok(Object::Dict(dict));
+            note_syntax_repair(found.repairs);
+            return Ok(Object::Dict(found.dict));
         }
         let (nodes, outer_large) = (self.nodes, std::mem::replace(&mut self.large_child, false));
+        // The repairs of this dictionary's own parse, kept with it when it is offered for sharing.
+        let outer_repairs = shared.map(|_| swap_syntax_repairs(0));
         self.pos += 2;
         let body = self.dict_body(depth);
+        let repairs = outer_repairs.map_or(0, |outer| {
+            let own = swap_syntax_repairs(outer);
+            note_syntax_repair(own);
+            own
+        });
         let inner_large = std::mem::replace(&mut self.large_child, outer_large);
         let dict = body?;
         let span = self.data.get(start..self.pos).unwrap_or_default();
@@ -325,7 +334,7 @@ impl<'a> Lexer<'a> {
         if let Some(shared) = shared
             && !inner_large
         {
-            shared.offer(span, depth, self.nodes.saturating_sub(nodes), &dict);
+            shared.offer(span, depth, self.nodes.saturating_sub(nodes), repairs, &dict);
         }
         self.large_child = outer_large || inner_large || span.len() >= SHARE_FROM;
         Ok(Object::Dict(dict))
@@ -511,14 +520,26 @@ struct SharedDict {
     depth: usize,
     /// Nodes the dictionary's own parse built below it.
     nodes: usize,
+    /// The syntax repairs its parse made (see [`swap_syntax_repairs`]), none for most.
+    repairs: u8,
     dict: Dict,
     hits: AtomicUsize,
 }
 
+/// A kept dictionary found again ([`SharedDicts::find`]).
+struct Reused {
+    dict: Dict,
+    /// Its length in bytes.
+    len: usize,
+    /// Nodes its parse built below it.
+    nodes: usize,
+    /// The syntax repairs its parse made.
+    repairs: u8,
+}
+
 impl SharedDicts {
-    /// The dictionary, its byte length and its node count, if `data[at..]` starts with the bytes
-    /// of one kept at `depth`.
-    fn find(&self, data: &[u8], at: usize, depth: usize) -> Option<(Dict, usize, usize)> {
+    /// The dictionary kept at `depth` whose bytes `data[at..]` starts with.
+    fn find(&self, data: &[u8], at: usize, depth: usize) -> Option<Reused> {
         if self.count.load(Ordering::Relaxed) == 0 {
             return None;
         }
@@ -531,13 +552,13 @@ impl SharedDicts {
             e.depth == depth && rest.get(tail..n).is_some_and(|t| e.bytes.get(tail..) == Some(t)) && rest.get(..n) == Some(&e.bytes[..])
         })?;
         found.hits.fetch_add(1, Ordering::Relaxed);
-        Some((found.dict.clone(), found.bytes.len(), found.nodes))
+        Some(Reused { dict: found.dict.clone(), len: found.bytes.len(), nodes: found.nodes, repairs: found.repairs })
     }
 
-    /// Keep `dict`, parsed from `bytes` at `depth`, if it is large enough and there is room. When
+    /// Keep `dict`, parsed from `bytes` at `depth` with the syntax repairs `repairs`, if it is large enough and there is room. When
     /// full, it replaces the oldest kept dictionaries that no copy has reused yet, and only when
     /// that makes room: a dictionary that would not fit beside the reused ones evicts nothing.
-    fn offer(&self, bytes: &[u8], depth: usize, nodes: usize, dict: &Dict) {
+    fn offer(&self, bytes: &[u8], depth: usize, nodes: usize, repairs: u8, dict: &Dict) {
         let w = weight(bytes.len(), nodes);
         if bytes.len() < SHARE_FROM || w > SHARED_BYTES {
             return;
@@ -557,7 +578,7 @@ impl SharedDicts {
             let Some(unused) = entries.iter().position(|e| e.hits.load(Ordering::Relaxed) == 0) else { return };
             entries.remove(unused);
         }
-        entries.push(Arc::new(SharedDict { bytes: bytes.into(), depth, nodes, dict: dict.clone(), hits: AtomicUsize::new(0) }));
+        entries.push(Arc::new(SharedDict { bytes: bytes.into(), depth, nodes, repairs, dict: dict.clone(), hits: AtomicUsize::new(0) }));
         self.count.store(entries.len(), Ordering::Relaxed);
     }
 }
