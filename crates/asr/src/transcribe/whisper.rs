@@ -325,7 +325,9 @@ pub(crate) fn repeated_tail(text: &[u32]) -> Option<usize> {
         }
         let tail = &text[text.len() - n * reps..];
         if (1..reps).all(|r| tail[r * n..(r + 1) * n] == tail[..n]) {
-            return Some(n * (reps - 1));
+            // Ten times one token is also five times a pair of it: what is kept is the shortest unit.
+            let unit = (1..n).find(|&unit| tail[unit..] == tail[..tail.len() - unit]).unwrap_or(n);
+            return Some(tail.len() - unit);
         }
     }
     None
@@ -433,6 +435,9 @@ mod tests {
         let looped: Vec<u32> = [7, 8].into_iter().chain([1, 2, 3].repeat(5)).collect();
         let extra = repeated_tail(&looped).expect("five repeats are a loop");
         assert_eq!(looped[..looped.len() - extra], [7, 8, 1, 2, 3]);
+        // One token at a time, as the engine decodes: it stops at the first length that is a loop.
+        let (length, extra) = (1..20).find_map(|n| Some((n, repeated_tail(&vec![7; n])?))).expect("one token over and over is a loop");
+        assert_eq!(length - extra, 1, "a single token is kept once too");
         assert_eq!(repeated_tail(&[1, 2, 3].repeat(4)), None, "a phrase said four times is still speech");
     }
 

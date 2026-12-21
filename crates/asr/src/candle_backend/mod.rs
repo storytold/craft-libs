@@ -93,7 +93,9 @@ impl WhisperEngine {
     /// published Whisper model's does.
     pub fn load_manifest(dir: &Path, manifest: &ModelManifest) -> Result<Self, AsrError> {
         manifest.validate().map_err(|error| AsrError::provider(format!("the model manifest is damaged: {error}")))?;
-        Self::from_assets(verified_assets(dir, manifest)?, Device::Cpu)
+        let mut assets = verified_assets(dir, manifest)?;
+        let (config, tokenizer) = (asset(&mut assets, "config.json")?, asset(&mut assets, "tokenizer.json")?);
+        Self::build(&config, &tokenizer, || asset(&mut assets, "model.safetensors"), Device::Cpu)
     }
 
     /// Load any Whisper model from a folder the user chose: `config.json`, `tokenizer.json` and
@@ -105,25 +107,18 @@ impl WhisperEngine {
     /// model writes. The files are still untrusted input: their sizes are bounded and
     /// `config.json` is checked as in [`WhisperEngine::load_manifest`].
     pub fn load_folder(dir: &Path) -> Result<Self, AsrError> {
-        let mut assets = HashMap::new();
-        for (name, limit) in [("config.json", MAX_JSON_BYTES), ("tokenizer.json", MAX_JSON_BYTES), ("model.safetensors", MAX_WEIGHTS_BYTES)] {
-            assets.insert(name.to_string(), bounded_read(&dir.join(name), limit)?);
-        }
-        Self::from_assets(assets, best_device())
+        let read = |name: &str, limit| bounded_read(&dir.join(name), limit);
+        let (config, tokenizer) = (read("config.json", MAX_JSON_BYTES)?, read("tokenizer.json", MAX_JSON_BYTES)?);
+        Self::build(&config, &tokenizer, || read("model.safetensors", MAX_WEIGHTS_BYTES), best_device())
     }
 
-    fn from_assets(mut assets: HashMap<String, Vec<u8>>, device: Device) -> Result<Self, AsrError> {
-        let config_bytes = asset(&mut assets, "config.json")?;
-        let config: Config =
-            serde_json::from_slice(&config_bytes).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
+    /// `weights` is called once the config and the tokenizer are accepted, so a folder that isn't a
+    /// usable model is refused before gigabytes are read.
+    fn build(config: &[u8], tokenizer: &[u8], weights: impl FnOnce() -> Result<Vec<u8>, AsrError>, device: Device) -> Result<Self, AsrError> {
+        let config: Config = serde_json::from_slice(config).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
         validate_config(&config)?;
-        let tokenizer_bytes = asset(&mut assets, "tokenizer.json")?;
-        let tokenizer = Tokenizer::from_json(&String::from_utf8_lossy(&tokenizer_bytes))
+        let tokenizer = Tokenizer::from_json(&String::from_utf8_lossy(tokenizer))
             .map_err(|error| AsrError::provider(format!("cannot read the tokenizer: {error}")))?;
-        let weights = asset(&mut assets, "model.safetensors")?;
-        if weights.is_empty() {
-            return Err(AsrError::provider("the weights file is empty"));
-        }
         let special = |name: &str| tokenizer.special_id(name).ok_or_else(|| AsrError::provider(format!("the tokenizer has no {name}")));
         let (sot, transcribe, no_ts, eot) =
             (special("<|startoftranscript|>")?, special("<|transcribe|>")?, special("<|notimestamps|>")?, special("<|endoftext|>")?);
@@ -137,6 +132,10 @@ impl WhisperEngine {
             return Err(AsrError::provider("the tokenizer names a token the model's vocabulary does not have"));
         }
         let suppress = config.suppress_tokens.clone();
+        let weights = weights()?;
+        if weights.is_empty() {
+            return Err(AsrError::provider("the weights file is empty"));
+        }
         let model = Model::load_on(config, weights, device).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
         Ok(WhisperEngine { model, tokenizer, sot, transcribe, no_ts, eot, no_speech, suppress, timestamp_begin, languages })
     }
@@ -675,19 +674,15 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_user_folder_is_an_error_that_names_the_file() {
+    fn a_damaged_user_folder_is_refused_before_its_weights_are_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let load = || WhisperEngine::load_folder(dir.path()).err().map(|error| error.to_string()).unwrap_or_default();
-        assert!(load().contains("config.json"), "{}", load());
+        assert!(load().contains("config.json"), "the missing file is named: {}", load());
         for name in ["config.json", "tokenizer.json"] {
             std::fs::write(dir.path().join(name), "{}").expect("write");
         }
-        // Sparse, so the size is claimed without being written.
-        let weights = std::fs::File::create(dir.path().join("model.safetensors")).expect("create");
-        weights.set_len(MAX_WEIGHTS_BYTES + 1).expect("set_len");
-        assert!(load().contains("model.safetensors"), "{}", load());
-        weights.set_len(8).expect("set_len");
-        assert!(load().contains("config"), "{}", load());
+        // There are no weights: reading them first would report that instead.
+        assert!(load().contains("config is damaged"), "{}", load());
     }
 
     #[test]
