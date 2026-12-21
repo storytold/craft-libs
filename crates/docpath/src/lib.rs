@@ -383,11 +383,11 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
     }
 
     fn valid_share(share: &str) -> bool {
-        !share.is_empty() && !share.chars().any(is_sep)
+        !share.is_empty() && !matches!(share, "." | "..") && !share.chars().any(is_sep)
     }
 
     fn valid_host(host: &str) -> bool {
-        valid_share(host) && !host.contains(':') && !matches!(host, "." | ".." | "?")
+        valid_share(host) && !host.contains(':') && host != "?"
     }
 
     let rest = rest.split(['?', '#']).next().unwrap_or_default();

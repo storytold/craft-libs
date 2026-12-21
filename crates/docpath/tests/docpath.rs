@@ -163,9 +163,11 @@ fn file_url_requires_valid_escapes_and_network_components() {
     let invalid = [
         "file:///tmp/report%2G.pdf",
         "file://host:445/share/x",
+        "file://host/.",
         "file://./share/x",
         "file://%3F/share/x",
         "file:////host/",
+        "file:////host/..",
         "file:////host%2Fshare",
         "file:////%3F/UNC/host/",
         "file:////%3F/UNC/host:445/share/x",
