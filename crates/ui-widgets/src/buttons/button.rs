@@ -1,5 +1,6 @@
 //! `Button`: a push button with an optional leading icon or picture, a trailing icon and a busy state.
 
+use super::ControlPlace;
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use crate::contract::{
     Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
@@ -25,6 +26,10 @@ use std::sync::Arc;
 /// The part a loading button shows its spinner in.
 const SPINNER: PartKey = PartKey::new("spinner");
 
+/// The minimum size of the desktop Home New button.
+const HOME_ACTION_MIN_SIZE: Vec2 = Vec2::new(130.0, 32.0);
+/// The minimum size of the desktop Home Open button.
+const HOME_OPEN_MIN_SIZE: Vec2 = Vec2::new(130.0, 30.0);
 /// The part a button with a picture shows it in, in the leading icon's place.
 const PICTURE: PartKey = PartKey::new("picture");
 
@@ -436,6 +441,25 @@ impl Component for Button<'_> {
             let gap = cx.tokens.space.gap.tight;
             (style.metrics.padding.start, style.metrics.padding.end) = (gap, gap);
             style.metrics.min_size.x = style.metrics.min_size.x.max(style.metrics.min_size.y);
+        }
+        match cx.env::<ControlPlace>() {
+            ControlPlace::HomeAction => {
+                style.text.role = TypeRole::BodyStrong;
+                style.metrics.min_size = style.metrics.min_size.max(HOME_ACTION_MIN_SIZE);
+            }
+            ControlPlace::HomeOpen => {
+                style.text.role = TypeRole::BodyStrong;
+                style.metrics.min_size = style.metrics.min_size.max(HOME_OPEN_MIN_SIZE);
+            }
+            ControlPlace::HomeNavigation => {
+                style.text.role = TypeRole::BodyStrong;
+                style.metrics.min_size.y = style.metrics.min_size.y.max(32.0);
+            }
+            ControlPlace::HomeCommunity => {
+                style.text.role = TypeRole::Body;
+                style.metrics.min_size.y = style.metrics.min_size.y.max(28.0);
+            }
+            _ => {}
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
