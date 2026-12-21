@@ -336,9 +336,11 @@ fn trace_line(
     let coarse = width(&runs);
     let ink = Ink { img, color: ink, reach: (max_width / 2.0).ceil().clamp(1.0, 64.0) as i64 + 2 };
     let (mut widths, mut soft, mut read) = (vec![], 0usize, 0usize);
+    let mut old = Vec::new();
     for r in &mut runs {
         let n = r.pts.len();
-        let old = r.pts.clone();
+        old.clear();
+        old.extend_from_slice(&r.pts);
         for i in 0..n {
             // A junction stays where its pixels put it.
             let end = if i == 0 {
@@ -370,8 +372,9 @@ fn trace_line(
     }
     // The stroke is as wide as the ink at the line's middle point (where no ink could be read, as
     // wide as its pixels make it).
-    widths.sort_by(f64::total_cmp);
-    let width = widths.get(widths.len() / 2).copied().unwrap_or(coarse).clamp(0.25, max_width.max(1.0));
+    let mid = widths.len() / 2;
+    let width = if widths.is_empty() { coarse } else { *widths.select_nth_unstable_by(mid, f64::total_cmp).1 };
+    let width = width.clamp(0.25, max_width.max(1.0));
     // Each end goes where the ink ends, less the half width its cap adds. The cap is square when
     // the ends wide enough to tell are, taken together: the ink reaches as far a third of the width to either side
     // of the line's middle as along it, where a round end stops short by a seventh of the width.
