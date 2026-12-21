@@ -369,7 +369,11 @@ fn grip_rig(values: Vec<f64>) -> GripRig {
     let values = Rc::new(RefCell::new(values));
     let (seen, held) = (events.clone(), values.clone());
     let peaks: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
-    let grips = [WaveGrip::new("start", "Start"), WaveGrip::new("loopStart", "Loop start"), WaveGrip::new("loopEnd", "Loop end").reset(RESET)];
+    let grips = [
+        WaveGrip::new("start", "Start"),
+        WaveGrip::new("loopStart", "Loop start").shift_fine_arrows(true),
+        WaveGrip::new("loopEnd", "Loop end").reset(RESET),
+    ];
     let mut fixture = Fixture::new(move |ui| {
         if ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("exercise the second pass");
@@ -483,6 +487,42 @@ fn a_grip_scales_only_the_travel_made_with_alt_down() {
     let end = from + by * 3.0;
     rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(end)]).release_at(end);
     assert!((rig.values.borrow()[2] - fine - plain).abs() < 1e-6, "releasing Alt keeps the fine adjustment");
+}
+
+/// The middle grip opts into Shift as a fine modifier. In particular, Command+Arrow on macOS
+/// steps over the waveform instead of jumping to one of the ends.
+#[trial]
+fn a_grip_can_take_fine_shift_and_coarse_command_arrows() {
+    use craft_host::target::Os;
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        let start = 0.5;
+        let mut rig = grip_rig(vec![0.1, start, 0.9]);
+        rig.fixture.os(os).settle();
+        let node = rig.fixture.by_label("Loop start").expect("loop start grip").node;
+        for _ in 0..rig.fixture.tree().keys().len() {
+            if rig.fixture.tree().focused_key() == node {
+                break;
+            }
+            rig.fixture.key(Key::Tab, Modifiers::NONE);
+        }
+        let mut press = |key, mods| {
+            rig.fixture.key(key, mods);
+            assert_eq!(rig.fixture.tree().focused_key(), node, "{os:?} {key:?} keeps grip focus");
+            rig.values.borrow()[1]
+        };
+        let plain = press(Key::ArrowRight, Modifiers::NONE) - start;
+        let fine = press(Key::ArrowUp, Modifiers::SHIFT) - start - plain;
+        assert!(fine > 0.0 && fine < plain);
+        assert!((press(Key::ArrowLeft, Modifiers::ALT) - start - plain).abs() < 1e-9);
+        assert!((press(Key::ArrowDown, Modifiers::NONE) - start).abs() < 1e-9);
+        let coarse = press(Key::ArrowRight, Modifiers::COMMAND) - start;
+        assert!(coarse > plain && start + coarse < 1.0);
+        assert!((press(Key::ArrowLeft, Modifiers::COMMAND) - start).abs() < 1e-9);
+        assert!((press(Key::ArrowUp, Modifiers::COMMAND) - start - coarse).abs() < 1e-9);
+        assert!((press(Key::ArrowDown, Modifiers::COMMAND) - start).abs() < 1e-9);
+        assert!(press(Key::Home, Modifiers::NONE) < start - coarse);
+        assert!(press(Key::End, Modifiers::NONE) > start + coarse);
+    }
 }
 
 /// A moving grip must keep keyboard focus, with a single edit for the focused grip even on a second pass.

@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::{
-    Axis, CancelReason, CursorIcon, DragSegments, EditEvent, GestureId, HitLevel, HitPriority, KeyRole, Metrics, Mixed, NavMove, PartKey,
-    PointerButton, PressPhase, PressState, Sense, ValueDrag,
+    Axis, CancelReason, CursorIcon, DragSegments, EditEvent, GestureId, Granularity, HitLevel, HitPriority, KeyRole, Metrics, Mixed, NavMove,
+    PartKey, PointerButton, PressPhase, PressState, Sense, ValueDrag,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
@@ -203,12 +203,14 @@ pub struct WaveGrip {
     pub accent: bool,
     /// The value a double click or the Reset key restores.
     pub reset: f64,
+    /// Whether Shift steps finely and the platform command modifier steps coarsely.
+    pub shift_fine_arrows: bool,
 }
 
 impl WaveGrip {
     /// A grip keyed `key` named `label`, with no mark, not in the accent, reset to 0.
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Label>) -> Self {
-        WaveGrip { key: key.into(), label: label.into(), mark: None, mark_end: false, accent: false, reset: 0.0 }
+        WaveGrip { key: key.into(), label: label.into(), mark: None, mark_end: false, accent: false, reset: 0.0, shift_fine_arrows: false }
     }
 
     /// The mark drawn at the foot of the line.
@@ -236,6 +238,14 @@ impl WaveGrip {
     #[must_use]
     pub fn reset(mut self, reset: f64) -> Self {
         self.reset = reset;
+        self
+    }
+
+    /// Give Shift+Arrow the same fine step as Alt+Arrow and Ctrl+Arrow (Command on macOS) the coarse step.
+    /// By default Shift steps coarsely. Dragging and accessibility actions are unchanged.
+    #[must_use]
+    pub fn shift_fine_arrows(mut self, enabled: bool) -> Self {
+        self.shift_fine_arrows = enabled;
         self
     }
 }
@@ -393,7 +403,8 @@ struct GripDrag {
 ///   frame and height (production's envelope click); no click reports the cursor.
 /// - [`WaveTool::View`]: the body takes no press.
 /// - A grip follows the pointer. Holding Alt scales subsequent travel to a tenth. Escape cancels the drag.
-///   The arrows step a hundredth of the extent, a thousandth with Alt and a tenth with Shift. Home and End move
+///   The arrows step a hundredth of the extent, a thousandth with Alt and a tenth with Shift by default
+///   (see [`WaveGrip::shift_fine_arrows()`]). Home and End move
 ///   to the limits. Delete or a double click restores the grip's `reset`. A single click moves nothing.
 ///
 /// The phases come from the press, one per pass: a frame's second pass gets no new input, so it reports no new press,
@@ -691,7 +702,7 @@ impl<'a> WaveformStrip<'a> {
                 self.events.grip_focused = true;
                 // A double click also targets the part on its second press. Wait for its release in `run`.
                 let reset = cx.reset_part() == Some(part) && !press.double_pressed();
-                if let Some(event) = held.keys(cx, reset) {
+                if let Some(event) = held.keys(cx, reset, grip.shift_fine_arrows) {
                     events.push((n, event));
                 }
             }
@@ -914,10 +925,27 @@ struct GripPress<'g> {
 
 impl GripPress<'_> {
     /// The focused grip takes slider moves, leaving Page keys to its scroll owner.
-    fn keys(&self, cx: &mut Cx<'_, WaveformStrip<'_>>, reset: bool) -> Option<EditEvent<f64>> {
+    fn keys(&self, cx: &mut Cx<'_, WaveformStrip<'_>>, reset: bool, shift_fine: bool) -> Option<EditEvent<f64>> {
         let mut steps = ValueSteps::new(self.value, 0.0, 1.0, STEP_SHARE, STEP_SHARE * LARGE_STEPS);
         let ours = |step, _| matches!(step, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down | NavMove::Start | NavMove::End);
-        while let Some((step, mods)) = cx.intents().take_move_where(ours) {
+        while let Some((mut step, mut mods)) = cx.intents().take_move_where(ours) {
+            if shift_fine {
+                // Command+Left/Right are line boundaries on macOS, Command+Up/Down document boundaries.
+                // Recover the arrow direction without changing Home and End on other platforms.
+                if mods.lead && cx.env.os().is_mac() {
+                    step = match (step, mods.by) {
+                        (NavMove::Start, Granularity::Line) => NavMove::Back,
+                        (NavMove::End, Granularity::Line) => NavMove::Forward,
+                        (NavMove::Start, Granularity::Document) => NavMove::Up,
+                        (NavMove::End, Granularity::Document) => NavMove::Down,
+                        _ => step,
+                    };
+                }
+                if !mods.fine {
+                    mods.fine = mods.extend;
+                    mods.extend = mods.lead && !mods.fine;
+                }
+            }
             if let StepResult::Set(next) = step_value(&steps, ValueAxes::Both, step, mods) {
                 steps.value = next;
             }
