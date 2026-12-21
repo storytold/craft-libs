@@ -796,6 +796,9 @@ pub(super) fn contact_work(shapes: &[Shape], p: Point, max_gap: f64) -> Result<(
 /// Checked callers report the normal map limit rather than returning half a search.
 const CLOSED_GAP_WORK: usize = 1 << 20;
 
+/// The narrow-bank checks have their own limit. The remaining pairs use the full search.
+const NARROW_BANK_PROBE_WORK: usize = CLOSED_GAP_WORK / 16;
+
 /// The loose-end search's work budget, mostly a unit for each grid listing read near a loose end.
 /// Without it, the ends of thousands of coincident open paths are each compared with every path.
 const LOOSE_GAP_WORK: usize = 1 << 24;
@@ -997,6 +1000,7 @@ fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64,
     }
     let mut segment_boxes = vec![None; closed.len()];
     let search = ChannelSearch { tracks, grid, limits: (max_gap, eps) };
+    let mut probe_left = NARROW_BANK_PROBE_WORK;
     let mut gaps = vec![];
     for (i, a) in closed.iter().enumerate() {
         let mut next = i + 1;
@@ -1013,6 +1017,14 @@ fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64,
             gap_work(left, 1)?;
             if !boxes_meet(a.bounds.inflate(max_gap, max_gap), b.bounds) {
                 continue;
+            }
+            let count = a.segs.len();
+            if count == b.segs.len() && count <= probe_left && count <= *left {
+                probe_left -= count;
+                if touching_banks_stay_narrow(&a.segs, &b.segs, max_gap - eps) {
+                    gap_work(left, count)?;
+                    continue;
+                }
             }
             let (earlier, later) = segment_boxes.split_at_mut(j);
             let a_boxes = earlier[i].get_or_insert_with(|| sorted_boxes(a));
@@ -1175,6 +1187,29 @@ fn pair_gap(
         }
     }
     Ok(None)
+}
+
+/// A shared segment establishes contact between aligned contours of the same segment count. If
+/// corresponding control points stay within the limit, Bézier weights bound the separation along both contours.
+fn touching_banks_stay_narrow(a: &[PathSeg], b: &[PathSeg], limit: f64) -> bool {
+    let mut shared = false;
+    for (&a, &b) in a.iter().zip(b) {
+        if a == b {
+            shared = true;
+            continue;
+        }
+        let close = |p: Point, q: Point| p.distance(q) <= limit;
+        let within_limit = match (a, b) {
+            (PathSeg::Line(a), PathSeg::Line(b)) => close(a.p0, b.p0) && close(a.p1, b.p1),
+            (PathSeg::Quad(a), PathSeg::Quad(b)) => close(a.p0, b.p0) && close(a.p1, b.p1) && close(a.p2, b.p2),
+            (PathSeg::Cubic(a), PathSeg::Cubic(b)) => close(a.p0, b.p0) && close(a.p1, b.p1) && close(a.p2, b.p2) && close(a.p3, b.p3),
+            _ => false,
+        };
+        if !within_limit {
+            return false;
+        }
+    }
+    shared
 }
 
 /// Measures a pair and queues its gap, or reports that the pieces touch.
