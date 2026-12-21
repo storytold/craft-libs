@@ -77,12 +77,31 @@ struct Service {
     txt: Option<BTreeMap<String, String>>,
 }
 
+/// The labels of a name as the DNS reader writes it: a backslash goes before a dot or a backslash inside a label.
+fn labels(host: &str) -> Vec<String> {
+    let mut labels = Vec::new();
+    let mut label = String::new();
+    let mut chars = host.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '.' => labels.push(std::mem::take(&mut label)),
+            '\\' => label.extend(chars.next()),
+            c => label.push(c),
+        }
+    }
+    labels.push(label);
+    labels
+}
+
 // A DNS target supplies numeric routes whatever its labels hold, short of control characters: DNS allows names, such
-// as `scan_room.local` or a UTF-8 one, that cannot be used verbatim as a URL host.
+// as `scan_room.local` or a UTF-8 one, that cannot be used verbatim as a URL host. The limits are DNS's own, counted on
+// the labels and not on the text that escapes them: 63 bytes a label, and 255 for the labels with their length bytes.
 fn dns_target(host: &str) -> bool {
-    host.ends_with(".local")
-        && host.len() <= 253
-        && host.split('.').all(|label| (1..=63).contains(&label.len()) && !label.chars().any(char::is_control))
+    let labels = labels(host);
+    labels.len() > 1
+        && labels.last().is_some_and(|last| last == "local")
+        && labels.iter().map(|label| label.len() + 1).sum::<usize>() <= 255
+        && labels.iter().all(|label| (1..=63).contains(&label.len()) && !label.chars().any(char::is_control))
 }
 
 // Only a name of ASCII letters, digits and inner hyphens goes into a URL as its host. A URL parser decodes and maps the

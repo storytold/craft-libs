@@ -152,11 +152,26 @@ mod tests {
         }
     }
 
+    /// The loopback interface, where this system lets this process hold a socket to one. A system that keeps that for
+    /// privileged processes, or has no such option, is supported (discovery reports `Unsupported` there and a scanner's
+    /// address still works), so it has no held socket for these tests to check. Any other refusal fails the test.
+    fn loopback() -> Option<u32> {
+        let name = if cfg!(target_os = "macos") { "lo0" } else { "lo" };
+        let link = nix::net::if_::if_nametoindex(name).unwrap();
+        match socket(SocketAddr::from(([127, 0, 0, 1], 0)), link) {
+            Ok(_) => Some(link),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(nix::errno::Errno::ENOPROTOOPT as i32) => {
+                eprintln!("skipped: this system does not let this process hold a socket to an interface");
+                None
+            }
+            Err(e) => panic!("the loopback interface took no socket: {e}"),
+        }
+    }
+
     #[test]
     fn interface_bound_transport_reads_http_and_never_sends_plaintext_for_https() {
         use std::net::TcpListener;
-        let name = if cfg!(target_os = "macos") { "lo0" } else { "lo" };
-        let link = nix::net::if_::if_nametoindex(name).unwrap();
+        let Some(link) = loopback() else { return };
         for secure in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
@@ -217,8 +232,7 @@ mod tests {
 
     #[test]
     fn interface_bound_socket_uses_the_selected_index_before_connect() {
-        let name = if cfg!(target_os = "macos") { "lo0" } else { "lo" };
-        let link = nix::net::if_::if_nametoindex(name).unwrap();
+        let Some(link) = loopback() else { return };
         for addr in ["127.0.0.1:0", "[::1]:0"] {
             let addr: SocketAddr = addr.parse().unwrap();
             let bound = socket(addr, link).unwrap();
