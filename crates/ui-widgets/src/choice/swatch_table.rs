@@ -88,6 +88,24 @@ impl<'a, K> RowMarks<'a, K> {
     }
 }
 
+/// The function of a [`RowDrawn`].
+type DrawnFn<'a, K> = dyn Fn(&K) -> Option<Srgba> + 'a;
+
+/// The color the cell of a key draws in place of its entry's: `SwatchTable::drawn`.
+pub struct RowDrawn<'a, K>(Box<DrawnFn<'a, K>>);
+
+impl<'a, K> RowDrawn<'a, K> {
+    /// The colors `drawn` gives.
+    pub fn new(drawn: impl Fn(&K) -> Option<Srgba> + 'a) -> Self {
+        RowDrawn(Box::new(drawn))
+    }
+
+    /// The color the cell of `key` draws; `None` for its entry's.
+    pub fn of(&self, key: &K) -> Option<Srgba> {
+        (self.0)(key)
+    }
+}
+
 /// What a [`SwatchTable`] reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -448,6 +466,10 @@ pub struct SwatchTable<'a> {
     /// The marks of each cell, by index, given to the cell's `Swatch::marks`.
     #[prop(func = "Fn(&usize) -> CellMarks")]
     marks: Option<RowMarks<'a, usize>>,
+    /// The color each shown cell draws, by index, given to the cell's `Swatch::drawn`; `None` draws the entry's own. It
+    /// is not asked for the trailing cell. The names, the accessible values and the selection keep the entries' colors.
+    #[prop(func = "Fn(&usize) -> Option<Srgba>")]
+    drawn: Option<RowDrawn<'a, usize>>,
     /// Only the cells of the first `n` rows at the laid-out column count are items; the rest are not shown.
     #[prop]
     max_rows: Option<usize>,
@@ -492,6 +514,7 @@ impl<'a> SwatchTable<'a> {
             follow_width: false,
             spacing: SwatchSpacing::Touching,
             marks: None,
+            drawn: None,
             max_rows: None,
             room_for: 0,
             arrangement: SwatchArrangement::default(),
@@ -552,6 +575,7 @@ impl<'a> SwatchTable<'a> {
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };
         let marks = self.marks.take();
+        let drawn = self.drawn.take();
         // A clone, not a take: `ideal_width` reads the trailing cell while the table shows.
         let trailing = self.trailing.clone();
         let rows = match &trailing {
@@ -569,6 +593,10 @@ impl<'a> SwatchTable<'a> {
             let cell = if wells { cell.well() } else { cell };
             let cell = match &marks {
                 Some(marks) => cell.marks(marks.of(key)),
+                None => cell,
+            };
+            let cell = match drawn.as_ref().filter(|_| *key < swatches.len()).and_then(|drawn| drawn.of(key)) {
+                Some(color) => cell.drawn(color),
                 None => cell,
             };
             if tips { cell.tooltip(name) } else { cell }

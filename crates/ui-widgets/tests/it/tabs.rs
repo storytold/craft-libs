@@ -2,7 +2,7 @@
 //! member of the strip's run.
 
 use craft_behavior::{SelectionChange, keyed};
-use craft_ui::contract::{CollectionEvent, Role, ShowCollection as _};
+use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
 use craft_ui::runtime::egui::access::AccessTree;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
 use craft_ui::testing::focus::AccessActionKind;
@@ -56,6 +56,47 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
             "overflow menu lists {name}"
         );
     }
+}
+
+#[trial]
+fn a_document_status_icon_precedes_the_title_and_describes_the_tab_while_present() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+
+    let marked = Rc::new(Cell::new(true));
+    let show = Rc::clone(&marked);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut doc = DocumentTab::new(0, "Photo").closable(false);
+        let mut with_tip = DocumentTab::new(1, "Other Photo").closable(false).tooltip("Photo from Downloads");
+        if show.get() {
+            doc = doc.leading_icon(IconSpec::disc(), "Verified source");
+            with_tip = with_tip.leading_icon(IconSpec::disc(), "Verified source");
+        }
+        let _ = DocumentTabs::new("Documents", &[doc, with_tip]).selected(0).show(ui);
+    });
+    fixture.settle();
+    let leading_disc = |fixture: &mut Fixture| {
+        let shapes = fixture.frame_shapes();
+        let doc = fixture.by_label("Photo").expect("the tab keeps its title");
+        let title = fixture.texts().iter().find(|run| run.text == "Photo").expect("the title is painted").rect;
+        shapes.iter().any(|shape| {
+            matches!(shape, egui::Shape::Circle(circle)
+                if doc.rect.contains(circle.center) && circle.center.x + circle.radius <= title.left())
+        })
+    };
+    assert!(leading_disc(&mut fixture), "the icon is painted inside the tab before the title");
+    let doc = fixture.by_label("Photo").expect("the marked tab");
+    assert_eq!(fixture.tree().description_of(doc.node), Some("Verified source"));
+    let doc = fixture.by_label("Other Photo").expect("the marked tab with a tooltip");
+    assert_eq!(fixture.tree().description_of(doc.node), Some("Photo from Downloads\nVerified source"));
+
+    marked.set(false);
+    fixture.settle();
+    assert!(!leading_disc(&mut fixture), "the icon is gone when the status is removed");
+    let doc = fixture.by_label("Photo").expect("the unmarked tab");
+    assert_eq!(fixture.tree().description_of(doc.node), None);
+    let doc = fixture.by_label("Other Photo").expect("the unmarked tab with a tooltip");
+    assert_eq!(fixture.tree().description_of(doc.node), Some("Photo from Downloads"));
 }
 
 /// The strip's layout of the last pass stays in the context's memory, so it holds no handle to the context: a context
@@ -1105,6 +1146,28 @@ fn tabs_with_the_same_label_keep_their_own_selection_and_click() {
     assert_eq!(tab_rects(fixture.tree(), "Options").len(), 2, "both tabs keep their nodes after the click");
     fixture.click_at(rects[0].center()).settle();
     assert_eq!(shown.get(), 0, "a click on the first tab shows the first");
+}
+
+/// Two tabs with the same label but different descriptions each report their own description on the node named by
+/// the label, so a reader can tell them apart.
+#[trial]
+fn tabs_in_a_strip_report_their_own_descriptions() {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let paths = ["Folder/Alpha.md", "Other/Alpha.md"];
+        let _ = TabStrip::new("Notes").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new("Alpha").description(paths[*key]));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let mut tabs: Vec<_> = tree.with_role(Role::TAB).into_iter().filter(|key| tree.name_of(*key) == Some("Alpha")).collect();
+    tabs.sort_by(|a, b| tree.bounds_of(*a).map(|r| r.left()).unwrap_or(0.0).total_cmp(&tree.bounds_of(*b).map(|r| r.left()).unwrap_or(0.0)));
+    let descriptions: Vec<_> = tabs.iter().map(|key| tree.description_of(*key)).collect();
+    assert_eq!(
+        descriptions,
+        [Some("Folder/Alpha.md"), Some("Other/Alpha.md")],
+        "each tab keeps its label as its name and reports its own description"
+    );
 }
 
 /// The strip reports the tab under the pointer, also while a press held on another component is dragged over it, and

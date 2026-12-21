@@ -199,6 +199,8 @@ pub fn snap_tolerance(view: &CanvasView, mods: Mods, os: Platform, suspend: Snap
 struct InCanvasSnap(Option<Snap>);
 
 impl EnvValue for InCanvasSnap {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InCanvasSnap(None)
     }

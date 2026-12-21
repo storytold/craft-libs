@@ -213,6 +213,138 @@ fn writer_uses_co64_and_largesize_mdat_past_4_gib() {
     assert_eq!(f.read_sample(&out, 0, n).unwrap(), b"abc");
 }
 
+/// A one-track file written with options spelled out field by field, as code outside the crate may:
+/// a new public field in [`WriterOptions`] stops this from compiling.
+fn small_file() -> Vec<u8> {
+    let opts = WriterOptions { brand: Brand::Mp4, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new() };
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), opts).unwrap();
+    let t = w.add_track(TrackConfig::new(entry(0), 12800)).unwrap();
+    w.write_sample(t, WriteSample { data: &[1; 8], duration: 512, composition_offset: 0, is_sync: true }).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+/// Like [`WriterOptions`], an [`Mp4File`] can be built field by field outside the crate.
+#[test]
+fn a_demuxed_file_can_be_built_field_by_field() {
+    let f = open(small_file()).unwrap();
+    let built = Mp4File {
+        major_brand: f.major_brand,
+        minor_version: f.minor_version,
+        compatible_brands: f.compatible_brands.clone(),
+        is_quicktime: f.is_quicktime,
+        timescale: f.timescale,
+        duration: f.duration,
+        tracks: f.tracks.clone(),
+        metadata: f.metadata.clone(),
+        fragmented: f.fragmented,
+        moov_offset: f.moov_offset,
+        fragment_count: f.fragment_count,
+        chpl_chapters: f.chpl_chapters.clone(),
+    };
+    assert_eq!(built, f);
+}
+
+/// The movie, each track and its media have a creation time. A track, found by its ID, reports its
+/// media's (`mdhd`), and its own (`tkhd`) when the media's is 0 or there is no `mdhd`, in 32-bit and
+/// 64-bit headers.
+#[test]
+fn a_track_reports_its_media_creation_time_else_its_own() {
+    let find = |file: &[u8], kind: &[u8; 4], nth: usize| {
+        let mut found = file.windows(4).enumerate().filter(|(_, w)| w == kind).map(|(at, _)| at);
+        found.nth(nth).unwrap()
+    };
+    for (version, high) in [(0, 0), (1, u64::from(u32::MAX) + 1)] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        w.set_creation_time(Some(high + 1));
+        for kind in [0, 3] {
+            let t = w.add_track(TrackConfig::new(entry(kind), 12800)).unwrap();
+            w.write_sample(t, WriteSample { data: &[1; 8], duration: 512, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let written = w.finish().unwrap().into_inner();
+        for (tkhd, mdhd, expected) in [(200, 300, 300), (300, 200, 200), (200, 0, 200), (0, 300, 300), (0, 0, 0)] {
+            // the file leaves 0 for unknown
+            let stored = |time: u64| if time == 0 { 0 } else { high + time };
+            let mut file = written.clone();
+            for (kind, nth, time) in [(b"mvhd", 0, 100), (b"tkhd", 0, 400), (b"mdhd", 0, 500), (b"tkhd", 1, tkhd), (b"mdhd", 1, mdhd)] {
+                let at = find(&file, kind, nth) + 4;
+                assert_eq!(file[at], version);
+                // the creation and the modification time follow the version and flags
+                let time: &[u8] = if version == 1 { &stored(time).to_be_bytes() } else { &(stored(time) as u32).to_be_bytes() };
+                file[at + 4..][..2 * time.len()].copy_from_slice(&time.repeat(2));
+            }
+            let f = open(file.as_slice()).unwrap();
+            let [first, second] = f.tracks.as_slice() else { panic!("two tracks") };
+            assert_eq!((second.timescale, second.duration), (12800, 512));
+            let read = |id: u32| f.read_track_creation_time(&file, id).unwrap();
+            assert_eq!(f.read_creation_time(&file).unwrap(), Some(high + 100));
+            assert_eq!(read(first.id), Some(high + 500));
+            let expected = Some(stored(expected)).filter(|&time| time != 0);
+            assert_eq!(read(second.id), expected, "version {version}, tkhd {tkhd}, mdhd {mdhd}");
+            assert_eq!(read(first.id + second.id), None, "no track has this ID");
+
+            let at = find(&file, b"mdhd", 1);
+            file[at..at + 4].copy_from_slice(b"free");
+            let f = open(file.as_slice()).unwrap();
+            let own = Some(stored(tkhd)).filter(|&time| time != 0);
+            assert_eq!(f.read_track_creation_time(&file, f.tracks[1].id).unwrap(), own, "version {version}, tkhd {tkhd}, no mdhd");
+        }
+    }
+}
+
+/// A track title (`trak/udta/name`, as ffmpeg/OBS write stream titles) round-trips
+/// alongside — not instead of — the `hdlr` handler name, which stays the stock default.
+#[test]
+fn track_title_round_trips_beside_the_handler_name() {
+    let pcm = |name: Option<&str>| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = name.map(str::to_string);
+        cfg
+    };
+    for brand in [Brand::Mp4, Brand::Mov] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
+        let a = w.add_track(pcm(Some("Game"))).unwrap();
+        let b = w.add_track(pcm(None)).unwrap();
+        for t in [a, b] {
+            w.write_sample(t, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some("Game"), "{brand:?}");
+        assert_eq!(f.tracks[a].handler_name, "SoundHandler", "{brand:?}");
+        assert_eq!(f.tracks[b].name, None, "{brand:?}");
+        assert_eq!(f.tracks[b].handler_name, "SoundHandler", "{brand:?}");
+    }
+}
+
+/// A title far past the length at which its first two bytes could be mistaken for a
+/// length prefix reads back as its (char-boundary) truncation, never as a slice of itself.
+#[test]
+fn a_long_track_title_round_trips_truncated_not_misread() {
+    let pcm = |name: &str| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = Some(name.to_string());
+        cfg
+    };
+    for (name, expected) in [
+        ("AA".repeat(9000), "A".repeat(255)),
+        ("é".repeat(200), "é".repeat(127)),
+        (format!("{}{}", "\0\n".repeat(100), "é".repeat(200)), "é".repeat(127)),
+    ] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let a = w.add_track(pcm(&name)).unwrap();
+        w.write_sample(a, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some(expected.as_str()));
+    }
+}
+
 /// Inspect the actual atom layout. Our reader accepts both direct and wave-wrapped esds.
 fn aac_description(brand: Brand, asc: &[u8], channels: u32, rate: u32) -> Vec<u8> {
     aac_entry_bytes(brand, SampleEntry::aac(asc.to_vec(), channels, rate), rate, asc)

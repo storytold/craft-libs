@@ -10,7 +10,7 @@ use craft_ui::patterns::preferences::{
     GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState,
     PreferencesWindow, PreferencesWords, RowKind, RowSpec,
 };
-use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
@@ -306,6 +306,83 @@ fn every_page_is_a_card_on_one_scrolling_page() {
     let mut fixture = fixture();
     fixture.room(egui::vec2(700.0, 900.0)).settle();
     assert!(fixture.by_label("General").is_some() && fixture.by_label("Canvas").is_some(), "both cards show at once");
+    let column = fixture.by_label("Settings").expect("the cards column");
+    let first = fixture.by_label("General").expect("the first card");
+    assert_eq!(first.rect.top(), column.rect.top(), "the reveal marker takes no gap above the first card");
+}
+
+/// Two cards of twenty check boxes each, so the second card starts below a short window.
+struct Tall(Vec<(String, String)>, Vec<(String, String)>);
+
+impl Tall {
+    fn new() -> Self {
+        let rows = |page: &str| (1..=20).map(|n| (format!("{page}.{n}"), format!("{page} row {n}"))).collect();
+        Tall(rows("First"), rows("Second"))
+    }
+}
+
+impl PreferencesModel for Tall {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        fn rows(rows: &[(String, String)]) -> Vec<RowSpec<'_>> {
+            rows.iter().map(|(key, label)| RowSpec::new(key, label, RowKind::Bool(true))).collect()
+        }
+        vec![PageSpec::new("first", "First", rows(&self.0)), PageSpec::new("second", "Second", rows(&self.1))]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Tall {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+#[trial]
+fn naming_a_card_below_the_fold_scrolls_it_into_view() {
+    let pick: Rc<RefCell<Option<String>>> = Rc::default();
+    let mut state = PreferencesState::default();
+    let mut tall = Tall::new();
+    let mut fixture = Fixture::new({
+        let pick = pick.clone();
+        move |ui| {
+            if let Some(page) = pick.borrow_mut().take() {
+                state.selected = page;
+            }
+            let _ = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::Cards).embedded().show(ui, &mut tall);
+        }
+    });
+    let room = egui::vec2(700.0, 300.0);
+    fixture.room(room).settle();
+    // The title against the clip it was painted under, which is the body, not the search row above it.
+    let top = |fixture: &Fixture| fixture.texts().iter().find(|t| t.text == "Second").map(|t| (t.rect, t.clip));
+    let below = |(title, clip): (egui::Rect, egui::Rect)| title.top() >= clip.max.y;
+    let in_view = |(title, clip): (egui::Rect, egui::Rect)| clip.min.y <= title.top() && title.bottom() <= clip.max.y;
+    assert!(top(&fixture).is_none_or(below), "the Second card starts below the view");
+    *pick.borrow_mut() = Some("second".into());
+    fixture.settle();
+    // The glide to the card outlasts `settle`, so frames run until the title stops moving.
+    let (mut still, mut last) = (0, top(&fixture));
+    for _ in 0..600 {
+        fixture.frame(vec![]);
+        let now = top(&fixture);
+        still = if now == last { still + 1 } else { 0 };
+        last = now;
+        if still >= 10 {
+            break;
+        }
+    }
+    assert!(top(&fixture).is_some_and(in_view), "naming Second brings its card into view: {:?}", top(&fixture));
 }
 
 #[trial]
@@ -434,6 +511,172 @@ fn the_search_shows_how_many_settings_match() {
     assert!(fixture.texts().iter().any(|t| t.text == "1 match"), "{:?}", fixture.texts().iter().map(|t| &t.text).collect::<Vec<_>>());
 }
 
+/// The reason [`Blocking`] gives while the trial blocks it.
+const BLOCKED: &str = "Two settings clash.";
+/// The message of an Apply [`Blocking`] refuses.
+const REFUSED: &str = "The name can't be applied.";
+
+/// One text row over a draft whose `ok_blocked` and Apply refusal the trial switches; every `apply` call is counted.
+struct Blocking {
+    name: String,
+    saved: String,
+    blocked: Rc<Cell<bool>>,
+    refuse: Rc<Cell<bool>>,
+    applies: Rc<Cell<usize>>,
+}
+
+impl PreferencesModel for Blocking {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.name", "Name", RowKind::Text(&self.name))])]
+    }
+    fn set(&mut self, _: &str, value: PrefValue) {
+        if let PrefValue::Text(text) = value {
+            self.name = text;
+        }
+    }
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Blocking {
+    fn differs(&self) -> bool {
+        self.name != self.saved
+    }
+    fn ok_blocked(&self) -> Option<Label> {
+        self.blocked.get().then_some(Label::Static(BLOCKED))
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        self.applies.set(self.applies.get() + 1);
+        if self.refuse.get() {
+            return Err(REFUSED.to_owned());
+        }
+        self.saved.clone_from(&self.name);
+        Ok(())
+    }
+    fn cancel(&mut self) {
+        self.name.clone_from(&self.saved);
+    }
+}
+
+/// Guards Enter running `apply` past a disabled OK: while the host blocks the draft, OK and Apply are disabled, the
+/// footer shows the host's reason and Enter in the page neither applies nor closes; a failed Apply's message takes the
+/// reason's place while it shows; unblocked, Enter applies once and closes.
+#[trial]
+fn a_blocked_draft_disables_ok_and_shows_its_reason_in_the_footer() {
+    let (blocked, refuse, applies) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let closed = Rc::new(Cell::new(false));
+    let mut model = Blocking {
+        name: "Poster".to_owned(),
+        saved: "Poster".to_owned(),
+        blocked: Rc::clone(&blocked),
+        refuse: Rc::clone(&refuse),
+        applies: Rc::clone(&applies),
+    };
+    let ended = Rc::clone(&closed);
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        if ended.get() {
+            return;
+        }
+        let out = PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+        ended.set(out.closed.is_some());
+    });
+    fixture.room(Vec2::new(1280.0, 900.0)).settle();
+    let (ok, apply) = (CommonWords::default().ok.as_str().to_owned(), PreferencesWords::default().apply.as_str().to_owned());
+    let disabled = |fixture: &Fixture, label: &str| {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+        fixture.tree().is_disabled_key(button.node)
+    };
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    let focus_name = |fixture: &mut Fixture| {
+        let field = fixture.by_label("Name").expect("the name row's field");
+        fixture.click(&field).settle();
+    };
+    // Every Enter goes from the name field, which leaves it to the dialog's default button: the unblocked ones apply,
+    // so the blocked one reaches the same place.
+    let enter_in_name = |fixture: &mut Fixture| {
+        focus_name(fixture);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+
+    focus_name(&mut fixture);
+    fixture.type_text(" draft").settle();
+    blocked.set(true);
+    fixture.settle();
+    assert!(disabled(&fixture, &ok), "a blocked draft disables OK");
+    assert!(disabled(&fixture, &apply), "a blocked draft disables Apply");
+    assert!(painted(&fixture, BLOCKED), "the footer shows the host's reason");
+    enter_in_name(&mut fixture);
+    assert_eq!(applies.get(), 0, "Enter does not apply a blocked draft");
+    assert!(!closed.get(), "Enter does not close the window while OK is blocked");
+
+    blocked.set(false);
+    refuse.set(true);
+    fixture.settle();
+    assert!(!painted(&fixture, BLOCKED), "an unblocked draft shows no reason");
+    enter_in_name(&mut fixture);
+    assert_eq!(applies.get(), 1, "unblocked, Enter applies");
+    assert!(!closed.get() && painted(&fixture, REFUSED), "a refused Apply keeps the window open with its message");
+    blocked.set(true);
+    fixture.settle();
+    assert!(painted(&fixture, REFUSED) && !painted(&fixture, BLOCKED), "the failed Apply's message takes the reason's place");
+
+    blocked.set(false);
+    refuse.set(false);
+    fixture.settle();
+    enter_in_name(&mut fixture);
+    assert_eq!(applies.get(), 2, "Enter applies once");
+    assert!(closed.get(), "an applied OK closes the window");
+}
+
+/// Why the trial's one disabled language can't be picked.
+const NO_FONT: &str = "No font on this system can show this language";
+
+/// Guards the page's copy of a choice's options dropping what each option says: a disabled option's list row is
+/// disabled and carries its reason, and an enabled option's row carries its description.
+#[trial]
+fn a_choice_rows_options_keep_their_reasons_and_descriptions() {
+    struct Languages;
+    impl PreferencesModel for Languages {
+        fn pages(&self) -> Vec<PageSpec<'_>> {
+            let options = vec![
+                Entry::new("en", "English").description("The interface's own words"),
+                Entry::new("ja", "Japanese").disabled_reason(NO_FONT),
+                Entry::new("fr", "French"),
+            ];
+            let row = RowSpec::new("general.language", "Language", RowKind::choice("en", options)).pills(false);
+            vec![PageSpec::new("general", "General", vec![row])]
+        }
+        fn set(&mut self, _: &str, _: PrefValue) {}
+        fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn reset_page(&mut self, _: &str) {}
+    }
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).show(ui, &mut Languages);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let select =
+        fixture.by_role(Role::COMBO_BOX).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Language")).expect("the select");
+    fixture.click(&select).settle();
+    let row_of = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("the list's {name} row")).node;
+    let (japanese, english) = (row_of(&fixture, "Japanese"), row_of(&fixture, "English"));
+    let tree = fixture.tree();
+    assert!(tree.is_disabled_key(japanese), "the disabled option's row is disabled");
+    assert_eq!(tree.description_of(japanese), Some(NO_FONT), "and says why");
+    assert!(tree.description_of(english).is_some(), "an enabled option keeps its description");
+}
+
 /// One page whose Reset Section presses are recorded.
 #[derive(Default)]
 struct Resets {
@@ -512,6 +755,77 @@ fn a_text_rows_placeholder_shows_while_empty() {
     };
     assert!(shown(true), "the placeholder is painted");
     assert!(!shown(false), "no placeholder, none painted");
+}
+
+/// Guards `hide_apply` dropping more than Apply: a staged window without Apply still shows OK and Cancel, and OK
+/// applies the draft and closes.
+#[trial]
+fn a_staged_window_without_apply_keeps_ok_and_cancel() {
+    let applies = Rc::new(Cell::new(0));
+    let closed = Rc::new(Cell::new(false));
+    let mut model = Blocking {
+        name: "Poster".to_owned(),
+        saved: "Poster".to_owned(),
+        blocked: Rc::new(Cell::new(false)),
+        refuse: Rc::new(Cell::new(false)),
+        applies: Rc::clone(&applies),
+    };
+    let ended = Rc::clone(&closed);
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        if ended.get() {
+            return;
+        }
+        let out = PreferencesWindow::new(Bind::bound(&mut state)).embedded().hide_apply().show(ui, &mut model);
+        ended.set(out.closed.is_some());
+    });
+    fixture.room(Vec2::new(1280.0, 900.0)).settle();
+    let (ok, cancel) = (CommonWords::default().ok.as_str().to_owned(), CommonWords::default().cancel.as_str().to_owned());
+    let apply = PreferencesWords::default().apply.as_str().to_owned();
+    assert!(fixture.by_label(&apply).is_none(), "the footer has no Apply");
+    assert!(fixture.by_label(&cancel).is_some(), "Cancel stays");
+    let field = fixture.by_label("Name").expect("the name row's field");
+    fixture.click(&field).settle();
+    fixture.type_text(" draft").settle();
+    let ok = fixture.by_label(&ok).expect("OK stays");
+    fixture.click(&ok).settle();
+    assert_eq!(applies.get(), 1, "OK applies the draft");
+    assert!(closed.get(), "and closes the window");
+}
+
+/// A row's hover text stays on demand: no line under the control shows it, the row describes itself with it to
+/// assistive technology, and the search finds the row by it.
+#[trial]
+fn a_rows_tooltip_is_no_help_line_and_the_search_finds_it() {
+    const TIP: &str = "Composes on the processor where the graphics card cannot";
+    fn row() -> RowSpec<'static> {
+        RowSpec::new("general.gpu", "Use GPU", RowKind::Bool(true)).tooltip(TIP)
+    }
+    struct Gpu;
+    impl PreferencesModel for Gpu {
+        fn pages(&self) -> Vec<PageSpec<'_>> {
+            vec![PageSpec::new("general", "General", vec![row()])]
+        }
+        fn set(&mut self, _: &str, _: PrefValue) {}
+        fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn reset_page(&mut self, _: &str) {}
+    }
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).show(ui, &mut Gpu);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Use GPU"), "the row shows");
+    assert!(fixture.texts().iter().all(|run| run.text != TIP), "the hover text is not painted at rest");
+    let tree = fixture.tree();
+    assert!(tree.with_role(Role::GROUP).into_iter().any(|node| tree.description_of(node) == Some(TIP)), "the row describes itself with it");
+    let matcher = craft_i18n::matcher::Matcher::new(&craft_i18n::Folder::new("en"), "processor");
+    assert!(craft_ui::patterns::preferences::row_matches(&matcher, &row()), "the search finds the row by its hover text");
 }
 
 /// A page of a tall group and two short ones, its groups in two columns.

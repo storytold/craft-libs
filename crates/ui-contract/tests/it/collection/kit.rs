@@ -135,6 +135,12 @@ impl Row {
         Row { common: Common::new(), seen: None, scroll_owner: None }
     }
 
+    /// The row records its rect in `seen` each run.
+    pub fn record_rect(mut self, seen: &'static Cell<Rect>) -> Self {
+        self.seen = Some(seen);
+        self
+    }
+
     pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
         self.scroll_owner = Some(owner);
         self
@@ -232,6 +238,12 @@ impl<'a> List<'a> {
             Some(max) => self.items.max_rows(max),
             None => self.items.natural_height(true),
         };
+        self
+    }
+
+    /// Reset the list's unbound scroll when its containing overlay opens.
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
         self
     }
 

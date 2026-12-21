@@ -305,10 +305,11 @@ impl<'a> CompoundFile<'a> {
         let want = want.unwrap_or(usize::MAX);
         let mut ids = Vec::new();
         let mut s = start;
-        while s != ENDOFCHAIN && ids.len() < want {
-            if s > MAXREGSECT {
-                return Err(invalid(format!("bad sector {s:#x} in a chain")));
-            }
+        // Any value above `MAXREGSECT` (`ENDOFCHAIN`, `FREESECT`, `FATSECT`, `DIFSECT`, or a
+        // reserved index) ends the chain: many writers terminate a chain with `FREESECT` instead
+        // of `ENDOFCHAIN`, and the reference reader stops at any such value. A value that big
+        // is never a real sector, so it is never pushed into `ids`.
+        while s <= MAXREGSECT && ids.len() < want {
             if ids.len() >= max_steps {
                 return Err(invalid(format!("sector chain loops: more than {max_steps} sectors in a {}-byte file", self.data.len())));
             }
@@ -316,7 +317,6 @@ impl<'a> CompoundFile<'a> {
             if ids.len() == want {
                 break;
             }
-            // a free entry (`FREESECT`) is above `MAXREGSECT` and is rejected at the top of the loop
             s = *self.fat.get(s as usize).ok_or_else(|| invalid(format!("sector {s} has no FAT entry")))?;
         }
         // A loop shorter than the stream would otherwise read back as repeated data.
@@ -529,15 +529,19 @@ impl<'a> CompoundFile<'a> {
         self.entries.first().unwrap_or(&EMPTY)
     }
 
-    /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain.
+    /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain, a root
+    /// that starts past the last regular sector, and a chain shorter than the root's size.
     /// Opening remains tolerant so other streams can still be salvaged.
     pub fn validate_root_chain(&self) -> Result<()> {
         let root = self.root();
         if root.size > 0 {
-            if root.start == ENDOFCHAIN {
+            if root.start > MAXREGSECT {
                 return Err(invalid("nonempty root mini stream has no sector chain"));
             }
-            self.chain_ids(root.start, None)?;
+            let ids = self.chain_ids(root.start, None)?;
+            if (ids.len() as u64).saturating_mul(self.sector_size as u64) < root.size {
+                return Err(invalid("root mini stream chain is shorter than its size"));
+            }
         }
         Ok(())
     }
