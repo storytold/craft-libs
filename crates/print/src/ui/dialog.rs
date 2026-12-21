@@ -32,12 +32,12 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::{ContentPainterCx, TextRun, Wrap, fill_polygon};
 use craft_ui::runtime::env::{Env, Label, Message};
-use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use craft_ui::runtime::keys::NumericAccess;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::HostAnswer;
 use craft_ui::sections::{DialogRole, FooterButton, HeaderStrength, Section};
-use craft_ui::style::{ComponentStyle, Corners, RuleKind, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use craft_ui::style::{ComponentStyle, Corners, FocusLook, RuleKind, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use craft_ui::text::TextField;
 use egui::load::SizedTexture;
 use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, TextureId, Ui, Vec2, pos2, vec2};
@@ -207,7 +207,13 @@ impl PrintCrop {
 fn crop_minimum(start: f32, end: f32, requested: f32) -> f32 {
     let exact = (f64::from(end) - f64::from(start)).min(f64::from(requested));
     let rounded = exact as f32;
-    if f64::from(rounded) > exact { rounded.next_down() } else { rounded }
+    // Even f64 loses a tiny start when subtracting it from 1. Check the
+    // outward-rounded limits the sliders actually advertise on both sides.
+    if f64::from(rounded) > exact || crop_bound(end, rounded, false) < start || crop_bound(start, rounded, true) > end {
+        rounded.next_down()
+    } else {
+        rounded
+    }
 }
 
 /// What the app's layout says for this pass, in points.
@@ -527,6 +533,8 @@ impl Placement {
 pub(super) struct PrintPreviewStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The fill of a page with no picture.
     stand_in: StyleColor,
     /// The crop-only veil, composited over the actual physical paper color.
@@ -698,13 +706,20 @@ struct CropDrag {
     image: Option<Rect>,
     marker: Pos2,
     displaced: bool,
-    /// Acquiring a press is not an edit: only a real proposal can need rollback.
-    started: bool,
+    /// Motion orthogonal to this edge can cross the drag threshold without making an edit.
+    changed: bool,
 }
 
 impl CropDrag {
-    fn proposal(self, crop: PrintCrop, edge: usize, image: Rect, origin: Pos2, pos: Pos2) -> Option<Rect> {
-        if self.displaced { crop_to_pointer(crop, edge, self.image?, self.marker + (pos - origin)) } else { crop_to_pointer(crop, edge, image, pos) }
+    fn proposal(&mut self, crop: PrintCrop, edge: usize, image: Rect, origin: Pos2, pos: Pos2) -> Option<Rect> {
+        let rect = if self.displaced {
+            crop_to_pointer(crop, edge, self.image?, self.marker + (pos - origin))
+        } else {
+            crop_to_pointer(crop, edge, image, pos)
+        };
+        let changed = rect.filter(|rect| *rect != crop.rect);
+        self.changed |= changed.is_some();
+        changed
     }
 }
 
@@ -856,6 +871,7 @@ impl Component for PrintPreview<'_> {
         let tokens = cx.tokens;
         PrintPreviewStyle {
             metrics: Metrics::new(),
+            focus: cx.focus_look(),
             stand_in: cx.color(tokens.color.surface.sunken),
             crop_scrim: cx.color(tokens.color.surface.scrim),
             ink: cx.color(tokens.color.text.muted),
@@ -908,8 +924,13 @@ impl Component for PrintPreview<'_> {
                     .any(|(other, hit)| handles.available[other] && (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
                 let shape =
                     if crosses_axis { HitShape::Polygon(crop_marker_points(at, handles.half, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
-                let part =
-                    cx.part(key, shape).sense(Sense::DRAG | Sense::TAKE_FOCUS).focusable().nudges().priority(HitPriority::new(HitLevel::Handle, 0));
+                let part = cx
+                    .part(key, shape)
+                    .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                    .focusable()
+                    .focus_shape(FocusShape::Polygon(crop_marker_points(at, handles.half, i).to_vec()))
+                    .nudges()
+                    .priority(HitPriority::new(HitLevel::Handle, 0));
                 // Expanded triangle hits would take presses in the other axis's painted region.
                 let part = if crosses_axis { part.exact_hit() } else { part };
                 part.cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
@@ -927,13 +948,22 @@ impl Component for PrintPreview<'_> {
         if self.sheet.crop.is_none() || cx.press_slot::<CropDrag>().as_ref().is_some_and(|drag| drag.identity != identity) {
             cx.press_slot::<CropDrag>().take();
         }
-        let Some(place) = self.place(cx.rect) else { return };
-        if let (Some(crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
-            // Handle explicit AX requests before generic navigation can reinterpret them.
-            if cx.press_slot::<CropDrag>().is_none() && self.adjust_crop_access(cx, crop) {
-                return;
-            }
+        let Some(place) = self.place(cx.rect) else {
+            // No parts can receive a release on a temporarily empty sheet.
+            cx.press_slot::<CropDrag>().take();
+            return;
+        };
+        if let (Some(mut crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
+            // A simultaneous Down still owns its drag. Keep any numeric edits
+            // in its rollback snapshot instead of dropping the press.
             if cx.press_slot::<CropDrag>().is_none()
+                && self.adjust_crop_access(cx, crop)
+                && let Some(rect) = self.cropped
+            {
+                crop.rect = rect;
+            }
+            if self.cropped.is_none()
+                && cx.press_slot::<CropDrag>().is_none()
                 && let Some(edge) = cx.active_part().and_then(|part| CROP_EDGES.iter().position(|key| part.key == *key))
                 && let Some((direction, mods)) = cx.intents().take_nudge()
             {
@@ -967,7 +997,7 @@ impl Component for PrintPreview<'_> {
                             image: Some(image),
                             marker,
                             displaced: handles.points[edge] != marker,
-                            started: false,
+                            changed: false,
                         };
                         *cx.press_slot::<CropDrag>() = Some(drag);
                     }
@@ -976,32 +1006,20 @@ impl Component for PrintPreview<'_> {
                         let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
                         let available = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), cx.style.handle)
                             .is_some_and(|handles| handles.available[edge]);
-                        let drag = cx.press_slot::<CropDrag>().as_ref().copied().filter(|drag| drag.identity == identity);
-                        if !available || drag.is_none() {
+                        if !available {
                             cx.press_slot::<CropDrag>().take();
                             return;
                         }
-                        self.cropped = drag.and_then(|drag| drag.proposal(crop, edge, image, start.origin, pos));
-                        if self.cropped.is_some()
-                            && let Some(drag) = cx.press_slot::<CropDrag>().as_mut()
-                        {
-                            drag.started = true;
-                        }
+                        self.cropped = cx.press_slot::<CropDrag>().as_mut().and_then(|drag| drag.proposal(crop, edge, image, start.origin, pos));
                     }
                     PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary && passed_slop => {
-                        self.cropped = cx
-                            .press_slot::<CropDrag>()
-                            .as_ref()
-                            .filter(|drag| drag.started && drag.identity == identity)
-                            .and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
+                        self.cropped =
+                            cx.press_slot::<CropDrag>().as_mut().and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
                     }
                     PressPhase::Release { start, pos, .. } if start.button == PointerButton::Primary => {
                         if passed_slop {
-                            self.cropped = cx
-                                .press_slot::<CropDrag>()
-                                .as_ref()
-                                .filter(|drag| drag.started && drag.identity == identity)
-                                .and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
+                            self.cropped =
+                                cx.press_slot::<CropDrag>().as_mut().and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
                         }
                         // A later press can cancel before DragStart; it must not restore this completed drag.
                         cx.press_slot::<CropDrag>().take();
@@ -1010,7 +1028,7 @@ impl Component for PrintPreview<'_> {
                         self.cropped = cx
                             .press_slot::<CropDrag>()
                             .take()
-                            .filter(|drag| drag.started && drag.identity == identity)
+                            .filter(|drag| drag.changed && drag.identity == identity)
                             .and_then(|drag| drag.initial)
                             .map(|crop| crop.rect);
                     }
@@ -1102,17 +1120,15 @@ impl Component for PrintPreview<'_> {
             painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
             // Physical paper keeps its color in the selected area; the surrounding paper is dimmed.
             let bright = sheet.crop.zip(displayed_image).map(|(crop, image)| crop_on_image(image, crop)).map_or(paper, |crop| crop.intersect(paper));
+            // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
+            let paper_color = sheet.paper_color.unwrap_or(Color32::WHITE);
             if self.sheet.crop.is_some() && self.sheet.image_box().is_some() {
                 // The well can be white in a light theme. Shade the real paper instead of
                 // reusing that missing-picture fill, preserving a host's tinted paper underneath.
-                painter.data_shapes([
-                    Shape::rect_filled(paper, 0.0, sheet.paper_color.unwrap_or(Color32::WHITE)),
-                    Shape::rect_filled(paper, 0.0, style.crop_scrim.egui()),
-                ]);
+                painter.data_shapes([Shape::rect_filled(paper, 0.0, paper_color), Shape::rect_filled(paper, 0.0, style.crop_scrim.egui())]);
             }
             if bright.is_positive() {
-                // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
-                painter.data_shapes([Shape::rect_filled(bright, 0.0, sheet.paper_color.unwrap_or(Color32::WHITE))]);
+                painter.data_shapes([Shape::rect_filled(bright, 0.0, paper_color)]);
             }
         }
         // The box the marks stand around: the image box, or the pages' extent.

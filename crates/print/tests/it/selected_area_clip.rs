@@ -21,6 +21,7 @@ struct CropFixture {
     other_picture: Rc<Cell<bool>>,
     crop_proposals: Rc<Cell<usize>>,
     minimum: Rc<Cell<egui::Vec2>>,
+    paper: Rc<Cell<egui::Vec2>>,
 }
 
 fn rig_with(image: Rect, selected: Rect) -> CropFixture {
@@ -42,6 +43,8 @@ fn rig_with(image: Rect, selected: Rect) -> CropFixture {
     let proposals_in = crop_proposals.clone();
     let minimum = Rc::new(Cell::new(vec2(1.0 / 600.0, 1.0 / 400.0)));
     let minimum_in = minimum.clone();
+    let paper = Rc::new(Cell::new(vec2(300.0, 400.0)));
+    let paper_in = paper.clone();
     let mut fixture = Fixture::new(move |ui| {
         let id = TextureCache::texture(ui.ctx(), "crop-clip-fixture", || ColorImage::filled([20, 20], Color32::from_rgb(80, 140, 200)));
         let id = if other_in.get() {
@@ -50,7 +53,7 @@ fn rig_with(image: Rect, selected: Rect) -> CropFixture {
             id
         };
         tex.set(Some(id));
-        let mut sheet = PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(id, vec2(20.0, 20.0)), "Synthetic".into())
+        let mut sheet = PrintSheet::new(paper_in.get(), image, egui::load::SizedTexture::new(id, vec2(20.0, 20.0)), "Synthetic".into())
             .crop(PrintCrop::new(current.get(), minimum_in.get()).unwrap());
         if let Some(generation) = source_in.get() {
             sheet = sheet.crop_source(generation);
@@ -69,7 +72,7 @@ fn rig_with(image: Rect, selected: Rect) -> CropFixture {
         }
     });
     fixture.room(vec2(1200.0, 900.0)).settle();
-    CropFixture { fixture, crop, moves, texture, view_clip, effective_clip, source, other_picture, crop_proposals, minimum }
+    CropFixture { fixture, crop, moves, texture, view_clip, effective_clip, source, other_picture, crop_proposals, minimum, paper }
 }
 
 fn assert_actual_clip(f: &Fixture, requested: Rect, effective: Rect, painted: &[(Rect, Shape)]) {
@@ -248,6 +251,10 @@ fn crop_markers_are_tab_stops_and_keyboard_adjustments_use_the_same_edge_clamp()
     let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(image, selected);
     f.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(f.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(super::CROP_EDGES[0]));
+    let left = f.by_label("Crop left edge").unwrap().center();
+    assert!(f.frame_shapes().iter().any(|shape| {
+        matches!(shape, Shape::Path(path) if path.closed && path.points.len() == 3 && path.stroke.width > 0.0 && Rect::from_points(&path.points).contains(left))
+    }), "keyboard focus outlines the active triangle");
     f.key(Key::ArrowRight, Modifiers::NONE).settle();
     assert!(crop.get().left() > selected.left());
     assert_eq!(crop.get().max, selected.max);
@@ -451,6 +458,9 @@ fn crop_numeric_same_pass_values_and_steps_keep_native_target_and_arrival_order(
     let left = f.by_label("Crop left edge").unwrap();
     f.frame(vec![access_request_on(AccessActionKind::Decrement, &left), access_request_on(AccessActionKind::SetValue(0.3), &left)]).settle();
     assert!((crop.get().left() - 0.3).abs() < 1e-6, "a step before a value is not replayed after it");
+    let left = f.by_label("Crop left edge").unwrap();
+    f.frame(vec![access_request_on(AccessActionKind::SetValue(0.3), &left), access_request_on(AccessActionKind::Increment, &left)]).settle();
+    assert!((crop.get().left() - (0.3 + 1.0 / 600.0)).abs() < 1e-6, "a following increment must act on the set value");
     assert_eq!(moves.get(), 0, "numeric requests do not move the paper");
 }
 
@@ -458,7 +468,7 @@ fn crop_numeric_same_pass_values_and_steps_keep_native_target_and_arrival_order(
 fn capped_crop_minimum_keeps_each_current_edge_inside_its_advertised_range() {
     use craft_ui::testing::focus::AccessActionKind;
     let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
-    for (start, end) in [(0.2, 0.8), (0.1, 0.9), (0.25, 0.75)] {
+    for (start, end) in [(0.2, 0.8), (0.1, 0.9), (0.25, 0.75), (2.0_f32.powi(-55), 1.0)] {
         let selected = Rect::from_min_max(pos2(start, start), pos2(end, end));
         let exact_span = f64::from(end) - f64::from(start);
         let CropFixture { fixture: mut f, crop, minimum, .. } = rig_with(image, selected);
@@ -484,7 +494,7 @@ fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailabl
     let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
     let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
     let sheet = |id, generation, crop: Rect| {
-        PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(egui::TextureId::User(id), vec2(20.0, 20.0)), "Synthetic".into())
+        PrintSheet::new(paper_in.get(), image, egui::load::SizedTexture::new(egui::TextureId::User(id), vec2(20.0, 20.0)), "Synthetic".into())
             .crop(PrintCrop::new(crop, vec2(0.01, 0.01)).unwrap())
             .crop_source(generation)
     };
@@ -495,12 +505,73 @@ fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailabl
     hosted.set_sheet(sheet(1, 1, feedback));
     assert_eq!(hosted.take_crops(), vec![feedback], "same-source feedback retains pending output");
     let unavailable =
-        PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(egui::TextureId::User(1), vec2(20.0, 20.0)), "Synthetic".into())
+        PrintSheet::new(paper_in.get(), image, egui::load::SizedTexture::new(egui::TextureId::User(1), vec2(20.0, 20.0)), "Synthetic".into())
             .crop_source(1);
     for replacement in [Some(sheet(2, 1, selected)), Some(sheet(1, 2, selected)), Some(unavailable), None] {
         hosted.set_sheet(sheet(1, 1, selected));
         hosted.crops.push(feedback);
         hosted.set_sheet(replacement);
         assert!(hosted.take_crops().is_empty(), "source replacement or crop removal discards old untagged rectangles");
+    }
+}
+
+#[trial]
+fn crop_release_without_a_paper_placement_unblocks_numeric_edits() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let CropFixture { fixture: mut f, crop, paper, .. } = rig_with(image, selected);
+    let left = f.by_label("Crop left edge").unwrap();
+    f.press(&left);
+    paper.set(egui::Vec2::ZERO);
+    f.release(&left).settle();
+    paper.set(image.size());
+    f.settle();
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    f.access(AccessActionKind::SetValue(0.65), &bottom).settle();
+    assert!((crop.get().bottom() - 0.65).abs() < 1e-6);
+}
+
+#[trial]
+fn numeric_crop_request_does_not_swallow_a_simultaneous_press() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let CropFixture { fixture: mut f, crop, .. } = rig_with(image, selected);
+    let origin = f.by_label("Crop left edge").unwrap().center();
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    f.frame(vec![
+        access_request_on(AccessActionKind::SetValue(0.65), &bottom),
+        egui::Event::PointerMoved(origin),
+        egui::Event::PointerButton { pos: origin, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ])
+    .settle();
+    let end = origin + vec2(24.0, 0.0);
+    f.frame(vec![egui::Event::PointerMoved(end)]).settle();
+    f.release_at(end).settle();
+    assert!((crop.get().bottom() - 0.65).abs() < 1e-6);
+    assert!(crop.get().left() > selected.left());
+}
+
+#[trial]
+fn perpendicular_drag_does_not_arm_rollback_and_can_still_move_later() {
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    for turn in [false, true] {
+        let CropFixture { fixture: mut f, crop, view_clip, .. } = rig_with(image, selected);
+        let preview = f.by_label("Print preview image").unwrap().rect;
+        view_clip.set(Some(Rect::from_min_max(preview.min + preview.size() * vec2(0.4, 0.3), preview.max)));
+        f.settle();
+        let left = f.by_label("Crop left edge").unwrap().center();
+        f.drag_hold_at(left, vec2(0.0, 20.0)).settle();
+        assert_eq!(crop.get(), selected);
+        let changed = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 0.7));
+        crop.set(changed);
+        if turn {
+            f.frame(vec![egui::Event::PointerMoved(left + vec2(20.0, 20.0))]).settle();
+            assert!(crop.get().left() > 0.0);
+        }
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), if turn { selected } else { changed });
     }
 }
