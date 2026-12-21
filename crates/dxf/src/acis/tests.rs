@@ -1116,3 +1116,38 @@ fn faces_on_a_plane_record_with_few_numbers_and_a_long_tail_are_read_without_rea
     assert_eq!(o.faces.len(), FACES + 1);
     assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
 }
+
+#[test]
+fn a_faces_surface_pointer_is_looked_for_only_at_the_head_of_its_record() {
+    // The real face's surface pointer is its fifth. Padded with words ahead of it, it is still
+    // found while the padding is short, and not once the padding passes the head: the lookup reads
+    // no more than a short head of a face record, whatever its length, because a face is
+    // visited again by every chain that reaches it and the visit budget does not count the scan.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let padded = |pad: usize| text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1{} $4", " w".repeat(pad)));
+    assert!(matches!(surfaces(&padded(8))[..], [Surface::Plane { .. }]));
+    assert_eq!(surfaces(&padded(1_000)), [Surface::Other]);
+}
+
+#[test]
+fn a_face_with_no_surface_pointer_and_a_long_tail_costs_no_more_each_time_a_chain_reaches_it() {
+    // Many shells share one face chain, so the face is visited once per shell. Its record has no
+    // surface pointer and a long tail of words: looking for the pointer through the tail at each
+    // visit is billions of steps the visit budget does not count.
+    const SHELLS: usize = 3_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " w".repeat(1_000_000);
+    let mut text = text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4 forward single", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1 forward single{tail}"));
+    text = text.replace("shell $-1 -1 $-1 $-1 $-1 $3", &format!("shell $-1 -1 $-1 ${records} $-1 $3"));
+    let mut extra = String::new();
+    for k in 0..SHELLS - 1 {
+        let next = if k + 2 < SHELLS { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("shell $-1 -1 $-1 {next} $-1 $3 $-1 $1 #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the shared face");
+    assert_eq!(o.faces.len(), SHELLS);
+    assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
+}

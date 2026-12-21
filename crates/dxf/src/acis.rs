@@ -39,6 +39,11 @@ const BINARY_MAGIC: [&[u8]; 2] = [b"ACIS BinaryFile", b"ASM BinaryFile4"];
 const LONG_HEADER_VERSION: u32 = 700;
 /// Elliptical arcs are approximated to within this fraction of their major radius.
 const ARC_TOLERANCE: f64 = 1e-6;
+/// Pointers (and the senses after them, and a point's numbers) are looked for among a record's first
+/// values only. A topology record holds them at its head, and a record is visited once for every
+/// chain that reaches it, so a lookup through a long tail would be work the visit budget does not
+/// count.
+const RECORD_HEAD: usize = 64;
 
 type P3 = [f64; 3];
 /// A B-spline: degree, knots, control points, weights (none: all 1).
@@ -70,15 +75,18 @@ impl Rec {
         self.kind == base || self.kind.strip_suffix(base).is_some_and(|k| k.ends_with('-'))
     }
 
-    /// The `n`th pointer (-1: none).
+    /// The `n`th pointer among the record's first [`RECORD_HEAD`] values (-1: none there). The
+    /// records of the topology keep their pointers at their head, so a lookup reads no further:
+    /// it costs at most that many values however long the tail is, and a pointer past the head is
+    /// no pointer.
     fn ptr(&self, n: usize) -> i64 {
-        self.toks.iter().filter_map(|t| if let Tok::Ptr(p) = t { Some(*p) } else { None }).nth(n).unwrap_or(-1)
+        self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Ptr(p) = t { Some(*p) } else { None }).nth(n).unwrap_or(-1)
     }
 
-    /// The sense right after the `n`th pointer: true when reversed (old files write 1).
+    /// The sense right after the `n`th pointer (looked for in the record's head, as [`Rec::ptr`] is): true when reversed (old files write 1).
     fn sense_after(&self, n: usize) -> Option<bool> {
         let mut ptrs = 0;
-        for t in &self.toks {
+        for t in self.toks.iter().take(RECORD_HEAD + 1) {
             if ptrs > n {
                 return match t {
                     Tok::Sense(r) => Some(*r),
@@ -99,6 +107,12 @@ impl Rec {
     fn leading_nums(&self, n: usize) -> Option<Vec<f64>> {
         let v: Vec<f64> = self.toks.iter().take(n).map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
         (v.len() == n).then_some(v)
+    }
+
+    /// The numbers among the record's first [`RECORD_HEAD`] values, in order: what a record of a few
+    /// numbers (a point) holds, read at a cost that does not depend on its tail.
+    fn head_nums(&self) -> Vec<f64> {
+        self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect()
     }
 
     /// The numbers, in order.
@@ -695,7 +709,8 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
 /// direction (all zeros, or placed by a transform that flattens it to nothing) is [`Surface::Other`].
 /// Only the plane record's first six values are read, by position (root point, then normal): a
 /// value there that is not a number makes the surface [`Surface::Other`], and faces that share a
-/// plane record with a long tail cost no more than faces on a short one.
+/// plane record with a long tail cost no more than faces on a short one. The face's own surface
+/// pointer is read from the head of its record (see [`RECORD_HEAD`]).
 fn surface(m: &Model, face: &Rec, xf: &Xf) -> Surface {
     let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.leading_nums(6)?, 3)).map(|n| xf.normal(n));
     match normal {
@@ -767,7 +782,7 @@ fn ring_path(
 /// A vertex's position.
 fn vertex(m: &Model, p: i64) -> Option<P3> {
     let v = m.get_is(p, "vertex")?;
-    let n = m.get_is(v.ptr(1), "point")?.nums();
+    let n = m.get_is(v.ptr(1), "point")?.head_nums();
     p3(&n, 0).filter(|p| p.iter().all(|c| c.is_finite()))
 }
 
