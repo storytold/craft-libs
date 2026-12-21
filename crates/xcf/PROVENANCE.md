@@ -22,7 +22,7 @@ its public entry points. No tile decoder or framing test is part of this assessm
 | --- | --- |
 | gzip | The adapter delegates members to flate2 1.1.10. RFC 1952 describes concatenation. Terminal zero padding and strict hint handling are reader policies. |
 | XZ | The documented PhotoCraft migration and XZ references below support the header, padding and Index checks. The validator compares ordered size pairs with blake3 1.8.7. lzma-rust2 0.23.0 decodes the data. |
-| bzip2 | The bounded borrowed-input adapter uses crabz2 0.7.0. Its retry window is a resource policy. The package identity and licence are verified. Independent admission of the decoder's implementation history is still required. |
+| bzip2 | The bounded borrowed-input adapter uses crabz2 0.7.0. Its retry window is a resource policy. The package identity and licence are verified. The [December 21 review](https://github.com/storytold/craft-libs/pull/3246#pullrequestreview-6443182926) accepted only the pinned, unmodified, std-only 0.7.0 dependency. |
 
 The four local registry archives matched their SHA-256 entries in
 [`Cargo.lock`](../../Cargo.lock). That identifies the packages without
@@ -90,10 +90,10 @@ tree had no child. Both Cargo artifact streams reported one crabz2 library
 with only std and no crabz2 build script. No active native bzip2 link path
 was found. Recheck feature unification in any larger consumer graph.
 
-**Decision requested.** Review this exact std-only dependency under
+**Decoder decision.** The [maintainer review](https://github.com/storytold/craft-libs/pull/3246#pullrequestreview-6443182926) accepted this exact std-only dependency under
 [clean-room sections 1.4 and 1.5](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md#1-where-knowledge-comes-from).
 The publisher accounts and active graph support retaining the pin.
-Independent admission remains with the maintainer. The separate limitation
+The decision excludes other versions and feature sets. The separate limitation
 on the historical adapter lineage below still applies.
 
 ### External wrapper check
@@ -111,6 +111,70 @@ require `Probe::Xcf`, check `Source::wrapper()`, then compare the entire
 and XZ (644) were each recognized correctly and produced the same 2,421
 bytes, SHA-256 `67d6f177cf25a05f72424bd79c8e9aa828f29adb7c74699013e939b3cffc8a25`.
 This checks wrapper interoperability independently of pixel decoding.
+
+## Wrapper implementation sources reconstructed on 2026-12-21
+
+This account covers `src/transport.rs` and `src/transport/xz.rs` only.
+It pairs dated implementation-session actions with the resulting Git
+revisions. The dates below use UTC for session actions. The dates of the
+linked commits can differ because some edits were committed later.
+This is a reconstruction from retained records, not a new firsthand
+declaration or a claim that every source access was recorded.
+
+### PhotoCraft transport
+
+- **2026-10-23, before the first transport edit.** The implementation
+  session inspected PhotoCraft's existing [gzip detection and bounded
+  gunzip](https://github.com/storytold/photocraft/blob/5369c61256670e5e7cee13301a328bb38eed50c0/crates/io/src/xcf.rs#L71-L80),
+  the IO dispatch code and the project's XCF tests. It added synthetic
+  transport cases and recorded failures for suffix precedence, concatenated
+  gzip members and trailing garbage before changing the reader. The
+  [October 24 integration](https://github.com/storytold/photocraft/commit/69a843bab2584f5ff7f19164a5505416d304e19a)
+  uses flate2 1.1.10's buffered multi-member decoder.
+- **2026-10-23, before adding bzip2 and XZ.** The same session opened the
+  [XzReader API](https://docs.rs/lzma-rust2/0.23.0/lzma_rust2/struct.XzReader.html)
+  and [XZ format document](https://tukaani.org/xz/xz-file-format.txt).
+  It inspected the published [lzma-rust2 0.23.0 package](https://docs.rs/crate/lzma-rust2/0.23.0/source/src/),
+  including the XZ reader, LZMA2 memory accounting and dictionary settings.
+  It inspected and tested [bzip2-rs 0.1.2](https://docs.rs/crate/bzip2-rs/0.1.2/source/)
+  and rejected it after a checksum probe. It then consulted the crabz2
+  documentation and inspected the [0.7.0 manifest and Rust package](https://docs.rs/crate/crabz2/0.7.0/source/),
+  including the reader and encoder interfaces. The session recorded
+  checksum, truncation, concatenation and trailing-data checks before
+  integrating the replacement. The resulting [transport tests](https://github.com/storytold/photocraft/blob/69a843bab2584f5ff7f19164a5505416d304e19a/crates/io/tests/it/xcf_native_transport.rs)
+  accompany the adapter. The XZ document URL was unversioned, so the
+  exact bytes served that day are unknown.
+- **2026-11-03, stack split.** The [last #7098 transport file](https://github.com/storytold/photocraft/blob/d344d3610aac2d34f45250ff58ca65d27ef2259b/crates/io/src/xcf/transport.rs)
+  and the [split version](https://github.com/storytold/photocraft/blob/8305f72d7f27f7e767b432c26aaf1baef3c2525c/crates/io/src/xcf/transport.rs)
+  have the same Git blob `d5ac77eca58a0bf84f2a97daffcceda9aa22a878`.
+  The split did not originate this file.
+- **2026-11-13.** The [gzip change and synthetic padding tests](https://github.com/storytold/photocraft/commit/a7fde406edb50ace3c63d64d738abc047c0ae5d8)
+  replaced the multi-member adapter with a buffered single-member loop
+  for terminal zero padding. The change itself cites RFC 1952 for members.
+  The session records the padding requirement and checks. I found no
+  contemporaneous lookup proving that the RFC was opened for that edit.
+  Accepting terminal zeroes is a compatibility policy.
+
+### XZ envelope validation and extraction
+
+- **2026-11-21.** Before [creating the separate validator](https://github.com/storytold/photocraft/commit/1006ed7fb40d0dab1078157d1c6a1856960f9e17),
+  the session examined [lzma-rust2 0.23.0's XZ reader](https://docs.rs/crate/lzma-rust2/0.23.0/source/src/xz/reader.rs)
+  and [XZ module](https://docs.rs/crate/lzma-rust2/0.23.0/source/src/xz.rs)
+  for Index parsing, footer validation, Backward Size and exposed sizes.
+  The first validator checked the footer and declared output size.
+- **2026-11-21, later in the day.** The session inspected that pinned
+  reader again and opened the [LZMA2 chunk format description](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma2-format.txt)
+  before [adding the block walk and ordered Index comparison](https://github.com/storytold/photocraft/commit/42c2d79f7b313798d61629e431a722add195fe0d).
+  The recorded URL used a moving branch. The implementation itself cites
+  XZ section 4.3 for comparing size pairs with bounded memory. Subsequent
+  changes checked [optional Block Header sizes](https://github.com/storytold/photocraft/commit/a1bf15b9e580d96e46c64bcd67acc9977adbfb37)
+  and [filter property lengths](https://github.com/storytold/photocraft/commit/282f919054bf8a4344d7ff8aba991c937d605d24).
+- **2026-11-24.** Comparing [PhotoCraft's validator](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/transport/xz.rs)
+  to the [shared validator](https://github.com/storytold/craft-libs/blob/f9a63fc4b70d02ce7a04bf8a9059ccaa6783df74/crates/xcf/src/transport/xz.rs)
+  shows only imports, cancellation state and error propagation changed.
+  The shared validator has Git blob `5289c02e0e617b273497b1089e1723e76f6372aa`
+  both at extraction and at `e8cf2f33`. The outer transport module was
+  adapted to the shared API and is not byte-identical.
 
 ## Wrapper references and dependency notices
 
