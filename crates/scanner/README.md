@@ -277,7 +277,9 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   `TwainScanner::open` read what it offers leaves the same check, which the open's error names, on the driver and
   on the device it was opened under; no job was sent, so neither rests. A manager or driver left open stays loaded
   in the app, so listing, opening and acquiring then return `Busy` until the app is restarted: agreeing to reload
-  answers the marker for the next run and does not let this one call the driver again.
+  answers the marker for the next run and does not let this one call the driver again. While the app runs with
+  a driver left open it keeps the marker locked: another instance that shares the marker gets `Busy`, not
+  `ConfirmReload`, and loads nothing until this one has stopped.
 - `TwainScanner::open` takes a driver's product name, and opens the driver only when one installed driver has
   that name: where two share it, neither is opened (`ErrorKind::Unsupported`), as nothing says which the person
   picked. A scan opens the driver again by that name, and only while it still names the maker it named when it

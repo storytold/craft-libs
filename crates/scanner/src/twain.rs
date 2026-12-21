@@ -86,10 +86,7 @@ fn exclusive() -> Result<MutexGuard<'static, ()>, ScanError> {
     // Read with the slot in hand: a session that does not close records it before its caller gives the slot up, so
     // no caller that takes the slot after it can miss the record.
     if ffi::left_open() {
-        return Err(ScanError::new(
-            ErrorKind::Busy,
-            "A TWAIN driver did not close in this run of the app and may still be running. Restart the app before using TWAIN again.",
-        ));
+        return Err(marker::still_loaded());
     }
     slot.ok_or_else(|| ScanError::new(ErrorKind::Busy, "Another TWAIN scan is already running in this app. Let it finish first."))
 }
@@ -943,7 +940,10 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
             },
             Ok(Transfer::Cancelled) => {
                 // TWRC_CANCEL: the user stopped the scan at the scanner. The transfer still ends (MSG_ENDXFER), the
-                // sheets still pending are dropped, and no further page is asked for; pages received are kept.
+                // sheets still pending are dropped, and no further page is asked for; pages received are kept. A stop
+                // the caller has asked for by now is the one the Source acted on; with none asked, the cancel is the
+                // scanner's own and the scan has no stop to report.
+                scan.stopping = cancelled();
                 scan.fail(&ScanError::new(ErrorKind::Cancelled, "The scan was cancelled at the scanner."));
                 return end_and_drop(d);
             }

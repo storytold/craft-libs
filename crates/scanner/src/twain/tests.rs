@@ -678,6 +678,8 @@ struct Script {
     window: Vec<(u16, u32)>,
     /// The next MSG_ENABLEDS fails for want of paper (TWCC_NOMEDIA); the one after it succeeds.
     empty_on_enable: bool,
+    /// A stop the caller asks for while a page is transferred: set as a transfer starts.
+    asks_in_transfer: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 /// [`super::run`] for a driver whose settings need no reading back.
@@ -701,6 +703,9 @@ impl Driver for Script {
     }
     fn transfer(&mut self, _limit: usize) -> Result<Transfer, ScanError> {
         self.log.push("transfer");
+        if let Some(asked) = &self.asks_in_transfer {
+            asked.set(true);
+        }
         self.transfers.pop_front().unwrap_or(Err("no page".into()))
     }
     fn end_transfer(&mut self) -> Result<i16, ScanError> {
@@ -898,6 +903,28 @@ fn a_cancel_at_the_scanner_stops_the_pages_and_keeps_those_received() {
     let mut first =
         Script { transfers: [Ok(Transfer::Cancelled), page()].into(), pending: [1].into(), notices: [Notice::Ready].into(), ..Script::default() };
     assert_eq!(run(&mut first, &|| false, &|_| {}).err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+}
+
+#[test]
+fn a_stop_asked_during_a_transfer_the_source_cancels_is_a_stop_that_took_effect() {
+    let cancel_in_transfer = |asks: bool, refuses_disable: bool| {
+        let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut script = Script {
+            transfers: [Ok(Transfer::Cancelled)].into(),
+            notices: [Notice::Ready].into(),
+            asks_in_transfer: asks.then(|| asked.clone()),
+            refuses_disable,
+            ..Script::default()
+        };
+        let error = run(&mut script, &|| asked.get(), &|_| {}).err().expect("no page was received");
+        error.stop_outcome().map(|(_, stop)| stop)
+    };
+    // The caller asks while the page is transferred, and the Source answers the transfer with a cancel.
+    assert_eq!(cancel_in_transfer(true, false), Some(StopOutcome::Cancelled));
+    // A Source that then does not go back to state 4 has not confirmed it.
+    assert_eq!(cancel_in_transfer(true, true), Some(StopOutcome::Unconfirmed));
+    // A cancel at the scanner with no stop asked has no stop to report.
+    assert_eq!(cancel_in_transfer(false, false), None);
 }
 
 #[test]
@@ -1633,6 +1660,9 @@ fn only_confirming_the_reload_lets_the_next_load_go_ahead() {
     }
     marker.confirm_reload(&shown).unwrap();
     assert_eq!(marker.left_over().unwrap(), None);
+    // The run that kept the marker still has its driver loaded, and starts no other load; then it ends.
+    assert_eq!(marker.begin(&DriverLoad::Listing).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+    marker::end_run();
     // A later load of the same kind is left over too, as by another app sharing the marker: the agreement to the
     // first, given again, clears nothing.
     let mut flight = marker.begin(&DriverLoad::Listing).unwrap();
@@ -1643,8 +1673,31 @@ fn only_confirming_the_reload_lets_the_next_load_go_ahead() {
     assert_eq!(marker.left_over().unwrap().as_ref(), Some(&later), "an agreement to an earlier load cleared a later one");
     marker.confirm_reload(&later).unwrap();
     assert_eq!(marker.left_over().unwrap(), None);
+    marker::end_run();
     drop(marker.begin(&DriverLoad::Listing).expect("loading goes ahead once confirmed"));
     assert_eq!(marker.left_over().unwrap(), None, "a load that ended cleanly left the marker");
+}
+
+#[test]
+fn a_load_that_did_not_close_keeps_another_instance_out_until_this_run_ends() {
+    let (_dir, marker) = marker();
+    let mut flight = marker.begin(&DriverLoad::Driver("Office feeder".into())).unwrap();
+    flight.keep();
+    drop(flight);
+    // Another instance of the app shares the marker file and nothing else: a thread of its own stands for it.
+    let instance = |marker: &DriverMarker| {
+        let marker = marker.clone();
+        std::thread::spawn(move || (marker.left_over().unwrap(), marker.begin(&DriverLoad::Listing).err().map(|e| e.kind())))
+            .join()
+            .expect("the other instance")
+    };
+    // While this run lives its driver is still loaded: the other instance finds TWAIN in use, not a run that stopped.
+    assert_eq!(instance(&marker), (None, Some(ErrorKind::Busy)), "another instance could load TWAIN beside a driver still open");
+    // This run still reads its own marker, for the person to answer.
+    let shown = marker.left_over().unwrap().expect("this run's own load is left over");
+    // Once this run has ended, the next one is asked.
+    marker::end_run();
+    assert_eq!(instance(&marker), (Some(shown), Some(ErrorKind::ConfirmReload)));
 }
 
 #[test]

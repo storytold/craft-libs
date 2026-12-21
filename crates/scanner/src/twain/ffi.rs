@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Memory::GlobalSize;
@@ -223,9 +224,29 @@ fn str32(text: &str) -> Str32 {
     out
 }
 
+/// A TWAIN string's text. TWAIN's strings are bytes that name no encoding: a Windows driver writes them as it does
+/// any text it gives an ANSI call, in the system's code page. Text that is not UTF-8 is read in that code page, so a
+/// driver named in the system's language keeps its name.
 fn text(value: &Str32) -> String {
     let end = value.iter().position(|&b| b == 0).unwrap_or(value.len());
-    String::from_utf8_lossy(&value[..end]).into_owned()
+    decoded(&value[..end], CP_ACP)
+}
+
+/// `bytes` as text: as they are when they are UTF-8, which all ASCII is, else read in `code_page`.
+#[allow(unsafe_code)]
+fn decoded(bytes: &[u8], code_page: u32) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut wide = vec![0u16; bytes.len()];
+    // SAFETY: both arguments are live slices, whose lengths the binding passes with them: the call reads no byte past
+    // `bytes`, writes at most `wide.len()` units, and fails when the text does not fit.
+    let written = unsafe { MultiByteToWideChar(code_page, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut wide)) };
+    match usize::try_from(written) {
+        Ok(units) if units > 0 && units <= wide.len() => String::from_utf16_lossy(&wide[..units]),
+        // The system could not read them: the bytes that are text on their own are kept.
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 impl Fix32 {
@@ -1573,6 +1594,14 @@ mod tests {
         .expect("the scan thread");
         let sent = std::mem::take(&mut FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sent);
         assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS], "a Source that may hold pages was disabled from state 6");
+    }
+
+    #[test]
+    fn a_driver_name_in_the_systems_code_page_keeps_its_letters() {
+        // Code page 1252, which every Windows has: 0xE9 is its "\u{e9}", and alone is not UTF-8.
+        assert_eq!(decoded(b"Caf\xe9 Scan", 1252), "Caf\u{e9} Scan");
+        // Text that is UTF-8 stays as it is, whatever the code page.
+        assert_eq!(decoded("Caf\u{e9} Scan".as_bytes(), 1252), "Caf\u{e9} Scan");
     }
 
     #[test]

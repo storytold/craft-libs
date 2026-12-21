@@ -1315,7 +1315,8 @@ Breaking (migrate as shown):
   page's horizontal and vertical resolution, which its BMP header carries too, and `TwainScan::own_window` whether
   the driver showed its own window, where the person may have changed the settings.
   Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
-  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows. A glass scan is refused
+  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows; a stop asked while a page
+  is transferred, which the driver answers by cancelling the transfer, is one that took effect. A glass scan is refused
   (`ErrorKind::Unsupported`) while a feeder that can sense paper holds some, as such a driver may scan the feeder.
 - TWAIN loads nothing until the app asks. `installed` and `TwainScanner::open` take a `DriverMarker`, and a
   scanner's jobs keep the one it was opened with. If the app stopped with a driver loaded, `installed`,
@@ -1326,13 +1327,16 @@ Breaking (migrate as shown):
   `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
   the same `with_device_id`. A manager that did not close stays loaded, and `installed`, `TwainScanner::open` and
   `TwainJob::acquire` then return `Busy` until the app is restarted, whether or not the person agreed to reload, a
-  call made while that session was still ending included. A manager that refuses to close after a listing or an
+  call made while that session was still ending included. Until then the marker stays locked, so another instance
+  of the app that shares it gets `Busy` and cannot load TWAIN beside the driver still open. A manager that
+  refuses to close after a listing or an
   open and then closes when asked once more has closed: it keeps no marker and is no error. A
   driver that did not close when a scan ended by a panic, or after `TwainScanner::open` read what it offers, is
   treated the same: the marker stays for the next load to ask about, and the device waits for its check, which the
   open's error and the refusal of its next job name. A stop asked for after the last page reports `Completed` only
   when the scan succeeded; one before the first page names the source the driver's own window chose; and
   `TwainScan::dpi` stays the first page's when the driver gave that page no resolution.
+- A TWAIN driver's name and maker that are not UTF-8 are read in the system's code page.
 - A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
   still names the maker it named when it was opened: two drivers sharing a name are refused
   (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as

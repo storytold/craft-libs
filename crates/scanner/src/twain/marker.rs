@@ -2,7 +2,9 @@
 //! crashes takes the app down with the documents open in it. Before the TWAIN manager loads or a driver opens, the
 //! marker file records what is loading and stays locked; a clean close empties it. A marker that still holds text
 //! when no one holds its lock was left by a run that stopped with a driver loaded, and nothing loads again until the
-//! app has told the person why and they agreed ([`DriverMarker::confirm_reload`]).
+//! app has told the person why and they agreed ([`DriverMarker::confirm_reload`]). A driver that does not close stays
+//! loaded in the app, so its marker stays locked while the app runs: another instance sharing the marker finds TWAIN
+//! in use, not a run that stopped.
 //!
 //! Listing the installed drivers loads each of them briefly, and opening one lists them first, so a marker left over
 //! by any of these stops every TWAIN load, not only the driver it names.
@@ -67,6 +69,42 @@ pub struct LeftOver {
     text: String,
 }
 
+/// The markers of loads that did not close in this run, each with its file still open and locked. A driver that did
+/// not close stays loaded in the app, so its marker stays locked while the app runs: another instance that shares
+/// the marker finds TWAIN in use, not a load left over by a run that stopped, and cannot load the manager beside the
+/// session still open here. This run reads and answers its own marker through the file it kept. Tests keep them per
+/// thread, as they do the record of a session left open, and end the run themselves ([`end_run`]).
+#[cfg(not(test))]
+static UNCLOSED: std::sync::Mutex<Vec<(PathBuf, File)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+thread_local! {
+    static UNCLOSED: std::cell::RefCell<Vec<(PathBuf, File)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(not(test))]
+fn unclosed<T>(with: impl FnOnce(&mut Vec<(PathBuf, File)>) -> T) -> T {
+    with(&mut UNCLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+#[cfg(test)]
+fn unclosed<T>(with: impl FnOnce(&mut Vec<(PathBuf, File)>) -> T) -> T {
+    UNCLOSED.with(|kept| with(&mut kept.borrow_mut()))
+}
+
+/// End this thread's run, as the app stopping does: the markers it kept locked are let go.
+#[cfg(test)]
+pub(super) fn end_run() {
+    unclosed(Vec::clear);
+}
+
+/// The refusal while a driver that did not close is still loaded in this run.
+pub(super) fn still_loaded() -> ScanError {
+    ScanError::new(
+        ErrorKind::Busy,
+        "A TWAIN driver did not close in this run of the app and may still be running. Restart the app before using TWAIN again.",
+    )
+}
+
 /// A name for one load, unlike any other this or another run writes.
 fn occurrence() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -95,8 +133,12 @@ impl DriverMarker {
 
     /// What was loading when the app last stopped without closing it, read without loading anything: show the person
     /// why before calling [`DriverMarker::confirm_reload`]. `None` when nothing was left, or another app is using
-    /// TWAIN now.
+    /// TWAIN now, which an instance with a driver that did not close does until it stops. A load of this run that
+    /// did not close is left over too.
     pub fn left_over(&self) -> Result<Option<LeftOver>, ScanError> {
+        if let Some(own) = self.kept(|file| self.read(file)) {
+            return own;
+        }
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -114,17 +156,30 @@ impl DriverMarker {
     /// or run has since changed, even by loading the same driver again, is not cleared, and `ConfirmReload` names
     /// what it records now, for the person to see first.
     pub fn confirm_reload(&self, shown: &LeftOver) -> Result<(), ScanError> {
+        if let Some(own) = self.kept(|file| self.answer(file, shown)) {
+            return own;
+        }
         let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(self.failed(&e)),
         };
         self.lock(&file)?;
-        match self.read(&mut file)? {
+        self.answer(&mut file, shown)
+    }
+
+    /// Empty the marker in `file`, which the caller holds locked, if it still records the load `shown`.
+    fn answer(&self, file: &mut File, shown: &LeftOver) -> Result<(), ScanError> {
+        match self.read(file)? {
             None => Ok(()),
             Some(left) if left == *shown => file.set_len(0).and_then(|()| file.sync_data()).map_err(|e| self.failed(&e)),
             Some(left) => Err(Self::refused(&left.load)),
         }
+    }
+
+    /// Run `with` on the file this run kept for the marker, when a load under it did not close.
+    fn kept<T>(&self, with: impl FnOnce(&mut File) -> T) -> Option<T> {
+        unclosed(|kept| kept.iter_mut().find(|(path, _)| *path == self.path).map(|(_, file)| with(file)))
     }
 
     /// Refuse, before anything else is tried, while a marker is left over.
@@ -134,6 +189,10 @@ impl DriverMarker {
 
     /// Record `load` before it starts, holding the marker until the returned guard ends. A marker left over refuses.
     pub(super) fn begin(&self, load: &DriverLoad) -> Result<InFlight, ScanError> {
+        // A load of this run that did not close: its marker asks first, and once answered its driver is still loaded.
+        if let Some(own) = self.kept(|file| self.read(file)) {
+            return Err(own?.map_or_else(still_loaded, |left| Self::refused(&left.load)));
+        }
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&self.path).map_err(|e| self.failed(&e))?;
         self.lock(&file)?;
         if let Some(left) = self.read(&mut file)? {
@@ -144,7 +203,7 @@ impl DriverMarker {
             let _ = file.set_len(0);
             return Err(self.failed(&e));
         }
-        Ok(InFlight { file: Some(file), keep: false })
+        Ok(InFlight { file: Some(file), keep: false, path: self.path.clone() })
     }
 
     fn refused(left: &DriverLoad) -> ScanError {
@@ -177,11 +236,13 @@ impl DriverMarker {
     }
 }
 
-/// A load in progress. Ending it empties the marker, unless [`InFlight::keep`] says the driver did not close cleanly;
-/// either way the lock goes with the file. Only a run that stops while it is held leaves the marker behind.
+/// A load in progress. Ending it empties the marker and lets its lock go, unless [`InFlight::keep`] says the driver
+/// did not close cleanly: then the marker keeps its text, and its lock for as long as the app runs. Only a run that
+/// stops while it is held leaves the marker behind.
 pub(super) struct InFlight {
     file: Option<File>,
     keep: bool,
+    path: PathBuf,
 }
 
 impl InFlight {
@@ -193,9 +254,11 @@ impl InFlight {
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        if let Some(file) = self.file.take()
-            && !self.keep
-        {
+        let Some(file) = self.file.take() else { return };
+        if self.keep {
+            // Still locked while the app runs, as the driver is still loaded in it.
+            unclosed(|kept| kept.push((std::mem::take(&mut self.path), file)));
+        } else {
             // A marker that cannot be emptied stays, and the next load asks first.
             let _ = file.set_len(0).and_then(|()| file.sync_data());
         }
