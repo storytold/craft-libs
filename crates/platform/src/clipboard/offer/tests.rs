@@ -311,6 +311,19 @@ fn the_pasteboard_reads_a_pdf_from_either_type() {
     assert_eq!(mime(APPLE_PDF_TYPE), Some(PDF));
 }
 
+// Text is looked for among all of the pasteboard's types: it is found after a long list of other types, and a list as
+// long without it does not hold it.
+#[test]
+fn the_pasteboard_holds_text_only_when_a_type_is_read_as_it() {
+    use super::pasteboard::any_read_as;
+    use crate::clipboard::types::{HTML, TEXT};
+    let others = || std::iter::once("public.png".to_owned()).chain((0..200).map(|index| format!("com.example.type-{index}")));
+    assert!(!any_read_as(others(), TEXT));
+    let names = || others().chain(["public.utf8-plain-text".to_owned()]);
+    assert!(any_read_as(names(), TEXT));
+    assert!(!any_read_as(names(), HTML));
+}
+
 // On Windows every part goes in the caller's order under its formats: text as UTF-16 with its NUL, HTML with its
 // CF_HTML header, a bitmap as PNG (encoded when the pixels come first), as CF_DIBV5 that reads back as its pixels,
 // and over white as CF_DIB, copied files as CF_HDROP, a PDF under both names Adobe apps read and an EMF as an
@@ -1208,7 +1221,7 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
                 &mut offered,
                 |_| {
                     listed += 1;
-                    Offered { formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()], data_device: false, wayland: false }
+                    Offered { formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()], data_device: false, wayland: false, whole: true }
                 },
                 $pick,
                 |_, wayland, target| {

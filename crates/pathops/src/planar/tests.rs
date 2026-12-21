@@ -15,6 +15,16 @@ fn crossings_are_sparse_counts() {
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
 
+#[test]
+fn polar_grid_spokes_divide_the_outer_ring_without_gap_detection() {
+    for (width, height, skew) in [(890.82, 890.82, 0.0), (890.82, 500.0, 12.0)] {
+        let grid = shapes::polar_grid(Rect::new(0.0, 0.0, width, height), (0, 0.0), (30, skew), false);
+        let shapes: Vec<_> = grid.into_iter().enumerate().map(|(i, path)| Shape::new(path, FillRule::NonZero, i as u64)).collect();
+        let (regions, _) = live_paint(&shapes);
+        assert_eq!(regions.len(), 30, "{width} × {height}, skew {skew}");
+    }
+}
+
 fn line(a: (f64, f64), b: (f64, f64), key: u64) -> Shape {
     Shape::new(PathData::single(SubPath::polyline(&[Point::new(a.0, a.1), Point::new(b.0, b.1)], false)), FillRule::NonZero, key)
 }
@@ -299,6 +309,64 @@ fn a_line_ending_on_an_edge_splits_the_shape() {
     }
 }
 
+/// A circle of radius `r` about the origin, its first anchor turned by `turn`.
+fn turned_circle(r: f64, turn: f64) -> BezPath {
+    Affine::rotate(turn) * kurbo::Circle::new((0.0, 0.0), r).to_path(1e-6)
+}
+
+/// A ring of outer radius `size` whose wall is `wall` thick. The counter's anchors sit between those
+/// of the outline, so a coarse flattening bends the two curves differently.
+fn thin_ring(size: f64, wall: f64) -> PathData {
+    let mut ring = turned_circle(size, 0.1);
+    ring.extend(turned_circle(size - wall, 0.13).reverse_subpaths());
+    PathData::from_bezpath(&ring)
+}
+
+/// A curved wall much thinner than the shape is large has a point inside it.
+#[test]
+fn a_thin_curved_ring_has_an_interior_point() {
+    for (size, wall) in [(1000.0, 1.0), (1000.0, 0.05), (1000.0, 0.005), (10.0, 0.001)] {
+        let p = interior_point(&thin_ring(size, wall)).unwrap_or_else(|| panic!("no point in the {wall} wall of a ring of {size}"));
+        let r = p.to_vec2().hypot();
+        assert!(size - wall < r && r < size, "{p:?} is {r} from the middle of a ring of {size} with a wall of {wall}");
+    }
+}
+
+/// The wall of a thin ring is a face its shape covers, and merges back as itself.
+#[test]
+fn a_thin_curved_ring_is_a_face_its_shape_covers() {
+    let s = [Shape::new(thin_ring(1000.0, 0.05), FillRule::NonZero, 0)];
+    let (faces, _) = live_paint(&s);
+    assert_eq!(faces.len(), 2, "the wall and the counter");
+    let [wall] = at(&faces, 999.975, 0.0)[..] else { panic!("one face holds the middle of the wall") };
+    assert_eq!(wall.sources, [0]);
+    let [counter] = at(&faces, 0.0, 0.0)[..] else { panic!("one face holds the middle of the ring") };
+    assert!(counter.sources.is_empty(), "{:?}", counter.sources);
+    let p = interior_point(&wall.path).expect("a point in the wall");
+    let merged = map(&s, true).unwrap().merge(&[p], &crate::pathfinder::cover(&[wall], s.len()), None).expect("the wall found again");
+    let [got, want] = [&merged, &s[0].path].map(|p| crate::area(p, FillRule::NonZero));
+    assert!((got - want).abs() < 0.01 * want, "{got}, not {want}");
+}
+
+/// The side that an open subpath leaves out closes it, on whichever side of the shape it is.
+#[test]
+fn an_open_path_has_an_interior_point() {
+    for mirror in [1.0, -1.0] {
+        let triangle = open(&[(0.0, 0.0), (100.0 * mirror, 50.0), (0.0, 100.0)], 0).path;
+        let p = interior_point(&triangle).unwrap_or_else(|| panic!("no point, mirrored by {mirror}"));
+        let x = p.x * mirror;
+        assert!(0.0 < x && x < 2.0 * p.y.min(100.0 - p.y), "{p:?}");
+    }
+}
+
+/// A path that encloses nothing has no interior point.
+#[test]
+fn a_path_without_an_inside_has_no_interior_point() {
+    assert_eq!(interior_point(&PathData::default()), None);
+    assert_eq!(interior_point(&line((0.0, 0.0), (0.0, 100.0), 0).path), None);
+    assert_eq!(interior_point(&line((0.0, 0.0), (100.0, 0.0), 0).path), None);
+}
+
 #[test]
 fn nothing_or_garbage_gives_an_empty_map() {
     assert_eq!(live_paint(&[]), (vec![], vec![]));
@@ -437,6 +505,21 @@ fn shape_builder_lines_cut_regions() {
     assert_eq!(regions.len(), 1);
     assert!(regions[0].sources.is_empty() && regions[0].top().is_none());
     assert_eq!(lines.len(), 9);
+}
+
+#[test]
+fn shape_builder_can_identify_lines_from_a_mixed_input() {
+    let mut shape = rect(0.0, 0.0, 100.0, 50.0, 7);
+    shape.path.subpaths.extend(line((40.0, -20.0), (60.0, 70.0), 8).path.subpaths);
+    let shapes = [shape];
+    assert!(shape_builder(&shapes, true).lines.is_empty());
+    let (arrangement, _) = shape_builder_with_mixed_lines(&shapes, true, 0.0);
+    assert_eq!(arrangement.regions.len(), 2);
+    assert!(arrangement.regions.iter().all(|r| r.sources == [0]));
+    assert_eq!(arrangement.lines.len(), 3);
+    assert!(arrangement.lines.iter().all(|piece| piece.key == 0 && !piece.path.is_closed()));
+    assert!(!arrangement.edges.is_empty());
+    assert!(arrangement.edges.iter().all(|piece| piece.key == 0));
 }
 
 #[test]
@@ -1461,6 +1544,113 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// Cutting a long run out of an outline with many segments looks along the outline a fixed number of
+/// times, however many segments the run has.
+#[test]
+fn cut_out_work_grows_with_the_outline_not_its_square() {
+    let zigzag = |n: usize| (0..n).map(|i| (i as f64, (i % 2) as f64 * 5.0)).collect::<Vec<_>>();
+    let work = |n: usize| {
+        let path = PathData::single(poly(&zigzag(n), false));
+        let piece = poly(&zigzag(n)[1..n - 1], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3).expect("on the zigzag").subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// The long diagonals of a hatch drawn in one stroke have bounds that nearly all overlap. Each is
+/// compared with the few others near it, not with every one whose bounds hold the point.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_diagonal_hatch() {
+    let work = |n: usize| {
+        let step = 1000.0 / n as f64;
+        let hatch: Vec<_> = (0..n).map(|i| (i as f64 * step + (i % 2) as f64 * 1000.0, (i % 2) as f64 * 1000.0)).collect();
+        let path = PathData::single(poly(&hatch, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&hatch[1..n - 1], false), false, 1e-3).expect("on the hatch");
+        assert_eq!(rest.subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(201), work(801));
+    assert!(large <= small * 10, "{small} then {large} for four times the segments");
+}
+
+/// The segments of a level or nearly level line are not cut into thousands of pieces the size of the
+/// lookup grid's cells, which have almost no height there.
+#[test]
+fn cut_out_splits_the_segments_of_a_nearly_level_line_into_few_pieces() {
+    for height in [0.0, 0.002, 0.1] {
+        let line: Vec<_> = (0..101).map(|i| (i as f64 * 10.0, (i % 2) as f64 * height)).collect();
+        let path = PathData::single(poly(&line, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&line[1..100], false), false, 1e-3).expect("on the line");
+        assert_eq!(rest.subpaths.len(), 2);
+        let work = work_done() - started;
+        // 64 pieces for each of the path and the piece, the cells those are filed under, and lookups.
+        assert!(work < 100 * 400, "{height} high: {work} for 100 segments");
+    }
+}
+
+#[test]
+fn cut_out_work_is_bounded_when_the_outline_retraces_itself() {
+    let work = |n: usize| {
+        // The ends match, but every run between them includes the retraced line.
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let path = PathData::single(poly(&points, false));
+        let piece = poly(&[(-10.0, 0.0), (110.0, 0.0)], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3), None);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// Every segment of a piece that runs back and forth over one level line crosses the whole lookup
+/// grid. Neither filing them nor comparing the path with them takes each with every other.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_piece_that_retraces_itself() {
+    let work = |n: usize| {
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let line = poly(&points, false);
+        let started = work_done();
+        assert!(cut_out(&PathData::single(line.clone()), &line, false, 1e-3).expect("the whole line").is_empty());
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 8, "{small} then {large} for four times the segments");
+}
+
+#[test]
+fn rect_index_tests_an_item_once_and_stops_at_the_first_that_passes() {
+    use std::cell::RefCell;
+    // Three lines along the same 10 cells, and one past the end of what a lookup reaches.
+    let line = |x0: f64, x1: f64| PathSeg::Line(kurbo::Line::new((x0, 0.0), (x1, 0.0)));
+    let items: Vec<_> = [line(0.0, 1000.0), line(0.0, 1000.0), line(0.0, 1000.0), line(1000.0, 1010.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| (s.bounding_box(), (s, k)))
+        .collect();
+    let index = RectIndex::with_footprint(items, |r, (s, _), cell| segment_footprint(r, s, cell));
+    let tested = |pass: &[usize]| {
+        let seen = RefCell::new(Vec::new());
+        let found = index.any_at(Point::new(500.0, 0.0), 300.0, |(_, k)| {
+            seen.borrow_mut().push(*k);
+            pass.contains(k)
+        });
+        (found, seen.into_inner())
+    };
+    assert_eq!(tested(&[]), (false, vec![0, 1, 2]));
+    assert_eq!(tested(&[1]), (true, vec![0, 1]));
+    assert_eq!(tested(&[3]), (false, vec![0, 1, 2]), "the line out of reach is not tested");
+}
+
 #[test]
 fn run_around_stops_at_the_stops_either_side() {
     // A lone square's edge is its whole outline; with its corners as stops, a point by any side
@@ -1513,6 +1703,22 @@ fn run_around_a_ring_of_4000_sides_measures_only_the_stops_it_reaches() {
     }
     let work = work_done() - started;
     assert!(work <= 1_000_000, "20 runs made {work} searches");
+}
+
+#[test]
+fn run_around_a_folded_piece_measures_the_same_stop_only_once() {
+    // Every segment passes within tolerance of the stop, but only the last segment actually
+    // contains it. The hover is on the first segment, so the run crosses all the folds.
+    let n = 500usize;
+    let pts: Vec<_> = (0..=n).map(|k| (if k % 2 == 0 { 0.0 } else { 100.0 }, 0.02 * n.saturating_sub(k + 1) as f64 / n as f64)).collect();
+    let piece = poly(&pts, false);
+    let stop = Point::new(50.0, 0.0);
+    let started = work_done();
+    let run = run_around(&piece, &[stop], piece.segment(0).eval(0.5), 0.05).expect("a run through all the folds");
+    assert_eq!(ends(&run), (Point::from(pts[0]), stop));
+    assert_eq!(run.segment_count(), n);
+    let work = work_done() - started;
+    assert_eq!(work, 2 * n as u64, "one nearest-point search for the hover and one for the stop");
 }
 
 /// Proptest shrank a failure of `pieces_cut_out_of_their_inputs` to this input with linesweeper

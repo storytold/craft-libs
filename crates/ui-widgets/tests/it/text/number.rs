@@ -6080,3 +6080,242 @@ fn whole_field_without_a_popup_can_scrub_to_fractional_bounds() {
     fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
     assert_eq!(model.get(), Some(0.8), "the scrub keeps the configured upper bound");
 }
+
+// A popup child owns a separate drag; the field's target cancellation must retire it as well.
+fn number_popup_target_switch(equal: bool, restoring: bool, release_on_switch: bool) {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0usize));
+    let values = Rc::new([Cell::new(Some(50.0)), Cell::new(Some(23.0))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let escape = if restoring { PopupSliderEscape::Restore } else { PopupSliderEscape::KeepLast };
+        let edit = NumberField::new("Amount", Bind::bound(&mut value))
+            .id_salt("amount")
+            .range(0.0..=100.0)
+            .step(1.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(escape)
+            .edit_target(current)
+            .show(ui)
+            .edit;
+        shown_values[current].set(value);
+        shown_events.borrow_mut().extend(edit.events);
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Slider").expect("the popup's actual arrow");
+    fixture.click(&arrow).settle();
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the actual popup slider");
+    let from = slider.center();
+    let by = Vec2::new(slider.rect.width() / 10.0, 0.0);
+    fixture.drag_hold_at(from, by).settle();
+    let first = values[0].get().expect("the original binding");
+    assert!(first > 50.0, "a real held popup drag edits its original target");
+    fixture.frame(vec![Event::PointerMoved(from + by * 1.5)]).settle();
+    let before = values[0].get().unwrap();
+    assert!(before > first, "the unchanged target continues the same held gesture");
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the real press remains held at the switch");
+    let next = if equal { before } else { 23.0 };
+    values[1].set(Some(next));
+    events.borrow_mut().clear();
+    target.set(1);
+    let end = from + by * 2.0;
+    let mut input = vec![Event::PointerMoved(end)];
+    if release_on_switch {
+        input.push(Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    }
+    fixture.frame(input).settle();
+    let switched = values[1].get();
+    if !release_on_switch {
+        fixture.frame(vec![Event::PointerMoved(from + by * 2.5)]).settle();
+        fixture.release_at(from + by * 2.5).settle();
+    }
+    assert_eq!(switched, Some(next), "the old popup gesture cannot write into the new binding in the switch pass");
+    assert_eq!(values[1].get(), Some(next), "the carried movement and release cannot change the new binding");
+    assert_eq!(values[0].get(), Some(before), "retiring the popup never restores or rewrites its old target");
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Commit { .. } | EditEvent::Set { .. })),
+        "the carried popup gesture emits no proposal or commit on the new target"
+    );
+    if fixture.by_role(Role::SLIDER).is_empty() {
+        let arrow = fixture.by_label("Slider").expect("the new target's popup arrow");
+        fixture.click(&arrow).settle();
+    }
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("a popup can open on the new target");
+    fixture.drag(&slider, Vec2::new(-slider.rect.width() / 10.0, 0.0)).settle();
+    assert_ne!(values[1].get(), Some(next), "a fresh popup drag edits the new target");
+    assert_eq!(values[0].get(), Some(before), "the fresh gesture belongs only to the new target");
+}
+
+#[trial]
+fn number_popup_held_drag_retires_on_an_equal_value_edit_target_change() {
+    number_popup_target_switch(true, false, false);
+}
+
+#[trial]
+fn restoring_number_popup_held_drag_retires_on_an_equal_value_edit_target_change() {
+    number_popup_target_switch(true, true, false);
+}
+
+#[trial]
+fn number_popup_release_retires_on_an_equal_value_edit_target_change() {
+    for restoring in [false, true] {
+        number_popup_target_switch(true, restoring, true);
+    }
+}
+
+#[trial]
+fn number_popup_held_drag_retires_on_a_different_value_edit_target_change() {
+    for restoring in [false, true] {
+        number_popup_target_switch(false, restoring, false);
+    }
+}
+
+// A closed popup has nothing to retire: an opening asked for in the switch pass belongs to the new target.
+fn closed_number_popup_opens_on_switch(restoring: bool, by_press: bool, opened_before: bool) {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let case = format!("restoring {restoring}, by press {by_press}, opened before {opened_before}");
+    let target = Rc::new(Cell::new(0usize));
+    let values = Rc::new([Cell::new(Some(50.0)), Cell::new(Some(23.0))]);
+    let (shown_target, shown_values) = (target.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let escape = if restoring { PopupSliderEscape::Restore } else { PopupSliderEscape::KeepLast };
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .id_salt("amount")
+            .range(0.0..=100.0)
+            .step(1.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(escape)
+            .edit_target(current)
+            .show(ui);
+        shown_values[current].set(value);
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Slider").expect("the popup's actual arrow");
+    if opened_before {
+        fixture.click(&arrow).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("the old target's slider");
+        fixture.drag(&slider, Vec2::new(slider.rect.width() / 10.0, 0.0)).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "{case}: the popup is closed before the switch");
+    let before = values[0].get();
+    fixture.frame(vec![Event::PointerMoved(arrow.center())]);
+    target.set(1);
+    if by_press {
+        let button =
+            |pressed| Event::PointerButton { pos: arrow.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![button(true)]).frame(vec![button(false)]).settle();
+    } else {
+        fixture.access(AccessActionKind::Expand, &arrow).settle();
+    }
+    let slider = *fixture.by_role(Role::SLIDER).first().unwrap_or_else(|| panic!("{case}: the opening asked for in the switch pass holds"));
+    assert_eq!(values[1].get(), Some(23.0), "{case}: opening does not edit the new target");
+    fixture.drag(&slider, Vec2::new(slider.rect.width() / 10.0, 0.0)).settle();
+    let dragged = values[1].get().expect("the new binding");
+    assert!(dragged > 23.0, "{case}: the opened slider edits the new target");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(if restoring { 23.0 } else { dragged }), "{case}: Escape restores only the new target's own value");
+    assert_eq!(values[0].get(), before, "{case}: the old target keeps its value");
+}
+
+#[trial]
+fn open_number_popup_closes_on_an_edit_target_change() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0usize));
+    let shown_target = target.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = Some(50.0);
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .id_salt("amount")
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .edit_target(shown_target.get())
+            .show(ui);
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Slider").expect("the popup's actual arrow");
+    fixture.click(&arrow).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the arrow opens the old target's slider");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "the target change closes the old target's slider");
+    fixture.click(&arrow).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "one click on the arrow opens the new target's slider");
+}
+
+#[trial]
+fn closed_number_popup_keeps_an_opening_from_the_edit_target_change() {
+    for restoring in [false, true] {
+        for by_press in [false, true] {
+            for opened_before in [false, true] {
+                closed_number_popup_opens_on_switch(restoring, by_press, opened_before);
+            }
+        }
+    }
+}
+
+// Original synthetic popup readouts: a caller's explicit display policy wins; otherwise typing precision stays visible.
+fn typing_precision_popup_readout(under_thumb: bool) {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PopupSliderPlace;
+    for explicit in [Some(2), None] {
+        let value = std::rc::Rc::new(RefCell::new(Some(12.345)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow_mut();
+            let field = NumberField::new("Amount", Bind::bound(&mut *current))
+                .range(0.0..=100.0)
+                .typing_decimals(3)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(if under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned });
+            let field = match explicit {
+                Some(places) => field.display_max_decimals(places),
+                None => field,
+            };
+            field.show(ui);
+        });
+        fixture.room(Vec2::new(1000.0, 800.0)).settle();
+        let expected = if explicit.is_some() { "12.35" } else { "12.345" };
+        assert!(fixture.texts().iter().any(|run| run.text == expected), "positive control: the field paints the configured precision");
+        let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the native number field");
+        assert_eq!(fixture.tree().value_of(field.node), Some(expected), "the field exposes its displayed value");
+        let arrow = *fixture.by_role(Role::BUTTON).first().expect("the popup arrow");
+        fixture.click(&arrow).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("positive control: the native popup opened");
+        assert_eq!(
+            fixture.tree().value_of(slider.node),
+            Some(expected),
+            "popup value text matches the field: under_thumb={under_thumb}, explicit={explicit:?}"
+        );
+        assert_eq!(*value.borrow(), Some(12.345), "opening the readout does not change the stored value");
+    }
+}
+
+#[trial]
+fn typing_precision_popup_readout_tracks_field_precision() {
+    typing_precision_popup_readout(false);
+}
+
+#[trial]
+fn typing_precision_under_thumb_readout_tracks_field_precision() {
+    typing_precision_popup_readout(true);
+}

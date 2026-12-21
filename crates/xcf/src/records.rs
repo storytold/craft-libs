@@ -11,6 +11,7 @@ pub mod paths;
 
 /// Limits for one property or parasite list.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Limits {
     pub records: usize,
     pub string_bytes: usize,
@@ -102,6 +103,7 @@ impl Budget {
 
 /// Why an optional source scan stopped. None of these implies pixel corruption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StopReason {
     Malformed,
     Unsupported,

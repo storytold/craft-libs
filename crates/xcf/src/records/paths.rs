@@ -7,6 +7,7 @@ pub(crate) mod index;
 
 /// Per-list structural limits; cumulative work and storage use the shared Budget.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Limits {
     pub paths: usize,
     pub points: usize,
@@ -172,6 +173,12 @@ impl<'a> Reader<'a, '_> {
         self.budget.work(bytes)?;
         self.cursor.take(bytes).map_err(|_| StopReason::Malformed.into())
     }
+    /// Frame bytes whose words are charged individually by a sub-reader, so
+    /// the frame is not also charged as a whole.
+    fn take_framed(&mut self, bytes: usize) -> ReadResult<&'a [u8]> {
+        self.check()?;
+        self.cursor.take(bytes).map_err(|_| StopReason::Malformed.into())
+    }
     fn word(&mut self) -> ReadResult<u32> {
         Ok(crate::be_u32(self.take(4)?).unwrap_or(0))
     }
@@ -241,7 +248,9 @@ impl<'a> Reader<'a, '_> {
             // frame. Retain other kind tags within this bounded frame only;
             // do not guess a different point layout from an unknown tag.
             let length = points.checked_mul((axes + 1) * 4).ok_or(Failure::Stop(StopReason::Malformed))?;
-            let raw = self.take(length)?;
+            // A kind-1 frame is charged word by word below; any other frame
+            // is only skipped, so it is charged here. Each byte is charged once.
+            let raw = if kind == 1 { self.take_framed(length)? } else { self.take(length)? };
             let mut knots = Vec::new();
             if kind == 1 {
                 if !points.is_multiple_of(3) {
@@ -324,8 +333,9 @@ impl<'a> Reader<'a, '_> {
 impl<'a> Reader<'a, '_> {
     fn legacy_point(&mut self, raw: &'a [u8], index: usize, version: u32) -> ReadResult<(u32, Point)> {
         let start = index.checked_mul(12).ok_or(Failure::Stop(StopReason::Malformed))?;
+        // The whole point table was charged when it was taken; re-reading a
+        // point does not charge it again.
         self.check()?;
-        self.budget.work(12)?;
         let mut cursor = Cursor { b: raw, pos: start, wide: false };
         let kind = cursor.u32().map_err(|_| Failure::Stop(StopReason::Malformed))?;
         if kind > 3 {
@@ -378,7 +388,8 @@ impl<'a> Reader<'a, '_> {
                 continue;
             }
             let count = end - first;
-            let closed = end != points || closed;
+            // A kind-3 anchor starts another stroke. It carries no separate
+            // closure flag, so use the record's flag for every stroke.
             if count % 3 != if closed { 0 } else { 2 } {
                 return Err(StopReason::Malformed.into());
             }
@@ -623,7 +634,9 @@ fn standalone_with_points<'a>(
             return Err(StopReason::PayloadLimit.into());
         }
         let payload_start = reader.cursor.pos;
-        let raw = reader.take(length)?;
+        // The property scan and the stroke reader below charge every byte of
+        // the payload as they read it, so the payload is not charged here too.
+        let raw = reader.take_framed(length)?;
         let scan = local_properties(raw, limits, reader.budget, keep_going).map_err(|_| Failure::Cancelled)?;
         if let Some(diagnostic) = scan.stopped {
             return Err(diagnostic.reason.into());
@@ -822,7 +835,7 @@ mod tests {
     }
 
     // The public PROP_PATHS table uses 0 for anchors and 1 for handles.
-    fn documented_legacy(version: u32, closed: bool) -> Vec<u8> {
+    pub(super) fn documented_legacy(version: u32, closed: bool) -> Vec<u8> {
         let mut bytes = legacy_bytes(version, closed);
         let point_bytes = if closed { 36 } else { 24 };
         let start = bytes.len() - point_bytes;
@@ -883,6 +896,24 @@ mod tests {
         assert_eq!(scan.stopped, None);
         assert_eq!(scan.records[0].strokes.len(), 2);
         assert!(scan.records[0].strokes.iter().all(|stroke| stroke.closed && stroke.knots[0].anchor.position == [-4.0, 2.0]));
+    }
+
+    #[test]
+    fn legacy_split_does_not_close_an_open_stroke() {
+        let mut bytes = legacy_bytes(3, false);
+        let mut second = bytes[bytes.len() - 24..].to_vec();
+        second[..4].copy_from_slice(&3u32.to_be_bytes());
+        bytes[25..29].copy_from_slice(&4u32.to_be_bytes());
+        bytes.extend(second);
+
+        let scan = legacy(&bytes, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+        assert_eq!(scan.stopped, None);
+        let strokes = &scan.records[0].strokes;
+        assert_eq!(strokes.len(), 2);
+        for stroke in strokes {
+            assert!(!stroke.closed);
+            assert_eq!(stroke.knots[0].incoming, stroke.knots[0].anchor);
+        }
     }
 
     #[test]

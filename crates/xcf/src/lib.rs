@@ -1,16 +1,18 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! GIMP XCF (`.xcf`, `.xcf.gz`), read. Layout from the public specification
+//! Reads plain, gzip-, bzip2- and XZ-wrapped GIMP XCF images. Layout from the public specification
 //! (<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26): a header, image
 //! properties, then pointers to layer, channel and path structures; each drawable's pixels sit in
-//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. The crate's `PROVENANCE.md` records
-//! documented format facts, reader policies and outstanding original-file/precision evidence.
+//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. See the crate's
+//! `clean-room/tile-decoding.md` for the derivation, evidence and pending review.
 //!
 //! - [`Xcf::parse`] reads the header, the image properties and every layer's structure into an
 //!   [`Image`]: no pixel is decoded.
 //! - [`Xcf::layer_pixels`], [`Xcf::layer_mask`] and [`Xcf::channel`] decode one drawable each
 //!   into [`Pixels`] (normalised `f32` samples), charging a byte budget the caller owns.
 //! - [`Image::tree`] arranges the layers by their item paths.
-//! - [`is_xcf`], [`is_gzipped_xcf`] and [`gunzip`] recognise and inflate files.
+//! - [`transport::probe`] recognises plain and wrapped XCF. [`transport::probe_prefix`]
+//!   retains fallback evidence. [`transport::Source::read`] validates the complete wrapper.
+//! - [`is_xcf`], [`is_gzipped_xcf`] and [`gunzip`] provide plain and gzip helpers.
 //!
 //! Layer modes, colour tags and composite settings are kept as the numbers GIMP wrote; what
 //! they mean to an application is the application's to decide.
@@ -749,14 +751,19 @@ impl<'a> Xcf<'a> {
         };
         let layer_ptrs = pointers(&mut c, MAX_LAYERS, "layers")?;
         let channels = pointers(&mut c, MAX_CHANNELS, "channels")?;
-        let mut path_sources =
-            (version >= 18).then_some(records::paths::index::Table { start: c.pos, end: None, minimum_end: c.pos, target_start: None });
+        let mut path_sources = (version >= 18).then_some(records::paths::index::Table {
+            start: c.pos,
+            end: None,
+            tile_start: c.pos,
+            minimum_end: c.pos,
+            target_start: None,
+        });
         if version >= 18 {
             let mut n = 0;
             let mut first_target = usize::MAX;
             let width = if c.wide { 8 } else { 4 };
-            // The optional metadata scan can encounter sample bytes that resemble pointers.
-            // Only a bounded terminator confirms the table extent for hierarchy and pixel reads.
+            // An unterminated optional table can read pointer-shaped tile bytes.
+            // Extend the mandatory header only through an observed table terminator.
             let mut scan = c.at(c.pos);
             loop {
                 if !keep_going() {
@@ -764,8 +771,7 @@ impl<'a> Xcf<'a> {
                 }
                 // A missing terminator must not turn target bytes into pointer
                 // slots or enlarge the envelope enough to discard its prefix.
-                let slot = scan.pos;
-                if slot.checked_add(width).is_none_or(|end| end > first_target) {
+                if scan.pos.checked_add(width).is_none_or(|end| end > first_target) {
                     break;
                 }
                 let Ok(pointer) = scan.ptr() else { break };
@@ -791,6 +797,9 @@ impl<'a> Xcf<'a> {
                 if n > MAX_CHANNELS {
                     break;
                 }
+            }
+            if let Some(source) = &mut path_sources {
+                source.protect_slots(c.at(source.start), keep_going)?;
             }
             image.path_count += n;
         }
@@ -836,6 +845,9 @@ impl<'a> Xcf<'a> {
     /// the original records. An incomplete optional list returns its usable prefix.
     /// Reuse `budget` for cumulative source work, geometry and conservative merge staging.
     /// Shape limits apply per original list; `limits.paths` bounds the combined result.
+    /// A stop ends the ordered prefix across all path sources. Later lists
+    /// and standalone paths are omitted so a gap cannot look like a contiguous
+    /// sequence of source records. Inspect the returned scan's diagnostic.
     pub fn paths(
         &self,
         limits: records::paths::Limits,

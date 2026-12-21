@@ -1355,10 +1355,17 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
     let keep = if multiline { KeepKeys::BlockArrows } else { KeepKeys::InlineArrows };
     let mut shown = layout.full().to_owned();
     let env = crate::runtime::env::Env::of(ui);
-    // A line longer than its room is cut at the room's edge, as a field's is.
-    let mut cut = (layout.size().x > rect.width()).then(|| {
+    // Keep the prelaid galley's origin in the scrolled content, but clip its paint and
+    // hit region to the widget's room and the scroll viewport. A wrapped galley can
+    // overflow the viewport vertically even when every line fits horizontally.
+    let mut clip = rect.intersect(ui.clip_rect());
+    if multiline && let Some(view) = env.lazy {
+        let visible = crate::runtime::egui::areas::between_layers(&ctx, view.layer, ui.layer_id(), view.rect);
+        clip = clip.intersect(visible);
+    }
+    let mut cut = (multiline || layout.size().x > rect.width()).then(|| {
         let mut cut = crate::runtime::egui::alloc::child(ui, egui::UiBuilder::new().max_rect(rect));
-        cut.set_clip_rect(rect.intersect(cut.clip_rect()));
+        cut.set_clip_rect(clip);
         cut
     });
     let selection_before = text_edit::selection(&ctx, widget);

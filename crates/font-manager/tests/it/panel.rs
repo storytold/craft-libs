@@ -846,3 +846,133 @@ fn a_host_sets_the_source_and_show_filters() {
     assert_eq!(rig.panel.borrow().results().len(), 4);
     assert_eq!(rig.panel.borrow().source_counts(), counts, "the counts don't follow the filters");
 }
+
+const CRAFT_HACK: &str = "fonts/hack/Hack-Regular.ttf";
+const CRAFT_SOURCE: &str = "storytold/craft-fonts";
+
+/// The test index with a second source, Craft Fonts, that has a Hack of its own and Ubuntu Glow, whose one file has the
+/// PostScript name of the system's Ubuntu Light.
+fn two_source_index() -> Index {
+    let commit = "45e3d5269e4a17d823f6d84470bc084dc5ae46f6";
+    let file = |path: &str, size: usize, postscript: &str| {
+        format!(
+            r#"{{"path":"{path}","size":{size},"sha256":"{}","style":"normal","weight":400,"axes":[],"postscript":[{postscript}]}}"#,
+            "0b".repeat(32)
+        )
+    };
+    let family = |name: &str, file: String| {
+        format!(r#"{{"family":"{name}","categories":["MONOSPACE"],"languages":[0],"scripts":["Latn"],"license":"OFL","files":[{file}]}}"#)
+    };
+    let craft = format!(
+        r#"{{"schema":1,"version":"1.3","source":"{CRAFT_SOURCE}","commit":"{commit}",
+        "source_info":{{"id":"{CRAFT_SOURCE}","name":"Craft Fonts","curated":true,"file_urls":["https://cdn.jsdelivr.net/gh/{CRAFT_SOURCE}@{commit}/{{path}}"]}},
+        "languages":[{{"id":"en_Latn","name":"English","script":"Latn","population":1}}],
+        "scripts":[{{"id":"Latn","name":"Latin"}}],
+        "families":[{},{}]}}"#,
+        family("Hack", file(CRAFT_HACK, epaint_default_fonts::HACK_REGULAR.len(), "")),
+        family("Ubuntu Glow", file("fonts/ubuntuglow/UbuntuGlow-Light.ttf", 1000, r#""Ubuntu-Light""#)),
+    );
+    Index::merge([index(), Index::from_json(craft.as_bytes()).unwrap()])
+}
+
+/// The panel over [`two_source_index`], with Ubuntu Light on the system and an empty store, downloads allowed.
+fn two_source_rig(name: &str) -> Rig {
+    let root = root(name);
+    let system = root.join("usr/share/fonts");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("Ubuntu-Light.ttf"), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+    let store_dir = root.join("store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let hack = epaint_default_fonts::HACK_REGULAR.to_vec();
+    let files = HashMap::from([(HACK.to_owned(), hack.clone()), (CRAFT_HACK.to_owned(), hack)]);
+    let store = Arc::new(FakeStore::new(store_dir, files));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(two_source_index())));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.allow();
+    rig
+}
+
+impl Rig {
+    /// Shows the catalogue families of the source `id` only.
+    fn only(&mut self, id: &str) {
+        self.panel.borrow_mut().set_source(Some(id));
+        self.fx.settle();
+    }
+
+    /// How many of the source `id`'s families are installed.
+    fn installed_of(&self, id: &str) -> usize {
+        self.panel.borrow().source_counts().into_iter().find(|c| c.id == id).map_or(0, |c| c.installed)
+    }
+}
+
+/// Google Fonts' Hack installed leaves Craft Fonts' Hack not installed: its card says where the name is installed from
+/// and still offers Install.
+#[trial]
+fn another_sources_install_does_not_mark_this_family_installed() {
+    let mut rig = two_source_rig("same-name-card");
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    let before = rig.installed_of("google/fonts");
+    rig.click("Install");
+    assert_eq!(rig.installed_of("google/fonts"), before + 1);
+
+    rig.only(CRAFT_SOURCE);
+    assert_eq!(rig.installed_of(CRAFT_SOURCE), 0);
+    assert!(rig.present("Installed from Google Fonts"));
+    assert!(rig.fx.by_label("Install").is_some(), "Craft Fonts' Hack still offers Install");
+    rig.panel.borrow_mut().set_show_filter(ShowFilter::Installed);
+    rig.fx.settle();
+    assert!(rig.panel.borrow().results().is_empty(), "the Installed filter leaves Craft Fonts' Hack out");
+}
+
+/// Installing a family whose name another source's family has installed asks first; Cancel and Escape install nothing,
+/// Replace leaves only the new one installed.
+#[trial]
+fn a_same_name_install_asks_and_replace_leaves_one() {
+    let mut rig = two_source_rig("same-name-replace");
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    let google = rig.installed_of("google/fonts");
+    rig.click("Install");
+    rig.only(CRAFT_SOURCE);
+    let before = rig.store.calls().len();
+
+    rig.click("Install");
+    assert!(rig.present("Hack is already installed from Google Fonts. Replace it with the Craft Fonts version?"));
+    rig.click("Cancel");
+    rig.click("Install");
+    assert!(rig.present("Replace Hack?"));
+    rig.key(Key::Escape);
+    assert!(!rig.present("Replace Hack?"));
+    assert_eq!(rig.store.calls().len(), before, "neither answer changed anything");
+
+    rig.click("Install");
+    rig.click("Replace");
+    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    let families = rig.store.installed_families();
+    assert_eq!(families.len(), 1, "one Hack is installed: {families:?}");
+    assert_eq!(families[0].source, CRAFT_SOURCE);
+    assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (1, google), "Google Fonts' Hack is gone");
+}
+
+/// A family that shares a name with a font outside the font store is refused with the reason, and nothing is installed.
+#[trial]
+fn a_system_font_of_the_same_name_refuses_the_install() {
+    let mut rig = two_source_rig("same-name-system");
+    // Ubuntu has the system font's family name: it counts as installed, under its own label.
+    rig.type_into("Search", "Ubuntu");
+    rig.only("google/fonts");
+    assert!(rig.present("Same name installed"));
+    assert_eq!(rig.installed_of("google/fonts"), 1);
+
+    // Ubuntu Glow has its PostScript name.
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    assert!(rig.present("Ubuntu Glow can't be installed"));
+    assert!(rig.present(
+        "A font installed outside the font store already has the name of Ubuntu Glow or of one of its styles, and the font store can't replace it. To install the Craft Fonts version, first remove that font with your system's font tools."
+    ));
+    rig.click("OK");
+    assert!(!rig.present("Ubuntu Glow can't be installed"));
+    assert!(rig.store.calls().is_empty(), "nothing was installed");
+}

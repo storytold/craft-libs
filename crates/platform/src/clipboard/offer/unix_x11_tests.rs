@@ -443,6 +443,44 @@ fn a_long_list_is_cut_at_the_limit() {
     assert!(cut);
 }
 
+// Text an X11 owner lists, or may hold because its list is missing or cut, is left to a deferred read; an owner that
+// lists its whole offer without text, and a clipboard nobody owns, hold none.
+#[test]
+fn text_may_be_held_unless_the_whole_offer_lacks_it() {
+    use super::{Offered, may_hold_unlisted};
+    use crate::clipboard::types::{HTML, TEXT};
+    let may_hold = |probe: &Probe<Fake>| {
+        let (formats, whole) = probe.offered_and_whole();
+        let offered = Offered { formats, data_device: false, wayland: false, whole };
+        [TEXT, HTML].map(|mime| may_hold_unlisted(&offered, mime))
+    };
+    let (shared, probe) = probe();
+    assert_eq!(may_hold(&probe), [false, false], "only image/png is on offer");
+    shared.holds(&(1000..1000 + super::MAX_TYPES as Atom + 5).collect::<Vec<_>>());
+    assert_eq!(may_hold(&probe), [true, true], "the list is cut");
+    for (answers, held) in [(Owner::Refuses, true), (Owner::Silent, true), (Owner::Absent, false)] {
+        shared.answers.set(answers);
+        assert_eq!(may_hold(&probe), [held, held]);
+    }
+    shared.owner.set(None);
+    assert_eq!(may_hold(&probe), [false, false], "nobody owns the clipboard");
+}
+
+// Wayland's data control gives arboard's text read any type that counts as text, so one on offer may give text; the
+// `wl_data_device` reader takes only the plain-text names.
+#[test]
+fn text_on_wayland_may_be_held_under_another_text_type() {
+    use super::{MAX_TYPES, limit_types, may_hold_unlisted, wayland_offered};
+    use crate::clipboard::types::{HTML, TEXT};
+    let may_hold = |name: &str, data_device: bool, mime: &str| may_hold_unlisted(&wayland_offered(vec![name.to_owned()], data_device), mime);
+    let long = limit_types((0..=MAX_TYPES).map(|index| format!("application/x-{index}")).collect());
+    assert!(may_hold_unlisted(&wayland_offered(long, true), HTML), "the list is cut");
+    assert!(may_hold("text/markdown", false, TEXT));
+    assert!(!may_hold("text/markdown", true, TEXT));
+    assert!(!may_hold("text/markdown", false, HTML));
+    assert!(!may_hold("image/png", false, TEXT));
+}
+
 #[test]
 fn a_broken_connection_loses_the_request() {
     let (shared, probe) = probe();
@@ -1179,6 +1217,7 @@ fn native_x11_formats_and_grab_recovery() {
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
     native_app_type_is_served();
+    native_unanswered_text_is_left_to_the_closure();
     native_concurrent_publication();
     native_late_answer_keeps_the_selection();
     native_owner_answers_timestamp_and_multiple();
@@ -1303,6 +1342,72 @@ fn native_app_type_is_served() {
     assert_eq!(reader.read(&[CRAFT_OBJECTS.mime]).unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
     let make = reader.try_read_later(&[CRAFT_OBJECTS.mime]).unwrap().expect("a deferred read");
     assert_eq!(std::thread::spawn(make).join().unwrap().unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
+}
+
+/// A paste of text from an owner that answers nothing yet: the call asks it only for its formats and gives a read
+/// for another thread, which asks for the text and takes the answer once the owner sends it.
+fn native_unanswered_text_is_left_to_the_closure() {
+    use crate::clipboard::{Clipboard, SystemClipboard, TEXT};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let window = conn.generate_id().unwrap();
+    let root = conn.setup().roots[screen].root;
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let [clipboard, targets, utf8] =
+        [b"CLIPBOARD".as_slice(), b"TARGETS", b"UTF8_STRING"].map(|name| conn.intern_atom(false, name).unwrap().reply().unwrap().atom);
+    conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+
+    let make = Clipboard::new(SystemClipboard::new()).try_read_later(&[TEXT]).unwrap().expect("a read for another thread");
+    // A reply from the server puts every request sent before it in the queue.
+    conn.get_input_focus().unwrap().reply().unwrap();
+    while let Some(event) = conn.poll_for_event().unwrap() {
+        if let Event::SelectionRequest(request) = event {
+            assert_eq!(request.target, targets, "the owner was asked for the text before the closure ran");
+        }
+    }
+    let paste = std::thread::spawn(make);
+    let request = loop {
+        if let Event::SelectionRequest(request) = conn.wait_for_event().unwrap()
+            && request.target == utf8
+        {
+            break request;
+        }
+    };
+    conn.change_property8(PropMode::REPLACE, request.requestor, request.property, utf8, b"words").unwrap();
+    let answer = SelectionNotifyEvent {
+        response_type: 31,
+        sequence: 0,
+        time: request.time,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property: request.property,
+    };
+    conn.send_event(false, request.requestor, EventMask::NO_EVENT, answer).unwrap();
+    conn.flush().unwrap();
+    assert_eq!(paste.join().unwrap().unwrap().map(|flavor| flavor.data), Some(b"words".to_vec()));
+
+    conn.set_selection_owner(x11rb::NONE, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    assert!(Clipboard::new(SystemClipboard::new()).try_read_later(&[TEXT]).unwrap().is_none(), "nothing copied");
 }
 
 fn native_concurrent_publication() {

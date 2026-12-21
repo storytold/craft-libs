@@ -45,6 +45,7 @@ craft-gpu-yuv = { path = "crates/gpu-yuv" }
 craft-platform = { path = "crates/platform" }
 craft-png = { path = "crates/png" }
 craft-aep = { path = "crates/aep" }
+craft-agent = { path = "crates/agent" }
 craft-affinity = { path = "crates/affinity" }
 craft-win32 = { path = "crates/win32" }
 craft-appkit = { path = "crates/appkit" }
@@ -129,10 +130,16 @@ craft-figma-rest = { path = "crates/figma-rest" }
 craft-exr = { path = "crates/exr" }
 craft-flags = { path = "crates/flags" }
 craft-font-catalog = { path = "crates/font-catalog" }
+craft-font-cff2 = { path = "crates/font-cff2" }
+craft-font-cmap = { path = "crates/font-cmap" }
+craft-font-color = { path = "crates/font-color" }
 craft-font-features = { path = "crates/font-features" }
 craft-font-info = { path = "crates/font-info" }
 craft-font-manager = { path = "crates/font-manager" }
+craft-font-metrics = { path = "crates/font-metrics" }
+craft-font-os-fontconfig = { path = "crates/font-os-fontconfig" }
 craft-font-os-windows = { path = "crates/font-os-windows" }
+craft-font-source = { path = "crates/font-source" }
 craft-font-store = { path = "crates/font-store" }
 craft-gainmap = { path = "crates/gainmap" }
 craft-flow = { path = "crates/flow" }

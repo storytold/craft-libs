@@ -21,6 +21,7 @@ use craft_wayland::clipboard::{ReadError as WaylandReadError, WaylandClipboard, 
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
+use wl_clipboard_rs::utils::is_text;
 
 use super::{Content, Plan};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
@@ -416,6 +417,15 @@ pub(in crate::clipboard) struct Offered {
     pub(super) formats: Vec<String>,
     pub(super) data_device: bool,
     pub(super) wayland: bool,
+    /// Whether `formats` is known to be the whole offer; `false` for a list cut at [`MAX_TYPES`] and for an
+    /// X11 owner that gave none.
+    pub(super) whole: bool,
+}
+
+/// Whether a read of text or HTML (`mime`) may give it though `offered` does not list it: the list may lack it, or
+/// the read is of text on Wayland's data control, where arboard takes any type [`is_text`] names.
+pub(super) fn may_hold_unlisted(offered: &Offered, mime: &str) -> bool {
+    !offered.whole || (mime == TEXT && offered.wayland && !offered.data_device && offered.formats.iter().any(|name| is_text(name)))
 }
 
 fn data_control_types(state: &mut State) -> Option<Vec<String>> {
@@ -980,11 +990,18 @@ pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Optio
     }
 }
 
+/// The Wayland offer of `formats`, which [`limit_types`] cut to [`MAX_TYPES`] or more when the source listed more.
+pub(super) fn wayland_offered(formats: Vec<String>, data_device: bool) -> Offered {
+    let whole = formats.len() < MAX_TYPES;
+    Offered { formats, data_device, wayland: true, whole }
+}
+
 fn offered_for(state: &mut State, asker: Asker) -> Offered {
     if let Some((backend, formats)) = resolve_wayland(state) {
-        return Offered { formats, data_device: backend.is_data_device(), wayland: true };
+        return wayland_offered(formats, backend.is_data_device());
     }
-    Offered { formats: state.targets_for(asker).map(x11::Targets::offered).unwrap_or_default(), data_device: false, wayland: false }
+    let (formats, whole) = state.targets_for(asker).map(x11::Targets::offered_and_whole).unwrap_or_default();
+    Offered { formats, data_device: false, wayland: false, whole }
 }
 
 pub(super) fn offered(state: &mut State) -> Offered {
@@ -995,9 +1012,9 @@ pub(super) fn offered(state: &mut State) -> Offered {
 /// budget, and not at all once its deadline has passed.
 fn content_offered(state: &mut State) -> Offered {
     if let Some((backend, formats)) = resolve_wayland(state) {
-        return Offered { formats, data_device: backend.is_data_device(), wayland: true };
+        return wayland_offered(formats, backend.is_data_device());
     }
-    Offered { formats: state.content_targets().0, data_device: false, wayland: false }
+    Offered { formats: state.content_targets().0, data_device: false, wayland: false, whole: false }
 }
 
 /// [`offered`] for the paste probe, which retries a failed X11 connection after the growing wait.
@@ -1214,16 +1231,27 @@ mod x11 {
         }
 
         /// The target names the CLIPBOARD owner offers; none when nobody owns it or answers.
+        #[cfg(test)]
         pub(super) fn offered(&self) -> Vec<String> {
             self.offered_and_cut().0
         }
 
-        /// [`offered`](Self::offered), and whether the owner's reply held more targets than
-        /// [`MAX_TARGETS`] (the property's `bytes_after`).
+        /// The target names the CLIPBOARD owner offers (none when nobody owns it or answers), and whether its reply
+        /// held more targets than [`MAX_TARGETS`] (the property's `bytes_after`).
         pub(super) fn offered_and_cut(&self) -> (Vec<String>, bool) {
             match self.ask() {
                 Asked::Answered(names, cut) => (names, cut),
                 Asked::NoOwner | Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
+            }
+        }
+
+        /// The target names the CLIPBOARD owner offers, and whether they are the whole offer: `false` when the owner
+        /// gave no list or a cut one, and `true` with no names when nobody owns the selection.
+        pub(super) fn offered_and_whole(&self) -> (Vec<String>, bool) {
+            match self.ask() {
+                Asked::Answered(names, cut) => (names, !cut),
+                Asked::NoOwner => (Vec::new(), true),
+                Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
             }
         }
 

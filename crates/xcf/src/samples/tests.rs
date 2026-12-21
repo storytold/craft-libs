@@ -2512,6 +2512,117 @@ fn check_path_table_pixel_boundary(terminated: bool, backward: bool, pointer_sha
 }
 
 #[test]
+fn path_slots_and_pointer_shaped_tiles_have_explicit_recovery_boundaries() {
+    use crate::records::{Budget, Limits, StopReason};
+    let data = [17, 34, 51, 68, 85, 102, 119, 136];
+    for (terminated, pointer_delta) in [(false, None), (false, Some(0)), (false, Some(8)), (true, None), (true, Some(8))] {
+        let mut file = W::new(18);
+        for word in [2, 1, 0, 150] {
+            file.u32(word);
+        }
+        file.prop(17, &[0]);
+        file.end();
+        file.ptr(0); // Layers.
+        file.ptr(0); // Channels.
+        let path_slot = file.slot();
+        if terminated {
+            file.ptr(0);
+        }
+        let tile = file.out.len();
+        file.out.extend_from_slice(&data);
+        let path = file.out.len();
+        let expected = pointer_delta.map_or(data, |delta: u64| (path as u64 + delta).to_be_bytes());
+        file.out[tile..path].copy_from_slice(&expected);
+        file.patch(path_slot, path);
+        file.string("Path");
+        file.u32(16);
+        file.end();
+        file.u32(1); // Path format version.
+        file.u32(0); // Strokes.
+        let pointer = hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None);
+        let reader = Xcf::parse(&file.out).unwrap();
+        let level = reader.c.at(pointer + 12).ptr().unwrap();
+        file.patch(level + 8, tile);
+        let reader = Xcf::parse(&file.out).unwrap();
+
+        let paths = reader.path_offsets(Limits::default(), &mut Budget::default(), GO).unwrap();
+        assert_eq!(paths.records.first(), Some(&path));
+        assert_eq!(paths.stopped.map(|d| d.reason), (!terminated).then_some(StopReason::Malformed));
+        let target = || VisitTarget {
+            pointer,
+            channels: 4,
+            indexed: false,
+            dimensions: Some((2, 1)),
+            coverage: false,
+            transfer_is_assumed: false,
+            excluded_source: &[],
+        };
+        // A distinct in-bounds target extends the recovered prefix. A duplicate
+        // target does not. A confirmed zero ends the table in either case.
+        if !terminated && pointer_delta == Some(8) {
+            assert_eq!(paths.records, [path, path + 8]);
+            assert!(reader.hierarchy(pointer, 4, false, &mut 32, GO).is_err());
+            assert!(reader.visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |_| panic!("second slot delivered")).is_err());
+            continue;
+        }
+        let mut actual = Vec::new();
+        reader
+            .visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |tile| {
+                actual.extend_from_slice(tile.data);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(reader.hierarchy(pointer, 4, false, &mut 32, GO).unwrap().data, expected.map(|v| f32::from(v) / 255.0));
+        for slot in (path_slot..tile).step_by(8) {
+            file.patch(level + 8, slot);
+            let reader = Xcf::parse(&file.out).unwrap();
+            assert!(reader.hierarchy(pointer, 4, false, &mut 32, GO).is_err());
+            assert!(reader.visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |_| panic!("table bytes delivered")).is_err());
+        }
+    }
+}
+
+#[test]
+fn both_pixel_readers_exclude_a_path_terminator_after_an_invalid_pointer() {
+    use crate::records::{Budget, Limits, StopReason};
+    for bad_pointer in [1, usize::MAX] {
+        let mut file = W::new(18);
+        for word in [1, 1, 1, 150] {
+            file.u32(word);
+        }
+        file.prop(17, &[0]);
+        file.end();
+        let layer_slot = file.slot();
+        file.ptr(0); // End of layer table.
+        file.ptr(0); // Channels.
+        file.ptr(bad_pointer);
+        let terminator = file.out.len();
+        file.ptr(0);
+        let layer = file.out.len();
+        file.patch(layer_slot, layer);
+        for word in [1, 1, 2] {
+            file.u32(word);
+        }
+        file.string("Gray");
+        file.end();
+        let hierarchy_slot = file.slot();
+        file.ptr(0); // No mask.
+        let pointer = hierarchy(&mut file, 1, 1, 1, &[73], Compression::None);
+        file.patch(hierarchy_slot, pointer);
+        let reader = Xcf::parse(&file.out).unwrap();
+        let level = reader.c.at(pointer + 12).ptr().unwrap();
+        file.patch(level + 8, terminator);
+        let reader = Xcf::parse(&file.out).unwrap();
+
+        let paths = reader.path_offsets(Limits::default(), &mut Budget::default(), GO).unwrap();
+        assert_eq!(paths.stopped.unwrap().reason, StopReason::Malformed);
+        assert!(reader.layer_pixels(0, &mut 4, GO).is_err());
+        assert!(reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("table bytes delivered")).is_err());
+    }
+}
+
+#[test]
 fn floating_layer_equality_ignores_a_relocated_saved_channel_record() {
     use crate::records::{Budget, Limits};
     let mut source = Source::gray(150, 1, vec![7]);
