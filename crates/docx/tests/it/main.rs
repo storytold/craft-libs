@@ -57,6 +57,7 @@ mod section_page_number_type;
 mod section_text_direction;
 mod section_valign;
 mod settings_merge;
+mod source_runs;
 mod strict_drawings;
 mod table_style_indent;
 mod text_alignment;

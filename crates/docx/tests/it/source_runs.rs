@@ -1,0 +1,75 @@
+//! An unedited paragraph is saved with the runs it was read with: the model merges adjacent runs
+//! with equal formatting, and Word lays a merged run out differently (craft-libs#3306).
+
+use std::io::{Read, Write};
+
+fn docx(body: &str) -> Vec<u8> {
+    let root = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, xml) in [("_rels/.rels", root), ("word/document.xml", document.as_str())] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// Each run of the saved body as (its `w:rsidR`, its `w:rsidRPr`, its text).
+fn runs(bytes: &[u8]) -> Vec<(Option<String>, Option<String>, String)> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+    let attr = |tag: &str, name: &str| tag.split(&format!(" {name}=\"")).nth(1).and_then(|v| v.split('"').next()).map(str::to_string);
+    xml.split("<w:r>")
+        .flat_map(|s| s.split("<w:r "))
+        .skip(1)
+        .map(|run| {
+            let tag = run.split('>').next().unwrap_or("");
+            let tag = if run.starts_with("<") || tag.contains('<') { "" } else { tag };
+            let text = run.split("</w:r>").next().unwrap_or("").split("</w:t>").next().unwrap_or("").rsplit('>').next().unwrap_or("");
+            (attr(&format!(" {tag}"), "w:rsidR"), attr(&format!(" {tag}"), "w:rsidRPr"), text.to_string())
+        })
+        .collect()
+}
+
+fn run(edit: &str, format: &str, text: &str) -> (Option<String>, Option<String>, String) {
+    let id = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    (id(edit), id(format), text.to_string())
+}
+
+const THREE_RUNS: &str = r#"<w:p><w:r w:rsidR="00111111"><w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:t>AT</w:t></w:r><w:r><w:t>AR</w:t></w:r></w:p>"#;
+
+#[test]
+fn an_unedited_paragraph_keeps_its_run_boundaries_and_revision_ids_through_two_saves() {
+    let want = [run("00111111", "", "AV"), run("00222222", "00AAAAAA", "AT"), run("", "", "AR")];
+    let once = craft_docx::write(&craft_docx::read(&docx(THREE_RUNS)).unwrap()).unwrap();
+    assert_eq!(runs(&once), want);
+    let twice = craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap();
+    assert_eq!(runs(&twice), want);
+}
+
+#[test]
+fn a_paragraph_whose_text_changed_is_saved_without_its_old_boundaries_and_ids() {
+    let mut d = craft_docx::read(&docx(THREE_RUNS)).unwrap();
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("no paragraph") };
+    p.delete(1, 2).unwrap();
+    assert_eq!(runs(&craft_docx::write(&d).unwrap()), [run("", "", "AATAR")]);
+}
+
+#[test]
+fn a_format_change_inside_a_source_run_keeps_the_runs_id_on_both_halves() {
+    let mut d = craft_docx::read(&docx(THREE_RUNS)).unwrap();
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("no paragraph") };
+    p.format(3, 4, &|c| c.bold = Some(true)).unwrap();
+    let saved = runs(&craft_docx::write(&d).unwrap());
+    assert_eq!(saved, [run("00111111", "", "AV"), run("00222222", "00AAAAAA", "A"), run("00222222", "00AAAAAA", "T"), run("", "", "AR")]);
+}
+
+#[test]
+fn a_revision_id_that_is_not_eight_hex_digits_is_not_written_back() {
+    let body = r#"<w:p><w:r w:rsidR="0011"><w:t>AV</w:t></w:r><w:r w:rsidR="zzzzzzzz"><w:t>AT</w:t></w:r></w:p>"#;
+    let saved = craft_docx::write(&craft_docx::read(&docx(body)).unwrap()).unwrap();
+    assert_eq!(runs(&saved), [run("", "", "AV"), run("", "", "AT")]);
+}
