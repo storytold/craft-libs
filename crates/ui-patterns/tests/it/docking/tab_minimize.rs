@@ -169,22 +169,52 @@ fn a_click_after_a_right_click_on_a_tab_does_not_minimize() {
     assert!(!state(&workspace, 5).1, "the click after the right click leaves the group open");
 }
 
-/// The pointer counts a click after a press of any button as a second click, so a press that picks no tab between two
-/// clicks on one tab ends the double click there: a click in the strip's empty room just past the tab, or a middle click
-/// on a tab that has no close, then a click on the tab leaves the group open.
+/// The pointer counts a click after a press of any button as a second click, so a press that picks no tab or another
+/// tab ends the double click: a click in the strip's empty room just past a tab, a middle click on a tab that has no
+/// close, or a click on the next tab, then a click on the tab leaves the group open, whether that tab is in front or
+/// behind.
 #[trial]
 fn a_press_that_picks_no_tab_ends_the_double_click() {
-    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
-    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect;
-    fixture.advance(1.0).click_at(five.center());
-    // The two presses at the tab's edge lie within the pointer's slop of each other.
-    fixture.click_at(Pos2::new(five.right() + 1.0, five.center().y)).click_at(Pos2::new(five.right() - 1.0, five.center().y)).idle(3);
+    let on = || DockConfig::default().tab_double_click_minimizes(true);
+    // Panel 4 is in front and Panel 5 behind it, the last tab. The presses a pixel either side of an edge lie within the
+    // pointer's slop of each other.
+    let edge = |fixture: &Fixture, name: &str, right: bool, by: f32| {
+        let tab = fixture.by_label(name).unwrap_or_else(|| panic!("{name}'s tab shows")).rect;
+        Pos2::new(if right { tab.right() } else { tab.left() } + by, tab.center().y)
+    };
+    for picked_first in [true, false] {
+        let (mut fixture, workspace) = bed(on());
+        let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
+        fixture.advance(1.0);
+        if picked_first {
+            fixture.click_at(five);
+        }
+        let (empty, tab) = (edge(&fixture, "Panel 5", true, 1.0), edge(&fixture, "Panel 5", true, -1.0));
+        fixture.click_at(empty).click_at(tab).idle(3);
+        let (_, minimized, shown) = state(&workspace, 5);
+        assert!(shown && !minimized, "a click after one in the empty room shows Panel 5 and leaves its group open");
+    }
+
+    let (mut fixture, workspace) = bed(on());
+    let (four, five) = (edge(&fixture, "Panel 4", true, -1.0), edge(&fixture, "Panel 5", false, 1.0));
+    assert!(four.distance(five) < 4.0, "the tabs meet");
+    fixture.advance(1.0).click_at(four).click_at(five).idle(3);
     let (_, minimized, shown) = state(&workspace, 5);
-    assert!(shown && !minimized, "a click after one in the empty room shows Panel 5 and leaves its group open");
+    assert!(shown && !minimized, "a click on Panel 5 after one on Panel 4 shows it and leaves the group open");
+
+    let (mut fixture, workspace) = bed(on());
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(five)]);
+    fixture.frame(vec![pointer::middle(five, true)]);
+    fixture.frame(vec![pointer::middle(five, false)]);
+    fixture.click_at(five).idle(3);
+    let (_, minimized, shown) = state(&workspace, 5);
+    assert!(shown && !minimized, "a click on a tab from behind after a middle click on it leaves the group open");
 
     // A held click picks the front tab on its release, past the double-click time from its press; the middle click
     // closes nothing, and the click after it is the pointer's second.
-    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let (mut fixture, workspace) = bed(on());
     let four = fixture.by_label("Panel 4").expect("Panel 4's tab shows").rect.center();
     fixture.advance(1.0);
     fixture.frame(vec![pointer::moved(four)]);

@@ -1325,12 +1325,12 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let minimized = self.minimized;
         let last_pick = if self.tab_double_click_minimizes {
             let now = crate::runtime::frame::clock(ui.ctx());
-            // The pointer counts a click after a press of any button anywhere, so every press but the one that picks a
-            // tab or is the double press itself forgets the pick: a press on the empty room, a middle click, a press in
-            // another group. A close or a menu picked nothing either. A pick in this pass has changed nothing yet: it
+            // The pointer counts a click after a press of any button anywhere in the window, so every press but the one
+            // that picks a tab or is the double press itself forgets the pick: a press on the empty room, a middle
+            // click, a press in another group of the window. A close or a menu picked nothing either. A pick in this pass has changed nothing yet: it
             // is the baseline, even beside the double press.
             let mut pick = cx.memory::<TabPick>().0;
-            let pressed = crate::runtime::pointer::frame(ui.ctx()).press.is_some();
+            let pressed = crate::runtime::pointer::press_state(ui.ctx()).press.is_some();
             let double = sent.iter().any(|event| matches!(event, TabEvent::TabDouble(_)));
             // A right click on a tab behind picks it on the press and opens the menu on the release, which may pick it
             // again: the menu wins.
