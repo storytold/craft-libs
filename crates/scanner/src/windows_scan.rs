@@ -928,6 +928,11 @@ impl HeldFiles {
         Ok(())
     }
 
+    /// Whether `scan` lacks one of the held files.
+    fn missing(&self, scan: &WindowsScan) -> bool {
+        self.names.iter().any(|name| !scan.files.iter().any(|(kept, _)| name.as_os_str() == std::ffi::OsStr::new(kept)))
+    }
+
     /// Read the held files into `scan`, in the spool's order, under their spool names, each on its own: see [`read_each`].
     fn read(&self, scan: &mut WindowsScan) -> Result<(), ScanError> {
         read_each(self.names.iter().map(|name| self.root.join(name)).collect(), &self.root, scan)
@@ -1995,16 +2000,16 @@ impl OpenDevice {
                         let stopped = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
                         // A held file that could not be read as the stop was asked for is read again through its
                         // link, which is there even if the driver has removed its own file since. Its first failure
-                        // is already in the warning. This is the last read: the links go with the scan folder, so a
-                        // page still unreadable now is said to be missing.
-                        if let Some(held) = unread
-                            && held.read(&mut scan).is_err()
-                        {
-                            scan.warn(UNREAD);
-                        }
+                        // is already in the warning.
+                        let unread = unread.filter(|held| held.read(&mut scan).is_err());
                         if let Err(e) = recover_during_stop(&root, completed, &listed, files.load(Ordering::Acquire), &mut scan) {
                             arrived_before_cancel = None;
                             scan.warn(e.message());
+                        }
+                        // These were the last reads: the links go with the scan folder. A held page that neither
+                        // read kept is said to be missing; one the spool's own file gave after all is not.
+                        if unread.is_some_and(|held| held.missing(&scan)) {
+                            scan.warn(UNREAD);
                         }
                         scan.record_stop(stopped);
                         if let Some(status) = stopped {
@@ -3727,6 +3732,14 @@ mod tests {
         read_files([Ok(front)], &root, &mut scan).unwrap();
         assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
         assert!(scan.counted, "a page the list could not confirm no longer rests on the count");
+        // A file that cannot even be looked at is not known to be removed: Windows refuses this name outright, which
+        // is no word that the file is gone. The saved bytes stay and the list fails, as for the held file.
+        let unknown = "pa?ge.png";
+        let mut scan = WindowsScan { files: vec![(unknown.into(), vec![1])], counted: true, ..feeder_scan() };
+        let looked = fs::symlink_metadata(root.join(unknown)).expect_err("Windows takes no such name");
+        assert_ne!(looked.kind(), std::io::ErrorKind::NotFound, "the lookup's failure reads as a removed file");
+        assert!(read_files([Ok(root.join(unknown))], &root, &mut scan).is_err(), "a page that could not be looked at was taken as removed");
+        assert_eq!(scan.files, [(unknown.to_owned(), vec![1])]);
     }
 
     #[test]
