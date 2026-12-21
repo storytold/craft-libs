@@ -222,8 +222,17 @@ pub fn stretches_at(a: &PathData, b: &PathData, at: Point, radius: f64, tol: f64
     if !searchable(a, b, at) {
         return None;
     }
-    let (near_a, near_b) = (segments_near(a, at, radius), segments_near(b, at, radius));
-    let index: BTreeMap<usize, ByX> = near_b.iter().filter_map(|&(_, si, _)| Some((si, ByX::new(b.subpaths.get(si)?)))).collect();
+    let near_a = segments_near(a, at, radius);
+    if near_a.is_empty() {
+        return None;
+    }
+    let near_b = segments_near(b, at, radius);
+    let mut index = BTreeMap::new();
+    for &(_, si, _) in &near_b {
+        if let Some(sp) = b.subpaths.get(si) {
+            index.entry(si).or_insert_with(|| ByX::new(sp));
+        }
+    }
     let mut pairs: Vec<_> = near_a.iter().flat_map(|&(da, sa, ga)| near_b.iter().map(move |&(db, sb, gb)| (da + db, (sa, ga), (sb, gb)))).collect();
     pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
     pairs.into_iter().find_map(|(_, (sa, ga), (sb, gb))| {
