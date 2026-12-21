@@ -247,6 +247,22 @@ fn primary_click(press: &PressState) -> bool {
     matches!(press.phase, PressPhase::Release { click: true, start, .. } if start.button == PointerButton::Primary)
 }
 
+/// The output and the input end of `wire` dropped on the port `here` of `direction`; `None` on a port of the wire's own
+/// node, or one whose direction does not pair with the wire's start.
+pub(super) fn wire_ends(wire: &WireDrag, here: PortRef, direction: PortDirection) -> Option<(PortRef, PortRef)> {
+    if wire.from.node == here.node || (direction == wire.from_direction && direction != PortDirection::Any) {
+        return None;
+    }
+    // A reverse wire started on an input, or landed on an output, so the port it lands on is the output end.
+    let reverse = wire.from_direction == PortDirection::Input || direction == PortDirection::Output;
+    Some(if reverse { (here, wire.from) } else { (wire.from, here) })
+}
+
+/// How far from a port's centre a press or drop reaches it, in the node's own units.
+pub(super) fn port_reach(cx: &StyleCx<'_>) -> f32 {
+    cx.handle().side.max(cx.tokens.size.hit.target) / 2.0
+}
+
 /// What a wire dropped on a node connects.
 struct WireDrop {
     from: PortRef,
@@ -280,14 +296,7 @@ impl<E: 'static> DropTarget<WireDrag> for PortsTarget<'_, E> {
             return None;
         }
         let port = self.port_at(at)?;
-        let direction = self.kind.port_direction(port);
-        if direction == wire.from_direction && direction != PortDirection::Any {
-            return None;
-        }
-        let here = PortRef::new(self.node, port);
-        // A reverse wire started on an input, or landed on an output, so the port it lands on is the output end.
-        let reverse = wire.from_direction == PortDirection::Input || direction == PortDirection::Output;
-        let (from, to) = if reverse { (here, wire.from) } else { (wire.from, here) };
+        let (from, to) = wire_ends(wire, PortRef::new(self.node, port), self.kind.port_direction(port))?;
         Some(WireDrop { from, to, port, op, detached: wire.detached })
     }
 
@@ -520,7 +529,7 @@ impl<E: 'static> Component for Node<'_, E> {
             metrics: Metrics::new().padding(Insets::uniform(control.pad_x)).min_size(Vec2::splat(control.height)).gap(control.gap),
             surface,
             role: TypeRole::Label,
-            reach: handle.side.max(cx.tokens.size.hit.target) / 2.0,
+            reach: port_reach(cx),
             handle,
             pad: control.pad_x,
             title_height: control.height,

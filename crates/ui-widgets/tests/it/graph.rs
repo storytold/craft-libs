@@ -476,6 +476,46 @@ fn a_wire_released_on_the_outer_half_of_a_port_connects() {
     }
 }
 
+/// Zoomed far out, a wire released a few screen points past a port's handle connects to it, from either end of the
+/// wire, and one released well away from every port stays loose.
+#[trial]
+fn a_wire_released_near_a_port_connects_when_zoomed_out() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0)];
+    for zoom in [0.5, 0.25] {
+        let mut graph = rig(Setup { zoom, ..Setup::cards(kinds.clone(), places.clone()) });
+        let (output, input) = (graph.at("A out"), graph.at("B in"));
+        graph.drag(output, input - Vec2::new(6.0, 0.0));
+        assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "at {zoom}: from the output: {:?}", graph.ended());
+
+        graph.drag(input, output + Vec2::new(6.0, 0.0));
+        assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "at {zoom}: from the input: {:?}", graph.ended());
+
+        graph.drag(output, input - Vec2::new(30.0, 0.0));
+        assert!(graph.wired().is_empty(), "at {zoom}: a release in empty space connects nothing");
+        assert!(matches!(graph.ended().as_slice(), [(from, None, Some(_))] if *from == port(0, 1)), "at {zoom}: {:?}", graph.ended());
+    }
+}
+
+/// Where the reaches of two nodes' ports overlap on screen, the wire goes to the nearer port, whichever node is shown
+/// last, and a port under the pointer that refuses the wire does not pass it on to a neighbour.
+#[trial]
+fn a_wire_released_between_close_ports_takes_the_nearest() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+    // At a quarter of the size, B's and C's inputs lie 10 points apart, one above the other.
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0), Pos2::new(640.0, 80.0)];
+    let mut graph = rig(Setup { zoom: 0.25, ..Setup::cards(kinds, places) });
+    let (output, b, c) = (graph.at("A out"), graph.at("B in"), graph.at("C in"));
+    for (near, node) in [(b + Vec2::new(0.0, 4.0), 1), (c - Vec2::new(0.0, 4.0), 2)] {
+        graph.drag(output, near);
+        assert_eq!(graph.wired(), [(port(0, 1), port(node, 0), None)], "the nearer input takes the wire: {:?}", graph.ended());
+    }
+
+    graph.drag(graph.at("A in"), b);
+    assert!(graph.wired().is_empty(), "an input refuses a wire from an input: {:?}", graph.wired());
+    assert_eq!(graph.refused(), [Some(port(1, 0))], "and names itself");
+}
+
 /// A refusing port names itself only when its node is the topmost target under the release: a node shown over it
 /// takes the release, and with no port of its own there, the end names none.
 #[trial]

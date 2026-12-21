@@ -26,8 +26,9 @@ pub use kind::{
 pub use node::{Node, NodeOutput, NodeStyle};
 
 use crate::contract::{
-    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, Focus as _,
-    LeadSource, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode, Sizing, WordSetCx as _,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, DropMark,
+    DropOperation, DropTarget, Focus as _, LeadSource, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode,
+    Sizing, WordSetCx as _,
 };
 use crate::primitives::{DataWidth, HAlign, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::commands::FireSource;
@@ -42,7 +43,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_theme::Opacity;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
-use node::port_center;
+use node::{port_center, port_reach, wire_ends};
 use std::cell::Cell;
 
 const WIRE: PartKey = PartKey::new("wire");
@@ -282,6 +283,10 @@ pub struct NodeGraphStyle {
     marker_radius: CornerRadius,
     /// The ink of a backdrop's resize grip.
     grip: StyleColor,
+    /// How far from a port's centre the port's own node takes a wire, in document units.
+    port_reach: f32,
+    /// How far from a port's centre a wire released near it still connects, in screen points at any zoom.
+    drop_reach: f32,
     /// The least size a backdrop resizes to.
     backdrop_min: Vec2,
     /// The side of a backdrop's resize grip.
@@ -373,6 +378,60 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     marquee: Option<(Rect, Option<Vec<NodeId>>, Mods)>,
     /// The node the pointer is over this pass, as `dress` saw it: its outside port names show.
     hovered: Cell<Option<NodeId>>,
+    /// The wire dropped near a port this pass (`NearPorts`): `finish` reports it as its node's own event.
+    near_drop: Option<NearDrop>,
+}
+
+/// What a wire released near a port connects.
+struct NearDrop {
+    from: PortRef,
+    to: PortRef,
+    /// The port the wire was dropped near.
+    port: PortRef,
+    op: DropOperation,
+    detached: Option<u64>,
+}
+
+/// The graph takes a wire no port lies under, for the nearest port that can take it within `drop_reach` on screen: a
+/// port's own reach shrinks with the zoom, so at a distant zoom only a release on its very centre would connect. A
+/// port under the pointer is its node's to accept or refuse (`PortsTarget`).
+struct NearPorts<'g, 'a, E: 'static> {
+    graph: &'g NodeGraph<'a, E>,
+    origin: Pos2,
+    /// The reach of a port's own node, in screen points.
+    port_reach: f32,
+    drop_reach: f32,
+}
+
+impl<E: 'static> DropTarget<WireDrag> for NearPorts<'_, '_, E> {
+    type Drop = NearDrop;
+
+    fn accept(&self, wire: &WireDrag, at: Pos2, op: DropOperation) -> Option<NearDrop> {
+        let mut nearest: Option<(f32, NearDrop)> = None;
+        for (index, kind) in self.graph.kinds.iter().enumerate() {
+            let node = NodeId::new(u32::try_from(index).ok()?);
+            for port in 0..kind.port_count() {
+                let here = PortRef::new(node, port);
+                let Some(center) = self.graph.port_in_body(self.origin, here) else { continue };
+                let distance = self.graph.to_layer(self.origin, center).distance(at);
+                if distance <= self.port_reach {
+                    return None;
+                }
+                if distance > self.drop_reach || nearest.as_ref().is_some_and(|(least, _)| *least <= distance) {
+                    continue;
+                }
+                if let Some((from, to)) = wire_ends(wire, here, kind.port_direction(port)) {
+                    nearest = Some((distance, NearDrop { from, to, port: here, op, detached: wire.detached }));
+                }
+            }
+        }
+        nearest.map(|(_, drop)| drop)
+    }
+
+    fn mark(&self, drop: &NearDrop) -> DropMark {
+        let center = self.graph.port_in_body(self.origin, drop.port).map_or(self.origin, |center| self.graph.to_layer(self.origin, center));
+        DropMark::Into(Rect::from_center_size(center, Vec2::splat(2.0 * self.port_reach)))
+    }
 }
 
 /// What a `NodeGraph` reports: each family's events, in order.
@@ -482,6 +541,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             held: Held::default(),
             marquee: None,
             hovered: Cell::new(None),
+            near_drop: None,
         }
     }
 
@@ -676,6 +736,8 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             marker: accent,
             marker_radius: UiTokens::corner(cx.tokens.shape.radius.sm),
             grip: cx.color(color.text.muted),
+            port_reach: port_reach(cx),
+            drop_reach: cx.tokens.size.hit.target,
             backdrop_min: Vec2::splat(2.0 * cx.tokens.size.hit.target),
             grip_side: cx.tokens.size.handle.md,
             hot: accent,
@@ -817,6 +879,9 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             edit_selection(bind.reborrow(), cx, |wires: &mut Selection<u64>| *wires = Selection::default());
         }
         self.sweep_marquee(cx, own);
+        let near = NearPorts { graph: self, origin, port_reach: cx.style.port_reach * self.zoom.scale, drop_reach: cx.style.drop_reach };
+        let near_drop = cx.drop_target::<WireDrag, _>(&near);
+        self.near_drop = near_drop;
         let layers = self.layers();
         self.annotation_events = layers.update(self.zoom, origin, cx, self.annotation_selection.as_mut(), self.selection.as_mut());
         self.held = Held {
@@ -851,6 +916,9 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         if let Some((_, Some(nodes), mods)) = self.marquee {
             let change = if nodes.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(nodes) };
             collection.events.push(CollectionEvent::Selection { change, by: LeadSource::Pointer, mods });
+        }
+        if let Some(NearDrop { from, to, port, op, detached }) = self.near_drop {
+            collection.events.push(CollectionEvent::Item(port.node, NodeEvent::Wired { from, to, op, detached }));
         }
         NodeGraphResponse { collection, wires: self.wire_events, annotations: self.annotation_events, annotation_rects: self.annotation_rects }
     }
