@@ -82,3 +82,29 @@ fn joined_rules_show_a_join_after_the_first_and_removing_the_first_drops_it() {
     let rules = rule_texts(&group.borrow()).len();
     assert_eq!(joins_shown(&fixture), rules - 1, "the new first row shows no join");
 }
+
+/// A rule inside `levels` nested groups.
+fn nested(levels: usize) -> ConditionGroup {
+    (0..levels)
+        .fold(ConditionGroup::new(Match::All, vec![rule("deep")]), |inner, _| ConditionGroup::new(Match::All, vec![ConditionItem::Group(inner)]))
+}
+
+/// A tree nested far deeper than the builder can make draws without running out of stack: past a depth a group shows a
+/// note in place of its rules, and stays as it was. A tree a little deeper than the builder can make shows whole.
+#[trial]
+fn a_group_nested_too_deeply_shows_a_note_and_keeps_its_rules() {
+    const NOTE: &str = "This group is nested too deeply to show. Its rules are kept.";
+    for (levels, whole) in [(5, true), (300, false)] {
+        let before = nested(levels);
+        let group = Rc::new(RefCell::new(before.clone()));
+        let shared = group.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ConditionBuilder::new("Rules", Bind::bound(&mut *shared.borrow_mut()), &Names).show(ui);
+        });
+        fixture.settle();
+        assert_eq!(fixture.by_label("Field").is_some(), whole, "{levels} levels: whether the innermost rule shows");
+        let tree = fixture.tree();
+        assert_eq!(tree.keys().into_iter().any(|key| tree.name_of(key) == Some(NOTE)), !whole, "{levels} levels: whether the note shows");
+        assert_eq!(*group.borrow(), before, "{levels} levels: drawing changes nothing");
+    }
+}

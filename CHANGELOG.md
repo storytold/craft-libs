@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-table: The condition builder bounds how deep it draws nested groups
+
+- `ConditionBuilder` shows a note in place of the rules of a group nested past depth 8, and keeps the group. A document with a few dozen nested groups could run the program out of stack while the panel drew.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
