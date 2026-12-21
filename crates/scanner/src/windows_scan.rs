@@ -469,6 +469,13 @@ impl OpenDevice {
 
         let original_format = cfg.Format()?;
         let original_colour = cfg.ColorMode()?;
+        // The original format and colour go back in whichever order the driver takes: a format may not go with the
+        // colour a probe left, nor that colour's format with the original colour.
+        let restore_format_and_colour = || {
+            cfg.SetFormat(original_format)
+                .and_then(|()| cfg.SetColorMode(original_colour))
+                .or_else(|_| cfg.SetColorMode(original_colour).and_then(|()| cfg.SetFormat(original_format)))
+        };
         // The first driver fault setting a colour or probing a resolution, the answer if no profile is offered.
         let mut fault = None;
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
@@ -509,8 +516,7 @@ impl OpenDevice {
                 }
             });
             if let Some(error) = restore_error {
-                cfg.SetFormat(original_format)?;
-                cfg.SetColorMode(original_colour)?;
+                restore_format_and_colour()?;
                 cfg.SetDesiredResolution(desired)?;
                 return Err(error);
             }
@@ -518,8 +524,7 @@ impl OpenDevice {
                 profiles.extend(area_profiles(mode, min, &areas, colour, resolutions));
             }
         }
-        cfg.SetFormat(original_format)?;
-        cfg.SetColorMode(original_colour)?;
+        restore_format_and_colour()?;
         cfg.SetDesiredResolution(desired)?;
         match fault {
             Some(fault) if profiles.is_empty() => Err(fault),
@@ -1041,6 +1046,9 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
     let mut remaining = MOST_BYTES - scan.files.iter().map(|(_, data)| data.len() as u64).sum::<u64>();
     let mut saved: std::collections::BTreeMap<_, _> = std::mem::take(&mut scan.files).into_iter().collect();
     let mut result: Result<(), ScanError> = Ok(());
+    // A saved page the list named could not be read again, so its bytes are still those saved at the stop.
+    let mut unread = false;
+    let mut reread = std::collections::HashMap::new();
     let mut seen_names = std::collections::HashSet::new();
     for path in paths {
         let read = (|| -> Result<(), ScanError> {
@@ -1048,11 +1056,24 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
             if !seen_names.insert(path.clone()) {
                 return Ok(());
             }
-            // The driver can remove a completed spool file after Cancel. Its bytes are already safe.
+            // The list names a page saved before the stop, so its file is complete now: it is read again where the
+            // driver left it, as the bytes saved at the stop may be of a file the driver had not finished. They take
+            // the saved bytes' place once the whole list has been read; a list read only in part keeps the snapshot.
+            // The driver can remove a completed spool file after Cancel: the saved bytes are then all there is, and
+            // the list has not confirmed them.
             if !saved.is_empty()
                 && path.parent().and_then(|p| p.canonicalize().ok()).as_deref() == Some(root)
                 && let Some((name, data)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| saved.remove_entry(n))
             {
+                let room = remaining + data.len() as u64;
+                match read_bounded(&path, room.min(MOST_FILE_BYTES)) {
+                    Ok(fresh) => {
+                        // Whichever bytes are kept, the scan stays within its limit.
+                        remaining = remaining.min(room - fresh.len() as u64);
+                        reread.insert(name.clone(), fresh);
+                    }
+                    Err(_) => unread = true,
+                }
                 scan.files.push((name, data));
                 return Ok(());
             }
@@ -1092,8 +1113,16 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
         return Err("Windows' list of the scan's files left out a page saved before the scan stopped.".into());
     }
     if result.is_ok() {
-        // The list named every page kept so far, so none rests on the count alone any more.
-        scan.counted = false;
+        for (name, data) in &mut scan.files {
+            if let Some(fresh) = reread.remove(name) {
+                *data = fresh;
+            }
+        }
+        if !unread {
+            // The list named every page kept so far and each was read from the file it names, so none rests on the
+            // count alone any more.
+            scan.counted = false;
+        }
     }
     result
 }
@@ -3151,10 +3180,7 @@ mod tests {
         let linked = fs::hard_link(&probe, root.join("hard-link-probe-2")).is_ok();
         let _ = fs::remove_file(root.join("hard-link-probe-2"));
         fs::remove_file(&probe).unwrap();
-        if !linked {
-            eprintln!("skipped: the temporary folder's volume makes no hard links");
-        }
-        linked
+        linked || craft_testkit::skip::skip("the temporary folder's volume makes no hard links", craft_testkit::skip::REQUIRED_VAR)
     }
 
     #[test]
@@ -3701,8 +3727,9 @@ mod tests {
         assert_eq!(read_bounded(&root.join("page-1.png"), 16).ok(), Some(vec![1]));
         // Another program swaps the file, whose path was checked, for a link to a file elsewhere.
         fs::remove_file(root.join("page-1.png")).unwrap();
-        if std::os::windows::fs::symlink_file(elsewhere.path().join("other.txt"), root.join("page-1.png")).is_err() {
-            eprintln!("skipped: this user may not make symbolic links");
+        if std::os::windows::fs::symlink_file(elsewhere.path().join("other.txt"), root.join("page-1.png")).is_err()
+            && !craft_testkit::skip::skip("this user may not make symbolic links", craft_testkit::skip::REQUIRED_VAR)
+        {
             return;
         }
         assert!(read_bounded(&root.join("page-1.png"), 16).is_err(), "a link was followed out of the scan folder");
@@ -3746,12 +3773,27 @@ mod tests {
         let mut between = saved();
         assert!(read_files(listed(&[1, 3]), &root, &mut between).is_err());
         assert_eq!(between.files, [page(1), page(2), page(3)]);
-        // A list that names every saved page is the whole scan, in the list's order, and confirms pages that were kept
-        // on the count alone: nothing more is said of them.
+        // A list that names every saved page is the whole scan, in the list's order. The driver removed the files, so
+        // the bytes are those saved at the stop, which the list does not confirm.
         let mut whole = WindowsScan { counted: true, ..saved() };
         read_files(listed(&[3, 1, 2]), &root, &mut whole).expect("every saved page is listed");
         assert_eq!(whole.files, [page(3), page(1), page(2)]);
-        assert!(whole.finish().is_ok_and(|scan| scan.warning.is_none()), "pages the list named were still said to rest on the count");
+        assert!(
+            whole.finish().is_ok_and(|scan| scan.warning.is_some_and(|w| w.contains(COUNTED))),
+            "saved bytes no file confirmed were returned as confirmed"
+        );
+        // A file the driver finished after the stop is read again where the list names it: the bytes saved while it was
+        // still being written are not returned, and the pages read this way no longer rest on the count.
+        for number in [1, 2, 3] {
+            fs::write(root.join(page(number).0), [number, number]).unwrap();
+        }
+        let mut finished = WindowsScan { counted: true, ..saved() };
+        read_files(listed(&[1, 2, 3]), &root, &mut finished).expect("every saved page is listed");
+        assert_eq!(finished.files[0], ("page-1.png".to_owned(), vec![1, 1]), "the bytes saved before the file was finished were returned");
+        assert!(
+            finished.finish().is_ok_and(|scan| scan.warning.is_none()),
+            "pages read from the files the list named were still said to rest on the count"
+        );
     }
 
     #[test]

@@ -554,6 +554,11 @@ impl SaneJob {
         let recover_spool = supervision.is_err();
         let (success, empty) = match supervision {
             Ok(status) => {
+                // A signal ended the driver and no stop here sent it (a stop sets the warning before its signal): the
+                // driver did not end the scanner's job itself, so the device waits for its check.
+                if std::os::unix::process::ExitStatusExt::signal(&status).is_some() && warning.is_none() {
+                    driver.ended_by_signal();
+                }
                 // Status 7 means an empty feeder only when no page had begun; a page that began and then found no
                 // document is a feeder failure, so an automatic scan must not go on to the glass. Nor after an exit
                 // that failed with another status than 7: that is the driver's own failure, whatever it said of the
@@ -1646,6 +1651,35 @@ mod tests {
         assert_eq!(with_refusal, with_scan, "the device's next job is not held for that check");
         // A driver that stops when asked ended the scanner's job itself: the rest alone follows.
         assert_eq!(stopped(false), (None, None), "a driver that stopped when asked left a check");
+    }
+
+    #[test]
+    fn a_driver_a_signal_ended_while_it_scanned_leaves_a_check_that_the_scanner_is_idle() {
+        let device = format!("sane-test-{}", line!());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // One page arrives and the next begins; the driver is then killed, by no stop of this scan's.
+        cmd.args([
+            "-c",
+            r#"printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
+                echo 'Scanned page 1. (scanner status = 0)' >&2
+                echo 'Scanning page 2' >&2
+                kill -9 $$"#,
+        ]);
+        let scan = job.acquire_with(once(cmd), || false, |_| {}).expect("the completed page is kept");
+        assert_eq!(scan.files.len(), 1);
+        let refused = guard::lease(&device).err().expect("the device waits for its check");
+        assert!(scan.check_before_retry().is_some(), "the scan names no check though a signal ended its driver while it ran");
+        assert_eq!(refused.check_before_retry(), scan.check_before_retry(), "the device's next job is not held for that check");
     }
 
     #[test]

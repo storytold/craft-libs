@@ -352,7 +352,9 @@ impl SaneScanner {
                     }
                 }
                 // What the job sets is read back too: a driver may move one selection when a later option is set. Only
-                // a value the listing gives counts against it.
+                // a value the listing gives counts against it: an option the readback lists as inactive, or does not
+                // list, says nothing of what the driver will use, and some drivers mark a selection inactive while
+                // they keep it. The scan reports such settings as unconfirmed, as it does every hardware setting.
                 for (option, sent) in job.iter().filter_map(|operand| operand.split_once('=')) {
                     if ["--source", "--mode", "--duplex", "--adf-mode"].contains(&option)
                         && Options(&listing).current(option).is_some_and(|kept| !kept.eq_ignore_ascii_case(sent))

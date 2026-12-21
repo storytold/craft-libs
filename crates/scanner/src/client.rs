@@ -1469,20 +1469,24 @@ impl Scanner {
     /// What arrived, checked against the least the job scanned: the most images any status read heard while it ran
     /// (`heard`, and `polled` from the background reads). That count never confirms a job, but one larger than what
     /// arrived, and than the finished job's own count, shows a page or document may be missing: the PDFs are kept, with
-    /// that said. With the unit unknown, a count that only one reading leaves short is a warning, as is one larger than
-    /// the documents received when no inspector counted their pages.
+    /// that said. With the unit unknown, a count that only one reading leaves short is a warning. So is a count of
+    /// pages, or of an unknown unit, larger than the documents received when no inspector counted their pages.
     fn earlier_count(&self, heard: Heard, polled: u32, output: &mut Acquisition) -> Result<(), ScanError> {
         let (earlier, documents, pages) = (heard.scanned.max(polled), output.documents.len(), heard.pages);
         if documents == 0 || earlier <= heard.finished.unwrap_or(0) {
             return Ok(());
         }
         if !self.countable(pages) {
-            if self.image_count == ImageCount::Unknown && earlier as usize > documents {
-                let note = format!(
-                    "While the job ran, the scanner reported {earlier} scanned images, and {documents} PDF documents arrived. The \
-                     scanner does not say whether it counts pages or documents, and the pages were not counted, so it could not be \
+            if earlier as usize > documents {
+                // Not a count of documents, which needs no pages, so nothing here could check it.
+                let unchecked = if self.image_count == ImageCount::Pages {
+                    "The pages were not counted, so it could not be confirmed that every page arrived."
+                } else {
+                    "The scanner does not say whether it counts pages or documents, and the pages were not counted, so it could not be \
                      confirmed that every document arrived."
-                );
+                };
+                let note =
+                    format!("While the job ran, the scanner reported {earlier} scanned images, and {documents} PDF documents arrived. {unchecked}");
                 output.warning = Some(output.warning.take().map_or_else(|| note.clone(), |w| format!("{w} {note}")));
             }
             return Ok(());
@@ -3092,6 +3096,10 @@ mod transfer_tests {
         // A count no larger than the documents received says nothing.
         let (clean, output) = heard_then_finished(1, 1, "gone", Some(1), ImageCount::Unknown, None);
         assert!(clean.is_ok() && output.warning.is_none(), "{clean:?}, {:?}", output.warning);
+        // A scanner known to count pages, with no inspector to count them: three pages against one PDF is unconfirmed too.
+        let (pages, output) = heard_then_finished(3, 1, "gone", Some(3), ImageCount::Pages, None);
+        let warning = output.warning.unwrap_or_default();
+        assert!(pages.is_ok() && warning.contains("could not be confirmed"), "the unchecked pages went unsaid: {pages:?}, {warning}");
     }
 
     #[test]
