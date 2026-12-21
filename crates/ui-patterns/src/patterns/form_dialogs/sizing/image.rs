@@ -4,15 +4,16 @@ use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, sh
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::layout::place_in_flow;
 use crate::layout_components::{Row, Stack};
 use crate::patterns::form_dialogs::{FormDialogWords, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
 use crate::runtime::focus::Initial;
 use crate::runtime::{keys, overlay};
-use craft_behavior::PixelSize;
+use craft_behavior::{PixelSize, Proposal};
 use craft_keymap::{Chord, Mods};
-use egui::{Ui, vec2};
+use egui::{Ui, Vec2, vec2};
 use serde_json::json;
 
 /// What Image Size answers with at OK.
@@ -172,6 +173,12 @@ pub struct ImageSize<'a> {
     /// OK files the values in `held` and the dialog stays open until the host answers.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<ImageSizeValues>>,
+    /// Shows a host-rendered picture beside the fields. The host receives the current output settings and
+    /// the preview well's maximum width and height in whole logical UI points, carried as a PixelSize.
+    /// Supply the centred part of the resized image, or the whole image if smaller. At the fixed 100% zoom,
+    /// one output pixel occupies one logical point; the display may use multiple device pixels per point.
+    /// Cache renders across unchanged requests. Without this callback, only the fields are shown.
+    #[prop(boxed = "Fn(&egui::Context, &ImageSizeResult, PixelSize) -> PreviewState + 'a")]
     preview: Option<Box<ImagePreview<'a>>>,
 }
 
@@ -179,15 +186,6 @@ impl<'a> ImageSize<'a> {
     /// The dialog over `values`.
     pub fn new(values: Bind<'a, ImageSizeValues>) -> Self {
         ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: Initial::FirstField, held: None, preview: None }
-    }
-
-    /// Shows a host-rendered picture beside the fields. The host receives the current settings and the maximum
-    /// output window in pixels. Supply the centred part of the resized image (or the whole image when smaller),
-    /// with the texture size in output pixels. Cache the render across unchanged requests; this callback may run
-    /// each UI frame. Supplying no callback keeps the fields-only layout.
-    pub fn preview(mut self, picture: impl Fn(&egui::Context, &ImageSizeResult, PixelSize) -> PreviewState + 'a) -> Self {
-        self.preview = Some(Box::new(picture));
-        self
     }
 
     /// Shows the dialog.
@@ -270,13 +268,15 @@ impl<'a> ImageSize<'a> {
     }
 }
 
+/// The measured Image Size well at its nominal size. Smaller windows reduce this proportionally.
+const IMAGE_SIZE_PREVIEW_WELL: Vec2 = vec2(274.0, 298.0);
+
 fn show_preview(ui: &mut Ui, current: &ImageSizeResult, picture: &ImagePreview<'_>) {
-    // design: allow[literal-size/vec2](Image Size's measured preview well)
-    let nominal = vec2(274.0, 298.0);
+    let nominal = IMAGE_SIZE_PREVIEW_WELL;
     let window = ui.ctx().content_rect().size();
     let scale = 1.0_f32.min(window.x * 0.42 / nominal.x).min(window.y * 0.5 / nominal.y);
     let size = (nominal * scale).floor().max(egui::Vec2::splat(1.0));
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let rect = place_in_flow(ui, size);
     let limit = PixelSize::new(size.x as u32, size.y as u32);
     let label = Env::of(ui).words::<FormDialogWords>().preview.clone();
     let preview = if ui.is_sizing_pass() { PreviewState::Pending(None) } else { picture(ui.ctx(), current, limit) };
@@ -284,13 +284,14 @@ fn show_preview(ui: &mut Ui, current: &ImageSizeResult, picture: &ImagePreview<'
     view.fit = false;
     // The centre and 100% scale remain fixed until pan and zoom behavior is specified.
     PreviewPane::state(label, preview, &view).click_centres(false).show_at(ui, rect);
-    let hovered = ui.rect_contains_pointer(rect);
-    ui.scope(|ui| {
-        if !hovered {
-            ui.set_invisible();
-        }
-        PreviewZoom::new(&view).show(ui);
-    });
+    let zoom = |ui: &mut Ui, _: &mut crate::contract::BodyCx<'_>| PreviewZoom::new(&view).show(ui);
+    if ui.rect_contains_pointer(rect) {
+        Stack::new().show(ui, zoom);
+    } else {
+        // Keep the row's footprint without publishing unseen controls or shifting the dialog on hover.
+        let size = Stack::new().measure_in(ui, Proposal::Ideal, zoom);
+        place_in_flow(ui, size);
+    }
 }
 
 fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {

@@ -32,10 +32,12 @@ fn image_size_requests_a_bounded_preview_for_the_current_settings() {
     let width = fixture.by_label("Width").expect("the existing width field");
     assert!(preview.rect.right() <= width.rect.left(), "the preview sits left of the fields: {:?} vs {:?}", preview.rect, width.rect);
     assert!(fixture.by_label("Zoom").is_none(), "the zoom controls are not shown away from the preview");
+    let width_before_hover = width.rect;
     let at = preview.center();
     fixture.frame(vec![egui::Event::PointerMoved(at)]).settle();
     assert!(fixture.by_label("Zoom out").is_some(), "hover reveals the zoom controls");
     assert!(fixture.by_label("Zoom in").is_some(), "hover reveals the zoom controls");
+    assert_eq!(fixture.by_label("Width").unwrap().rect, width_before_hover, "revealing zoom leaves the fields in place");
 
     let request = || request.lock().expect("test request lock").clone().expect("visible dialog has requested a picture");
     let (initial, limit) = request();
