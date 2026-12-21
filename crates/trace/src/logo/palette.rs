@@ -21,12 +21,14 @@ fn rgb255(p: &Px) -> [f64; 3] {
 }
 
 /// Opaque pixels whose 3×3 neighbourhood is uniform (variance below `max_var`): edge pixels, which
-/// are blends, do not get a vote.
-fn solid_pixels(pix: &[Px], w: usize, h: usize, max_var: f64) -> Vec<[f64; 3]> {
+/// are blends, do not get a vote. Also report whether any opaque 3×3 neighbourhood exists,
+/// even if its colours vary too much to be solid.
+fn solid_pixels(pix: &[Px], w: usize, h: usize, max_var: f64) -> (Vec<[f64; 3]>, bool) {
     let mut out = Vec::new();
     if w < 3 || h < 3 {
-        return pix.iter().filter(|p| p[3] > 0.98).map(rgb255).collect();
+        return (pix.iter().filter(|p| p[3] > 0.98).map(rgb255).collect(), false);
     }
+    let mut has_opaque_neighbourhood = false;
     for y in 1..h - 1 {
         for x in 1..w - 1 {
             let Some(c) = pix.get(y * w + x) else { continue };
@@ -52,13 +54,14 @@ fn solid_pixels(pix: &[Px], w: usize, h: usize, max_var: f64) -> Vec<[f64; 3]> {
             if !opaque || cnt < 9.0 {
                 continue;
             }
+            has_opaque_neighbourhood = true;
             let var: f64 = (0..3).map(|k| s2[k] / cnt - (s[k] / cnt).powi(2)).sum();
             if var < max_var {
                 out.push(rgb255(c));
             }
         }
     }
-    out
+    (out, has_opaque_neighbourhood)
 }
 
 fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -124,7 +127,7 @@ fn kmeans(px: &[[f64; 3]], k: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<usize>, f
 /// tens of thousands of paper and is cut as noise. Where the solid pixels give no colour, the
 /// colours are read from the strokes' cores instead ([`line_art_palette`]).
 pub(crate) fn auto_palette(pix: &[Px], w: usize, h: usize, max_colors: usize) -> Vec<[u8; 3]> {
-    let mut px = solid_pixels(pix, w, h, 20.0);
+    let (mut px, _) = solid_pixels(pix, w, h, 20.0);
     if px.len() < max_colors.max(2) * 20 {
         px = pix.iter().filter(|p| p[3] > 0.9).map(rgb255).collect();
     }
@@ -426,7 +429,13 @@ pub(crate) fn unexplained_colours(pix: &[Px], w: usize, h: usize, residual: &[f3
 /// Share of solid pixels within a small colour distance of a palette colour (white included).
 /// About 1.0 for flat-colour art; far lower for gradients, shading and photos.
 pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]]) -> f64 {
-    let px = solid_pixels(pix, w, h, 60.0);
+    let (mut px, has_opaque_neighbourhood) = solid_pixels(pix, w, h, 60.0);
+    // Thin artwork on transparency may have opaque strokes but no opaque 3×3 neighbourhood.
+    // Score its opaque pixels alone, using the same colour distance as for solid regions.
+    // A textured or shaded opaque region still needs solid samples to qualify.
+    if px.is_empty() && !has_opaque_neighbourhood {
+        px = pix.iter().filter(|p| p[3] > 0.98).map(rgb255).collect();
+    }
     if px.is_empty() {
         return 0.0;
     }
@@ -494,6 +503,22 @@ mod tests {
         let pix = blocks(64, 16, |x, _| [(x * 4) as u8, 255 - (x * 4) as u8, 128, 255]);
         let pal = auto_palette(&pix, 64, 16, 6);
         assert!(flat_fraction(&pix, 64, 16, &pal) < 0.93, "gradient scored flat");
+    }
+
+    #[test]
+    fn thin_opaque_strokes_on_transparency_count_as_flat_art() {
+        for width in [1, 2] {
+            let pix = blocks(24, 24, |x, y| if (8..8 + width).contains(&x) && (3..21).contains(&y) { [30, 90, 200, 255] } else { [0, 0, 0, 0] });
+            let pal = auto_palette(&pix, 24, 24, 6);
+            assert_eq!(pal, vec![[30, 90, 200]]);
+            assert!(flat_fraction(&pix, 24, 24, &pal) > 0.99);
+        }
+    }
+
+    #[test]
+    fn textured_opaque_regions_without_solid_samples_are_not_flat() {
+        let pix = blocks(24, 24, |x, y| if (x + y) % 2 == 0 { [30, 90, 200, 255] } else { [210, 40, 50, 255] });
+        assert_eq!(flat_fraction(&pix, 24, 24, &[[30, 90, 200], [210, 40, 50]]), 0.0);
     }
 
     #[test]
