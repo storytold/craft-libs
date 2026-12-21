@@ -5,15 +5,15 @@ use crate::collection::kit::{Count, Dismissed, ROW_H, RowOut};
 use craft_behavior::{PartKey, Sense, SpanLayout};
 use craft_ui::contract::tooltip::hovered_hint;
 use craft_ui::contract::{
-    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _,
-    ShowCollection as _, TooltipSpec, item_node,
+    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, MemoView, PartsCx, Props as _, Role,
+    Show as _, ShowCollection as _, TooltipSpec, item_node,
 };
 use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::access::NodeKey;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Pos2, Rect, Vec2, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
@@ -263,6 +263,44 @@ fn a_pointer_moving_on_one_hinted_component_runs_one_pass_per_frame() {
         let read = read.borrow();
         assert_eq!(read.before.as_deref(), Some(OWN_TIP), "move {step}: the reader before the spot reads its hint");
     }
+}
+
+/// A stationary hover can replay its view. Its hint still reaches a reader above the view,
+/// until the pointer moves to another part or leaves the control.
+#[trial]
+fn a_replayed_view_keeps_the_hovered_hint_until_the_pointer_leaves() {
+    let read = Rc::new(RefCell::new(Read::default()));
+    let rect = Rc::new(Cell::new(None));
+    let (seen, shown) = (Rc::clone(&read), Rc::clone(&rect));
+    let mut fixture = Fixture::new(move |ui| {
+        let before = hovered_hint(ui.ctx());
+        let spot = MemoView::new("hinted", (), |_, ui| Spot::new(true).label("Spot").tooltip(TooltipSpec::new(OWN_TIP)).show(ui).rect).show(ui);
+        shown.set(spot);
+        *seen.borrow_mut() = Read { before, after: hovered_hint(ui.ctx()) };
+    });
+    fixture.room(vec2(400.0, 200.0));
+    fixture.root(RootEnv::new().tooltips(false));
+    fixture.settle();
+    let spot = rect.get().expect("the spot is visible");
+    for (offset, tip) in [(-0.25, PART_TIP), (0.25, OWN_TIP)] {
+        let at = spot.center() + vec2(spot.width() * offset, 0.0);
+        assert_eq!(hint_at(&mut fixture, &read, Some(at), tip).as_deref(), Some(tip));
+        // Hover paints can keep the view active for its first few frames.
+        // The hint must survive both those frames and the subsequent replay.
+        let mut replayed = false;
+        for _ in 0..30 {
+            fixture.frame(Vec::new());
+            let read = read.borrow();
+            assert_eq!(read.before.as_deref(), Some(tip));
+            assert_eq!(read.after, read.before);
+            if last_frame_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Replayed) {
+                replayed = true;
+                break;
+            }
+        }
+        assert!(replayed, "the resting pointer must exercise a cached view");
+    }
+    assert_eq!(hint_at(&mut fixture, &read, None, "off the spot"), None);
 }
 
 /// A drag keeps the source's hint when the pointer leaves its bounds. An earlier reader must see the same hint

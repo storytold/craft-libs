@@ -150,6 +150,9 @@ fn with_hint<R>(ctx: &egui::Context, f: impl FnOnce(&mut HoveredHint) -> R) -> R
 /// subject writes per frame; a rerun of the frame does not write it again. A write that changes the record reruns the
 /// pass when something read it earlier in the pass.
 pub(crate) fn note_hint(ctx: &egui::Context, subject: egui::Id, text: &str) {
+    // A resting pointer can replay its view. Its hint still needs a writer in every frame, even
+    // on a rerun that already wrote it, so record the call before checking the frame stamp.
+    crate::runtime::replay::journal(ctx, || (subject, std::sync::Arc::<str>::from(text)), |ctx, (subject, text)| note_hint(ctx, *subject, text));
     let changed = with_hint(ctx, |hint| {
         if hint.written {
             return false;
