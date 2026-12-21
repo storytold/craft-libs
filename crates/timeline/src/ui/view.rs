@@ -361,6 +361,8 @@ pub struct TimelineViewStyle {
     selection_band: StyleColor,
     /// The least room between two grid lines of the divisions; a finer level that would stand closer is not drawn.
     grid_gap: f32,
+    /// Subdivisions between beats take a lighter ink on a music grid at standard contrast.
+    music_grid: bool,
     /// Between a level scale's names and its gutter's edges ([`TimelineView::level_scale`]).
     scale_pad: f32,
 }
@@ -1086,7 +1088,8 @@ impl<'a> TimelineView<'a> {
 
     /// The divisions over the time area `area`, under the clips: under [`DivisionLook::Phrases`] the shaded phrases
     /// first, filled across the area from the view's edge for one that starts before it, then the grid lines, level 0
-    /// in the grid's major ink and the finer levels in its minor ink.
+    /// in the grid's major ink and the finer levels in its minor ink. On a music grid level 2
+    /// shows the subdivisions behind the beat guides.
     fn paint_divisions(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, area: Rect) {
         let Some(divisions) = self.divisions.as_deref() else { return };
         let axis = self.axis(cx);
@@ -1109,16 +1112,26 @@ impl<'a> TimelineView<'a> {
         }
         let mut grid = GridLines::default();
         grid.extent = Some(kurbo::Rect::new(f64::from(area.left()), f64::from(area.top()), f64::from(area.right()), f64::from(area.bottom())));
+        let mut subdivisions = GridLines::default();
         // The grid draws no labels.
         for line in divisions.lines(visible, pps, cx.style.grid_gap, f32::INFINITY) {
             let x = axis.x_of(line.at, left);
             if !(area.left()..=area.right()).contains(&x) {
                 continue;
             }
-            let lines = if line.level == 0 { &mut grid.x.major } else { &mut grid.x.minor };
+            let lines = match line.level {
+                0 => &mut grid.x.major,
+                2 if cx.style.music_grid => &mut subdivisions.x.minor,
+                _ => &mut grid.x.minor,
+            };
             lines.push(f64::from(x));
         }
-        ui.content_painter(cx).grid_lines(&grid, &GridInk::new());
+        let painter = ui.content_painter(cx);
+        if !subdivisions.x.minor.is_empty() {
+            subdivisions.extent = grid.extent;
+            painter.faded(Opacity::SPAN, |painter| painter.grid_lines(&subdivisions, &GridInk::new()));
+        }
+        painter.grid_lines(&grid, &GridInk::new());
     }
 
     /// The host's [`bands`](Self::bands) over the time area `area`: each a wash of its ink across its span, and a line
@@ -1247,6 +1260,7 @@ impl Component for TimelineView<'_> {
             loop_band: cx.color(cx.tokens.color.accent.indicator),
             selection_band: cx.color(cx.tokens.color.text.normal),
             grid_gap: cx.tokens.space.gap.inline,
+            music_grid: cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard,
             scale_pad: cx.control().pad_x,
         }
     }

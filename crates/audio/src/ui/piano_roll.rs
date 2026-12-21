@@ -77,6 +77,8 @@ pub struct PianoRollStyle {
     room: Vec2,
     /// The minimum spacing of time divisions, as in the timeline.
     grid_gap: f32,
+    /// Show the first bar line and distinguish subdivisions from beats on the music canvas.
+    music_grid: bool,
     /// The least room to print a pitch name and the inset from the note ends.
     name_room: Vec2,
     name_inset: f32,
@@ -1290,12 +1292,14 @@ impl<'a> PianoRoll<'a> {
         {
             for line in divisions.lines(axis.visible, axis.view.points_per_second, style.grid_gap, f32::INFINITY) {
                 let x = axis.x_of(line.at, grid.left());
-                if x > grid.left() && x < grid.right() {
+                let edge_bar = style.music_grid && line.level == 0 && x == grid.left();
+                if (x > grid.left() || edge_bar) && x < grid.right() {
                     let rule = |draw: &Draw<'_>| draw.rule(RuleKind::Grid, pos2(x, grid.top()), pos2(x, grid.bottom()));
-                    if line.level == 0 {
-                        rule(draw);
-                    } else {
-                        draw.faded(Opacity::DERIVED, rule);
+                    match line.level {
+                        0 => rule(draw),
+                        // On a piano roll the subdivisions are slightly stronger than the beat guides.
+                        2 if style.music_grid => draw.faded(Opacity::SECONDARY, rule),
+                        _ => draw.faded(Opacity::DERIVED, rule),
                     }
                 }
             }
@@ -1638,6 +1642,7 @@ impl Component for PianoRoll<'_> {
             lane: plot.lane,
             room: Vec2::new(tokens.size.plot.width, tokens.size.plot.editor),
             grid_gap: tokens.space.gap.inline,
+            music_grid: quiet,
             name_room: Vec2::new(cx.text_width(TypeRole::Caption, "C#5"), tokens.typography.caption.size),
             name_inset: tokens.space.gap.tight,
             stem_radius: tokens.size.handle.sm / 2.0,
