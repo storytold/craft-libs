@@ -106,11 +106,19 @@ fn dialog_preview_center_and_keyboard_activate_editor_without_exposing_stops() {
     assert!(fixture.by_label("Location").is_none());
     let strip = fixture.by_label("Gradient stops").unwrap();
     let arrow = fixture.by_label("Preset").unwrap();
-    assert!(strip.rect.width() > arrow.rect.width());
+    assert!(strip.rect.width() > arrow.rect.width(), "preview {:?}, picker {:?}", strip.rect, arrow.rect);
     assert!(strip.rect.right() <= arrow.rect.left());
     fixture.click(&strip).settle();
     assert_eq!(host.borrow().edit_requests, 1);
     assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+
+    fixture.room(egui::vec2(640.0, 400.0)).settle();
+    let wider = fixture.by_label("Gradient stops").unwrap();
+    let picker = fixture.by_label("Preset").unwrap();
+    assert!(wider.rect.width() > strip.rect.width(), "the preview takes the additional room");
+    assert!((picker.rect.width() - arrow.rect.width()).abs() <= 1.0, "the arrow stays content-sized");
+    assert!(wider.rect.right() <= picker.rect.left());
+
     // Like the existing buttons, a pointer activation need not take keyboard focus.
     // Test keyboard access independently and prove which control owns Enter.
     let (mut keyboard, keyboard_host) = dialog_editor();

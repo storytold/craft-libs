@@ -208,7 +208,7 @@ impl<'a> GradientMapEditor<'a> {
         let mut changed = false;
         let mut edit_requested = false;
         let mut import = false;
-        let shown = Stack::new().label(self.label.clone()).show(ui, |ui, _| {
+        let shown = Stack::new().fill_width().label(self.label.clone()).show(ui, |ui, _| {
             GroupBox::new(headings.mapping.clone(), None).show(ui, |ui, cx| {
                 let source = PresetSource::new(self.presets, PresetFns::new(preset_rows).thumb(paint_preset));
                 let matches = |key: GradientRef| {
@@ -225,7 +225,7 @@ impl<'a> GradientMapEditor<'a> {
                 let access_value =
                     current.and_then(|key| item_of(self.presets, key)).map_or_else(|| words.custom.clone(), |item| Label::from(item.name.clone()));
                 let mut picked = None;
-                Row::new().show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
                     let mut strip = GradientSwatch::new(words.stops.clone(), &base.stops)
                         .rows(StopRows::ColorOnly)
                         .reverse(base.reverse)
