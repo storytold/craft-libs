@@ -660,6 +660,8 @@ impl Look {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
+        let whole = !self.round_trip_f32 && typed_decimals == Some(0) && self.typing_decimals.unwrap_or(0) == 0;
+        let field = if whole { field.whole_scalar_values() } else { field };
         // Fixed decimals win over the most decimals and over the percent look.
         let shown = match self.field_decimals {
             FieldDecimals::Look | FieldDecimals::AtMost(_) => None,
