@@ -151,6 +151,17 @@ pub enum DialDragAxes {
     VerticalClamped,
 }
 
+/// The distance a relative dial lets the pointer drift on a click before it starts to turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnvValue, MemoProps)]
+#[non_exhaustive]
+pub enum DialDragThreshold {
+    /// The theme's click radius.
+    #[default]
+    Theme,
+    /// At least the six-point desktop click radius.
+    Desktop,
+}
+
 /// Pointer sensitivity keys for [relative dials](DialDrag::Relative). Set in the app's environment or a local scope.
 /// Pointing dials, keys and wheel steps keep their own modifiers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnvValue, MemoProps)]
@@ -662,10 +673,11 @@ impl Component for AngleDial<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let side = rect.width().min(rect.height());
-        cx.part(FACE, HitShape::circle(rect.center(), side / 2.0))
-            .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
-            .value_part()
-            .pointer_only("the arrow keys step the angle");
+        let mut sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
+        if self.drag == DialDrag::Relative && cx.env.get::<DialDragThreshold>() == DialDragThreshold::Desktop {
+            sense |= Sense::DESKTOP_DRAG;
+        }
+        cx.part(FACE, HitShape::circle(rect.center(), side / 2.0)).sense(sense).value_part().pointer_only("the arrow keys step the angle");
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {

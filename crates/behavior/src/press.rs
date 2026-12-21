@@ -647,6 +647,7 @@ impl<T> Open<T> {
     /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
     /// within slop clicks.
     fn reach(&mut self, at: Pos2, slop: f32) {
+        let slop = if self.sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(6.0) } else { slop };
         if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
             if self.sense.contains(Sense::DRAG) {
                 self.dragging = true;
@@ -1023,6 +1024,27 @@ mod tests {
 
     fn press(x: f32, time: f64) -> PointerEvent {
         PointerEvent::pressed(pos2(x, 0.0), time, 1)
+    }
+
+    #[test]
+    fn desktop_drag_rejects_click_drift_but_keeps_the_whole_crossing_move() {
+        let from = pos2(4.0, 10.0);
+        let drag = Sense::CLICK | Sense::DRAG;
+        let step = |sense, slop, offset| {
+            let mut machine = PressMachine::new();
+            let to = from + Vec2::new(0.0, offset);
+            let mut pass =
+                |events: &[PointerEvent]| machine.step(PassInput::new(events, slop, to, true), |_, _| Some(PressPick::new(1, sense))).phase;
+            let _ = pass(&[PointerEvent::pressed(from, 1.0, 1)]);
+            pass(&[PointerEvent::moved(to, None)])
+        };
+        assert!(matches!(step(drag, 3.0, 4.0), Some(PressPhase::DragStart { .. })));
+        let wide = drag | Sense::DESKTOP_DRAG;
+        for dy in [4.0, 5.0, 6.0] {
+            assert!(matches!(step(wide, 3.0, dy), Some(PressPhase::Held { .. })));
+        }
+        assert!(matches!(step(wide, 3.0, 8.0), Some(PressPhase::DragStart { start, pos }) if start.origin == from && pos.y == from.y + 8.0));
+        assert!(matches!(step(wide, 9.0, 8.0), Some(PressPhase::Held { .. })), "retain a wider theme radius");
     }
 
     #[test]

@@ -398,6 +398,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
     #[prop]
     scrub_axis: craft_behavior::Axis,
+    /// Keep at least the desktop click radius before a drag on the field body starts a scrub.
+    #[prop(flag)]
+    desktop_scrub: bool,
     /// The text shown for a value outside text edit, and its access value; edit shows the plain number. It is the
     /// whole shown text: the field draws no unit beside it, and its fixed decimals and explicit plus do not apply to
     /// it; the floor text still wins at the low end, and a derived value shows it in parentheses.
@@ -733,6 +736,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_arrows: StepArrows::Hidden,
             face: NumberFace::Plain,
             scrub_axis: craft_behavior::Axis::X,
+            desktop_scrub: false,
             format: None,
             status_zoom: false,
             field_look: super::FieldLook::default(),
@@ -1921,7 +1925,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn sense(&self) -> Sense {
         let sense = Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL_Y;
         let sense = if self.proportional_wheel { sense | Sense::WHEEL_X } else { sense };
-        if self.label_scrub_only { sense } else { sense | Sense::DRAG }
+        if self.label_scrub_only {
+            sense
+        } else if self.desktop_scrub {
+            sense | Sense::DRAG | Sense::DESKTOP_DRAG
+        } else {
+            sense | Sense::DRAG
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

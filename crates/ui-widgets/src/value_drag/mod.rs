@@ -10,7 +10,8 @@ mod words;
 
 pub use crate::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
 pub use angle_dial::{
-    AngleDial, AngleDialStyle, AngleOrientation, DialDrag, DialDragAxes, DialDragModifiers, DialFill, DialLook, DialSize, DialTravel,
+    AngleDial, AngleDialStyle, AngleOrientation, DialDrag, DialDragAxes, DialDragModifiers, DialDragThreshold, DialFill, DialLook, DialSize,
+    DialTravel,
 };
 pub use craft_behavior::{DragModifier, DragModifiers};
 pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerLeast, PointPickerStyle, PointPickerWords, SamePoint};
