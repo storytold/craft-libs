@@ -59,6 +59,16 @@ pub fn is_correct_with(d: &AffixDict, word: &str) -> bool {
     check(d, word, &crate::Options::default())
 }
 
+/// Is `word` accepted only as it should be typed: it has a vowel letter typed in parts, and the
+/// dictionary (and the user dictionary) does not accept it as typed? The grammar checks report
+/// such a word; spelling marks it when they do not run.
+pub(crate) fn typed_in_parts(word: &str, opts: &crate::Options) -> bool {
+    let d = dictionary();
+    !d.is_empty()
+        && crate::vowel_letters::compose(word, crate::vowel_letters::DEVANAGARI).is_some()
+        && !crate::script_checks::is_correct(&crate::devanagari::SCRIPT, &d, word, opts)
+}
+
 /// [`is_correct_with_options`] against a given dictionary. A word with a vowel letter typed in
 /// parts is also looked up as it should be typed ([`crate::script_checks::is_correct_in_parts`]),
 /// with its nukta letters spelled either way.
@@ -187,6 +197,19 @@ mod tests {
             assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
         }
         assert!(!is_correct_with(&d, "अाज-ज\u{093C}मीन"));
+        // A hyphenated word with no vowel letter typed in parts gets the plain check: with digits
+        // checked, a part with one is not taken for a single letter.
+        let digits = crate::Options { ignore_numbers: false, ..Default::default() };
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nघर\n", &[]).unwrap();
+        assert!(!check(&d, "घर-क१", &digits));
+        // With grammar checking off, nothing reports the parts, so spelling marks the word.
+        install_dictionary("SET UTF-8\n", "1\nआज\n").unwrap();
+        let text = "अाज";
+        let issues = crate::check_text_with(text, &[(0..text.len(), crate::ProofLang::Hi)], &crate::Options::default(), false, false);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Spelling);
+        assert!(crate::check_spelling_in("आज", crate::ProofLang::Hi).is_empty());
+        assert_eq!(crate::check_spelling_in(text, crate::ProofLang::Hi).len(), 1);
         test_dict::install();
     }
 
