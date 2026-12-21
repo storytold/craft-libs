@@ -1154,6 +1154,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut hide_classes = cx.memory::<Typing>().hide_classes;
     let mut classes_room = cx.memory::<Typing>().classes_room;
     let mut rows_width = cx.memory::<Typing>().rows_width;
+    let mut popup_floor = cx.memory::<Typing>().popup_floor;
     let mut properties_open = cx.memory::<Typing>().properties_open;
     let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
@@ -1248,8 +1249,16 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         OverlayFit::ContentCapped(share) => egui::vec2(window.x * share.x, window.y * share.y),
         _ => window,
     };
+    let pad = 2.0 * cx.env.tokens.space.pad.regular;
     let overlay = if resizable {
-        overlay.resizable(true).resize_corners_only().fit(OverlayFit::Resizable).size_limits(SizeLimits::at_most(window))
+        let minimum =
+            popup_floor.unwrap_or_else(|| egui::vec2(list_size.star + list_size.least_name + pad, sample_size.row * LEAST_ROWS as f32 + pad));
+        overlay
+            .resizable(true)
+            .resize_corners_only()
+            .resize_from_start(true)
+            .fit(OverlayFit::Resizable)
+            .size_limits(SizeLimits::new(minimum.min(window), window))
     } else {
         overlay
     }
@@ -1263,6 +1272,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         }
         let mut events = Vec::new();
         Stack::new().show(ui, |ui, _| {
+            let stack_top = ui.cursor().min.y;
             if let Some(text) = banner_text {
                 let shown_name = banner_shown_name(&slots, &infos, &banner_family, &language_code, settings.as_ref());
                 let face = infos.families.get(&banner_family).map_or(SampleFace::Missing, |info| SampleFace::Face {
@@ -1287,6 +1297,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             if has_filters || previews {
                 Divider::horizontal().show(ui);
             }
+            let fixed_height = (ui.cursor().min.y - stack_top).max(0.0);
             Row::new().show(ui, |ui, _| {
                 // The similar view shows the column collapsed without writing the user's own `hide_classes`. Like any
                 // filter it keeps the menu's rect: the list takes the room the column took when it last showed.
@@ -1319,6 +1330,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 };
                 let (size, sample_size) =
                     if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(FontPreviewSize::None)) };
+                if resizable && !sizing {
+                    let class_width = (before.x - room.x).max(0.0);
+                    popup_floor = Some(egui::vec2(
+                        class_width + list_size.star + list_size.least_name + pad,
+                        fixed_height + sample_size.row * LEAST_ROWS as f32 + pad,
+                    ));
+                }
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
                 let height = list_size.height(room.y, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {
@@ -1488,6 +1506,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.properties_open = properties_open;
     typing.classes_room = classes_room;
     typing.rows_width = rows_width;
+    typing.popup_floor = popup_floor;
     typing.over_rows = over_rows;
     typing.unavailable = unavailable;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The

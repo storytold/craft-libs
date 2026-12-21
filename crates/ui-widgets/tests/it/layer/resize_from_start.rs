@@ -78,3 +78,24 @@ fn a_widened_popover_opened_again_during_its_close_fade_centres_under_its_opener
     assert!((again.width() - wider.width()).abs() < 1.5, "it opens again at the new width: {wider:?} -> {again:?}");
     assert!((again.center().x - opener.center().x).abs() < 1.5, "it opens again centred: {again:?} under {opener:?}");
 }
+
+/// The first inward drag after reopening in a smaller window starts at the visible edge.
+#[trial]
+fn a_clipped_popover_resizes_inward_from_its_displayed_edge() {
+    let mut fixture = rig();
+    open(&mut fixture);
+    let start = rect_of(&fixture, POPOVER);
+    fixture.drag_at(start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(300.0, 0.0));
+    fixture.idle(3);
+    let saved = rect_of(&fixture, POPOVER);
+    assert!(saved.width() > 440.0, "the first size really exceeds the smaller window");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.window(Vec2::new(430.0, 700.0)).settle();
+    open(&mut fixture);
+    let clipped = rect_of(&fixture, POPOVER);
+    assert!(clipped.width() + 30.0 < saved.width(), "the remembered size is clipped");
+    fixture.drag_at(clipped.right_center() - Vec2::new(1.0, 0.0), Vec2::new(-24.0, 0.0));
+    fixture.idle(3);
+    let narrower = rect_of(&fixture, POPOVER);
+    assert!(narrower.width() < clipped.width() - 10.0, "the first inward drag changes the visible width");
+}

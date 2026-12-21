@@ -995,6 +995,8 @@ struct Typing {
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
+    /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
+    popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,
