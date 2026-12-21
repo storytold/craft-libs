@@ -132,3 +132,57 @@ fn the_progress_total_counts_the_groups_the_parser_reads_past_a_spaced_eof() {
     assert!(reports.len() >= 2, "a report before the end: {reports:?}");
     assert_eq!(reports.last().copied(), Some((tags as u64, tags as u64)));
 }
+
+/// The counting pass stops where the parser stops: a group code the parser reads as 0 whatever its
+/// spelling, and a value that is `EOF` once its escapes are read, end the data for both. The total
+/// the progress is told is the groups the parser read, not those after the end.
+#[test]
+fn the_progress_total_stops_at_every_eof_the_parser_stops_at() {
+    for eof in ["00\nEOF", "+0\nEOF", " 0 \nEOF", "0\n\\U+0045OF", "0\nEOF  ", "0\nE\\U+004FF"] {
+        let mut text = format!("0\nSECTION\n{eof}\n");
+        text.push_str(&"1\nx\n".repeat(8192));
+        let tags = parse(text.as_bytes()).unwrap().len();
+        assert_eq!(tags, 2, "{eof:?}: the parser stops at the end mark");
+        let mut reports: Vec<(u64, u64)> = Vec::new();
+        parse_with_cancel(text.as_bytes(), &|| false, &mut |done, total| reports.push((done, total))).unwrap();
+        assert!(reports.iter().all(|&(_, t)| t == tags as u64), "{eof:?}: {reports:?}");
+        assert_eq!(reports.last().copied(), Some((tags as u64, tags as u64)), "{eof:?}");
+    }
+}
+
+/// A binary file with an East Asian code page whose strings look like UTF-8 by accident is read
+/// twice. Its last group falls on a progress tick, so the first reading reaches the end of the
+/// body at a tick: completion must still come only after the second reading, which polls `cancel`
+/// again.
+#[test]
+fn a_binary_file_read_twice_reports_completion_only_after_its_second_reading() {
+    let mut bytes = binary_sentinel();
+    let mut groups: Vec<(i16, &[u8])> = vec![(9, b"$DWGCODEPAGE"), (3, b"ANSI_932"), (1, b"\xC3\xB1"), (1, b"\x90\x7D\x96\xCA")];
+    // 4096 groups in all, no EOF group: the first reading ends exactly on a tick.
+    groups.extend(std::iter::repeat_n((1_i16, b"x".as_slice()), 4096 - groups.len()));
+    for (code, value) in groups {
+        bytes.extend_from_slice(&code.to_le_bytes());
+        bytes.extend_from_slice(value);
+        bytes.push(0);
+    }
+    let polls = Cell::new(0_usize);
+    let polls_at_completion = Cell::new(None);
+    let cancel = || {
+        polls.set(polls.get() + 1);
+        false
+    };
+    let mut reports = Vec::new();
+    parse_with_cancel(&bytes, &cancel, &mut |done, total| {
+        reports.push((done, total));
+        if done == total {
+            polls_at_completion.set(Some(polls.get()));
+        }
+    })
+    .unwrap();
+    assert_eq!(polls_at_completion.get(), Some(polls.get()), "no check follows the completion report: {reports:?}");
+    assert!(polls.get() >= 3, "before the call and at the tick of each reading: {}", polls.get());
+}
+
+fn binary_sentinel() -> Vec<u8> {
+    b"AutoCAD Binary DXF\r\n\x1a\0".to_vec()
+}

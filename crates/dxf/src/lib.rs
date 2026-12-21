@@ -379,7 +379,10 @@ pub fn parse_with_limit_and_cancel(
     let read = (|| -> Result<(Vec<Tag>, u64)> {
         if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL) {
             let total = body.len() as u64;
-            return Ok((parse_binary_ticked(body, max_tags, |at| report(at as u64, total))?, total));
+            // A position is reported below `total`: the end of the first of two readings (a pre-2007
+            // code page) must not look like completion; the success path below reports that.
+            let last = total.saturating_sub(1);
+            return Ok((parse_binary_ticked(body, max_tags, |at| report((at as u64).min(last), total))?, total));
         }
         let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
         // Counted first, as `parse_with_limit` does, before the text is decoded or any tag allocated.
@@ -404,7 +407,10 @@ pub fn parse_with_limit_and_cancel(
 }
 
 /// The nonblank group-code/value pairs of an ASCII file (LF, CRLF and a lone CR each end a
-/// line), up to EOF just as the parser stops there. Blank lines do not count.
+/// line), up to EOF just as the parser stops there. Blank lines do not count. The bytes are read before
+/// they are decoded, so whitespace that only a code page makes of a byte (a no-break space after `EOF`
+/// in a single-byte page) is not seen here as the parser sees it. That gap is not new, and decoding
+/// the file first would cost this pass its point.
 fn count_ascii_pairs(bytes: &[u8]) -> usize {
     count_ascii_pairs_checked(bytes, || false).unwrap_or(0)
 }
@@ -424,11 +430,34 @@ fn count_ascii_pairs_checked(bytes: &[u8], mut stop: impl FnMut() -> bool) -> Op
         }
         let Some(value) = lines.next() else { break };
         tags += 1;
-        if code == b"0" && value.trim_ascii_end() == b"EOF" {
+        // Only a code that reads as 0 can end the data, and then only a value
+        // that is `EOF` once its escapes are read, as the parser decides it.
+        if code_is_zero(code) && value_is_eof(value) {
             break;
         }
     }
     Some(tags)
+}
+
+/// Whether a group-code line reads as 0, as the parser reads it (`0`, `00`, `+0`, spaces around).
+fn code_is_zero(code: &[u8]) -> bool {
+    // Only digits 0, signs, and nothing else can read as 0: most codes (10, 8, 330...) are turned away
+    // by this one pass over a few bytes, so the counting loop pays no parse for them.
+    code == b"0" || (code.iter().all(|b| matches!(b, b'0' | b'+' | b'-')) && std::str::from_utf8(code).is_ok_and(|c| c.parse::<i32>() == Ok(0)))
+}
+
+/// Whether the value line of a code-0 group ends the data: `EOF` after its escapes are read and
+/// its trailing whitespace dropped. Shares [`ends_data`] with the parser.
+fn value_is_eof(value: &[u8]) -> bool {
+    if !value.contains(&b'\\') {
+        return ends_data(0, &String::from_utf8_lossy(value));
+    }
+    ends_data(0, &unescape_owned(String::from_utf8_lossy(value).into_owned()))
+}
+
+/// Whether a group ends the data: code 0 with the text `EOF` once its trailing whitespace is dropped.
+fn ends_data(code: i32, text: &str) -> bool {
+    code == 0 && text.trim_end() == "EOF"
 }
 
 /// [`parse`] with an explicit group-code limit. For ASCII DXF the limit is checked up front from
@@ -723,7 +752,7 @@ fn visit_ascii_ticked(
             Value::Invalid(s) => Value::Invalid(unescape_invalid(code, s)),
             o => o,
         };
-        let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
+        let eof = matches!(&v, Value::Str(s) if ends_data(code, s));
         visit(Tag { code, value: v })?;
         count += 1;
         if count > max_tags {
@@ -897,7 +926,7 @@ fn visit_binary_ticked(
                 Value::Hex(s)
             }
         };
-        let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
+        let eof = matches!(&v, Value::Str(s) if ends_data(code, s));
         visit(Tag { code, value: v })?;
         count += 1;
         if count > max_tags {
