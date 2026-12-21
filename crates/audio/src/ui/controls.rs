@@ -39,6 +39,10 @@ pub struct Fader<'a> {
     /// Pointer fine and coarse bindings for the cap. Keys and wheel steps keep their bindings.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
+    /// Whether pointer edits snap to nearby marks. Defaults to true.
+    /// Set to false to keep the printed scale without attracting the thumb.
+    #[prop]
+    snap_to_marks: bool,
     /// The labelled marks, shown when they fit.
     #[prop]
     marks: Vec<f64>,
@@ -80,6 +84,7 @@ impl<'a> Fader<'a> {
             key: None,
             scale: SliderScale::Linear,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
+            snap_to_marks: true,
             marks: Vec::new(),
             thin_marks: Vec::new(),
             floor_text: None,
@@ -124,6 +129,7 @@ impl<'a> Fader<'a> {
                 .axis(Axis::Y)
                 .scale(self.scale)
                 .pointer_modifiers(self.pointer_modifiers)
+                .snap_to_marks(self.snap_to_marks)
                 .thumb(SliderThumb::Cap)
                 .sizing(Sizing::FillHeight)
                 .marks_labelled(marks.clone())

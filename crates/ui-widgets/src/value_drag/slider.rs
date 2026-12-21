@@ -178,6 +178,10 @@ pub struct Slider<'a> {
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
+    /// Whether pointer edits snap to nearby marks. Defaults to true.
+    /// Set to false to keep the printed scale without attracting the thumb.
+    #[prop]
+    snap_to_marks: bool,
     /// Optional zero-origin model grid for thumb/track pointer values only. None keeps original track snapping.
     /// A non-positive or non-finite quantum is ignored. Keys, wheel, accessibility and editors are independent.
     #[prop(quantity = "step")]
@@ -280,6 +284,7 @@ impl<'a> Slider<'a> {
             edit_target: None,
             pointer_release: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
+            snap_to_marks: true,
             pointer_model_step: None,
             value_text: None,
             thumb_tooltip: None,
@@ -313,7 +318,7 @@ impl<'a> Slider<'a> {
         Some(scale.snap(value.unwrap_or_else(|| scale.middle()) + offset))
     }
 
-    /// Values the thumb snaps to when a drag or a press brings it near, drawn as marks under the track. A mark outside
+    /// Values drawn as marks under the track. Drags and presses snap to nearby marks by default. A mark outside
     /// the range is ignored. Keys and the wheel use the step only, so with a step the marks should lie on it.
     pub fn marks(mut self, marks: &[f64]) -> Self {
         self.marks.set(marks);
@@ -587,14 +592,15 @@ impl Component for Slider<'_> {
         // The drag runs over positions along the track, so every scale shares the maths.
         let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl, axis: self.axis };
         let pick = along.pick(false);
-        let marks = self.active_marks();
+        let marks = self.snap_to_marks.then(|| self.active_marks());
         let at = |position: f64| {
-            if let Some(next) = self.pointer_model_step.and_then(|step| {
-                model_grid_landing(marks.snapped(&scale, length, position).unwrap_or_else(|| scale.at_position(position)), step, bounds)
-            }) {
+            let snapped = marks.and_then(|marks| marks.snapped(&scale, length, position));
+            if let Some(next) =
+                self.pointer_model_step.and_then(|step| model_grid_landing(snapped.unwrap_or_else(|| scale.at_position(position)), step, bounds))
+            {
                 return next;
             }
-            marks.snapped(&scale, length, position).unwrap_or_else(|| scale.snap(scale.at_position(position)))
+            snapped.unwrap_or_else(|| scale.snap(scale.at_position(position)))
         };
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
         // A mixed value has no thumb to grab, so a press anywhere jumps it to the pointer: a click sets that value.
