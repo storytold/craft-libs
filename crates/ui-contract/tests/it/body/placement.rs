@@ -5,6 +5,7 @@
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
 use craft_theme::{Contrast, Mode};
+use craft_ui::contract::SaveKey;
 use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
@@ -493,6 +494,186 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
         );
         assert!((by_corner.min - start.min).abs().max_elem() < SLACK, "corners_only={corners_only}: the top left stays: {start:?} -> {by_corner:?}");
     }
+}
+
+/// A resizable layer hung centred below its anchor holds both side edges, so a drag on its right edge leaves it as it
+/// is; with `resize_from_start` the drag widens it while its left edge stays under the pointer's start, and the next
+/// opening centres it on its anchor again at the new width.
+#[trial]
+fn a_centred_layer_that_resizes_from_its_start_widens_by_its_end_edge_and_centres_on_reopening() {
+    for from_start in [false, true] {
+        let (shown, log, seen, open) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), Cell::new(true));
+        let mut show = |ui: &mut Ui| {
+            if !open.get() {
+                return;
+            }
+            let overlay = Overlay::popover()
+                .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Center))
+                .resizable(true)
+                .fit(OverlayFit::Resizable)
+                .resize_from_start(from_start);
+            let props =
+                ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).save(SaveKey::new("craft_ui_tests.centred_from_start"));
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("centred").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.window(Vec2::new(900.0, 700.0));
+        frames.idle(4, &mut show);
+        let start = shown.get();
+        assert!(start.is_positive(), "from_start={from_start}: the layer shows: {start:?}");
+        assert!((start.center().x - ANCHOR.center().x).abs() < SLACK, "from_start={from_start}: it opens centred: {start:?}");
+
+        pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(80.0, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let dragged = shown.get();
+        if !from_start {
+            assert!(near(dragged, start), "the centred layer holds its right edge: {start:?} -> {dragged:?}");
+            continue;
+        }
+        assert!(dragged.width() > start.width() + 40.0, "the right edge widens it: {start:?} -> {dragged:?}");
+        assert!((dragged.left() - start.left()).abs() < SLACK, "the left edge stays while it widens: {start:?} -> {dragged:?}");
+        // Dragged past the window's bottom, it shows clamped there; a drag back up shrinks it from what it shows.
+        pointer::drag(&mut frames, dragged.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, 4000.0), &mut show);
+        frames.idle(3, &mut show);
+        let past = shown.get();
+        pointer::drag(&mut frames, past.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, -100.0), &mut show);
+        frames.idle(3, &mut show);
+        let shrunk = shown.get();
+        assert!(shrunk.height() < past.height() - 50.0, "a drag up from the window's bottom shrinks it: {past:?} -> {shrunk:?}");
+        let dragged = shrunk;
+
+        open.set(false);
+        frames.idle(3, &mut show);
+        open.set(true);
+        frames.idle(4, &mut show);
+        let reopened = shown.get();
+        assert!((reopened.width() - dragged.width()).abs() < SLACK, "it reopens at the new width: {dragged:?} -> {reopened:?}");
+        assert!((reopened.center().x - ANCHOR.center().x).abs() < SLACK, "it reopens centred on its anchor: {reopened:?}");
+    }
+}
+
+/// A layer that resizes from its start edge and flipped above its anchor for want of room below keeps the pins of the
+/// side it stands on after a resize leaves it where it is: its top edge, away from the anchor, still resizes it, by its
+/// grip and by keyboard Size.
+#[trial]
+fn a_centred_layer_that_flipped_above_keeps_its_top_grip_after_a_resize() {
+    const LOW: Rect = Rect { min: Pos2::new(400.0, 640.0), max: Pos2::new(430.0, 660.0) };
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::popover()
+            .place(Place::anchored(Anchor::Rect(LOW), Side::Below, Align::Center))
+            .resizable(true)
+            .fit(OverlayFit::Resizable)
+            .resize_from_start(true);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("flipped").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(900.0, 700.0));
+    frames.idle(4, &mut show);
+    let start = shown.get();
+    assert!(start.bottom() <= LOW.top() + SLACK, "it flips above its anchor: {start:?}");
+    pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(60.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let wider = shown.get();
+    assert!(wider.width() > start.width() + 30.0, "the right edge widens it: {start:?} -> {wider:?}");
+    pointer::drag(&mut frames, wider.center_top() + Vec2::new(0.0, 1.0), Vec2::new(0.0, -60.0), &mut show);
+    frames.idle(3, &mut show);
+    let taller = shown.get();
+    assert!(taller.height() > wider.height() + 30.0, "its top edge still resizes it: {wider:?} -> {taller:?}");
+    assert!((taller.bottom() - wider.bottom()).abs() < SLACK, "the edge facing the anchor stays: {wider:?} -> {taller:?}");
+
+    // Keyboard Size moves the same edge: Up grows it upward and the bottom, facing the anchor, stays.
+    pointer::click(&mut frames, taller.center(), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer is a window instance");
+    frames.idle(2, &mut show);
+    for _ in 0..2 {
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+        frames.idle(1, &mut show);
+    }
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let stepped = shown.get();
+    assert!(stepped.height() > taller.height() + SLACK, "Up grows it by its top edge: {taller:?} -> {stepped:?}");
+    assert!((stepped.bottom() - taller.bottom()).abs() < SLACK, "the edge facing the anchor stays: {taller:?} -> {stepped:?}");
+}
+
+/// A layer that resizes from its start edge, left near the window's right edge at its least width: when the window
+/// narrows below the room it needs from there, it shows moved inward, whole inside the window.
+#[trial]
+fn a_least_size_layer_left_near_the_edge_moves_inward_when_the_window_narrows() {
+    const LEAST: Vec2 = Vec2::new(360.0, 60.0);
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::popover()
+            .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Center))
+            .resizable(true)
+            .fit(OverlayFit::Resizable)
+            .min_size(LEAST)
+            .resize_from_start(true);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("least").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(900.0, 700.0));
+    frames.idle(4, &mut show);
+    let start = shown.get();
+    pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(200.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let wider = shown.get();
+    assert!(wider.width() > start.width() + 100.0, "the right edge widens it: {start:?} -> {wider:?}");
+    // From its left edge the narrowed window leaves less than its least width.
+    let narrow = wider.left() + LEAST.x - 100.0;
+    frames.window(Vec2::new(narrow, 700.0));
+    frames.idle(4, &mut show);
+    let fitted = shown.get();
+    assert!(fitted.width() >= LEAST.x - SLACK, "it keeps its least width: {fitted:?}");
+    assert!(fitted.right() <= narrow + SLACK, "it shows inside the narrowed window ({narrow}): {fitted:?}");
+    // A window narrower than its least width caps it at the window.
+    let narrower = LEAST.x - 60.0;
+    frames.window(Vec2::new(narrower, 700.0));
+    frames.idle(4, &mut show);
+    let capped = shown.get();
+    assert!(capped.left() >= -SLACK && capped.right() <= narrower + SLACK, "it shows inside the window ({narrower}): {capped:?}");
+}
+
+/// Under right to left a centred layer that resizes from its start edge holds its right edge and resizes by its left
+/// one; dragged past the window's left edge, it shows inside the window with its right edge where it was.
+#[trial]
+fn a_right_to_left_centred_layer_dragged_past_the_left_edge_shows_inside_the_window() {
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let pane = |ui: &mut Ui| {
+        let overlay = Overlay::popover()
+            .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Center))
+            .resizable(true)
+            .fit(OverlayFit::Resizable)
+            .resize_from_start(true);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("rtl").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut show = |ui: &mut Ui| with_env(ui, |o| o.direction = Some(Direction::Rtl), pane);
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(900.0, 700.0));
+    frames.idle(4, &mut show);
+    let start = shown.get();
+    pointer::drag(&mut frames, start.left_center() + Vec2::new(1.0, 0.0), Vec2::new(-4000.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let wide = shown.get();
+    assert!(wide.width() > start.width() + 100.0, "the left edge widens it: {start:?} -> {wide:?}");
+    assert!(wide.left() >= -SLACK, "it shows inside the window: {wide:?}");
+    assert!((wide.right() - start.right()).abs() < SLACK, "the right edge stays: {start:?} -> {wide:?}");
 }
 
 /// Keyboard Size uses a fitted float's shifted displayed position even when its saved size already fits.

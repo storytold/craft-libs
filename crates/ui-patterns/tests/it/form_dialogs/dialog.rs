@@ -3160,3 +3160,281 @@ fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
         assert!((wheeled - typed - 72.0).abs() < 1e-9, "one wheel notch adds 72 points: {wheeled}");
     }
 }
+
+// Original synthetic range rows. The opt-in changes typing only; the ordinary native row is the pointer control.
+fn independent_precision_row(fields: Rc<RefCell<DialogFields>>, typed: bool, popup: bool, max: f64) -> Fixture {
+    use craft_ui::value_drag::SliderScale;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut row = Param::new("amount", "Amount", ParamKind::range(0.0, max, max / 2.0, SliderScale::Linear));
+        if typed {
+            row = row.typed_decimals(12);
+        }
+        if popup {
+            row = row.popup_slider_under_thumb();
+        }
+        let mut held = fields.borrow_mut();
+        ParamDialog::new("independent-precision", "Precision", vec![row]).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0));
+    fixture.settle();
+    fixture
+}
+
+#[trial]
+fn range_typed_precision_keeps_fractions_and_bounds_without_a_step() {
+    for popup in [false, true] {
+        for (max, fraction) in [(100.0, 12.345), (1.0, 0.125)] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = independent_precision_row(fields.clone(), true, popup, max);
+            type_into(&mut fixture, "Amount", &fraction.to_string());
+            assert_eq!(fields.borrow().number("amount"), Some(fraction), "popup={popup}, max={max}: typed fraction");
+            type_into(&mut fixture, "Amount", "-1");
+            assert_eq!(fields.borrow().number("amount"), Some(0.0), "the lower bound still applies");
+            type_into(&mut fixture, "Amount", &(max + 1.0).to_string());
+            assert_eq!(fields.borrow().number("amount"), Some(max), "the upper bound still applies");
+        }
+    }
+}
+
+#[trial]
+fn range_typed_precision_keeps_the_native_field_arrow_steps() {
+    for popup in [false, true] {
+        for (max, expected) in [(100.0, 51.0), (1.0, 0.51)] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = independent_precision_row(fields.clone(), true, popup, max);
+            press_in(&mut fixture, "Amount", Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(fields.borrow().number("amount"), Some(expected), "popup={popup}, max={max}: native field step");
+        }
+    }
+}
+
+#[trial]
+fn range_typed_precision_does_not_add_pointer_track_stops() {
+    let pick = |typed| {
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = independent_precision_row(fields.clone(), typed, false, 100.0);
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the ordinary range slider");
+        fixture.click_at(egui::pos2(slider.rect.left() + slider.rect.width() * 0.373, slider.center().y)).settle();
+        fields.borrow().number("amount").expect("the clicked value")
+    };
+    let ordinary = pick(false);
+    assert!(ordinary.fract().abs() > 1e-6, "positive control: the native track has no whole-number grid: {ordinary}");
+    let configured = pick(true);
+    assert!((ordinary - configured).abs() < 1e-9, "the opt-in leaves pointer placement unchanged: {ordinary} vs {configured}");
+}
+
+#[trial]
+fn range_typed_precision_applies_to_length_fields() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+    for popup in [false, true] {
+        for shown in [UnitKind::Points, UnitKind::Inches] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let row = Param::new("length", "Length", ParamKind::range(0.0, 7200.0, 72.0, SliderScale::Linear))
+                .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
+                .typed_decimals(2);
+            let row = if popup { row.popup_slider() } else { row };
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("typed-length-precision", "Length", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            type_into(&mut fixture, "Length", "1.2345");
+            let actual = fields.borrow().number("length").expect("typed length");
+            let expected = 1.23 * if shown == UnitKind::Inches { 72.0 } else { 1.0 };
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "explicit typed precision applies in the shown unit: popup={popup}, unit={shown:?}, actual={actual}, expected={expected}"
+            );
+        }
+    }
+}
+
+#[trial]
+fn range_typed_precision_keeps_native_length_arrow_steps() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+    for popup in [false, true] {
+        for shown in [UnitKind::Points, UnitKind::Inches] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let row = |key: &'static str, label: &'static str| {
+                Param::new(key, label, ParamKind::range(0.0, 7200.0, 72.0, SliderScale::Linear)).length(LengthUnits::new(
+                    UnitKind::Points,
+                    shown,
+                    72.0,
+                ))
+            };
+            let native = row("native", "Native");
+            let configured = row("configured", "Configured").typed_decimals(2);
+            let rows = if popup { vec![native.popup_slider(), configured.popup_slider()] } else { vec![native, configured] };
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("typed-length-steps", "Length steps", rows.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            press_in(&mut fixture, "Native", Key::ArrowUp, Modifiers::NONE);
+            press_in(&mut fixture, "Configured", Key::ArrowUp, Modifiers::NONE);
+            let values = fields.borrow();
+            assert_ne!(values.number("native"), Some(72.0), "positive control: the native arrow steps");
+            assert_eq!(
+                values.number("configured"),
+                values.number("native"),
+                "popup={popup}, unit={shown:?}: explicit precision preserves the native step"
+            );
+        }
+    }
+}
+
+#[trial]
+fn range_typed_precision_preserves_native_alt_arrow_steps() {
+    use craft_ui::value_drag::SliderScale;
+    for unit in [None, Some(UnitKind::Percent), Some(UnitKind::Pixels)] {
+        for modifiers in [Modifiers::ALT, Modifiers { shift: true, alt: true, ..Modifiers::NONE }] {
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let row = |key: &'static str, label: &'static str| {
+                let row = Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear));
+                match unit {
+                    Some(unit) => row.unit(unit),
+                    None => row,
+                }
+            };
+            let rows = vec![row("native", "Native"), row("configured", "Configured").typed_decimals(12)];
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("typed-modifier-steps", "Modifier steps", rows.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            press_in(&mut fixture, "Native", Key::ArrowUp, modifiers);
+            press_in(&mut fixture, "Configured", Key::ArrowUp, modifiers);
+            let values = fields.borrow();
+            assert_ne!(values.number("native"), Some(50.0), "positive control: the native modifier steps");
+            assert_eq!(
+                values.number("configured"),
+                values.number("native"),
+                "unit={unit:?}, modifiers={modifiers:?}: typing precision preserves native modifier steps"
+            );
+        }
+    }
+}
+
+fn typing_input_comparison(unit: Option<UnitKind>) -> (Fixture, Rc<RefCell<DialogFields>>) {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let row = |key: &'static str, label: &'static str| {
+        let row = Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear));
+        match unit {
+            Some(unit) => row.unit(unit),
+            None => row,
+        }
+    };
+    let rows = vec![row("native", "Native"), row("configured", "Configured").typed_decimals(12)];
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("typing-input-comparison", "Typing comparison", rows.clone()).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(vec2(1200.0, 800.0)).settle();
+    (fixture, fields)
+}
+
+#[trial]
+fn range_typed_precision_preserves_native_wheel_steps() {
+    for unit in [None, Some(UnitKind::Percent), Some(UnitKind::Pixels)] {
+        let (mut fixture, fields) = typing_input_comparison(unit);
+        wheel_in(&mut fixture, "Native", Modifiers::ALT);
+        wheel_in(&mut fixture, "Configured", Modifiers::ALT);
+        let values = fields.borrow();
+        assert_ne!(values.number("native"), Some(50.0), "positive control: the native wheel steps");
+        assert_eq!(values.number("configured"), values.number("native"), "unit={unit:?}: typing precision preserves the wheel step");
+    }
+}
+
+#[trial]
+fn range_typed_precision_preserves_native_label_scrubs() {
+    for unit in [None, Some(UnitKind::Percent)] {
+        let (mut fixture, fields) = typing_input_comparison(unit);
+        for label in ["Native", "Configured"] {
+            let caption = fixture
+                .by_role(Role::LABEL)
+                .into_iter()
+                .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.trim_end_matches(':') == label))
+                .expect("the visible scrub label");
+            fixture.drag(&caption, vec2(34.5, 0.0)).settle();
+        }
+        let values = fields.borrow();
+        assert_ne!(values.number("native"), Some(50.0), "positive control: the native label scrub changes the value");
+        assert_eq!(values.number("configured"), values.number("native"), "unit={unit:?}: typing precision preserves the label scrub");
+    }
+}
+
+// Whole-only applies to popup ranges; the native inline range deliberately does not take that row option.
+fn typing_precision_endpoint_value(typed: bool, popup: bool, negative: bool, arrow_step: bool) -> f64 {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let (low, high, opening, endpoint) = if negative { (-100.4, 0.0, -50.0, -100.4) } else { (0.0, 100.4, 50.0, 100.4) };
+    let mut row = Param::new("amount", "Amount", ParamKind::range(low, high, opening, SliderScale::Linear)).whole_only();
+    if typed {
+        row = row.typed_decimals(2);
+    }
+    if arrow_step {
+        row = row.arrow_step(1.0);
+    }
+    if popup {
+        row = row.popup_slider();
+    }
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("whole-typed-endpoint", "Whole endpoint", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    type_into(&mut fixture, "Amount", &endpoint.to_string());
+    fields.borrow().number("amount").expect("the committed endpoint")
+}
+
+#[trial]
+fn typing_precision_whole_popup_endpoint_still_rounds_to_whole() {
+    for negative in [false, true] {
+        let native = typing_precision_endpoint_value(false, true, negative, false);
+        let expected = if negative { -100.0 } else { 100.0 };
+        assert_eq!(native, expected, "positive control: the native whole-only popup rounds its endpoint");
+        let configured = typing_precision_endpoint_value(true, true, negative, false);
+        assert_eq!(configured, native, "typing precision must preserve whole-only popup rounding");
+    }
+}
+
+#[trial]
+fn typing_precision_inline_range_preserves_its_documented_fractional_endpoint() {
+    for negative in [false, true] {
+        let expected = if negative { -100.4 } else { 100.4 };
+        assert_eq!(
+            typing_precision_endpoint_value(true, false, negative, false),
+            expected,
+            "whole-only deliberately does not apply to an inline range"
+        );
+    }
+}
+
+#[trial]
+fn typing_precision_whole_popup_with_arrow_offsets_keeps_its_endpoint_whole() {
+    for negative in [false, true] {
+        let expected = if negative { -100.0 } else { 100.0 };
+        let actual = typing_precision_endpoint_value(true, true, negative, true);
+        assert_eq!(actual, expected, "typed precision preserves whole-only policy with arrow-step offsets too");
+    }
+}
+
+#[trial]
+fn typing_precision_inline_slider_value_text_matches_its_number_field() {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = Param::new("amount", "Amount", ParamKind::range(0.0, 100.0, 12.345, SliderScale::Linear)).typed_decimals(3);
+        ParamDialog::new("typed-inline-value", "Inline value", vec![row]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the native field");
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the inline slider");
+    assert_eq!(fixture.tree().value_of(field.node), Some("12.345"), "the field exposes its configured precision");
+    assert_eq!(fixture.tree().value_of(slider.node), fixture.tree().value_of(field.node), "the inline slider already forwards typing precision");
+    assert_eq!(fields.borrow().number("amount"), Some(12.345), "readout precision does not change the value");
+}

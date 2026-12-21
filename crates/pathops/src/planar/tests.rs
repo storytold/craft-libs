@@ -15,6 +15,16 @@ fn crossings_are_sparse_counts() {
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
 
+#[test]
+fn polar_grid_spokes_divide_the_outer_ring_without_gap_detection() {
+    for (width, height, skew) in [(890.82, 890.82, 0.0), (890.82, 500.0, 12.0)] {
+        let grid = shapes::polar_grid(Rect::new(0.0, 0.0, width, height), (0, 0.0), (30, skew), false);
+        let shapes: Vec<_> = grid.into_iter().enumerate().map(|(i, path)| Shape::new(path, FillRule::NonZero, i as u64)).collect();
+        let (regions, _) = live_paint(&shapes);
+        assert_eq!(regions.len(), 30, "{width} × {height}, skew {skew}");
+    }
+}
+
 fn line(a: (f64, f64), b: (f64, f64), key: u64) -> Shape {
     Shape::new(PathData::single(SubPath::polyline(&[Point::new(a.0, a.1), Point::new(b.0, b.1)], false)), FillRule::NonZero, key)
 }
@@ -495,6 +505,21 @@ fn shape_builder_lines_cut_regions() {
     assert_eq!(regions.len(), 1);
     assert!(regions[0].sources.is_empty() && regions[0].top().is_none());
     assert_eq!(lines.len(), 9);
+}
+
+#[test]
+fn shape_builder_can_identify_lines_from_a_mixed_input() {
+    let mut shape = rect(0.0, 0.0, 100.0, 50.0, 7);
+    shape.path.subpaths.extend(line((40.0, -20.0), (60.0, 70.0), 8).path.subpaths);
+    let shapes = [shape];
+    assert!(shape_builder(&shapes, true).lines.is_empty());
+    let (arrangement, _) = shape_builder_with_mixed_lines(&shapes, true, 0.0);
+    assert_eq!(arrangement.regions.len(), 2);
+    assert!(arrangement.regions.iter().all(|r| r.sources == [0]));
+    assert_eq!(arrangement.lines.len(), 3);
+    assert!(arrangement.lines.iter().all(|piece| piece.key == 0 && !piece.path.is_closed()));
+    assert!(!arrangement.edges.is_empty());
+    assert!(arrangement.edges.iter().all(|piece| piece.key == 0));
 }
 
 #[test]
