@@ -15,6 +15,13 @@ const MIXED_AT: f32 = 0.5;
 /// The track's length in track heights (the old `SWITCH_ASPECT`).
 const LENGTH_IN_HEIGHTS: f32 = 2.0;
 
+/// The track's length in track heights under [`ActiveLook::Tint`](crate::buttons::ActiveLook), whose track stands a
+/// hairline taller.
+const TINT_LENGTH_IN_HEIGHTS: f32 = 1.7;
+
+/// How far the knob of a switch that is off is eased toward the panel under [`ActiveLook::Tint`](crate::buttons::ActiveLook).
+const OFF_KNOB_EASE: f32 = 0.33;
+
 /// The style of a switch.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -66,23 +73,34 @@ impl Component for Switch<'_> {
         };
         // Under the bare well the knob is the panel's colour: ringed in the muted ink on the dark track while off, flat
         // on the lit track while on.
+        let tint = cx.env::<crate::buttons::ActiveLook>() == crate::buttons::ActiveLook::Tint;
         let (track, thumb) = if cx.env::<super::ChoiceLook>() == super::ChoiceLook::Well {
             let panel = SurfaceStyle { fill: cx.color(colors.surface.panel).egui(), edge: SurfaceEdge::None, shadow: None, ..knob };
             let ring = Stroke::new(cx.tokens.stroke.medium, cx.color(colors.text.muted).egui());
             let ringed = SurfaceStyle { edge: SurfaceEdge::Border(ring), ..panel };
             (super::lit_track(cx, radius), Stateful::new(ringed).off(states(ringed)).on(states(panel)))
+        } else if tint {
+            let rest = cx.color(colors.surface.control);
+            let mut track = super::indicator(cx, radius);
+            track.fill.off = States::new(rest, rest, rest, cx.color(colors.state.disabled_fill));
+            if let Some(border) = &mut track.border {
+                let edge = cx.color(colors.line.button_edge);
+                border.off = States::new(edge, edge, edge, cx.color(colors.line.divider));
+            }
+            track.border_width = cx.tokens.stroke.thin;
+            let knob_ink = craft_theme::Mix::mix(cx.color(colors.text.muted), cx.color(colors.surface.panel), OFF_KNOB_EASE);
+            let dim = SurfaceStyle { fill: knob_ink.egui(), edge: SurfaceEdge::None, shadow: None, ..knob };
+            (track, Stateful::new(dim).off(states(dim)).on(states(knob)))
         } else {
             (super::indicator(cx, radius), Stateful::new(knob).off(states(knob)))
         };
-        SwitchStyle {
-            metrics: Metrics::new().min_size(Vec2::new(0.0, control.height)),
-            focus: cx.focus_look(),
-            track,
-            thumb,
-            width: control.icon * LENGTH_IN_HEIGHTS,
-            height: control.icon,
-            inset: cx.tokens.space.gap.tight,
-        }
+        let (width, height, inset) = if tint {
+            let height = control.icon + cx.tokens.stroke.thin;
+            (height * TINT_LENGTH_IN_HEIGHTS, height, cx.tokens.space.gap.tight + cx.tokens.stroke.thin / 2.0)
+        } else {
+            (control.icon * LENGTH_IN_HEIGHTS, control.icon, cx.tokens.space.gap.tight)
+        };
+        SwitchStyle { metrics: Metrics::new().min_size(Vec2::new(0.0, control.height)), focus: cx.focus_look(), track, thumb, width, height, inset }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

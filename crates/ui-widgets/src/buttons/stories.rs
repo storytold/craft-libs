@@ -205,6 +205,12 @@ fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
 }
 
+/// The bare shape: only the glyph brightens under the pointer, as the reset arrow at the end of a section's heading does.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Bare")]
+fn icon_button_bare(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("close")).label("Clear").shape(IconButtonShape::Bare).show(ui).into()
+}
+
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its
 /// label, with the picked row as its value, and the picked row carries the check mark.
 #[story(IconButton<'static>, covers = [], title = "Choice")]

@@ -59,6 +59,15 @@ fn segmented_five(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     text_row(ui, data, 5, 2, ControlSize::Md)
 }
 
+/// The words of `ActiveLook::Tint`: one sunken box they share, the picked one on the control fill.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Shared box")]
+fn segmented_shared_box(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tint = |overrides: &mut crate::runtime::env::Overrides| {
+        overrides.values.set(ActiveLook::Tint);
+    };
+    with_env(ui, tint, |ui| text_row(ui, data, 3, 0, ControlSize::Md))
+}
+
 /// Five segments that wrap in a room narrower than one row, as a narrow properties panel shows its subject chips: the
 /// later segments flow onto further lines, a gap apart.
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Wrap")]

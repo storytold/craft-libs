@@ -279,6 +279,9 @@ pub struct NoticeStyle {
     /// The colour of the line that stands for the bullet lines left out.
     #[style(text)]
     more: TextLook,
+    /// The ink of a compact toast's text: the white or black that stands out most on the panel, over the work around it.
+    /// `None` for every other notice, whose text has its own.
+    strong: Option<StyleColor>,
     /// The icon's side and colour.
     #[style(icon)]
     icon: IconLook,
@@ -790,6 +793,7 @@ impl Component for Notice<'_> {
         let faint = cx.color(text.faint);
         let feature = key.layout == NoticeLayout::Centred && cx.env::<EmptyStateLook>() == EmptyStateLook::Feature;
         let window = key.layout == NoticeLayout::Card && cx.env::<NoticeCardLook>() == NoticeCardLook::Window;
+        let compact = key.layout == NoticeLayout::Card && cx.env::<super::toasts::CardFit>() == super::toasts::CardFit::Toast;
         let (title, message, detail, surface, padding, stack) = match key.layout {
             NoticeLayout::Inline | NoticeLayout::Line => (
                 TextLook::new(TypeRole::BodyStrong, stateful(tone)),
@@ -824,13 +828,15 @@ impl Component for Notice<'_> {
                 let colors = &cx.tokens.color;
                 let fill = if toast { cx.color(colors.surface.inverse) } else { StyleColor(cx.surface(SurfaceKind::Floating).fill) };
                 let normal = if toast { cx.color(colors.text.on_inverse) } else { normal };
-                let mut surface =
-                    SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Floating).radius(UiTokens::corner(cx.tokens.shape.radius.surface));
+                let radius = cx.tokens.shape.radius.surface * if compact { 2.0 } else { 1.0 };
+                let mut surface = SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Floating).radius(UiTokens::corner(radius));
                 // A card of a status tone carries the tone on its edge and title; a neutral card keeps the surface's edge.
                 let title = if key.tone == Tone::Neutral {
                     normal
                 } else {
-                    surface = surface.border(stateful(tone), cx.tokens.stroke.thin).border_replaces_edge();
+                    // The accent's ink is lightened to read as text, which an edge need not be
+                    let edge = if compact && key.tone == Tone::Accent { cx.color(colors.accent.indicator) } else { tone };
+                    surface = surface.border(stateful(edge), cx.tokens.stroke.thin).border_replaces_edge();
                     // Tone text is tuned for the ordinary surfaces, not the inverse one.
                     if toast { normal } else { tone }
                 };
@@ -839,7 +845,14 @@ impl Component for Notice<'_> {
                     TextLook::new(TypeRole::Body, stateful(normal)),
                     TextLook::new(TypeRole::Body, stateful(normal)),
                     surface,
-                    Insets::uniform(if window { cx.tokens.space.pad.control } else { cx.tokens.space.pad.regular }),
+                    if compact {
+                        let edge = cx.tokens.stroke.thin;
+                        let (sides, ends) = (cx.tokens.space.pad.segment + edge, cx.tokens.space.pad.control + edge);
+                        // The line of text is a whole number of points high, half a point over its letters' own room
+                        Insets::new(sides, sides, ends - edge / 2.0, ends)
+                    } else {
+                        Insets::uniform(if window { cx.tokens.space.pad.control } else { cx.tokens.space.pad.regular })
+                    },
                     cx.tokens.space.gap.stack,
                 )
             }
@@ -876,6 +889,7 @@ impl Component for Notice<'_> {
             detail,
             line,
             more,
+            strong: compact.then(|| cx.color(craft_theme::extreme_ink([cx.tokens.color.surface.panel]))),
             icon: if key.layout == NoticeLayout::Centred {
                 // An empty state's picture: large and quiet above its message.
                 IconLook::new(cx.tokens.size.icon.lg * if feature { FEATURE_ICON_IN_LARGE } else { EMPTY_ICON_IN_LARGE }, stateful(muted))
@@ -1152,7 +1166,7 @@ impl Component for Notice<'_> {
         let look = if self.titled() { &cx.style.detail } else { &cx.style.message };
         if let Some(message) = placed.message {
             let run = self.run(cx.resolved.label, look.role);
-            ui.selectable_text(MESSAGE, message, &run.color(cx.resolve(&look.color)));
+            ui.selectable_text(MESSAGE, message, &run.color(cx.style.strong.unwrap_or_else(|| cx.resolve(&look.color))));
         }
         let texts = self.texts(&cx.env, &words, cx.format(), cx.resolved.label);
         let (line, more) = (&cx.style.line, &cx.style.more);

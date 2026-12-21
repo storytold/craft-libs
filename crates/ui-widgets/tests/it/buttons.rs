@@ -583,6 +583,27 @@ fn a_round_icon_buttons_surface_is_a_circle_on_its_square() {
     assert!(square < round, "a square button keeps tighter corners: {square} against {round}");
 }
 
+/// Under the pointer a bare icon button changes its glyph alone: no plate comes up behind it, as one does on a square
+/// button.
+#[trial]
+fn a_bare_icon_button_brightens_without_a_plate() {
+    use craft_ui::buttons::IconButtonShape;
+    let shown = |shape: IconButtonShape| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = IconButton::new(IconId::new("close")).label("Close").shape(shape).show(ui);
+        });
+        fixture.settle();
+        let rest = fixture.frame_shapes();
+        let at = fixture.by_label("Close").expect("the button").rect.center();
+        fixture.frame(vec![moved(at)]).settle();
+        let hover = fixture.frame_shapes();
+        let plate = hover.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.contains(at)));
+        (plate, rest != hover)
+    };
+    assert_eq!(shown(IconButtonShape::Bare), (false, true), "(a plate, a change) under the pointer");
+    assert!(shown(IconButtonShape::Square).0, "a square button shows its plate");
+}
+
 /// Shows `show` where a ribbon group shows its content.
 fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     with_env(

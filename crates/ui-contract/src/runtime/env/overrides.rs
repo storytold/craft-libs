@@ -175,6 +175,8 @@ pub struct Overrides {
     /// direction of text stays the inherited one. A strip mirrored to follow something physical (the macOS traffic
     /// lights at the right end) keeps its labels reading as the interface does. Wins over `direction`'s flow.
     pub flow: Option<Direction>,
+    /// The text-size step of the scope's text roles, for a popup that reads a step larger than the panels.
+    pub text_size: Option<craft_theme::TextSize>,
     /// The words of the scope and everything inside it.
     pub words: Option<WordsOverride>,
     /// App values set for the scope.
@@ -212,6 +214,14 @@ impl Overrides {
         if let Some(motion) = self.motion {
             let inherited = scoped.inherited_mut();
             inherited.motion.mode = inherited.motion.mode.lowered_by(motion);
+        }
+        if let Some(text_size) = self.text_size {
+            let mut inputs = (*scoped.token_inputs).clone();
+            inputs.text_size = text_size;
+            let tokens = super::tokens::tokens_for(ctx, &inputs);
+            let inherited = scoped.inherited_mut();
+            inherited.tokens = tokens;
+            inherited.token_inputs = std::sync::Arc::new(inputs);
         }
         if let Some(direction) = self.direction {
             scoped.direction = direction;

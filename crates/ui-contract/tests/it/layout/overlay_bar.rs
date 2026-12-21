@@ -4,6 +4,7 @@
 
 use craft_ui::contract::{ContainerProps, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::style::{ScrollBarPlace, ScrollBarRest};
 use craft_ui::testing::{Frames, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{Probe, Seen};
@@ -103,5 +104,36 @@ fn an_overlay_bar_at_rest_shows_in_the_end_padding_while_the_pointer_is_away() {
         assert!(start > 0.0 && (start - end).abs() < SLACK, "{direction:?}: the bar at rest takes no room either: {content:?}");
         let away = frames.frame_shapes(&mut show);
         assert!(paints_in(&away, end_band(direction, content)), "{direction:?}: the bar shows in the end padding while the pointer is away");
+    }
+}
+
+/// A bar that takes room stands at the end of that room by default, and in the end padding under `ScrollBarPlace::Edge`.
+#[trial]
+fn a_bar_at_the_panels_edge_lies_in_the_end_padding() {
+    let pad = {
+        let seen = RefCell::new(Seen::default());
+        Frames::new().idle(4, &mut |ui: &mut Ui| overlay(ui, &seen, Scroll::vertical().overlay()));
+        let content = seen.borrow().rect;
+        content.min.x - AT.min.x
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let shows_in_padding = |place: ScrollBarPlace| {
+            let seen = RefCell::new(Seen::default());
+            let set = |o: &mut craft_ui::runtime::env::Overrides| {
+                o.direction = Some(direction);
+                o.values.set(ScrollBarRest::Solid).set(place);
+            };
+            let mut show = |ui: &mut Ui| with_env(ui, set, |ui| overlay(ui, &seen, Scroll::vertical()));
+            let mut frames = Frames::new();
+            frames.frame(vec![pointer::moved(AWAY)], &mut show);
+            frames.idle(4, &mut show);
+            let band = match direction {
+                Direction::Rtl => AT.with_max_x(AT.min.x + pad),
+                _ => AT.with_min_x(AT.max.x - pad),
+            };
+            paints_in(&frames.frame_shapes(&mut show), band)
+        };
+        assert!(shows_in_padding(ScrollBarPlace::Edge), "{direction:?}: at the edge");
+        assert!(!shows_in_padding(ScrollBarPlace::Rows), "{direction:?}: beside the rows");
     }
 }
