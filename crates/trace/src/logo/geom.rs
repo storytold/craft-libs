@@ -91,9 +91,12 @@ pub(crate) fn resample_open(p: &[Point], step: f64) -> Option<(Vec<Point>, f64)>
 fn kernel(sigma: f64) -> Vec<f64> {
     let s = sigma.max(0.3);
     let r = ((3.0 * s).ceil() as i64).max(1);
-    let k: Vec<f64> = (-r..=r).map(|i| (-0.5 * (i as f64 / s).powi(2)).exp()).collect();
+    let mut k: Vec<f64> = (-r..=r).map(|i| (-0.5 * (i as f64 / s).powi(2)).exp()).collect();
     let sum: f64 = k.iter().sum();
-    k.iter().map(|v| v / sum).collect()
+    for weight in &mut k {
+        *weight /= sum;
+    }
+    k
 }
 
 /// Gaussian smoothing of a closed polyline (σ in samples).
@@ -107,10 +110,14 @@ pub(crate) fn smooth_closed(p: &[Point], sigma: f64) -> Vec<Point> {
     (0..n)
         .map(|i| {
             let mut s = Vec2::ZERO;
-            for (j, w) in k.iter().enumerate() {
-                let idx = (i + j as i64 - r).rem_euclid(n) as usize;
+            let mut idx = (i - r).rem_euclid(n) as usize;
+            for w in &k {
                 if let Some(q) = p.get(idx) {
                     s += q.to_vec2() * *w;
+                }
+                idx += 1;
+                if idx == p.len() {
+                    idx = 0;
                 }
             }
             s.to_point()
@@ -170,9 +177,12 @@ pub(crate) fn smooth_pinned(p: &[Point], sigma: f64) -> Vec<Point> {
 }
 
 fn kernel_of_radius(sigma: f64, r: usize) -> Vec<f64> {
-    let k: Vec<f64> = (-(r as i64)..=r as i64).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();
+    let mut k: Vec<f64> = (-(r as i64)..=r as i64).map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp()).collect();
     let sum: f64 = k.iter().sum();
-    k.iter().map(|v| v / sum).collect()
+    for weight in &mut k {
+        *weight /= sum;
+    }
+    k
 }
 
 /// Turning angle (degrees) at each point of a closed polyline over a window of `w` samples.
@@ -366,6 +376,28 @@ pub(crate) fn all_within(a: &[Point], b: &[Point], lim: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_smoothing_matches_wrapped_reference() {
+        for n in [3, 7, 100] {
+            let points: Vec<_> = (0..n).map(|i| Point::new(f64::from(i), f64::from((i * 7) % 11))).collect();
+            for sigma in [0.3, 1.7, 12.0] {
+                let weights = kernel(sigma);
+                let radius = (weights.len() as i64 - 1) / 2;
+                let expected: Vec<_> = (0..points.len())
+                    .map(|i| {
+                        let mut sum = Vec2::ZERO;
+                        for (j, w) in weights.iter().enumerate() {
+                            let index = (i as i64 + j as i64 - radius).rem_euclid(points.len() as i64) as usize;
+                            sum += points[index].to_vec2() * *w;
+                        }
+                        sum.to_point()
+                    })
+                    .collect();
+                assert_eq!(smooth_closed(&points, sigma), expected);
+            }
+        }
+    }
 
     fn circle_pts(n: usize, r: f64) -> Vec<Point> {
         (0..n)
