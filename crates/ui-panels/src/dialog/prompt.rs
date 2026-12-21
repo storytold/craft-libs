@@ -257,7 +257,6 @@ fn native_alert(
             }
         }
     };
-    let waiting = |ui: &mut Ui| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
     let answer = host.files().take_alert(id);
     // The hold layer goes without a close of its own, so the focus it took goes back here, for every answer: a button
     // closes the prompt, and `Unavailable` draws it, whose dialog then gives the focus back to the same place.
@@ -273,7 +272,7 @@ fn native_alert(
         }
         Some(AlertAnswer::Button(at)) if at < answers.len() => {
             set(&|state| *state = NativeState::default());
-            Some(PromptOutput { response: waiting(ui), closed: Some(CloseReason::Activated), picked: Some(at) })
+            Some(PromptOutput { response: ui.response(), closed: Some(CloseReason::Activated), picked: Some(at) })
         }
         Some(_) => {
             set(&|state| state.drawn = true);
