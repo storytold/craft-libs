@@ -941,3 +941,19 @@ fn missing_pictures_are_capped_deduplicated_and_not_content() {
     assert!(!serde_json::to_string(&d).unwrap().contains("p0"));
     assert_eq!(MissingPictureReason::ExternalTarget.label(), "external target");
 }
+
+/// A raster that stands for a vector has a media key of its own, so a picture added later with
+/// the same pixels does not take the vector with it.
+#[test]
+fn a_new_picture_with_a_fallbacks_pixels_does_not_take_its_vector() {
+    let mut d = Document::new();
+    let raster = d.add_media(vec![1, 2, 3], "png");
+    let vector = d.add_media(b"<svg/>".to_vec(), "svg");
+    let with_vector = d.add_svg_picture(&raster, &vector).expect("both are in the document");
+    assert_ne!(with_vector, raster);
+    assert_eq!(d.svg_pictures.get(&with_vector), Some(&vector));
+    assert_eq!(d.add_svg_picture(&raster, &vector).as_ref(), Some(&with_vector), "the same pair is one entry");
+    let plain = d.add_media(vec![1, 2, 3], "png");
+    assert!(!d.svg_pictures.contains_key(&plain));
+    assert_eq!(d.add_svg_picture(&raster, "absent.svg"), None);
+}

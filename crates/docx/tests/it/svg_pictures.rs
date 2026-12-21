@@ -1,0 +1,132 @@
+//! A picture saved as a vector beside a raster fallback (`asvg:svgBlip` in the blip's extension
+//! list) keeps its vector through a save; only the fallback was read, so the vector was lost.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+
+use craft_wordmodel::InlineObject;
+
+const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main""#;
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+fn png() -> Vec<u8> {
+    let mut out = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 90, 200, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+fn svg(fill: &str) -> Vec<u8> {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="{fill}"/></svg>"#).into_bytes()
+}
+
+/// A paragraph holding a picture: raster `rId1`, and the vector relationship `vector` when given.
+fn picture(id: u32, vector: Option<&str>) -> String {
+    let ext = vector.map_or_else(String::new, |v| {
+        format!(r#"<a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip r:embed="{v}"/></a:ext></a:extLst>"#)
+    });
+    format!(
+        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="254000" cy="254000"/><wp:docPr id="{id}" name="Picture {id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1">{ext}</a:blip></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    )
+}
+
+/// A package whose document relates `rId1` to a PNG and each of `vectors` (id, target, external).
+fn package(body: &str, vectors: &[(&str, &str, bool)], parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let root = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    let mut rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/image" Target="media/image1.png"/>"#
+    );
+    for (id, target, external) in vectors {
+        let mode = if *external { r#" TargetMode="External""# } else { "" };
+        rels.push_str(&format!(r#"<Relationship Id="{id}" Type="{REL}/image" Target="{target}"{mode}/>"#));
+    }
+    rels.push_str("</Relationships>");
+    let document = format!(r#"<w:document {NS}><w:body>{body}<w:sectPr/></w:body></w:document>"#);
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut entries = vec![
+        ("_rels/.rels", root.into_bytes()),
+        ("word/document.xml", document.into_bytes()),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
+        ("word/media/image1.png", png()),
+    ];
+    entries.extend(parts.iter().map(|(name, bytes)| (*name, bytes.clone())));
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut file = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            (file.name().unwrap().to_string(), bytes)
+        })
+        .collect()
+}
+
+/// For each picture of a saved package, in order: the bytes its `asvg:svgBlip` relates to.
+fn saved_vectors(bytes: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let parts = unzip(bytes);
+    let text = |name: &str| String::from_utf8(parts[name].clone()).unwrap();
+    let rels = text("word/_rels/document.xml.rels");
+    let target = |id: &str| {
+        let rel = rels.split("<Relationship ").find(|r| r.contains(&format!(r#"Id="{id}""#))).expect("the relationship");
+        rel.split(r#"Target=""#).nth(1).and_then(|t| t.split('"').next()).expect("its target").to_string()
+    };
+    text("word/document.xml")
+        .split("<pic:pic>")
+        .skip(1)
+        .map(|pic| {
+            let id = pic.split("<asvg:svgBlip r:embed=\"").nth(1)?.split('"').next()?;
+            Some(parts[&format!("word/{}", target(id))].clone())
+        })
+        .collect()
+}
+
+fn pictures(d: &craft_wordmodel::Document) -> usize {
+    d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects).filter(|o| matches!(o, InlineObject::Image { .. })).count()
+}
+
+#[test]
+fn a_pictures_vector_survives_two_saves_beside_its_raster_fallback() {
+    let file = package(&picture(1, Some("rId2")), &[("rId2", "media/image2.svg", false)], &[("word/media/image2.svg", svg("red"))]);
+    let once = craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap();
+    assert_eq!(saved_vectors(&once), [Some(svg("red"))]);
+    assert!(unzip(&once).values().any(|bytes| *bytes == png()), "the raster fallback is still in the package");
+    let twice = craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap();
+    assert_eq!(saved_vectors(&twice), [Some(svg("red"))]);
+}
+
+/// Pictures that share one fallback's pixels are told apart by their vectors, and one with no
+/// vector does not take a neighbour's.
+#[test]
+fn pictures_sharing_a_fallback_keep_their_own_vector_or_none() {
+    let body = [picture(1, Some("rId2")), picture(2, Some("rId3")), picture(3, None)].concat();
+    let file = package(
+        &body,
+        &[("rId2", "media/image2.svg", false), ("rId3", "media/image3.svg", false)],
+        &[("word/media/image2.svg", svg("red")), ("word/media/image3.svg", svg("blue"))],
+    );
+    let saved = craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap();
+    assert_eq!(saved_vectors(&saved), [Some(svg("red")), Some(svg("blue")), None]);
+}
+
+/// The vector is optional: one outside the file (never fetched) or absent from the package leaves
+/// the picture with its raster, and is not reported as a missing picture.
+#[test]
+fn a_vector_outside_the_file_or_absent_leaves_the_raster_picture() {
+    let body = [picture(1, Some("rId2")), picture(2, Some("rId3")), picture(3, Some("rId9"))].concat();
+    let file = package(&body, &[("rId2", "https://example.invalid/a.svg", true), ("rId3", "media/absent.svg", false)], &[]);
+    let d = craft_docx::read(&file).unwrap();
+    assert_eq!(pictures(&d), 3);
+    assert!(d.missing_pictures.list.is_empty(), "{:?}", d.missing_pictures.list);
+    assert_eq!(saved_vectors(&craft_docx::write(&d).unwrap()), [None, None, None]);
+}

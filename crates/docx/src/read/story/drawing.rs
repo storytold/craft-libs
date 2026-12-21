@@ -335,7 +335,19 @@ impl Reader<'_> {
             }
             return None;
         };
-        let media = self.media_for(rels, embed)?;
+        let mut media = self.media_for(rels, embed)?;
+        let svg = blip.find("asvg:svgBlip").and_then(|b| b.attr("r:embed")).and_then(|id| {
+            let rel = rels.by_id(id)?;
+            // A missing optional vector does not make its available raster
+            // fallback a missing picture. Never fetch an external vector.
+            if rel.external || self.pkg.get_shared(&rel.target).is_none() {
+                return None;
+            }
+            self.media_for(rels, id)
+        });
+        if let Some(svg) = svg {
+            media = self.doc.add_svg_picture(&media, &svg)?;
+        }
         let rect = pic.find("a:srcRect");
         let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));
         let radius = props
