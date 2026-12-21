@@ -182,3 +182,35 @@ fn accepted_host_batch_retains_noise_and_inactive_json_stays_omitted() {
     assert!(host.borrow_mut().confirm::<HostedImageSize>(fixture.ctx()));
     assert_eq!(host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap().noise, Some(50));
 }
+
+#[trial]
+fn refused_batch_preserves_a_physical_unit_set_by_an_independent_clone() {
+    use craft_ui::runtime::env::UnitKind;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let values = ImageSizeValues::new(PixelSize::new(160, 100));
+    let independent = values.clone();
+    let update = Arc::new(AtomicBool::new(false));
+    let pending = update.clone();
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(HostedImageSize::new(values, move |bind| {
+        // The setter builds the dialog to get its methods. Change the shared preference
+        // at that point, after the batch begins and before the unknown field is refused.
+        if pending.swap(false, Ordering::Relaxed) {
+            let _ = independent.clone().physical_unit(UnitKind::Points);
+        }
+        ImageSize::new(bind)
+    }));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(1400.0, 1000.0)).settle();
+    update.store(true, Ordering::Relaxed);
+    let changes = [("unit".to_owned(), json!("centimetres")), ("unknown".to_owned(), json!(true))];
+    assert!(host.borrow_mut().set_json_fields(fixture.ctx(), id, &changes).is_err());
+    assert!(!update.load(Ordering::Relaxed));
+    fixture.settle();
+    let resample = fixture.by_label("Resample").expect("the Resample checkbox");
+    fixture.click(&resample).settle();
+    assert_eq!(fields(&host, id)["unit"], "points");
+}

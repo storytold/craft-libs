@@ -567,14 +567,20 @@ impl StackDialog for HostedImageSize {
         // JSON deliberately omits inactive noise. Restoring just the visible fields would
         // therefore keep a hidden draft changed by an earlier field of a refused batch.
         let before = self.values.clone();
-        // Clones share the last physical unit across undo and reset. A refused batch never showed it.
-        let physical = before.physical.get();
+        // Clones share unit memory across undo and reset. Stage changes privately so a refusal
+        // never writes through that shared handle over a change made by another clone.
+        let original = before.physical.get();
+        self.values.physical = LastPhysical::new(original);
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                before.physical.note(physical);
                 self.values = before;
                 return Err(refusal);
             }
+        }
+        let staged = self.values.physical.get();
+        self.values.physical = before.physical;
+        if staged != original {
+            self.values.physical.note(staged);
         }
         Ok(())
     }
