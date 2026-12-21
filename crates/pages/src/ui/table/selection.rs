@@ -117,7 +117,7 @@ impl Component for CellSelectionOverlay<'_> {
 
     fn style(cx: &StyleCx<'_>, _: CellSelectionOverlayStyleKey) -> CellSelectionStyle {
         let colors = &cx.tokens.color;
-        CellSelectionStyle { metrics: Metrics::new(), fill: cx.color(colors.state.selected), outline: cx.color(colors.accent.solid) }
+        CellSelectionStyle { metrics: Metrics::new(), fill: cx.color(colors.state.selected), outline: cx.color(colors.accent.indicator) }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {

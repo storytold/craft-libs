@@ -146,6 +146,13 @@ macro_rules! layout_component {
                 self
             }
 
+            /// Shows the children through `transform` on a layer of their own: a picture of an interface shown
+            /// zoomed. They lay out in the container's rect and are scaled about its top start.
+            pub fn transform(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+                self.props = self.props.transform(transform);
+                self
+            }
+
             /// Indents the children `levels` steps of `space.pad.regular` from the start edge: a row of a tree drawn
             /// as plain rows.
             pub fn indent(mut self, levels: u8) -> Self {
@@ -359,6 +366,13 @@ impl Row {
     /// Where the block of children sits along the row.
     pub fn align(mut self, align: RowAlign) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).align(align);
+        self
+    }
+
+    /// The row is at least `width` points wide, for a width that comes from content, such as a column rows share:
+    /// [`align`](Row::align) places the children in the room they leave.
+    pub fn least_points(mut self, width: f32) -> Self {
+        self.props = self.props.least_points(width);
         self
     }
 

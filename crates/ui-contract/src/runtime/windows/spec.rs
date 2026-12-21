@@ -126,7 +126,8 @@ impl WindowSpec {
         WindowSpec { kind: WindowKind::Document, ..Self::dialog() }
     }
 
-    /// A dialog window with the installed decision's frame.
+    /// A dialog window with the installed decision's frame; on Linux, without an integrated decision, a tool window's
+    /// frame.
     pub fn dialog() -> Self {
         WindowSpec {
             kind: WindowKind::Dialog,
@@ -237,11 +238,20 @@ impl WindowSpec {
 
 /// The frame a window of `kind` gets: a tool window's own ([`tool_frame`]), whatever the main window has; any other
 /// the installed decision's. `None` for those while no decision is installed.
+///
+/// On Linux a dialog window whose main window has no integrated frame takes a tool window's frame too: its own title
+/// row moves it and its grips resize it. With the system's decorations it would show two title rows, the system's
+/// above its own.
 fn installed_frame(ctx: &Context, kind: WindowKind) -> Option<Frame> {
+    let os = os_of(ctx);
     if kind == WindowKind::Tool {
-        return Some(tool_frame(os_of(ctx), base_shell(ctx).runtime));
+        return Some(tool_frame(os, base_shell(ctx).runtime));
     }
-    shared(ctx, |shared| shared.root_frame.clone())
+    let root = shared(ctx, |shared| shared.root_frame.clone());
+    if kind == WindowKind::Dialog && os == Os::Linux && !matches!(root, Some(Frame::Integrated(_))) {
+        return Some(tool_frame(os, base_shell(ctx).runtime));
+    }
+    root
 }
 
 /// The chrome and caption buttons `spec` opens with: its own, else the frame for its kind, else the OS's frame.

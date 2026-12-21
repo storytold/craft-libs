@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: select
-        uses: storytold/craft-common-actions/actions/select-platforms@0bef64f155fcea81edbd9542381777358bfbdcf4
+        uses: storytold/craft-common-actions/actions/select-platforms@499a258815b97a710bbb4c87179d9779c01a7345
         with:
           os: '["ubuntu-latest","windows-latest","macos-latest"]'
           select-os: '["windows-latest","macos-latest"]'
@@ -132,7 +132,7 @@ jobs:
       timeout-minutes: &timeout 120
       # Every leg runs its tests with nextest, and its doctests with cargo test (.config/nextest.toml).
       tools: &tools cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
@@ -163,6 +163,7 @@ jobs:
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
+          python3 scripts/test-ci-deny-warnings.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -171,8 +172,10 @@ jobs:
         if [ "$RUNNER_OS" != Windows ]; then
           cargo fmt --check
         fi
-        cargo clippy --workspace --all-targets --locked -- -D warnings
-        cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        # ci-deny-warnings.py fails on cargo's own warnings too, such as an unused dependency, which
+        # `-D warnings` does not reach.
+        python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --locked -- -D warnings
+        python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # A selection that reaches a replay-audit crate builds once in a `build` job, which writes one
       # nextest archive per shard and then runs the doctests; shard legs run them in parallel: two
       # hash partitions of every selected test outside the replay audit's crates, those crates (run
@@ -268,6 +271,7 @@ jobs:
       # Its own dependency-cache entry: the calls in this file share one job id, so without a name
       # they would write the same key.
       cache-name: msrv
+      packages: libdbus-1-dev
       os: '["ubuntu-latest"]'
       toolchain: 1.95.0
       targets: ""
@@ -276,7 +280,7 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       dev-debug: ""
-      command: cargo check --workspace --lib --all-features --locked
+      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --lib --all-features --locked
 
   wasm:
     name: UI and settings WASM
@@ -289,4 +293,4 @@ jobs:
       craft-fonts-ref: ""
       require-craft-fonts: false
       timeout-minutes: 15
-      command: cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown
+      command: python scripts/ci-deny-warnings.py cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown

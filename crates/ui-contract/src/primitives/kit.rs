@@ -375,6 +375,96 @@ fn ear_clip(ring: &[Pos2]) -> Vec<[u32; 3]> {
     triangles
 }
 
+/// The area a disc of `radius` swept along `points` covers (a brush stroke's footprint) filled with `color`, as one
+/// strip with round joins and round ends, its edge faded out over `feather` points as egui fades a fill. The strip does
+/// not fold over itself where the path keeps clear of itself and turns no tighter than `radius`, so a translucent
+/// `color` paints each point once there. A disc at each point beside a band along each segment would paint the points
+/// two or three times, and egui's own line has mitred joins that reach past the disc. A turn tighter than that is
+/// swept round its point, so the inside of the turn is painted twice. A strip narrower than the feather fades as egui
+/// fades a thin line. Repeated and non-finite points are skipped; a single point is a disc.
+pub fn fill_swept_disc(points: &[Pos2], radius: f32, color: Color32, feather: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut path: Vec<Pos2> = Vec::with_capacity(points.len());
+    for &at in points {
+        if at.is_finite() && path.last() != Some(&at) {
+            path.push(at);
+        }
+    }
+    let (Some(&first), Some(&last)) = (path.first(), path.last()) else { return mesh };
+    if !(radius.is_finite() && radius > 0.0) || color == Color32::TRANSPARENT {
+        return mesh;
+    }
+    let feather = if feather.is_finite() { feather.max(0.0) } else { 0.0 };
+    // Opaque out to `inner`, clear from `outer`. Narrower than the feather, the strip is a ridge one feather wide each
+    // side of the path, fainter so that it carries the same ink.
+    let inner = (radius - 0.5 * feather).max(0.0);
+    let outer = inner + feather;
+    let ink = if 2.0 * radius < feather { color.gamma_multiply(2.0 * radius / feather) } else { color };
+    // Enough steps that an arc strays from the circle by at most a quarter point.
+    let step = (1.0 - 0.25 / outer.max(0.25)).acos();
+    let steps = |angle: f32| ((angle.abs() / step).ceil() as usize).clamp(1, 128);
+    let segments: Vec<(Vec2, f32)> = path
+        .windows(2)
+        .filter_map(|pair| {
+            let (a, b) = (*pair.first()?, *pair.get(1)?);
+            Some(((b - a).normalized(), a.distance(b)))
+        })
+        .collect();
+
+    // The strip's cross sections in order: a point and the directions from it to the strip's left and right edges,
+    // a unit long, or longer on the inside of a mitred turn.
+    let mut sections: Vec<(Pos2, Vec2, Vec2)> = Vec::new();
+    let quarter = steps(FRAC_PI_2);
+    let ahead = segments.first().map_or(Vec2::X, |(direction, _)| *direction);
+    for k in 0..=quarter {
+        let (sin, cos) = (FRAC_PI_2 * k as f32 / quarter as f32).sin_cos();
+        sections.push((first, -ahead * cos + ahead.rot90() * sin, -ahead * cos - ahead.rot90() * sin));
+    }
+    for (at, pair) in path.iter().skip(1).zip(segments.windows(2)) {
+        let (Some(&(before, before_length)), Some(&(after, after_length))) = (pair.first(), pair.get(1)) else { continue };
+        let cos = before.dot(after);
+        // The side the path turns towards is the inside; its two edges meet at the mitre point when it lies along both
+        // segments, half of each at most so that the next turn's mitre has room too.
+        let inside = if after.dot(before.rot90()) > 0.0 { 1.0 } else { -1.0 };
+        let half_tan = ((1.0 - cos) / (1.0 + cos).max(f32::EPSILON)).max(0.0).sqrt();
+        let turn = (before.x * after.y - before.y * after.x).atan2(cos);
+        if 1.0 + cos > 1e-3 && outer * half_tan <= 0.5 * before_length.min(after_length) {
+            let mitre = (before.rot90() + after.rot90()) * inside / (1.0 + cos);
+            let n = steps(turn);
+            for k in 0..=n {
+                let edge = Vec2::angled((-before.rot90() * inside).angle() + turn * k as f32 / n as f32);
+                sections.push(if inside > 0.0 { (*at, mitre, edge) } else { (*at, edge, mitre) });
+            }
+        } else {
+            let n = steps(turn);
+            for k in 0..=n {
+                let left = Vec2::angled(before.rot90().angle() + turn * k as f32 / n as f32);
+                sections.push((*at, left, -left));
+            }
+        }
+    }
+    let ahead = segments.last().map_or(Vec2::X, |(direction, _)| *direction);
+    for k in 0..=quarter {
+        let (sin, cos) = (FRAC_PI_2 * k as f32 / quarter as f32).sin_cos();
+        sections.push((last, ahead * sin + ahead.rot90() * cos, ahead * sin - ahead.rot90() * cos));
+    }
+
+    for (i, (at, left, right)) in sections.into_iter().enumerate() {
+        mesh.colored_vertex(at + left * outer, Color32::TRANSPARENT);
+        mesh.colored_vertex(at + left * inner, ink);
+        mesh.colored_vertex(at + right * inner, ink);
+        mesh.colored_vertex(at + right * outer, Color32::TRANSPARENT);
+        if let Some(previous) = i.checked_sub(1) {
+            let (from, to) = (4 * previous as u32, 4 * i as u32);
+            for k in 0..3 {
+                mesh.add_triangle(from + k, from + k + 1, to + k);
+                mesh.add_triangle(from + k + 1, to + k, to + k + 1);
+            }
+        }
+    }
+    mesh
+}
+
 /// The samples along each rounded corner of a ramp, so the strip's edge follows the arc.
 const ARC_STEPS: usize = 8;
 
@@ -730,12 +820,12 @@ impl GridLook {
 
 /// The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across
 /// the grid's extent and mapped through its view.
-pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
-    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point)
+pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
+    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point, clip)
 }
 
-/// [`grid_lines`] from a look read earlier.
-pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
+/// [`grid_lines`] from a look read earlier. Dashed lines are dashed only where `clip` shows them.
+pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
     let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
@@ -749,7 +839,9 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
         for (a, b) in ends {
             match ink.stroke {
                 GridStroke::Solid => shapes.extend(Rule::shapes(&RuleLook { color, width: look.width }, a, b, pixels_per_point)),
-                GridStroke::Dashed => shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color)),
+                GridStroke::Dashed => {
+                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, clip))
+                }
                 GridStroke::Dots => shapes.extend(Rule::dotted(&RuleLook { color, width: look.width }, a, b, look.gap, pixels_per_point)),
             }
         }
@@ -789,11 +881,76 @@ pub fn outline_with(halo: Stroke, line: Stroke, shapes: &[PaintShape]) -> Vec<Sh
     halos.chain(shapes.iter().flat_map(|shape| stroked(shape, line))).collect()
 }
 
-/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`. The pattern
-/// continues across the segments; the corners are not closed. The one dashed-line implementation: `Draw::dashed` and
-/// the painter's `dashed` call it.
-pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32) -> Vec<Shape> {
-    Shape::dashed_line_with_offset(points, Stroke::new(width, color), &[pattern.dash], &[pattern.gap], pattern.phase)
+/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`: the first dash
+/// starts `pattern.phase` along the path (a negative phase starts the pattern before the path). The pattern
+/// continues across the segments; the corners are not closed. Only the part inside `clip` grown by one period is
+/// dashed, so a line that runs far out of view costs what its visible part does; the dashes are placed by the
+/// distance from the path's start, so the clip never moves a visible dash. A dash of no length draws nothing. The one
+/// dashed-line implementation: `Draw::dashed` and the painter's `dashed` call it.
+pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip: Rect) -> Vec<Shape> {
+    let stroke = Stroke::new(width, color);
+    let dash = f64::from(pattern.dash);
+    let gap = f64::from(pattern.gap.max(0.0));
+    let period = dash + gap;
+    if !(dash > 0.0 && period.is_finite()) {
+        return Vec::new();
+    }
+    let phase = if pattern.phase.is_finite() { f64::from(pattern.phase) } else { 0.0 };
+    let view = clip.expand(period as f32);
+    let mut shapes = Vec::new();
+    // Distance along the path to the start of the segment, in f64 so a start far out of view keeps the phase exact.
+    let mut start = 0.0_f64;
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = f64::from((b - a).length());
+        if !(length > 0.0 && length.is_finite()) {
+            continue;
+        }
+        if let Some((t0, t1)) = segment_in_rect(a, b, view) {
+            let at = |s: f64| a + (b - a) * ((s - start) / length) as f32;
+            let (s0, s1) = (start + f64::from(t0) * length, start + f64::from(t1) * length);
+            // The start of the dash whose period holds `s0`, which may lie before it; no dash starts before a
+            // phase of zero or more.
+            let period_nr = ((s0 - phase) / period).floor();
+            let period_nr = if phase >= 0.0 { period_nr.max(0.0) } else { period_nr };
+            let mut s = phase + period_nr * period;
+            while s < s1 {
+                let (from, to) = (s.max(s0), (s + dash).min(s1));
+                if to > from {
+                    shapes.push(Shape::line_segment([at(from), at(to)], stroke));
+                }
+                s += period;
+            }
+        }
+        start += length;
+    }
+    shapes
+}
+
+/// The part of the segment `a`-`b` inside `rect`, as the fractions of the way from `a` where it enters and leaves;
+/// `None` when the segment misses `rect`.
+fn segment_in_rect(a: Pos2, b: Pos2, rect: Rect) -> Option<(f32, f32)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, q) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
+        if p == 0.0 {
+            // Parallel to this edge: inside its half-plane or wholly out.
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
 }
 
 /// Longer than any line that fits the view: only its part in view is dashed.
@@ -1052,7 +1209,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints the lines of `grid` in `ink`; see [`grid_lines`].
     pub fn grid_lines(&self, grid: &GridLines, ink: &GridInk) {
-        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp()));
+        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp(), self.painter.clip_rect()));
     }
 
     /// Paints the checkerboard `checker` over `rect` with corners of `radius`. It shows through data, so it paints as
@@ -1083,7 +1240,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints a dashed line along `points`; see [`dashed`].
     pub fn dashed(&self, points: &[Pos2], pattern: Dashes, width: StrokeWidth, color: Color32) {
-        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color));
+        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color, self.painter.clip_rect()));
     }
 
     /// Paints marching ants along `points`, shifted `phase` points; see [`marching_ants`].

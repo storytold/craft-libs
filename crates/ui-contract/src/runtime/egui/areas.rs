@@ -173,6 +173,11 @@ pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
 
+/// The layer egui records `layer` as drawn inside, when it is a child layer.
+pub(crate) fn parent_layer(ctx: &Context, layer: LayerId) -> Option<LayerId> {
+    ctx.memory(|memory| memory.areas().parent_layer(layer))
+}
+
 /// Whether `layer` is `owner` or one of its transformed sublayers at any depth: the pointer over a transformed body
 /// (a zoomed graph's nodes) is over the component that owns the body.
 pub(crate) fn within_layer(ctx: &Context, layer: LayerId, owner: LayerId) -> bool {
@@ -180,7 +185,7 @@ pub(crate) fn within_layer(ctx: &Context, layer: LayerId, owner: LayerId) -> boo
 }
 
 /// The deepest chain of transformed bodies `within_layer` walks, so a stale parent record that loops ends the walk.
-const MAX_SUBLAYER_DEPTH: usize = 16;
+pub(crate) const MAX_SUBLAYER_DEPTH: usize = 16;
 
 /// The modal layer that holds the input, if one is open.
 pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
@@ -565,6 +570,16 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
         return visible;
     }
     craft_window::desktop::visible_part(content, size, inner, state)
+}
+
+/// Makes each of `layers` click-through for egui's next hit test and every reader of the layers under a point
+/// (`pointer::pass_through`): its area takes no input until its host shows it again.
+pub(crate) fn pass_pointer_through(ctx: &Context, layers: &[LayerId]) {
+    for layer in layers {
+        if let Some(state) = egui::AreaState::load(ctx, layer.id).filter(|state| state.interactable) {
+            ctx.memory_mut(|memory| memory.areas_mut().set_state(*layer, egui::AreaState { interactable: false, ..state }));
+        }
+    }
 }
 
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.
