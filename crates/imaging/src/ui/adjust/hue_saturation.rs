@@ -26,6 +26,14 @@ use super::style::tones;
 use super::{AdjustContext, AdjustField, AdjustTrack};
 use crate::ui::curve::ToneRamp;
 
+craft_ui::words! {
+    /// Words for the optional Hue/Saturation tool.
+    pub(crate) struct HueSaturationToolWords {
+        /// Arms a host-owned adjustment gesture on the image.
+        on_image: "adjust.onImage" = "Adjust on image";
+    }
+}
+
 /// Hues sampled on each spectrum bar: every 10°, 0 to 360.
 const SAMPLES: usize = 37;
 /// The distance between two samples of a spectrum bar, in degrees.
@@ -366,7 +374,8 @@ impl<'a> HueSaturationEditor<'a> {
                     if armed && let Some(canvas) = canvas {
                         row.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                     }
-                    let toggle = ToggleButton::new(words.on_image.clone(), Bind::given(armed))
+                    let tool_words = Env::of(ui).words::<HueSaturationToolWords>();
+                    let toggle = ToggleButton::new(tool_words.on_image.clone(), Bind::given(armed))
                         .icon(IconId::new("hand"))
                         .icon_only()
                         .active_look(ActiveLook::Solid)
