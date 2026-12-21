@@ -1,10 +1,11 @@
 //! Comments (ODF 1.3 §14.1 `office:annotation`, §14.2 `office:annotation-end`): read into the
 //! document's comments with their ranges, replies and resolved state, and written back.
 
-use crate::text::tests::{NS_T, package};
+use crate::text::tests::{NS_T, entry, package};
 use crate::text::{export, import};
-use craft_wordmodel::para::{InlineObject, OBJ};
-use craft_wordmodel::{Document, StoryRef};
+use craft_wordmodel::para::{InlineObject, OBJ, Paragraph, Run};
+use craft_wordmodel::{Block, Comment, Document, Part, PartKind, StoryRef};
+use std::sync::Arc;
 
 const NS_C: &str = r#"xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#;
 
@@ -184,4 +185,95 @@ fn a_reply_to_a_reply_is_kept() {
     assert_eq!(got.len(), 3, "{got:?}");
     assert_eq!(got[2].4.as_deref(), Some("Root"));
     assert_eq!(got[2].5, "Reply to reply");
+}
+
+fn comment_part(d: &mut Document, next_part: &mut u32, text: &str) -> u32 {
+    let id = *next_part;
+    *next_part += 1;
+    let p = Paragraph { text: text.to_string(), runs: vec![Run { len: text.len(), props: Default::default() }], ..Default::default() };
+    d.parts.insert(id, Part { kind: PartKind::Comment, blocks: vec![Arc::new(Block::Para(p))], ..Default::default() });
+    id
+}
+
+#[test]
+fn replies_are_written_after_parent_end_in_order() {
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Parent");
+    let r1_part = comment_part(&mut d, &mut next_part, "Reply one");
+    let r2_part = comment_part(&mut d, &mut next_part, "Reply two");
+    let r3_part = comment_part(&mut d, &mut next_part, "Nested reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r1_part, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cara".into(), parent: Some(0), part: r2_part, ..Default::default() });
+    d.comments.insert(3, Comment { author: "Dan".into(), parent: Some(1), part: r3_part, ..Default::default() });
+
+    let txt = format!("One {OBJ}word{OBJ} here.");
+    let body_p = Paragraph {
+        runs: vec![Run { len: txt.len(), props: Default::default() }],
+        text: txt,
+        objects: vec![InlineObject::CommentStart { id: 0 }, InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Para(body_p)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    let start = xml.find(r#"office:name="__Annotation__0""#).unwrap();
+    let word = xml.find("word<office:annotation-end").unwrap();
+    let end = xml.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let r1 = xml.find("Reply one").unwrap();
+    let r2 = xml.find("Reply two").unwrap();
+    let r3 = xml.find("Nested reply").unwrap();
+    assert!(start < word && word < end, "{xml}");
+    assert!(end < r1 && r1 < r2 && r2 < r3, "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(got[0].6, "word");
+    for row in &got[1..] {
+        assert_eq!(row.4.as_deref(), Some("Parent"));
+    }
+}
+
+#[test]
+fn cross_paragraph_comment_writes_replies_after_end_paragraph() {
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Across");
+    let r_part = comment_part(&mut d, &mut next_part, "After end");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let t1 = format!("Start {OBJ}here");
+    let p1 = Paragraph {
+        runs: vec![Run { len: t1.len(), props: Default::default() }],
+        text: t1,
+        objects: vec![InlineObject::CommentStart { id: 0 }],
+        ..Default::default()
+    };
+    let t2 = format!("and{OBJ} end");
+    let p2 = Paragraph {
+        runs: vec![Run { len: t2.len(), props: Default::default() }],
+        text: t2,
+        objects: vec![InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Para(p1)));
+    d.body.push(Arc::new(Block::Para(p2)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    let end = xml.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let reply = xml.find(r#"loext:parent-name="__Annotation__0""#).unwrap();
+    let first_p_end = xml.find("</text:p>\n<text:p").unwrap();
+    assert!(first_p_end < end && end < reply, "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].6, "here|and");
+    assert_eq!(got[1].4.as_deref(), Some("Across"));
+    assert_eq!(got[1].5, "After end");
 }

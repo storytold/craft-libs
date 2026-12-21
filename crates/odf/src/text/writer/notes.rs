@@ -1,7 +1,35 @@
 //! Notes and comments written (ODF 1.3 §6.3, §14.1): their citations, authors, dates, replies and
 //! content, the paragraph being written put aside meanwhile.
 
-use super::{FBlock, Fmt, Writer, model, x};
+use super::{FBlock, Fmt, Inline, Writer, model, x};
+
+/// Comments in `blocks` that have an `Inline::CommentEnd` (body paragraphs and table cells).
+pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
+    fn walk(blocks: &[FBlock], depth: usize, ends: &mut std::collections::HashSet<u32>) {
+        if depth > model::MAX_DEPTH {
+            return;
+        }
+        for b in blocks {
+            match b {
+                FBlock::Para(p) => {
+                    for i in &p.inlines {
+                        if let Inline::CommentEnd(id) = i {
+                            ends.insert(*id);
+                        }
+                    }
+                }
+                FBlock::Table(t) => {
+                    for c in t.rows.iter().flatten() {
+                        walk(&c.blocks, depth + 1, ends);
+                    }
+                }
+            }
+        }
+    }
+    let mut ends = std::collections::HashSet::new();
+    walk(blocks, 0, &mut ends);
+    ends
+}
 
 /// The `office:name` of comment `id` written by a writer with names prefixed `prefix`.
 pub(in crate::text) fn annotation_name(prefix: &str, id: u32) -> String {
@@ -9,6 +37,38 @@ pub(in crate::text) fn annotation_name(prefix: &str, id: u32) -> String {
 }
 
 impl Writer {
+    /// Emit a comment immediately, or hold a reply until its parent thread's
+    /// `office:annotation-end` is written (LibreOffice treats replies placed before the parent's
+    /// end as separate comments).
+    pub(in crate::text) fn push_comment(&mut self, id: u32, c: &model::FComment, out: &mut String, prev_space: &mut bool) {
+        let Some(p) = c.parent else {
+            self.comment(id, c, out);
+            *prev_space = false;
+            return;
+        };
+        let root = self.comment_roots.get(&p).copied().unwrap_or(p);
+        self.comment_roots.insert(id, root);
+        let reply = if p == root { c.clone() } else { model::FComment { parent: Some(root), ..c.clone() } };
+        if !self.ended_comments.contains(&root) && self.comment_ends.contains(&root) {
+            self.pending_replies.entry(root).or_default().push((id, reply));
+            return;
+        }
+        self.comment(id, &reply, out);
+        *prev_space = false;
+    }
+
+    /// Write `<office:annotation-end>` for `id` and flush any replies held for its thread.
+    pub(in crate::text) fn comment_end(&mut self, id: u32, out: &mut String, prev_space: &mut bool) {
+        out.push_str(&format!("<office:annotation-end office:name=\"{}\"/>", annotation_name(self.prefix, id)));
+        self.ended_comments.insert(id);
+        let Some(replies) = self.pending_replies.remove(&id) else {
+            return;
+        };
+        for (rid, reply) in &replies {
+            self.comment(*rid, reply, out);
+            *prev_space = false;
+        }
+    }
     /// A comment (ODF 1.3 §14.1): named, so its `office:annotation-end` closes its range, or for
     /// a reply naming the comment it answers (LibreOffice's `loext:parent-name`); its author,
     /// date, initials, resolved state (`loext:resolved`) and text.

@@ -14,7 +14,7 @@ use drawing::Place;
 pub(super) use drawing::WATERMARK_NAME;
 use indexes::index_at;
 pub(super) use indexes::{IndexKind, index_instr};
-use notes::annotation_name;
+pub(super) use notes::comment_ends;
 pub(super) use props::{
     align_attr, border_attrs, generated_style, generating_style, is_script, lang_attrs, odf_border, odf_name, props_text, script_attrs,
     spacing_props, tab_stops,
@@ -208,6 +208,14 @@ pub(super) struct Writer {
     pub(super) ranged: std::collections::HashSet<String>,
     bookmarks: std::collections::HashSet<String>,
     bookmark_ends: std::collections::HashSet<String>,
+    /// Comments whose `Inline::CommentEnd` exists in the flow being written.
+    pub(super) comment_ends: std::collections::HashSet<u32>,
+    /// Comments whose `office:annotation-end` has already been written.
+    ended_comments: std::collections::HashSet<u32>,
+    /// Thread root id for each reply seen so far, so replies to replies resolve to the root.
+    comment_roots: HashMap<u32, u32>,
+    /// Replies held until their parent thread's `office:annotation-end` is written.
+    pending_replies: HashMap<u32, Vec<(u32, model::FComment)>>,
     /// The date and time styles fields are shown in: (Word picture, style name, definition).
     data_styles: Vec<(String, String, String)>,
     /// The sequences (`SEQ`) fields count, declared at the start of the text.
@@ -573,17 +581,14 @@ impl Writer {
                     self.styled_note(*endnote, custom, blocks, fmt, out);
                     prev_space = false;
                 }
-                Inline::Comment { id, comment } => {
-                    self.comment(*id, comment, out);
-                    prev_space = false;
-                }
+                Inline::Comment { id, comment } => self.push_comment(*id, comment, out, &mut prev_space),
                 Inline::Shape { kind, w, h, float, blocks, look, path, .. } => {
                     self.drawing_shape(*kind, (*w, *h), Place::Text(float.as_deref()), (look, path.as_deref()), blocks, out);
                     prev_space = false;
                 }
                 // A field around content: an index's is its element (see `index_at`).
                 Inline::FieldStart(_) | Inline::FieldEnd => {}
-                Inline::CommentEnd(id) => out.push_str(&format!("<office:annotation-end office:name=\"{}\"/>", annotation_name(self.prefix, *id))),
+                Inline::CommentEnd(id) => self.comment_end(*id, out, &mut prev_space),
                 Inline::Field { instr, result, fmt, locked } => {
                     match self
                         .field_element(instr, result)

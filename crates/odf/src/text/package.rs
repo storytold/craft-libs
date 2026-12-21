@@ -1150,6 +1150,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     w.variables = variables(doc);
     w.forms_allowed = true;
     w.ranged = model::ranged_anchors(&flow.blocks);
+    w.comment_ends = super::writer::comment_ends(&flow.blocks);
     let mut body = String::new();
     let sections = flow_sections(&flow.blocks, &doc.last_section);
     // One master page per section that starts a page; the first one is "Standard".
