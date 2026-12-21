@@ -302,9 +302,19 @@ impl MenuLevel {
         width
     }
 
-    /// The enabled rows the user last saw with a mnemonic, and the letter of each.
-    pub(crate) fn lettered_rows(&self) -> Vec<(char, Id)> {
-        self.with(|state| state.shown.iter().filter(|row| row.enabled).filter_map(|row| row.mnemonic.map(|(letter, _)| (letter, row.id))).collect())
+    /// The rows the user last saw with a mnemonic, the letter of each and whether the row is enabled: the enabled rows
+    /// first, so a letter an enabled row shares with a greyed one runs the enabled row.
+    pub(crate) fn lettered_rows(&self) -> Vec<(char, Id, bool)> {
+        self.with(|state| {
+            let lettered = |enabled: bool| {
+                state
+                    .shown
+                    .iter()
+                    .filter(move |row| row.enabled == enabled)
+                    .filter_map(move |row| row.mnemonic.map(|(letter, _)| (letter, row.id, enabled)))
+            };
+            lettered(true).chain(lettered(false)).collect()
+        })
     }
 
     pub(crate) fn values(&self) -> bool {
@@ -507,7 +517,7 @@ pub(crate) fn level_env<C: Component>(
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     let marked = valued.then(|| cx.env.get::<ValueMark>());
-    level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    level.begin(submenu, marked, keyboard, (!cx.env.os().is_mac()).then(|| cx.env.folder()), pointer, pad);
     // The env here is the one around the container: a submenu reads the level of the menu it opens from.
     let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
     level.set_owner_key(owner_key);

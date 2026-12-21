@@ -44,6 +44,8 @@ pub struct PaintUi<'a> {
     pub(crate) muted: Option<&'a Stateful<StyleColor>>,
     /// The composite's validity flags, which its faces carry.
     pub(crate) flags: Flags,
+    /// The component asked for the `on` look of its style ([`Cx::show_on_look`](super::Cx::show_on_look)): its faces take it too.
+    pub(crate) on_look: bool,
     /// The composite's resolved enabled state and size, which the children it builds inherit.
     pub(crate) enabled: bool,
     /// The component's resolved read-only state.
@@ -308,14 +310,35 @@ impl PaintUi<'_> {
                 crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None))
             };
             let mut control = placed.control;
-            if child.fills() != Some(craft_behavior::Axis::Y) {
+            if !env.lazy.is_some_and(|view| view.whole_rows) && child.fills() != Some(craft_behavior::Axis::Y) {
                 let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
                 control.max.y = control.max.y.min(control.min.y + ideal.y);
             }
-            let output = self.child_with(id, control, child, None, under.inside.clone());
+            let output = self.show_labelled_control(id, control, child, under.inside.clone(), &env, placed.scroll_row(true));
             placed.finish(&ctx);
             output
         })
+    }
+
+    fn show_labelled_control<C: Show>(
+        &mut self,
+        id: Id,
+        control: Rect,
+        child: C,
+        inside: Option<Arc<InsideLabel>>,
+        env: &Env,
+        row: Rect,
+    ) -> C::Output {
+        let Some(view) = env.lazy.filter(|view| view.whole_rows) else {
+            return self.child_with(id, control, child, None, inside);
+        };
+        let clipped = !self.ui.is_sizing_pass() && run::cut_by_scroll_view(self.ui, env, row, true);
+        let child_env = Env::of(self.ui).derive_local(|scoped| scoped.hold_strip_row(view, view.rect_from(self.ui, row)));
+        let installed = Env::install_for(self.ui, child_env);
+        let clip = if clipped { Rect::NOTHING } else { self.ui.clip_rect() };
+        let output = self.clipped(clip, |paint| paint.child_with(id, control, child, None, inside));
+        Env::restore(self.ui.ctx(), installed);
+        output
     }
 
     /// Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as
@@ -363,6 +386,11 @@ impl PaintUi<'_> {
                     scoped.inherited_mut().values.set(super::steps::UnderVeil(Some(layer)));
                 })
             }
+            None => env,
+        };
+        // A composite that hosts row children (`Cx::host_row_children`) shows them in its row group.
+        let env = match self.record.borrow().row_group {
+            Some(group) => env.derive_local(|scoped| scoped.row = Some(group)),
             None => env,
         };
         let installed = Env::install_for(kids, env.clone());
@@ -426,17 +454,23 @@ impl PaintUi<'_> {
             ink,
             muted: self.muted,
             flags: self.flags,
+            on_look: self.on_look,
             enabled: self.enabled,
             faded: self.fade.is_some(),
             reported: reported && self.node,
         };
-        let (baseline, elided, record) = run::paint_face(self.ui, env, &source, part, face);
+        let (baseline, cut, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
         if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);
         }
-        if let Some(elided) = elided {
-            own.cut_faces.push((part, elided));
+        if let Some(cut) = cut {
+            // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's
+            // node; the face's part shows the whole text on hover either way.
+            if !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)) {
+                own.elided.get_or_insert_with(|| cut.clone());
+            }
+            own.cut_faces.push((part, cut));
         }
         own.faces.extend(record);
     }

@@ -61,7 +61,9 @@ fn decimals(v: f32, places: usize) -> String {
 fn edge(e: Edge) -> String {
     match e {
         Edge::Flat => "flat".to_owned(),
-        Edge::Bevel { light, dark, width } => format!("bevel {} {} {}", hex(light), hex(dark), len(width)),
+        Edge::Bevel { light, midlight, shadow, dark, width } => {
+            format!("bevel {} {} {} {} {}", hex(light), hex(midlight), hex(shadow), hex(dark), len(width))
+        }
     }
 }
 
@@ -174,11 +176,12 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.panel_header", len(*panel_header));
     out.line("size.popup_min", len(*popup_min));
     out.line("size.popover_max", len(*popover_max));
-    let ThumbSizes { sm, md, lg, card, sample, fit } = thumbs;
+    let ThumbSizes { sm, md, lg, card, band, sample, fit } = thumbs;
     out.line("size.thumb.sm", len(*sm));
     out.line("size.thumb.md", len(*md));
     out.line("size.thumb.lg", len(*lg));
     out.line("size.thumb.card", len(*card));
+    out.line("size.thumb.band", len(*band));
     let ThumbSamples { sm, md, lg } = sample;
     out.line("size.thumb.sample.sm", len(*sm));
     out.line("size.thumb.sample.md", len(*md));
@@ -221,6 +224,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.ramp.groove", len(*ramp_groove));
     out.line("size.pointer_tip.x", len(pointer_tip.x));
     out.line("size.pointer_tip.y", len(pointer_tip.y));
+    out.line("size.pointer_tip.corner", len(pointer_tip.corner));
     let FloatSizes { width, height } = float;
     out.line("size.float.width", len(*width));
     out.line("size.float.height", len(*height));

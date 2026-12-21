@@ -24,7 +24,7 @@ use crate::dialog::{
 };
 
 use crate::display::{Shade, Text};
-use crate::form::SliderFieldLayout;
+use crate::form::{AfterSlider, SliderFieldLayout};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
@@ -705,7 +705,7 @@ impl<'a> ParamDialog<'a> {
                 values.set(param.key.as_str(), FieldValue::Rgba(rgba));
             }
         }
-        values.retain_fitting(&keys, |key, value| params.iter().any(|param| param.accepts(key, value)));
+        values.retain_fitting(&keys, |key, value| params.iter().any(|param| param.accepts_remembered(key, value)));
         values
     }
 
@@ -1438,6 +1438,7 @@ impl DialogRows<'_> {
             .preview_colors(self.preview_colors)
             .field_refusals(self.field_refusals)
             .sliders(self.sliders)
+            .after_slider(AfterSlider::FocusNumber)
             .radios(self.radios)
             .read_only(self.read_only || read_only);
         if let Some(source) = self.patterns {

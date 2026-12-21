@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_host::target::Os;
 use craft_i18n::Direction;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::menu::MenuItem;
 use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
@@ -92,6 +92,75 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
+/// The bar owns its title menu and its nested submenu while they are open.
+#[trial]
+fn menu_bar_popup_ownership_follows_the_open_menu_family() {
+    use craft_ui::menu::Menu;
+    use craft_ui::runtime::overlay;
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("Filter", |ui| {
+            Menu::submenu_row(ui, "Blur", |ui, _| {
+                MenuItem::new("Gaussian Blur").show(ui);
+            });
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Windows).settle();
+    let filter = fixture.by_label("Filter").expect("the Filter title");
+    fixture.click(&filter).settle();
+    let root = overlay::top(fixture.ctx()).expect("the title menu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the bar owns its title menu");
+    let blur = fixture.by_label("Blur").expect("the submenu row");
+    fixture.frame(vec![pointer::moved(blur.center())]).advance(0.25).idle(1);
+    let submenu = overlay::top(fixture.ctx()).expect("the open submenu");
+    assert_ne!(submenu, root, "the submenu has its own layer");
+    assert_eq!(overlay::entry(fixture.ctx(), submenu).expect("the submenu layer").parent, Some(root));
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "the bar owns the submenu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the title menu is still owned");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!craft_ui::menu::bar::is_open(fixture.ctx()), "both menus close");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "a closed title menu is no longer owned");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "a closed submenu is no longer owned");
+}
+
+/// A separate popup or modal keeps its own identity even while a menu bar reports an open menu.
+#[trial]
+fn menu_bar_popup_ownership_excludes_another_layer() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Overlay, ShowContainer as _};
+    use craft_ui::popover::Popover;
+    use craft_ui::runtime::overlay::{self, Rank};
+
+    for modal in [false, true] {
+        let show_menu = Rc::new(Cell::new(false));
+        let request = show_menu.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("Edit", |ui| {
+                MenuItem::new("Paste").show(ui);
+            })];
+            let bar = MenuBar::new("Main menu", titles);
+            let bar = if request.get() { bar.open_menu(0) } else { bar };
+            bar.show(ui);
+            let popup = Popover::new("Independent layer", Bind::given(true)).at_point(egui::pos2(300.0, 100.0));
+            let popup = if modal { popup.overlay(|_| Overlay::dialog()) } else { popup };
+            popup.show(ui, |ui, _| {
+                Button::new("Independent control").show(ui);
+            });
+        });
+        fixture.os(Os::Windows).settle();
+        let other = overlay::top(fixture.ctx()).expect("the independent layer opens first");
+        let rank = overlay::entry(fixture.ctx(), other).expect("the independent layer").rank;
+        assert_eq!(rank == Rank::Popup, !modal);
+        show_menu.set(true);
+        fixture.settle();
+        assert!(craft_ui::menu::bar::is_open(fixture.ctx()), "the requested bar menu is open");
+        assert!(overlay::entry(fixture.ctx(), other).is_some_and(|entry| !entry.exiting), "the independent layer remains open");
+        assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), other), "the independent layer does not belong to the bar");
+    }
+}
 /// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
 /// names an `&` in it as written and takes no letter from it. Read as markup, the `&` was dropped and marked the
 /// letter after it.
@@ -588,6 +657,40 @@ fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
     fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
     fixture.key(Key::F, Modifiers::ALT).settle();
     assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
+/// A greyed row's letter is the open menu's too: it runs nothing, leaves the menu open and runs no shortcut the app binds
+/// to the plain letter behind the menu (storytold/photocraft#20022). An enabled row's letter runs its row.
+#[trial]
+fn a_greyed_rows_letter_does_nothing_and_runs_no_shortcut_behind_the_menu() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const BRUSH: &str = "barTrial.brush";
+    let ran = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let titles = vec![MenuTitle::new("&File", move |ui| {
+            MenuItem::new("&Background").enabled(false).show(ui);
+            if MenuItem::new("&Close").show(ui).ran {
+                seen.set(true);
+            }
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let def = CommandDef::new(BRUSH, "Brush", Scope::app()).with_default(Binding::parse("B").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("Background").is_some(), "Alt+F opens File");
+    take_output(fixture.ctx());
+    fixture.key(Key::B, Modifiers::NONE).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the greyed row's B runs no shortcut: {fired:?}");
+    assert!(fixture.by_label("Background").is_some(), "and leaves File open");
+    fixture.key(Key::C, Modifiers::NONE).settle();
+    assert!(ran.get(), "the enabled row's C runs it");
 }
 
 /// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.

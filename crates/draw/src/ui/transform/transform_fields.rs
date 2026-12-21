@@ -15,6 +15,7 @@ use craft_behavior::kurbo::Rect;
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::CanvasRulers;
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, BodyCx, Bracket, Entry, FieldLayout, GlyphLabel, LabelKind, LabelPress, NoValue, Outcome, Props as _, Show as _, ShowContainer as _,
     SideLabel, Sizing,
@@ -150,12 +151,14 @@ pub struct TransformRow {
     pub state: BoxState,
     /// The vertical skew, in degrees.
     pub skew_v: f64,
+    /// A session-origin readout branch, kept in the field's existing gesture basis. Not document geometry.
+    pub(super) half_turn_scales: bool,
 }
 
 impl TransformRow {
     /// The box `state` read with the V skew `skew_v`.
     pub fn new(state: BoxState, skew_v: f64) -> Self {
-        Self { state, skew_v }
+        Self { state, skew_v, half_turn_scales: false }
     }
 }
 
@@ -192,6 +195,8 @@ pub struct TransformFieldsOutput {
     pub interpolation: Option<Interpolation>,
     /// The relative-position toggle was set to this state.
     pub relative: Option<bool>,
+    /// The bar form's Show Reference Point check (see `TransformFields::reference_toggle`) was set to this state.
+    pub reference_shown: Option<bool>,
     /// The part each entry of `events` came from, at the same index.
     pub sources: Vec<TransformSource>,
     /// The field an Enter committed this pass, with that Enter's modifiers; `None` for a commit by blur, Tab, scrub or
@@ -235,7 +240,8 @@ impl Outcome for TransformFieldsOutput {
 ///   the two rows.
 /// - **Bar form** ([`bar`](Self::bar)): the compact reference point, then captioned fields in Photoshop's order with a
 ///   divider between the groups, the Δ toggle between X and Y, the interpolation select last.
-///   [`groups`](Self::groups) narrows the strip.
+///   [`groups`](Self::groups) narrows the strip. With [`reference_toggle`](Self::reference_toggle), an unlabelled
+///   Show Reference Point check stands immediately before the reference point, which takes input only while it is on.
 #[must_use = "show the fields with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct TransformFields<'a> {
@@ -251,9 +257,11 @@ pub struct TransformFields<'a> {
     bar: bool,
     groups: TransformGroups,
     interpolation: Option<Bind<'a, Interpolation>>,
+    unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
+    reference_toggle: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
     /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
@@ -277,9 +285,11 @@ impl<'a> TransformFields<'a> {
             bar: false,
             groups: TransformGroups::ALL,
             interpolation: None,
+            unavailable: &[],
             size_units: None,
             enabled: true,
             relative: None,
+            reference_toggle: None,
             document: None,
             edit_target: None,
             length_decimals: None,
@@ -335,6 +345,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The bar form's Show Reference Point check, `on` its state: unlabelled (its name and tooltip say Show Reference
+    /// Point), immediately before the reference point, which is disabled while the check is off. The panel form
+    /// ignores it.
+    pub fn reference_toggle(mut self, on: Bind<'a, bool>) -> Self {
+        self.reference_toggle = Some(on);
+        self
+    }
+
     /// The document's size: X and Y read a typed percentage against its sides.
     pub fn document(mut self, size: craft_behavior::kurbo::Size) -> Self {
         self.document = Some(size);
@@ -344,6 +362,12 @@ impl<'a> TransformFields<'a> {
     /// The bar form's interpolation select, last in the strip.
     pub fn interpolation(mut self, interpolation: Bind<'a, Interpolation>) -> Self {
         self.interpolation = Some(interpolation);
+        self
+    }
+
+    /// The interpolations the select lists greyed: shown in their place, never picked. All are available by default.
+    pub fn unavailable_interpolations(mut self, choices: &'a [Interpolation]) -> Self {
+        self.unavailable = choices;
         self
     }
 
@@ -391,9 +415,11 @@ impl<'a> TransformFields<'a> {
             bar,
             groups,
             interpolation,
+            unavailable,
             size_units,
             enabled,
             relative,
+            reference_toggle,
             document,
             edit_target,
             length_decimals,
@@ -407,6 +433,7 @@ impl<'a> TransformFields<'a> {
             row,
             linked,
             interpolation,
+            unavailable,
             size_units,
             start,
             size_unit,
@@ -417,6 +444,7 @@ impl<'a> TransformFields<'a> {
             groups,
             enabled,
             relative,
+            reference_toggle,
             document,
             edit_target,
             length_decimals,
@@ -427,8 +455,8 @@ impl<'a> TransformFields<'a> {
         } else {
             FieldGroup::new(label).enabled(enabled).show(ui, |ui, cx| cells.rows(ui, cx)).output
         };
-        let Out { events, sources, unit_picked, linked, interpolation, relative, submitted, link } = cells.out;
-        TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, sources, submitted, link }
+        let Out { events, sources, unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
+        TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, reference_shown, sources, submitted, link }
     }
 }
 
@@ -443,6 +471,7 @@ struct Out {
     linked: Option<bool>,
     interpolation: Option<Interpolation>,
     relative: Option<bool>,
+    reference_shown: Option<bool>,
 }
 
 /// The pass's state while the cells are shown.
@@ -454,6 +483,7 @@ struct Cells<'a> {
     row: Bind<'a, TransformRow>,
     linked: Bind<'a, bool>,
     interpolation: Option<Bind<'a, Interpolation>>,
+    unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
     start: Rect,
     size_unit: SizeUnit,
@@ -464,6 +494,7 @@ struct Cells<'a> {
     groups: TransformGroups,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
+    reference_toggle: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
     length_decimals: Option<fn(UnitKind) -> usize>,
@@ -514,7 +545,7 @@ struct Pass {
 
 impl Cells<'_> {
     fn pass(&mut self, cx: &mut BodyCx<'_>) -> Pass {
-        let start = TransformRow { state: BoxState::from_rect(self.start), skew_v: 0.0 };
+        let start = TransformRow::new(BoxState::from_rect(self.start), 0.0);
         let read = self.row.reborrow().read(cx);
         let blank = read.is_none();
         let before = match read {
@@ -589,7 +620,7 @@ impl Cells<'_> {
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
         let basis = running.map_or(pass.before, |(_, row, _)| row);
-        let current = conversion.shown(&basis.state, basis.skew_v, field);
+        let current = conversion.shown_row(&basis, field);
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
@@ -640,10 +671,11 @@ impl Cells<'_> {
         }
     }
 
-    /// The reference point picker; a pick moves the reference point to that point of the box.
-    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, compact: bool) {
+    /// The reference point picker, taking input when `live`; a pick moves the reference point to that point of the box.
+    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, compact: bool, live: bool) {
         let anchor = pass.before.state.anchor_of_pivot().unwrap_or(Anchor9::Centre);
-        let mut picker = ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled).look(self.reference_look);
+        let mut picker =
+            ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled && live).look(self.reference_look);
         if compact {
             picker = picker.compact();
         }
@@ -651,8 +683,28 @@ impl Cells<'_> {
         let Some(picked) = shown.value().copied().flatten() else { return };
         let before = pass.before;
         let state = BoxState::new(before.state.quad, before.state.point_at(picked));
-        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, skew_v: before.skew_v }, self.name.clone(), None);
+        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, ..before }, self.name.clone(), None);
         self.report(cx, event, TransformSource::Reference);
+    }
+
+    /// The bar form's unlabelled Show Reference Point check, when the host gave its binding. Returns whether the
+    /// reference point takes input: the check's state after this pass, true without the check.
+    fn reference_check(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) -> bool {
+        let Some(bind) = self.reference_toggle.as_mut() else { return true };
+        let held = matches!(bind.reborrow().read(cx), Some(Mixed::Same(true)));
+        let name = self.bar_words.show_reference_point.clone();
+        let hidden = SideLabel::new().kind(LabelKind::Hidden);
+        let picked = Field::new(name.clone())
+            .side(hidden)
+            .id_salt("show-reference-point")
+            .enabled(self.enabled)
+            .show(ui, |ui, _| Checkbox::new(bind.reborrowed()).tooltip(name.clone()).show(ui).value().copied())
+            .inner
+            .flatten();
+        if let Some(on) = picked {
+            self.out.reference_shown = Some(on);
+        }
+        picked.unwrap_or(held)
     }
 
     /// The aspect link toggle between W and H.
@@ -688,7 +740,7 @@ impl Cells<'_> {
                     Interpolation::Bilinear => &words.bilinear,
                     _ => &words.nearest_neighbor,
                 };
-                Entry::new(choice, label.clone())
+                Entry::new(choice, label.clone()).enabled(!self.unavailable.contains(&choice))
             })
             .collect();
         let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(words.interpolation.clone())));
@@ -814,14 +866,14 @@ impl Cells<'_> {
             return;
         }
         if std::mem::take(first) {
-            self.reference(ui, cx, pass, true);
+            self.reference(ui, cx, pass, true, true);
         } else {
             empty(ui);
         }
     }
 
-    /// The options-bar form: the compact reference point, X and Y, W with the link and H, the angle and the skews, the
-    /// interpolation, with a divider between the groups shown.
+    /// The options-bar form: the Show Reference Point check and the compact reference point, X and Y, W with the link
+    /// and H, the angle and the skews, the interpolation, with a divider between the groups shown.
     fn bar(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut pass = self.pass(cx);
         let groups = self.groups;
@@ -833,7 +885,8 @@ impl Cells<'_> {
             shown
         };
         if divide(ui, groups.reference) {
-            self.reference(ui, cx, &pass, true);
+            let live = self.reference_check(ui, cx);
+            self.reference(ui, cx, &pass, true, live);
         }
         if groups.position {
             self.field(ui, cx, &mut pass, TransformField::X, Form::Bar);

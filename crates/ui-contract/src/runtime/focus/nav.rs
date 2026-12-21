@@ -749,6 +749,29 @@ impl State {
         false
     }
 
+    /// Hands each scope still open whose opener sat inside a scope that went away in this pass (a question asked from a
+    /// dialog that closed under it) the opener of that scope: when the open scope closes later, focus returns past the
+    /// closed dialog to where that dialog was opened from, not to a stop that is gone.
+    pub(super) fn hand_on_orphaned_openers(&mut self) {
+        let gone = |state: &State, id: Id| state.scopes.get(&id).is_none_or(|now| now.closing);
+        let closed: Vec<Id> = self.last_scopes.keys().chain(self.scopes.keys()).copied().filter(|id| gone(self, *id)).collect();
+        if closed.is_empty() {
+            return;
+        }
+        let open: Vec<(Id, StopKey)> =
+            self.scopes.iter().filter(|(_, scope)| !scope.closing).filter_map(|(id, scope)| scope.opener.map(|opener| (*id, opener))).collect();
+        for (id, opener) in open {
+            let Some(at) = self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.key() == opener).map(|rec| rec.scope) else { continue };
+            if !closed.iter().any(|scope| self.within(at, *scope)) {
+                continue;
+            }
+            let handed = self.opener_back(at, |scope| closed.contains(&scope));
+            if let Some(scope) = self.scopes.get_mut(&id) {
+                scope.opener = handed;
+            }
+        }
+    }
+
     /// The opener of a scope that went away, or plays its exit, while focus was inside it.
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
@@ -972,7 +995,8 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         })
         .flatten();
     let pick = match initial {
-        Initial::First => entry.as_ref(),
+        // A layer's host settles `FirstUnlessPointed` for its appearance; any other scope has no pointer that opened it.
+        Initial::First | Initial::FirstUnlessPointed => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
         Initial::FirstField => {
@@ -1037,6 +1061,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
 pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, frame: u64) -> Vec<Act> {
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
+    state.hand_on_orphaned_openers();
     let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back.

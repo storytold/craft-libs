@@ -250,6 +250,41 @@ fn a_row_with_several_conditions_shows_only_while_all_hold() {
     assert!(!shown(&doc, "export.never"), "an absent key fails shown_when");
 }
 
+/// A titled group with rows in its second column, an untitled group after it, and a choice with a separator: the groups
+/// stand in the order of their first rows (the page's own untitled group first), the second column reaches the rows,
+/// and the separator is a line in the options that `set` never takes.
+#[trial]
+fn untitled_groups_follow_their_first_row_and_second_column_rows_say_so() {
+    let rules = vec![
+        SettingRule::new("export.format").choices(&[("png", "PNG"), ("", ""), ("webp", "WebP")]).group("Format"),
+        SettingRule::new("export.enabled").group("Format").second_column(),
+        SettingRule::new("export.lossless").untitled_group("after the format"),
+    ];
+    let mut doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(rules);
+    let pages = PreferencesModel::pages(&doc);
+    let page = pages.iter().find(|page| page.id == "export").expect("the export page");
+    /// A group's title and its rows' keys, each with whether it sits in the second column.
+    type Group<'a> = (Option<&'a str>, Vec<(&'a str, bool)>);
+    let groups: Vec<Group<'_>> =
+        page.groups.iter().map(|group| (group.title, group.rows.iter().map(|row| (row.key, row.second_column)).collect())).collect();
+    assert_eq!(
+        groups,
+        [
+            (None, vec![("export.quality", false), ("export.other", false), ("export.never", false)]),
+            (Some("Format"), vec![("export.format", false), ("export.enabled", true)]),
+            (None, vec![("export.lossless", false)]),
+        ]
+    );
+    let format = page.groups[1].rows.iter().find(|row| row.key == "export.format").expect("the format row");
+    let RowKind::Choice { options, .. } = &format.kind else { panic!("a choice row") };
+    assert_eq!(options.iter().map(|option| option.value().copied()).collect::<Vec<_>>(), [Some("png"), None, Some("webp")]);
+    doc.set("export.format", PrefValue::Choice(String::new()));
+    doc.set("export.format", PrefValue::Choice("webp".into()));
+    doc.set("export.format", PrefValue::Choice(String::new()));
+    doc.apply().expect("applies");
+    assert_eq!(doc.saved().export.format, "webp", "the separator is never a value");
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Memory {

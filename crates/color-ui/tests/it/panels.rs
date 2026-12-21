@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed, Selection};
-use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote, read_swatches};
+use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchKind, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelRamp, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked,
     HarmonyWheel, PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu,
@@ -966,6 +966,63 @@ fn a_white_well_pick_undoes_to_the_hosts_native_color() {
     assert_eq!(last_before(&edits), picked, "the White well's pick undoes to the host's color and model");
 }
 
+/// Whether `shapes` hold a line across the middle of `well`, as the No Color face's diagonal runs.
+fn has_no_color_diagonal(shapes: &[egui::Shape], well: egui::Rect) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Path(path) if path.points.len() == 2 => {
+            let line = egui::Rect::from_points(&path.points);
+            line.center().distance(well.center()) < 0.5 && line.width() > well.width() * 0.5 && line.height() > well.height() * 0.5
+        }
+        _ => false,
+    })
+}
+
+/// The FillStroke layout's None well shows the No Color face, the diagonal across the well, and reads "None" rather
+/// than a transparent color's hex, in both themes. A click sets the edited color to none, and Alt the other color.
+#[trial]
+fn the_none_well_shows_no_color_and_sets_none() {
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() };
+        let out = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).show(ui);
+        seen.borrow_mut().extend(out.none);
+    });
+    for theme in ["craft.pro", "craft.adwaita"] {
+        fixture.theme_id(craft_theme::ThemeId::parse(theme).expect("a theme id")).room(COLOR_ROOM).settle();
+        let well = fixture.by_label("None").unwrap_or_else(|| panic!("{theme}: the None well"));
+        assert_eq!(fixture.tree().value_of(well.node), Some("None"), "{theme}: the None well reads as no color");
+        assert!(has_no_color_diagonal(&flat(fixture.frame_shapes()), well.rect), "{theme}: the None well shows the No Color diagonal");
+    }
+    let well = fixture.by_label("None").expect("the None well");
+    fixture.click(&well).settle();
+    fixture.hold(Modifiers::ALT);
+    fixture.click(&well);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(*pressed.borrow(), [PanelTarget::Foreground, PanelTarget::Background], "a click sets the edited color to none, Alt the other");
+}
+
+/// A None swatch in the Swatches panel shows the No Color face, the diagonal across its thumbnail, and its name
+/// says it holds no color whatever the swatch is called.
+#[trial]
+fn a_none_swatch_shows_no_color() {
+    use craft_color_ui::palette::SwatchPaint;
+    let groups = vec![SwatchGroup {
+        name: "Basics".to_owned(),
+        entries: vec![SwatchEntry::new("Red".to_owned(), SwatchColor::Rgb([1.0, 0.0, 0.0])), SwatchEntry::with_paint("Knockout", SwatchPaint::None)],
+    }];
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).show(ui);
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let swatch = fixture.by_label("Knockout, No Color").expect("the None swatch, named with its value");
+    let shapes = flat(fixture.frame_shapes());
+    assert!(has_no_color_diagonal(&shapes, swatch.rect), "the None swatch shows the No Color diagonal");
+    let red = fixture.by_label("Red, #ff0000").expect("the Red swatch");
+    assert!(!has_no_color_diagonal(&shapes, red.rect), "a color swatch has no diagonal");
+}
+
 /// A click on the out-of-gamut chip undoes to the host's complete color, its native inks included.
 #[trial]
 fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
@@ -976,6 +1033,24 @@ fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
     fixture.click(&chip).settle();
     assert_ne!(*host.borrow(), picked, "the chip lands the nearest printable color");
     assert_eq!(last_before(&edits), picked, "the chip's pick undoes to the host's color and model");
+}
+
+/// The RGB Spectrum ramp picks the full-strength hue on its middle row, as the reference application shows it; only
+/// the CMYK Spectrum maps it into the CMYK gamut (photocraft#24952).
+#[trial]
+fn the_rgb_spectrum_ramp_is_not_clipped_to_the_cmyk_gamut() {
+    let pick = |ramp: ColorPanelRamp| {
+        let mut rig = PanelRig::with_state(ColorPanelState { mode: ColorPanelMode::RgbSliders, ramp, ..Default::default() }, COLOR_ROOM, true, false);
+        let bar = rig.fixture.by_label("Color Ramp").expect("the ramp").rect;
+        // A blue on the middle row, well inside the bar and clear of the end boxes.
+        rig.fixture.click_at(egui::pos2(bar.left() + bar.width() * 0.6, bar.center().y)).settle();
+        rig.edits.borrow().iter().rev().find_map(|(_, e)| e.value().map(|v| v.color)).expect("a picked colour")
+    };
+    let (rgb, cmyk) = (pick(ColorPanelRamp::RgbSpectrum), pick(ColorPanelRamp::CmykSpectrum));
+    let (high, low) = (rgb.r.max(rgb.g).max(rgb.b), rgb.r.min(rgb.g).min(rgb.b));
+    assert!(high > 0.95 && low < 0.05, "the RGB Spectrum picks a full-strength hue: {rgb:?}");
+    assert!(rgb.b > rgb.r, "the pick is a blue: {rgb:?}");
+    assert!((cmyk.r - rgb.r).abs() + (cmyk.g - rgb.g).abs() + (cmyk.b - rgb.b).abs() > 0.1, "the CMYK Spectrum stays in the CMYK gamut: {cmyk:?}");
 }
 
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.
@@ -1528,6 +1603,115 @@ fn swatch(name: &str) -> Srgba {
 
 const RECENT: [Srgba; 1] = [Srgba::rgb(0.40, 0.10, 0.50)];
 
+/// The filled corner triangle (a Draw polygon mesh) and dot inside a cell, independent of their token sizes.
+fn palette_kind_marks(shapes: &[egui::Shape], cell: egui::Rect) -> (bool, bool) {
+    let mut triangle = false;
+    let mut dot = false;
+    for shape in shapes {
+        match shape {
+            egui::Shape::Mesh(mesh) => {
+                let points: Vec<_> = mesh.vertices.iter().filter(|vertex| vertex.color.a() > 0).map(|vertex| vertex.pos).collect();
+                if points.len() == 3 {
+                    let bounds = egui::Rect::from_points(&points);
+                    triangle |= cell.contains_rect(bounds)
+                        && bounds.width() < cell.width()
+                        && bounds.height() < cell.height()
+                        && bounds.center().distance(cell.center()) > cell.width() * 0.1;
+                }
+            }
+            egui::Shape::Circle(circle) => {
+                let bounds = egui::Rect::from_center_size(circle.center, Vec2::splat(circle.radius * 2.0));
+                dot |= circle.fill.a() > 0 && circle.radius > 0.0 && cell.contains_rect(bounds) && bounds.width() < cell.width();
+            }
+            _ => {}
+        }
+    }
+    (triangle, dot)
+}
+
+/// Same displayed color in every cell, including recent, so kind metadata must distinguish the faces by index.
+fn kind_palette_marks(optional: bool, kinds: Option<&'static [SwatchKind]>) -> [(bool, bool); 4] {
+    let mut fixture = Fixture::new(move |ui| {
+        let swatches = [(Label::from("Plain"), BLUE), (Label::from("Linked"), BLUE), (Label::from("Ink"), BLUE)];
+        let palette = if optional {
+            SwatchPalette::optional("Swatches", Bind::given(Some(RED)), &swatches)
+        } else {
+            SwatchPalette::new("Swatches", Bind::given(RED), &swatches)
+        };
+        let palette = match kinds {
+            Some(kinds) => palette.swatch_kinds(kinds),
+            None => palette,
+        };
+        let _ = palette.recent("Recent", &[BLUE]).show(ui);
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let shapes = flat(fixture.frame_shapes());
+    ["Plain", "Linked", "Ink", BLUE.to_hex().as_str()].map(|name| {
+        let cell = fixture.by_label(name).expect("the named palette option");
+        palette_kind_marks(&shapes, cell.rect)
+    })
+}
+
+#[trial]
+fn a_palette_paints_a_global_corner_only_on_the_global_swatch() {
+    assert_eq!(kind_palette_marks(false, None), [(false, false); 4], "the original constructor paints plain colors");
+    let marks = kind_palette_marks(false, Some(&[SwatchKind::Process, SwatchKind::Global]));
+    assert_eq!(marks[0], (false, false), "the process swatch is plain");
+    assert_eq!(marks[2], (false, false), "a swatch without metadata is plain");
+    assert_eq!(marks[3], (false, false), "a recent cell is plain even with the same color");
+    assert_eq!(marks[1], (true, false), "the global swatch has a corner triangle");
+}
+
+#[trial]
+fn an_optional_palette_paints_a_spot_dot_only_on_the_spot_swatch() {
+    let marks = kind_palette_marks(true, Some(&[SwatchKind::Process, SwatchKind::Global, SwatchKind::Spot]));
+    assert!(!marks[0].1 && !marks[1].1 && !marks[3].1, "only the spot swatch has a dot");
+    assert!(marks[2].1, "the spot swatch has a filled dot");
+}
+
+#[trial]
+fn rich_palette_picks_keep_duplicate_swatch_and_recent_indices() {
+    let reports = Reports::default();
+    let out = reports.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let swatches = [(Label::from("Plain"), BLUE), (Label::from("Linked"), BLUE), (Label::from("Ink"), BLUE)];
+        collect(
+            &out,
+            SwatchPalette::new("Swatches", Bind::given(BLUE), &swatches)
+                .swatch_kinds(&[SwatchKind::Process, SwatchKind::Global, SwatchKind::Spot])
+                .selected_swatch(Some(1))
+                .recent("Recent", &[BLUE])
+                .show(ui),
+        );
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let linked = fixture.by_label("Linked").expect("the linked swatch");
+    assert_eq!(fixture.tree().role_of(linked.node), Some(Role::LIST_BOX_OPTION));
+    assert_eq!(fixture.tree().value_of(linked.node), Some(BLUE.to_hex().as_str()));
+    assert_eq!(fixture.tree().selected_of(linked.node), Some(true));
+    assert_eq!(fixture.by_role(Role::LIST_BOX_OPTION).len(), 4);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("Linked"));
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(reports.borrow().picked.is_empty(), "moving focus does not pick");
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("Ink"));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let picked = std::mem::take(&mut *reports.borrow_mut());
+    assert_eq!(picked.swatches, [2]);
+    assert_eq!(picked.cells, [PaletteCell::Swatch(2)]);
+    assert_eq!(picked.picked.iter().map(|color| color.to_rgba()).collect::<Vec<_>>(), [BLUE.to_rgba()]);
+    assert!(picked.edits.is_empty());
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some(BLUE.to_hex().as_str()));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let picked = std::mem::take(&mut *reports.borrow_mut());
+    assert_eq!(picked.cells, [PaletteCell::Recent(0)]);
+    assert!(picked.swatches.is_empty() && picked.edits.is_empty());
+}
+
 /// What a host shows under a palette with room for a number of swatches stays in place from the empty palette to the
 /// full one, with wells and with small cells, touching or spaced.
 #[trial]
@@ -1887,6 +2071,37 @@ fn default_swatches_fit_the_ten_grays_in_a_narrow_dock_and_still_zoom() {
     assert_eq!(*shown.range.end(), 5.0, "the larger end of the zoom range stays available");
 }
 
+#[trial]
+fn a_host_zoom_range_lets_swatches_draw_smaller_than_the_default_floor() {
+    use craft_ui::tile_grid::TileZoom;
+
+    let grays = SwatchLibrary::default().groups.into_iter().find(|group| group.name == "Grays").expect("the factory Grays group");
+    let groups = vec![grays];
+    let first_name = swatch_rows(&groups, &SwatchesWords::default()).into_iter().find_map(|row| row.accessible_name).expect("a named gray swatch");
+    let width = |zoom: f64, range: Option<TileZoom>| {
+        let mut state = SwatchesState::default();
+        state.browser.zoom = zoom;
+        let held = Rc::new(RefCell::new(state));
+        let groups = groups.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow().clone();
+            let mut panel = SwatchesPanel::new(&groups, Bind::bound(&mut current), RED);
+            if let Some(range) = range {
+                panel = panel.thumb_range(range);
+            }
+            let _ = panel.show(ui);
+            *held.borrow_mut() = current;
+        });
+        fixture.room(Vec2::new(320.0, 400.0)).settle();
+        let tile = fixture.by_label(&first_name).and_then(|tile| fixture.visible(&tile)).expect("the first gray is visible");
+        tile.rect.width()
+    };
+    let small = TileZoom::bounded(0.25, 5.0, 1.0 / 12.0, 1.0 / 3.0);
+    assert!(width(0.25, Some(small)) < width(1.0 / 3.0, Some(small)), "a range that reaches 0.25 draws smaller swatches at 0.25");
+    assert_eq!(width(0.1, Some(small)), width(0.25, Some(small)), "a zoom below the host's floor draws at the floor");
+    assert_eq!(width(0.25, None), width(1.0 / 3.0, None), "the default range keeps its floor of a third");
+}
+
 /// Through the panel, a selected swatch deleted reports one `Delete`, and a swatch dragged onto another group's header
 /// reports one `MoveTo` the host can run; New Swatch from the menu reports an `Add` in the selected swatch's group under
 /// the next free numbered name. The slots of multi-swatch moves are checked in library.rs.
@@ -2218,7 +2433,7 @@ fn a_click_uses_every_kind_of_swatch() {
         seen.borrow_mut().extend(out.used.map(|(at, color, _)| (at.index, color.is_some())));
     });
     fixture.room(Vec2::new(320.0, 400.0)).settle();
-    for name in ["Red, #ff0000", "Fade", "Dots", "None"] {
+    for name in ["Red, #ff0000", "Fade", "Dots", "None, No Color"] {
         let swatch = fixture.by_label(name).expect("the swatch");
         fixture.click(&swatch).settle();
     }
@@ -2630,6 +2845,42 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     }
 }
 
+/// The Info panel over white and the palette index `index`, settled.
+fn info_runs(index: Option<Option<u8>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let color = craft_color_ui::ui::InfoColor::from_parts([255, 255, 255], [0, 0, 0, 0]);
+        let readings = craft_color_ui::ui::InfoReadings::new().color(Some(color)).index(index).document(Some([640, 480]));
+        let _ = craft_color_ui::ui::InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.settle();
+    fixture
+}
+
+/// An Indexed Color document's palette index shows as an Idx row under R, G and B, its value right of its label; a
+/// dash off the canvas.
+#[trial]
+fn the_info_panel_shows_a_palette_index_under_rgb_when_given_one() {
+    let fixture = info_runs(Some(Some(7)));
+    let [b, idx, c] = ["B", "Idx", "C"].map(|name| run(&fixture, name));
+    let value = run(&fixture, "7");
+    assert!(idx.top() > b.top(), "the Idx row sits under B: {b:?} {idx:?}");
+    assert!(idx.right() < c.left(), "the Idx row is in the RGB half: {idx:?} {c:?}");
+    assert!(value.left() > idx.right() && (value.center().y - idx.center().y).abs() < 2.0, "the index sits beside its label: {value:?}");
+    let blank = info_runs(Some(None));
+    let idx = run(&blank, "Idx");
+    let dash =
+        blank.texts().iter().any(|run| run.text == "\u{2013}" && run.rect.left() > idx.right() && (run.rect.center().y - idx.center().y).abs() < 2.0);
+    assert!(dash, "off the canvas the Idx row shows a dash");
+}
+
+/// Without a palette index the Info panel has no Idx row.
+#[trial]
+fn the_info_panel_has_no_idx_row_without_a_palette_index() {
+    let fixture = info_runs(None);
+    assert!(!fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == "Idx"), "no Idx row");
+    assert!(fixture.by_label("Idx").is_none(), "no Idx field");
+}
+
 /// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep
 /// no values; without it the colour values come back.
 #[trial]
@@ -2694,6 +2945,40 @@ fn the_color_guide_end_labels_sit_at_the_two_sides_of_the_grid() {
     let (shades, tints) = (run("Shades"), run("Tints"));
     assert!(shades.left() <= grid.left() + 1.0 && shades.right() < grid.center().x, "Shades {shades:?} starts at the left edge of {grid:?}");
     assert!(tints.right() >= grid.right() - 1.0 && tints.left() > grid.center().x, "Tints {tints:?} ends at the right edge of {grid:?}");
+}
+
+/// Canceling the Rule popup retains the guide and the cells picked before the popup opened.
+#[trial]
+fn a_harmony_rule_popup_cancels_without_losing_the_rule_or_picked_cells() {
+    for select_cell in [true, false] {
+        let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let (state, picked) = &mut *held;
+            let _ = HarmonyPanel::new(Bind::bound(state), Bind::bound(picked), RED).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        if select_cell {
+            let grid = fixture.by_label("Variations").expect("the variation grid");
+            let cell = fixture
+                .by_role(Role::LIST_BOX_OPTION)
+                .into_iter()
+                .find(|cell| grid.rect.contains(cell.center()))
+                .expect("a variation cell inside the grid");
+            fixture.click(&cell).settle();
+            assert!(!state.borrow().1.cells().is_empty(), "the click picked a real variation cell");
+        }
+        let before = state.borrow().clone();
+        let rule = fixture.by_label("Rule").expect("the Rule picker");
+        fixture.click(&rule).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*state.borrow(), before, "Escape preserves the rule and complete picked-cell state");
+        let rule = fixture.by_label("Rule").expect("the Rule picker remains available");
+        fixture.click(&rule).key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        assert_ne!(state.borrow().0.rule, before.0.rule, "Enter commits the chosen rule");
+        assert!(state.borrow().1.cells().is_empty(), "a committed rule change clears the old cells");
+    }
 }
 
 /// The Color Guide's variation cells stand apart: each cell's left edge lies right of the cell before it on its row,
@@ -2828,4 +3113,40 @@ fn a_current_colors_pick_is_marked_at_the_end_it_moved() {
         assert!(ring_at(&mut fixture, end), "Alt {alt}: the picked colour is marked at the end it moved");
         assert!(!ring_at(&mut fixture, picked), "Alt {alt}: the drag's point no longer shows the picked colour");
     }
+}
+
+/// Kind marks describe the swatch even when all the palette's colours are identical.
+#[trial]
+fn a_palette_describes_global_and_spot_swatches() {
+    use craft_ui::choice::CellMarks;
+
+    let mut fixture = Fixture::new(|ui| {
+        let swatches = [(Label::from("Plain"), BLUE), (Label::from("Linked"), BLUE), (Label::from("Ink"), BLUE)];
+        let _ = SwatchPalette::new("Swatches", Bind::given(RED), &swatches)
+            .swatch_kinds(&[SwatchKind::Process, SwatchKind::Global, SwatchKind::Spot])
+            .show(ui);
+        // Palette kinds cannot carry an inverted flag. The shared table can combine both on the same cell.
+        let combined = [(Label::from("Reversed"), BLUE)];
+        let _ = SwatchTable::new("Combined marks", &combined).marks(|_| CellMarks::default().spot(true).inverted(true)).show_all(ui);
+    });
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), "@id\tchoice.inverted\tInvertiert\n".to_owned(), String::new())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let german = i18n.from_code("de").expect("the test language");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(std::sync::Arc::new(i18n))
+        .build()
+        .with_lang(german);
+    fixture.host(std::sync::Arc::new(host)).room(PALETTE_WIDE).settle();
+
+    let tree = fixture.tree();
+    let [plain, global, spot, combined] = ["Plain", "Linked", "Ink", "Reversed"].map(|name| {
+        let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} swatch is in the tree"));
+        assert_eq!(tree.role_of(cell.node), Some(Role::LIST_BOX_OPTION));
+        assert_eq!(tree.value_of(cell.node), Some(BLUE.to_hex().as_str()));
+        tree.description_of(cell.node).unwrap_or_default().to_lowercase()
+    });
+    assert!(!plain.contains("global") && !plain.contains("spot"), "the ordinary swatch has no kind mark: {plain:?}");
+    assert!(global.contains("global") && !global.contains("spot"), "the linked swatch describes its global kind: {global:?}");
+    assert!(spot.contains("spot") && !spot.contains("global"), "the ink swatch describes its spot kind: {spot:?}");
+    assert!(combined.contains("spot") && combined.contains("invertiert"), "both the spot kind and translated inverted mark are read: {combined:?}");
 }
