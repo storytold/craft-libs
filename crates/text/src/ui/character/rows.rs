@@ -709,7 +709,11 @@ pub(crate) fn family_field_keyed(
                 .sets(source.sets)
                 .scripts(source.scripts)
                 .filter_layout(source.filter_layout)
+                .sample_texts(source.sample_texts)
                 .host(source.host);
+            if let Some(save) = source.popup_size.clone() {
+                field = field.remember_popup_size(save);
+            }
             if let Some(key) = source.current_host.clone() {
                 field = field.current_host(key);
             }
