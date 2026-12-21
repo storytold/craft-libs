@@ -116,7 +116,7 @@ impl RowInput {
     /// `Focus`, the app) was aimed at, and the key runs it.
     pub(crate) fn of<C: Component>(cx: &mut Cx<'_, C>, level: &MenuLevel) -> RowInput {
         // The rest restarts at each move: a tracked read.
-        let moving = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
+        let moving = crate::runtime::pointer::position_changed(&cx.core.ctx);
         // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
         // the pass's resolution of what lies under the pointer answers for it.
         let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
@@ -943,22 +943,20 @@ impl Component for MenuItem<'_> {
         let heading = level.aimed(cx.id);
         let rested = {
             let rest = cx.memory::<Rest>();
-            // The rest starts at the pointer's last move over the row.
-            if hovered && moving {
-                rest.since = Some(now);
-                rest.taken = false;
-                0.0
-            } else if hovered {
-                now - *rest.since.get_or_insert(now)
-            } else {
+            // Scrolling can put a submenu under a still pointer. Only start the rest when the pointer
+            // moves over the row, or the child can take focus and pin the row while the user wheels past.
+            if !hovered {
                 rest.since = None;
                 rest.taken = false;
-                0.0
+            } else if moving {
+                rest.since = Some(now);
+                rest.taken = false;
             }
+            rest.since.map(|since| now - since)
         };
         // The pointer takes the level over once per stay on the row, when the aim lets it: a pointer resting since then
         // does not take it back from a row that a click, a letter or a key made active after.
-        let takes_over = hovered && (!heading || rested >= AIM_REST) && !cx.memory::<Rest>().taken;
+        let takes_over = rested.is_some_and(|time| !heading || time >= AIM_REST) && !cx.memory::<Rest>().taken;
         if takes_over {
             cx.memory::<Rest>().taken = true;
         }
@@ -977,7 +975,10 @@ impl Component for MenuItem<'_> {
         self.active = enabled && active;
         self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
         // A crossed row waits for the rest to end: one pass when it does.
-        if hovered && heading && rested < AIM_REST {
+        if heading
+            && let Some(rested) = rested
+            && rested < AIM_REST
+        {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
         }
         let typed = enabled && level.take_run(cx.id);

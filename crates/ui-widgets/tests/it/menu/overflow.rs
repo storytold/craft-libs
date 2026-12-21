@@ -165,8 +165,7 @@ fn menu_scroll_strips_only_show_whole_rows() {
     assert!(clipped_rows > 0, "the fixture puts at least one row across a strip boundary");
 }
 
-#[trial]
-fn a_submenu_closes_when_its_row_scrolls_out_of_the_menus_view() {
+fn long_menu_with_submenu() -> (Fixture, Id) {
     let menu = Rc::new(Cell::new(None));
     let seen = Rc::clone(&menu);
     let mut fixture = Fixture::new(move |ui| {
@@ -186,6 +185,26 @@ fn a_submenu_closes_when_its_row_scrolls_out_of_the_menus_view() {
     let opener = fixture.by_label("Open").expect("the opener");
     fixture.click(&opener).settle();
     let menu = menu.get().expect("the menu's id");
+    (fixture, menu)
+}
+
+#[trial]
+fn a_submenu_scrolling_under_a_still_pointer_waits_for_the_pointer_to_move() {
+    let (mut fixture, _) = long_menu_with_submenu();
+    let first = fixture.by_label(&row(0)).expect("first row").center();
+    let more = fixture.by_label("More").expect("submenu row").center();
+    fixture.frame(vec![pointer::moved(first)]).settle();
+    fixture.frame(vec![pointer::wheel(first.y - more.y)]).settle();
+    let scrolled = fixture.by_label("More").expect("the submenu row scrolled into place");
+    assert!(scrolled.rect.contains(first), "the wheel moved the submenu row under the pointer");
+    assert!(fixture.by_label("Inside").is_none(), "scrolling past a submenu must not open it");
+    fixture.frame(vec![pointer::moved(first + egui::vec2(1.0, 0.0))]).settle();
+    assert!(fixture.by_label("Inside").is_some(), "moving on the row opens it");
+}
+
+#[trial]
+fn a_submenu_closes_when_its_row_scrolls_out_of_the_menus_view() {
+    let (mut fixture, menu) = long_menu_with_submenu();
     let more = fixture.by_label("More").expect("the menu is open").center();
     fixture.frame(vec![pointer::moved(more)]).idle(1);
     assert!(fixture.by_label("Inside").is_some(), "premise: the submenu is open");
