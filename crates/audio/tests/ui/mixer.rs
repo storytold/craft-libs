@@ -1154,6 +1154,17 @@ fn left_and_right_move_between_the_faders_of_a_strip_row_and_up_and_down_step_th
 /// against a move that saw only the strips the row built, so Right from the last strip in view fell to its own mute.
 #[trial]
 fn left_and_right_walk_the_faders_of_strips_the_row_has_not_built() {
+    walk_faders(false);
+}
+
+/// A memoized body and the lazy strip around it can report the same focus stops to the scroll area.
+/// The next strip is outside both, in either direction.
+#[trial]
+fn left_and_right_walk_past_the_last_visible_memoized_strip() {
+    walk_faders(true);
+}
+
+fn walk_faders(memo: bool) {
     use craft_behavior::Roving;
     use craft_behavior::nav::NavShape;
     use egui::{Key, Modifiers};
@@ -1163,20 +1174,29 @@ fn left_and_right_walk_the_faders_of_strips_the_row_has_not_built() {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
             Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
                 StripRow::new("Mixer").automation_key("mixer").fixed(1).show(ui, &ids, |ui, index| {
-                    let key = move |what: &str| format!("mixer.{index}.{what}");
-                    ChannelStrip::new("Strip", format!("Insert {index}"))
-                        .layout(StripLayout::Desk)
-                        .width(if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow })
-                        .switches(move |ui, _| {
-                            let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(key("mute")).show(ui);
-                        })
-                        .fader_meter(fader_meter(
-                            move |ui| {
-                                let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
-                            },
-                            |_| {},
-                        ))
-                        .show(ui);
+                    let draw = |at: &mut usize, ui: &mut egui::Ui| {
+                        let index = *at;
+                        let key = move |what: &str| format!("mixer.{index}.{what}");
+                        ChannelStrip::new("Strip", format!("Insert {index}"))
+                            .layout(StripLayout::Desk)
+                            .width(if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow })
+                            .switches(move |ui, _| {
+                                let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(key("mute")).show(ui);
+                            })
+                            .fader_meter(fader_meter(
+                                move |ui| {
+                                    let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
+                                },
+                                |_| {},
+                            ))
+                            .show(ui);
+                    };
+                    if memo {
+                        craft_ui::contract::MemoView::new(("strip", index), index, draw).shown_out_of_view().show(ui);
+                    } else {
+                        let mut at = index;
+                        draw(&mut at, ui);
+                    }
                 });
             });
         });
@@ -1331,6 +1351,44 @@ fn walked_desk() -> (Fixture, Rc<RefCell<[f64; 2]>>) {
 /// The access node keyed `key`.
 fn node_keyed(fixture: &Fixture, key: &str) -> craft_ui::testing::access::NodeKey {
     fixture.tree().find_key(key).first().copied().unwrap_or_else(|| panic!("{key} shows"))
+}
+
+/// A short desk shows a strip's head but hides the first control beneath it. A move into that
+/// control must scroll it into view even when none of its hit area is currently visible.
+#[trial]
+fn down_in_a_short_strip_reveals_a_fully_hidden_control() {
+    use craft_behavior::Roving;
+    use craft_behavior::nav::NavShape;
+    use egui::{Key, Modifiers};
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Row::new().fill_width().room_height(260.0).roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+                ChannelStrip::new("Master", "Master")
+                    .layout(StripLayout::Desk)
+                    .width(StripWidth::MasterNarrow)
+                    .automation_key("master")
+                    .name_turn(NameTurn::Upward)
+                    .head(|ui, _| {
+                        Text::new("M").show(ui);
+                    })
+                    .switches(|ui, _| {
+                        let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key("master.mute").show(ui);
+                    })
+                    .show(ui);
+            });
+        });
+    });
+    // At a fractional height the least move can round short and cut the switch off at the bottom.
+    for height in [60.0, 59.75] {
+        fixture.room(Vec2::new(300.0, height)).settle();
+        let target = fixture.target(node_keyed(&fixture, "master.select")).expect("the strip head");
+        fixture.access(AccessActionKind::Focus, &target).settle();
+        let mute = node_keyed(&fixture, "master.mute");
+        assert!(fixture.tree().clipped(mute), "the mute is outside the short desk");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), mute);
+        assert!(!fixture.tree().clipped(mute), "the mute scrolls fully into view");
+    }
 }
 
 /// Journey 17: the next strip's peak can sit just below the master's, much nearer than the centre of a tall

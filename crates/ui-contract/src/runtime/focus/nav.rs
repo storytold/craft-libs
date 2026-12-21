@@ -1388,7 +1388,11 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
 /// Applies a roving move of the group that `from` belongs to. `None` when `from` is no group member or the
 /// group does not take the move; the caller then routes the move to the component.
 pub(crate) fn roving_move(ctx: &Context, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<()> {
-    let bounds = crate::runtime::pointer::stop_bounds(ctx);
+    // Up and Down in a declared column can reveal a member beyond the viewport. Its hit area
+    // may be completely clipped, so navigate by the controls' layout before scrolling them in.
+    let column_move =
+        matches!(mv, NavMove::Up | NavMove::Down) && super::with(ctx, |state| state.find_stop(from).is_some_and(|rec| rec.stop.column.is_some()));
+    let bounds = crate::runtime::pointer::stop_bounds(ctx, column_move);
     let beside = crate::runtime::lazy::beside(ctx, from);
     let acts = super::with(ctx, |state| state.roving_move(from, (mv, mods, horizontal), &bounds, beside.as_ref()))?;
     super::apply(ctx, acts);

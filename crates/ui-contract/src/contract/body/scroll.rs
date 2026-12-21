@@ -70,6 +70,21 @@ pub(super) fn placed_offset(offset: ScrollPos, pixels_per_point: f32) -> Vec2 {
     Vec2::new(place(offset.x), place(offset.y))
 }
 
+/// A reveal asks for a move from where the content is painted, but a fractional scroll offset can
+/// round the jump short of that edge. In that case move one more physical pixel, only if there is
+/// room on the far side of the control. An item as tall as the view must not bounce between edges.
+pub(super) fn reveal_offset(from: ScrollPos, by: Vec2, spare: Vec2, pixels_per_point: f32) -> ScrollPos {
+    let mut to = ScrollPos { x: from.x + f64::from(by.x), y: from.y + f64::from(by.y) };
+    let moved = placed_offset(to, pixels_per_point) - placed_offset(from, pixels_per_point);
+    let pixel = 1.0 / pixels_per_point;
+    let extra = |asked: f32, placed: f32, room: f32| {
+        if room >= pixel && (asked - placed) * asked > 0.0 { f64::from(pixel.copysign(asked)) } else { 0.0 }
+    };
+    to.x += extra(by.x, moved.x, spare.x);
+    to.y += extra(by.y, moved.y, spare.y);
+    to
+}
+
 /// Where the keyed children of a scroll area started in the last real run that laid its content out, from the
 /// content's start, with the view that run showed: the area's record for `BodyCx::child_at_view_start` and the room
 /// past the end (`PastEnd`) of a measuring run.

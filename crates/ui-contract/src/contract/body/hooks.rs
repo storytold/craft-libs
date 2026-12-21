@@ -1261,15 +1261,15 @@ impl BodyHooks<'_> {
             let rtl = core.env.direction().is_rtl();
             let id = core.id;
             let from = super::scroll::queued_jump(&core.ctx, id).unwrap_or(self.offset);
-            let mut offset = from;
-            offset.y += f64::from(by.y);
-            offset.x += f64::from(if rtl { -by.x } else { by.x });
+            let pixels_per_point = core.ctx.pixels_per_point();
+            let by = Vec2::new(if rtl { -by.x } else { by.x }, by.y);
+            let offset = super::scroll::reveal_offset(from, by, view.size() - rect.size(), pixels_per_point);
             let offset = self.clamped(scroll, view.size(), offset);
             // A reveal of what the view shows moves nothing: no jump, so no repeated pass.
             if offset != from {
                 super::scroll::queue_jump(&core.ctx, id, offset);
             }
-            let moved = Vec2::new((offset.x - from.x) as f32, (offset.y - from.y) as f32);
+            let moved = placed_offset(offset, pixels_per_point) - placed_offset(from, pixels_per_point);
             let moved = Vec2::new(if rtl { -moved.x } else { moved.x }, moved.y);
             core.forwarded_reveal = Some(rect.translate(-moved).intersect(view));
         }

@@ -1577,13 +1577,15 @@ pub(crate) fn beside(ctx: &Context, stop: crate::runtime::focus::StopKey) -> Opt
             let x = if siblings.rtl { rect.max.x - here.rect.max.x } else { rect.min.x - here.rect.min.x };
             Vec2::new(x, rect.min.y - here.rect.min.y)
         };
-        let unbuilt: SmallVec<[(Id, Vec2); 2]> = [at.checked_sub(1), at.checked_add(1)]
-            .into_iter()
-            .flatten()
-            .filter_map(|index| siblings.children.get(index))
-            .filter(|child| !child.ran)
-            .map(|child| (child.id, from_start(child.rect)))
-            .collect();
+        // A memoized view inside a lazy child can register exactly the same stops. Both take a place
+        // in the scroll area, in completion order. Look past the matching wrapper whichever one the
+        // lookup found, without skipping a distinct built neighbour.
+        let wrapper =
+            |child: &Child| child.ran && store.entries.get(&child.id).is_some_and(|other| other.focus.stop_keys().eq(entry.focus.stop_keys()));
+        let before = siblings.children.iter().take(at).rev().find(|child| !wrapper(child));
+        let after = siblings.children.iter().skip(at.saturating_add(1)).find(|child| !wrapper(child));
+        let unbuilt: SmallVec<[(Id, Vec2); 2]> =
+            [before, after].into_iter().flatten().filter(|child| !child.ran).map(|child| (child.id, from_start(child.rect))).collect();
         (!unbuilt.is_empty()).then(|| Beside { stops: entry.focus.stop_keys().collect(), unbuilt })
     })
 }
