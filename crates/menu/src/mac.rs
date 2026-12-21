@@ -317,11 +317,11 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
 #[cfg(feature = "suite")]
 #[craft_ui::testing::trial]
 fn only_shortcuts_appkit_takes_are_key_equivalents() {
-    let item = |s: &str| Item::new("view.x", "X").shortcut(Chord::parse(s).unwrap());
-    assert!(key_equivalent(&item("Cmd+N")).is_some(), "⌘N is a key equivalent");
-    assert!(key_equivalent(&item("Cmd+F25")).is_none(), "AppKit has no code for F25");
-    assert!(key_equivalent(&item("Cmd+Menu")).is_none(), "nor for the context-menu key");
-    assert!(key_equivalent(&item("F7")).is_none(), "a tool key is no key equivalent");
+    let item = |mods: Mods, key: Key| Item::new("view.x", "X").shortcut(Chord::new(mods, key));
+    assert!(key_equivalent(&item(Mods::CMD, Key::N)).is_some(), "⌘N is a key equivalent");
+    assert!(key_equivalent(&item(Mods::CMD, Key::F25)).is_none(), "AppKit has no code for F25");
+    assert!(key_equivalent(&item(Mods::CMD, Key::Menu)).is_none(), "nor for the context-menu key");
+    assert!(key_equivalent(&item(Mods::default(), Key::F7)).is_none(), "a tool key is no key equivalent");
     assert!(key_equivalent(&Item::new("view.x", "X")).is_none(), "nor is no shortcut");
 }
 
