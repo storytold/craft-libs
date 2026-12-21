@@ -720,14 +720,17 @@ impl<'a> PianoRoll<'a> {
         Layout { ruler, gutter, grid, lane, corner, rows }
     }
 
-    /// The top key that answers `show_keys`: the keys centred in the rows, or the highest at the top when they are
-    /// more than the rows show; none without a request.
+    /// Centre a requested range, or start at its highest key if it does not fit. A restored scroll
+    /// position can also leave empty rows below the lowest key after a resize or zoom.
     fn requested_top(&self, layout: &Layout) -> Option<f32> {
         if self.fit_keyboard {
             return None;
         }
-        let wanted = self.show_keys.as_ref()?;
         let rows = layout.rows;
+        let Some(wanted) = &self.show_keys else {
+            let top = rows.clamp_top(rows.top_key, layout.grid.height());
+            return (top != rows.top_key).then_some(top);
+        };
         let (lo, hi) = ((*wanted.start()).max(rows.lo), (*wanted.end()).min(rows.hi));
         if lo > hi {
             return None;
@@ -1722,7 +1725,7 @@ impl Component for PianoRoll<'_> {
         };
         let Some(axis) = time_axis(&cx.env) else { return };
         let mut layout = self.layout(rect, cx.style);
-        // A `show_keys` request moves the rows before they are laid out; `update` writes it to the bound top key.
+        // Position hit targets and notes together. Update writes the corrected position back to the host.
         if let Some(top) = self.requested_top(&layout) {
             self.top = Some(top);
             layout = self.layout(rect, cx.style);

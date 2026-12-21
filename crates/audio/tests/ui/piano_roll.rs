@@ -899,6 +899,18 @@ fn a_slice_released_in_the_lane_cuts_only_the_rows_shown_in_the_grid() {
     assert_eq!(slices[0].0, wanted, "the cut takes the rows the grid shows and no hidden one");
 }
 
+/// A saved scroll position can become too low when more rows fit in the viewport.
+#[trial]
+fn restoring_a_low_scroll_position_keeps_the_last_note_against_the_lane() {
+    let notes = vec![PianoNote::new(7, beats(1), BEAT, 0)];
+    let roll = Roll::new(Setup { notes, gutter: Some(0..=127), levels: true, top: 0.0, ..Setup::default() });
+    let grid = roll.part(PartKey::new("grid"));
+    let key = roll.fixture.part_rect(roll.id().with("keys"), PartKey::new("key").at(0)).expect("bottom row");
+    assert!((roll.note(0).bottom() - grid.bottom()).abs() < 0.5);
+    assert!((key.bottom() - grid.bottom()).abs() < 0.5);
+    assert!(roll.host.borrow().top > 0.0);
+}
+
 /// Both ends of a fitted keyboard remain playable after a resize, including when the ordinary
 /// minimum zoom would hide the last pitch. A box ending in the level lane hits no hidden key.
 #[trial]
