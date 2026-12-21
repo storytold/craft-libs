@@ -1,9 +1,10 @@
 //! `SwatchPalette`: a wrapping grid of colour cells that chooses one colour. Its table of cells is
 //! `craft_ui::choice::SwatchTable`.
 
+use crate::palette::SwatchKind;
 use craft_behavior::{EditEvent, IconId, Mixed, Selection};
 use craft_theme::Srgba;
-use craft_ui::choice::{SwatchRoom, SwatchSpacing, SwatchTable, SwatchTableOutput};
+use craft_ui::choice::{CellMarks, SwatchRoom, SwatchSpacing, SwatchTable, SwatchTableOutput};
 use craft_ui::contract::{ActivateOn, Bind, Held, LeadOnOpen, ListDrag, NoValue, Outcome, Pattern, Show as _, ShowContainer as _, SpaceAction};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
@@ -19,6 +20,9 @@ pub(crate) mod stories;
 
 /// The table's drag mapper, type-erased so the palette needs no payload parameter.
 type TableMap = Arc<dyn for<'t> Fn(SwatchTable<'t>) -> SwatchTable<'t>>;
+
+/// The color a cell draws in place of its own (`SwatchPalette::drawn`).
+type DrawnFn<'a> = Box<dyn Fn(PaletteCell) -> Option<Srgba> + 'a>;
 
 /// What a [`SwatchPalette`] reports.
 #[derive(Debug)]
@@ -81,6 +85,7 @@ pub struct SwatchPalette<'a> {
     label: Label,
     color: PaletteColor<'a>,
     swatches: &'a [(Label, Srgba)],
+    swatch_kinds: Option<&'a [SwatchKind]>,
     selected_swatch: Option<usize>,
     /// Whether the bound color selects a swatch when `selected_swatch` selects none.
     select_by_color: bool,
@@ -96,6 +101,7 @@ pub struct SwatchPalette<'a> {
     other: Option<(String, Label)>,
     /// The recent row: its caption and colours.
     recent: Option<(Label, &'a [Srgba])>,
+    drawn: Option<DrawnFn<'a>>,
 }
 
 /// What a palette binds: a colour, or a colour that may be none.
@@ -160,6 +166,7 @@ impl<'a> SwatchPalette<'a> {
             label: label.into(),
             color: PaletteColor::Color(Held::new(color)),
             swatches,
+            swatch_kinds: None,
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
@@ -169,6 +176,7 @@ impl<'a> SwatchPalette<'a> {
             drag: None,
             other: None,
             recent: None,
+            drawn: None,
         }
     }
 
@@ -180,6 +188,7 @@ impl<'a> SwatchPalette<'a> {
             label: label.into(),
             color: PaletteColor::Optional(color),
             swatches,
+            swatch_kinds: None,
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
@@ -189,7 +198,15 @@ impl<'a> SwatchPalette<'a> {
             drag: None,
             other: None,
             recent: None,
+            drawn: None,
         }
+    }
+
+    /// Supplies the kind of each swatch by its index in the palette. Entries without a kind use
+    /// `SwatchKind::Process`.
+    pub fn swatch_kinds(mut self, kinds: &'a [SwatchKind]) -> Self {
+        self.swatch_kinds = Some(kinds);
+        self
     }
 
     /// Selects the entry at `index` when the host knows the swatch's identity. The palette uses the
@@ -260,12 +277,21 @@ impl<'a> SwatchPalette<'a> {
         self
     }
 
+    /// The color each cell draws, the recent row's included, in place of its own: a host previews how a color comes out
+    /// (its nearest printable one). `None` draws the cell's own color. Display only: a pick, the selection, the names
+    /// and the accessible values keep the host's colors.
+    pub fn drawn(mut self, drawn: impl Fn(PaletteCell) -> Option<Srgba> + 'a) -> Self {
+        self.drawn = Some(Box::new(drawn));
+        self
+    }
+
     /// Shows the palette.
     pub fn show(self, ui: &mut Ui) -> SwatchPaletteOutput {
         let SwatchPalette {
             label,
             mut color,
             swatches,
+            swatch_kinds,
             selected_swatch,
             select_by_color,
             spacing,
@@ -275,6 +301,7 @@ impl<'a> SwatchPalette<'a> {
             drag,
             other,
             recent,
+            drawn,
         } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
@@ -303,6 +330,19 @@ impl<'a> SwatchPalette<'a> {
                     .space(SpaceAction::ActivateLead)
                     .primary_picks(false)
                     .selection(Bind::bound(&mut current));
+                if let Some(kinds) = swatch_kinds {
+                    table = table.marks(move |&at| {
+                        let marks = CellMarks::default();
+                        match kinds.get(at).filter(|_| at < swatches.len()) {
+                            Some(SwatchKind::Global) => marks.global(true),
+                            Some(SwatchKind::Spot) => marks.spot(true),
+                            _ => marks,
+                        }
+                    });
+                }
+                if let Some(drawn) = &drawn {
+                    table = table.drawn(move |&at| drawn(PaletteCell::Swatch(at)));
+                }
                 if let Some(index) = preferred {
                     table = table.rows_stamp(index as u64).lead_on_open(LeadOnOpen::Selected);
                 }
@@ -325,15 +365,18 @@ impl<'a> SwatchPalette<'a> {
             if let Some((caption, _)) = &recent {
                 Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                 let mut current = cell_of(&recent_cells, bound);
-                let row = SwatchTable::new(caption.clone(), &recent_cells)
+                let mut row = SwatchTable::new(caption.clone(), &recent_cells)
                     .tips(true)
                     .wells(wells)
                     .follow_width(follow_width)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
                     .primary_picks(false)
-                    .selection(Bind::bound(&mut current))
-                    .show_all(ui);
+                    .selection(Bind::bound(&mut current));
+                if let Some(drawn) = &drawn {
+                    row = row.drawn(move |&at| drawn(PaletteCell::Recent(at)));
+                }
+                let row = row.show_all(ui);
                 if let Some((at, (_, picked))) = picked_cell(&row, ui).and_then(|at| recent_cells.get(at).map(|cell| (at, cell))) {
                     pick = Some(Pick::Color(*picked, PaletteCell::Recent(at)));
                 }

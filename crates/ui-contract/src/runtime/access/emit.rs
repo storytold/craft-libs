@@ -42,6 +42,9 @@ pub(crate) struct Own<'a> {
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
+    /// The node's control takes no input: the inner component it stands for is disabled, or the component's own
+    /// text part is declared disabled.
+    pub input_disabled: bool,
     pub read_only: bool,
     pub focusable: bool,
     pub clickable: bool,
@@ -300,32 +303,44 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     if own.names_nothing {
         name.text = None;
     }
-    let description = access
+    let described = access
         .description
         .as_deref()
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        // The tooltip a sighted user sees describes the node: the given one, else the whole text of a cut run
-        // (`contract::tooltip`), which describes it where it is not already its name.
-        .or_else(|| match own.tooltip {
-            Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
-            None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
-        });
+        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
+    // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
+    // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
+    // shows it (`contract::tooltip`).
+    let cut = own
+        .elided
+        .map(str::trim)
+        .filter(|cut| !cut.is_empty() && ![name.text.as_deref(), described].into_iter().flatten().any(|read| read.contains(cut)));
+    let description = match (described, cut) {
+        // A description that ends its own sentence is not given a second full stop.
+        (Some(described), Some(cut)) => {
+            let described = described.trim_end();
+            let described = described.strip_suffix('.').unwrap_or(described);
+            Some(format!("{described}. {cut}"))
+        }
+        (described, cut) => described.or(cut).map(str::to_owned),
+    };
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
     relations.labelled_by.extend(name.labelled_by.iter().copied());
     relations.controls.extend(own.popups.iter().filter(|popup| popup.open).map(|popup| layer_root(popup.id)));
     let numeric = access.numeric.as_ref();
-    let rect = access.bounds.unwrap_or(own.rect);
+    // `own.rect` already holds the node's own bounds (`Access::bounds`), out of the component's sublayer.
+    let rect = own.rect;
     let mut spec = NodeSpec::new(own.role);
     spec.author_id = own.automation_key.map(std::sync::Arc::from);
     spec.rect = Some(rect);
     spec.clip = own.clip;
     spec.hidden = name.hidden;
     spec.label = name.text.clone();
-    spec.description = description.map(str::to_owned);
+    spec.description = description;
     spec.placeholder = access.placeholder.clone();
     spec.value = access.value.clone();
     spec.color = access.color;
@@ -395,8 +410,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             description: spec.description.clone(),
             unnamed,
             inner_stop: None,
-            focusable: own.focusable || crate::runtime::focus::has_reachable_stop(ctx, own.id),
-            disabled: !own.enabled,
+            focusable: scope::is_focusable(ctx, own.id, own.focusable),
+            disabled: !own.enabled || own.input_disabled,
             arranged: false,
             display: own.display,
         },

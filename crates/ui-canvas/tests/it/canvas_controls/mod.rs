@@ -3,6 +3,10 @@
 pub(crate) mod brush;
 pub(crate) mod brush_resize_axis;
 
+pub(crate) mod brush_resize;
+
+pub(crate) mod brush_resize_fractional;
+
 pub(crate) mod caps_lock_precise_brush_tip;
 
 pub(crate) mod grid;
@@ -20,6 +24,8 @@ pub(crate) mod outline;
 pub(crate) mod precise_painting_crosshair;
 
 pub(crate) mod smart_guide_label;
+
+pub(crate) mod source_marker;
 
 pub(crate) mod task_bar;
 

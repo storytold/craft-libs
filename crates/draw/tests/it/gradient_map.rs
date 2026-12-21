@@ -236,3 +236,38 @@ fn dialog_same_pass_options_only_edit_preserves_stops() {
     assert!(held.value.reverse);
     assert!(!held.value.dither);
 }
+
+#[trial]
+fn dialog_access_keys_follow_translated_captions_without_extending_inline_words() {
+    use craft_draw::ui::gradient::map::GradientMapWords;
+    use craft_ui::runtime::env::{Words, WordsOverride, with_env};
+    use std::sync::Arc;
+
+    let words = Arc::new(Words::new(|word| match word.id {
+        "gradientMap.mapping" => Some("Mapa".into()),
+        "gradientMap.options" => Some("Ajustes".into()),
+        "gradientMap.dither" => Some("Suavizar".into()),
+        "gradientMap.reverse" => Some("Sentido".into()),
+        _ => None,
+    }));
+    // An existing caller can still destructure every field of the inline word set.
+    let GradientMapWords { gradient_map, stops: _, preset: _, custom: _, add_stop_hint: _, import_presets: _, reverse: _, dither: _, __words: _ } =
+        GradientMapWords::default();
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Replace(Arc::clone(&words))),
+            |ui| {
+                GradientMapEditor::new(gradient_map.clone(), &GradientMap::default()).dialog(true).show(ui);
+            },
+        );
+    });
+    fixture.room(egui::vec2(500.0, 400.0)).settle();
+    for caption in ["Mapa", "Ajustes"] {
+        assert!(fixture.texts().iter().any(|run| run.text == caption));
+    }
+    for (caption, expected) in [("Suavizar", 's'), ("Sentido", 'e')] {
+        let checkbox = fixture.by_label(caption).unwrap();
+        assert_eq!(fixture.tree().access_key_of(checkbox.node).map(|key| key.to_ascii_lowercase()), Some(expected));
+    }
+}

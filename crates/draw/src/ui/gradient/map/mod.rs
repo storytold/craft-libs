@@ -61,8 +61,6 @@ craft_ui::words! {
     pub struct GradientMapWords {
         /// The editor's group.
         gradient_map: "gradientMap.title" = "Gradient Map";
-        mapping: "gradientMap.mapping" = "Mapping";
-        options: "gradientMap.options" = "Options";
         /// The stop bar.
         stops: "gradientMap.stops" = "Gradient stops";
         /// The preset picker.
@@ -77,6 +75,14 @@ craft_ui::words! {
         reverse: "gradientMap.reverse" = "Reverse";
         /// The Dither option.
         dither: "gradientMap.dither" = "Dither";
+    }
+}
+
+craft_ui::words! {
+    /// Headings used only by the opt-in dialog.
+    pub(crate) struct GradientMapDialogWords {
+        mapping: "gradientMap.mapping" = "Mapping";
+        options: "gradientMap.options" = "Options";
     }
 }
 
@@ -194,14 +200,16 @@ impl<'a> GradientMapEditor<'a> {
         GradientMapOutput { response: shown.output, event, color_requested, import, edit_requested: false }
     }
     fn show_dialog(self, ui: &mut Ui) -> GradientMapOutput {
-        let words = Env::of(ui).words::<GradientMapWords>();
+        let env = Env::of(ui);
+        let words = env.words::<GradientMapWords>();
+        let headings = env.words::<GradientMapDialogWords>();
         let base = self.value.clone();
         let mut next = base.clone();
         let mut changed = false;
         let mut edit_requested = false;
         let mut import = false;
         let shown = Stack::new().label(self.label.clone()).show(ui, |ui, _| {
-            GroupBox::new(words.mapping.clone(), None).show(ui, |ui, cx| {
+            GroupBox::new(headings.mapping.clone(), None).show(ui, |ui, cx| {
                 let source = PresetSource::new(self.presets, PresetFns::new(preset_rows).thumb(paint_preset));
                 let matches = |key: GradientRef| {
                     preset_colors(self.presets, key)
@@ -249,9 +257,20 @@ impl<'a> GradientMapEditor<'a> {
                     changed = true;
                 }
             });
-            GroupBox::new(words.options.clone(), None).show(ui, |ui, _| {
-                let dither = Checkbox::new(Bind::bound(&mut next.dither)).label(words.dither.clone()).access_key('d').show(ui);
-                let reverse = Checkbox::new(Bind::bound(&mut next.reverse)).label(words.reverse.clone()).access_key('r').show(ui);
+            GroupBox::new(headings.options.clone(), None).show(ui, |ui, _| {
+                // The host routes the keys we announce. Use distinct letters from
+                // the actual captions and omit a key if no suitable letter exists.
+                let mut used = None;
+                let mut option = |value: &mut bool, label: &Label| {
+                    let mut check = Checkbox::new(Bind::bound(value)).label(label.clone());
+                    if let Some(key) = option_key(label.as_str(), used) {
+                        used = Some(key);
+                        check = check.access_key(key);
+                    }
+                    check.show(ui)
+                };
+                let dither = option(&mut next.dither, &words.dither);
+                let reverse = option(&mut next.reverse, &words.reverse);
                 if !dither.events.is_empty() || !reverse.events.is_empty() {
                     changed = true;
                 }
@@ -260,6 +279,10 @@ impl<'a> GradientMapEditor<'a> {
         let event = changed.then(|| EditEvent::set(Mixed::Same(base), next, words.gradient_map.as_str().into(), None));
         GradientMapOutput { response: shown.output, event, color_requested: None, import, edit_requested }
     }
+}
+
+fn option_key(caption: &str, used: Option<char>) -> Option<char> {
+    caption.chars().map(|c| c.to_ascii_lowercase()).find(|c| c.is_ascii_alphabetic() && Some(*c) != used)
 }
 
 /// The picker's rows: each group's header, then its presets. A header's key names no preset (`item == usize::MAX`).

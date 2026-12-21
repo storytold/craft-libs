@@ -4,6 +4,7 @@
 extern crate craft_ui_widgets as craft_ui;
 
 pub(crate) mod access;
+pub(crate) mod app_icon;
 pub(crate) mod bars;
 pub(crate) mod body;
 pub(crate) mod buttons;
@@ -35,6 +36,8 @@ pub(crate) mod part_rings;
 pub(crate) mod pickers;
 pub(crate) mod picture;
 pub(crate) mod popover;
+pub(crate) mod primary_role;
+pub(crate) mod progress;
 pub(crate) mod runtime;
 pub(crate) mod segmented;
 pub(crate) mod semibold_tab_look;

@@ -108,3 +108,22 @@ fn the_chosen_type_is_allowed_first() {
     assert_eq!(allowed(&all, &listed, 1), ["ai", "doc", "jpg", "jpeg"]);
     assert_eq!(allowed(&all, &listed, 2), ["jpg", "jpeg", "doc", "ai"]);
 }
+
+/// A Save without a Format menu allows what rfd's panel allowed: every extension of its one type (or of each type when
+/// none has an extension other than `*`), once each; any file when there is no type, a type allows every file, or no
+/// type has an extension.
+#[trial]
+fn a_save_without_a_menu_allows_its_types_extensions_or_any_file() {
+    assert_eq!(plain_allowed(&[]), None, "no type: any file");
+    assert_eq!(plain_allowed(&[Filter::new("PDF", &["pdf"])]), Some(vec!["pdf".to_owned()]));
+    assert_eq!(
+        plain_allowed(&[Filter::new("Picture", &["jpg", ".JPEG", "jpg"])]),
+        Some(vec!["jpg".to_owned(), "jpeg".to_owned()]),
+        "one named type with several extensions"
+    );
+    assert_eq!(plain_allowed(&[Filter::new("All files", &["*"])]), None, "a wildcard allows any file");
+    assert_eq!(plain_allowed(&[Filter::new("PDF", &["pdf"]), Filter::new("All files", &["*"])]), None);
+    assert_eq!(plain_allowed(&[Filter::new("Any", &[])]), None, "a type without an extension allows any file");
+    // Two types with extensions get the menu instead; this helper is not used for them.
+    assert_eq!(entries(&[Filter::new("PDF", &["pdf"]), Filter::new("PNG", &["png"])]).len(), 2);
+}

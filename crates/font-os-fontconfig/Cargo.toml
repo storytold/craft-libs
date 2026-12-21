@@ -1,0 +1,30 @@
+[package]
+name = "craft-font-os-fontconfig"
+description = "The files of the fonts fontconfig has, in one pass over its font set, for craft-font-catalog on Linux and FreeBSD. Empty on other systems."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# The bindings fontique uses, loaded at run time like fontique's, so a system without fontconfig still runs.
+yeslogic-fontconfig-sys = { version = "6", features = ["dlopen"] }
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` can't be lifted for one
+# crate. Fontconfig gives the font set of a newly loaded configuration only through its C
+# functions, so this crate copies the workspace lints with `unsafe_code = "deny"`, and allows it
+# only on the functions that make those calls (AGENTS.md). Keep these tables in step with
+# `[workspace.lints]` in the root Cargo.toml.
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.cargo]
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
