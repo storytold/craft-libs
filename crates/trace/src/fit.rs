@@ -143,10 +143,12 @@ pub(crate) fn fit_closed(pts: &[Point], style: &Style) -> Option<Vec<Cubic>> {
     let mut segs = fit_outline(&pts, style, &mut stats)?;
     // A fit that strayed was replaced by a plain one that nothing has checked: one that strays too
     // (a wild handle on a tiny or ragged loop) gives way to the outline's own points.
-    let followed =
-        resample_closed(&pts, 0.5).map_or_else(|| pts.clone(), |(p, step)| if style.contour { smooth_closed(&p, style.sigma / step) } else { p });
-    if stats.reverted > 0 && !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
-        segs = polygon(&pts, style.tol);
+    if stats.reverted > 0 {
+        let followed =
+            resample_closed(&pts, 0.5).map_or_else(|| pts.clone(), |(p, step)| if style.contour { smooth_closed(&p, style.sigma / step) } else { p });
+        if !all_within(&sample_cubics(&segs, 0.25), &followed, 1.5) {
+            segs = polygon(&pts, style.tol);
+        }
     }
     // A coarse fit of a tiny loop can be a single cubic. A closed editable
     // subpath needs at least two anchors, so that fit would silently discard
