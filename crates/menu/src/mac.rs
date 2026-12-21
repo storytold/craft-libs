@@ -312,6 +312,19 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
         .collect()
 }
 
+/// Closed menus with `update_while_open` enable only items that get a key equivalent: a ⌘ shortcut on a key AppKit
+/// has no code for gets none, so its item keeps the model's state.
+#[cfg(feature = "suite")]
+#[craft_ui::testing::trial]
+fn only_shortcuts_appkit_takes_are_key_equivalents() {
+    let item = |s: &str| Item::new("view.x", "X").shortcut(Chord::parse(s).unwrap());
+    assert!(key_equivalent(&item("Cmd+N")).is_some(), "⌘N is a key equivalent");
+    assert!(key_equivalent(&item("Cmd+F25")).is_none(), "AppKit has no code for F25");
+    assert!(key_equivalent(&item("Cmd+Menu")).is_none(), "nor for the context-menu key");
+    assert!(key_equivalent(&item("F7")).is_none(), "a tool key is no key equivalent");
+    assert!(key_equivalent(&Item::new("view.x", "X")).is_none(), "nor is no shortcut");
+}
+
 /// The in-window reachability opt-in must not enable native child commands or override a
 /// parent's explicit disabled state. This inspects the platform-free native description.
 #[cfg(feature = "suite")]

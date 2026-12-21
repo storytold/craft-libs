@@ -392,7 +392,7 @@ impl NativeMenu {
     /// click arrives: on macOS on the main thread, between frames, also while egui is idle. Only
     /// app commands the current gate ([`NativeMenu::set_gate`]) allows reach it, and key
     /// equivalents reported as key presses don't. With [`Backend::update_while_open`] the gate is all that greys a
-    /// closed menu, so a click (or a key equivalent reported as one) can name a command the app's state disables: the
+    /// closed menu's items that have a key equivalent, so a click (or a key equivalent reported as one) can name a command the app's state disables: the
     /// hook checks the command's state before it runs it. It must return quickly; it is for waking the app's own loop
     /// or a worker.
     ///
