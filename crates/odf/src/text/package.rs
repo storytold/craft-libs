@@ -57,6 +57,11 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
             ..Default::default()
         });
         para.push_str(align_attr(pp.align));
+        if let Some(bg) = pp.shading {
+            para.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
+        } else if pp.shading_auto {
+            para.push_str(" fo:background-color=\"transparent\"");
+        }
         if pp.keep_next == Some(true) {
             para.push_str(" fo:keep-with-next=\"always\"");
         }
@@ -165,6 +170,8 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         attrs.push_str(&super::writer::border_attrs(pp.borders.map(|b| b.as_drawn())));
         if let Some(bg) = pp.shading {
             attrs.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
+        } else if pp.shading_auto {
+            attrs.push_str(" fo:background-color=\"transparent\"");
         }
         let tabs = pp
             .tabs
@@ -391,7 +398,7 @@ fn styles_xml(
     let tab = doc.settings.default_tab.clamp(1.0, 1584.0);
     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles>");
     s.push_str(&format!(
-        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
+        "<style:default-style style:family=\"paragraph\"><style:paragraph-properties{}{background}{widows} style:tab-stop-distance=\"{tab}\"/><style:text-properties fo:font-family=\"'{}'\" fo:font-size=\"{size}\" style:font-size-asian=\"{size}\"{size_cs} style:letter-kerning=\"{kern}\"{color}{lang}{scripts}/></style:default-style>",
         spacing_props(defaults),
         x(&body_font),
         // Widow and orphan control as Normal has it, said either way (the standard leaves it open
@@ -399,6 +406,13 @@ fn styles_xml(
         widows = if normal.widow_control { " fo:widows=\"2\" fo:orphans=\"2\"" } else { " fo:widows=\"0\" fo:orphans=\"0\"" },
         size = pt(size),
         size_cs = if doc.styles.default_chr.size_cs.is_none() { format!(" style:font-size-complex=\"{}\"", pt(size)) } else { String::new() },
+        background = if let Some(bg) = normal.shading {
+            format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase())
+        } else if normal.shading_auto {
+            " fo:background-color=\"transparent\"".into()
+        } else {
+            String::new()
+        },
         // The document's text colour (a colour, not automatic).
         color = match doc.styles.default_chr.color {
             Some(craft_wordmodel::props::TextColor::Rgb(c)) => format!(" fo:color=\"#{}\"", c.hex().to_ascii_lowercase()),
@@ -1095,7 +1109,22 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { tracked: true, fields: true, notes: true, comments: true, lists: true, chars: true, paras: true, boxes: true },
+        // ODT numbers its headings through the outline levels they carry, so a heading numbered
+        // through its style stays a heading (`numbered_headings` is for formats without their own
+        // heading numbering, like HTML).
+        model::FlowOpts {
+            tracked: true,
+            fields: true,
+            notes: true,
+            comments: true,
+            lists: true,
+            chars: true,
+            paras: true,
+            boxes: true,
+            numbering: false,
+            numbered_headings: false,
+            ..Default::default()
+        },
     );
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
@@ -1464,8 +1493,17 @@ fn variables(doc: &Document) -> std::collections::BTreeSet<String> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`fill_image_of`] has read a definition on this thread (tests: naming the
+    /// page background's fill image reads each definition a bounded number of times).
+    pub(super) static FILL_IMAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A `draw:fill-image` definition's name and picture path, when `xml` starts with one.
 fn fill_image_of(xml: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    FILL_IMAGES_READ.with(|n| n.set(n.get().saturating_add(1)));
     let tag = xml.split('>').next()?;
     if !tag.trim_start_matches('<').starts_with("draw:fill-image") {
         return None;

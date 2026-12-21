@@ -6,11 +6,13 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::BTreeSet;
+
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, POPUP_PAD, PaintUi, PartsCx,
-    Pointer as _, Props as _, Rename, Role, Show as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
+    Props as _, Rename, Role, Show as _,
 };
 use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
@@ -81,7 +83,7 @@ pub enum PageBorder {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ArtboardEdge {
-    /// The active artboard's edge in `accent.solid`, the others in `line.border`, all at `stroke.thin`.
+    /// The active artboard's edge in `accent.indicator`, the others in `line.border`, all at `stroke.thin`.
     #[default]
     Accent,
     /// Colours that read against the paper rather than the chrome: the active artboard's edge black at `stroke.thin`,
@@ -245,6 +247,8 @@ pub struct Pasteboard<'a> {
     /// The size of each page's name, measured in `parts`; `None` for a page without one and for one whose page is
     /// narrower than the name's readable least.
     name_sizes: Vec<Option<Vec2>>,
+    /// The visible pasteboard pieces, shared by the hit regions and painting.
+    visible_quads: Vec<[Pos2; 4]>,
     /// The page whose name is being renamed, read from the rename's memory in `update`.
     renaming_at: Option<usize>,
     name_clicked: Option<(usize, Mods)>,
@@ -263,6 +267,7 @@ impl<'a> Pasteboard<'a> {
             uncovered: &[],
             shows_outside: false,
             name_sizes: Vec::new(),
+            visible_quads: Vec::new(),
             renaming_at: None,
             name_clicked: None,
             rename: None,
@@ -278,7 +283,7 @@ impl<'a> Pasteboard<'a> {
         if !(canvas.x1 > canvas.x0 && canvas.y1 > canvas.y0 && canvas.area().is_finite()) {
             return Vec::new();
         }
-        let boards: Vec<DocRect> =
+        let mut boards: Vec<DocRect> =
             pages.iter().map(|page| page.rect).chain(uncovered.iter().copied()).filter_map(|rect| clip(rect.abs(), canvas)).collect();
         let mut xs = vec![canvas.x0, canvas.x1];
         for board in &boards {
@@ -286,22 +291,41 @@ impl<'a> Pasteboard<'a> {
         }
         xs.sort_by(f64::total_cmp);
         xs.dedup();
+
+        // Keep the boards in vertical order once. The active set then yields the same sorted spans for each strip
+        // without visiting the boards to its left or right.
+        boards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
         let mut out = Vec::new();
+        // A direct scan of a short, already sorted list or a small number of strips costs less than preparing a sweep.
+        if boards.len() <= 64 || xs.len() <= 32 {
+            for pair in xs.windows(2) {
+                let (x0, x1) = (pair[0], pair[1]);
+                let spans = boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1);
+                append_gaps(view, canvas, x0, x1, spans, &mut out);
+            }
+            return out;
+        }
+        let mut starts: Vec<_> = (0..boards.len()).collect();
+        let mut ends = starts.clone();
+        starts.sort_unstable_by(|&a, &b| boards[a].x0.total_cmp(&boards[b].x0));
+        ends.sort_unstable_by(|&a, &b| boards[a].x1.total_cmp(&boards[b].x1));
+        let (mut start, mut end) = (0, 0);
+        let mut active = BTreeSet::new();
         for pair in xs.windows(2) {
             let (x0, x1) = (pair[0], pair[1]);
-            let mut spans: Vec<(f64, f64)> =
-                boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1).map(|board| (board.y0, board.y1)).collect();
-            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut y = canvas.y0;
-            for (top, bottom) in spans {
-                if top > y {
-                    out.push(view.quad(DocRect::new(x0, y, x1, top)));
-                }
-                y = y.max(bottom);
+            while let Some(&index) = starts.get(start)
+                && boards[index].x0 <= x0
+            {
+                active.insert(index);
+                start += 1;
             }
-            if y < canvas.y1 {
-                out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
+            while let Some(&index) = ends.get(end)
+                && boards[index].x1 <= x0
+            {
+                active.remove(&index);
+                end += 1;
             }
+            append_gaps(view, canvas, x0, x1, active.iter().map(|&index| &boards[index]), &mut out);
         }
         out
     }
@@ -309,6 +333,20 @@ impl<'a> Pasteboard<'a> {
     /// The page under the document point `at`, if any; of overlapping pages the last one.
     pub fn page_at(pages: &[PageFrame], at: Point) -> Option<usize> {
         pages.iter().rposition(|page| page.rect.abs().contains(at))
+    }
+}
+
+/// The uncovered vertical spans in one strip, with the covering boards in ascending top-edge order.
+fn append_gaps<'a>(view: &CanvasView, canvas: DocRect, x0: f64, x1: f64, spans: impl Iterator<Item = &'a DocRect>, out: &mut Vec<[Pos2; 4]>) {
+    let mut y = canvas.y0;
+    for board in spans {
+        if board.y0 > y {
+            out.push(view.quad(DocRect::new(x0, y, x1, board.y0)));
+        }
+        y = y.max(board.y1);
+    }
+    if y < canvas.y1 {
+        out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
     }
 }
 
@@ -395,7 +433,7 @@ impl Component for Pasteboard<'_> {
             turned_shadow: cx.color(Rgba(ink.to_srgba_unmultiplied())),
             shadow_offset: offset,
             outline: cx.color(color.line.border),
-            active_edge: cx.color(color.accent.solid),
+            active_edge: cx.color(color.accent.indicator),
             edge: tokens.stroke.thin,
             name: cx.color(color.text.muted),
             name_active: cx.color(color.text.normal),
@@ -430,8 +468,9 @@ impl Component for Pasteboard<'_> {
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .pointer_only("the application's artboard list selects the same page");
         }
-        let visible = Self::quads(&space.view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(space.view.rect));
-        for (at, quad) in visible.enumerate() {
+        self.visible_quads = Self::quads(&space.view, self.pages, self.uncovered);
+        self.visible_quads.retain(|quad| bounds(quad).intersects(space.view.rect));
+        for (at, quad) in self.visible_quads.iter().enumerate() {
             cx.part(QUAD.at(at as u64), HitShape::Polygon(quad.to_vec()))
                 .sense(Sense::empty())
                 .holds_drafts()
@@ -487,12 +526,11 @@ impl Component for Pasteboard<'_> {
         let fill = space.pasteboard().fill();
         let look = style.surround.shown(cx.env.canvas_pattern());
         let surround = || {
-            let visible = Self::quads(&view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(view.rect));
             if let Some(color) = fill {
-                let pieces: Vec<_> = visible.map(|quad| quad.to_vec()).collect();
+                let pieces: Vec<_> = self.visible_quads.iter().map(|quad| quad.to_vec()).collect();
                 draw.data_fill_tiled(&pieces, color);
             } else {
-                for quad in visible {
+                for &quad in &self.visible_quads {
                     paint_surround(&edges.painter, CheckerArea::Quad(quad), &look);
                 }
             }
@@ -598,11 +636,12 @@ impl Component for Pasteboard<'_> {
             // Typing needs room beyond a name cut to its page: the field is as wide as the page.
             Some(Rect::from_min_size(rect.min, Vec2::new(rect.width().max(bounds(&space.view.quad(page.rect)).width()), rect.height())))
         });
+        // The layer has no padding: the field fills it and lies over the name's row.
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
             .role(LayerRole::InPlaceEditor)
-            .pad(POPUP_PAD);
+            .pad(Pad::None);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,

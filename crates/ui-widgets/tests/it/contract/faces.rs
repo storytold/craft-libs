@@ -42,7 +42,7 @@ impl Component for TwoFaces<'_> {
         TwoFacesStyle {
             metrics: Metrics::new().min_size(vec2(200.0, 40.0)),
             name: TextLook::new(TypeRole::Body, Stateful::new(cx.color(colors.text.normal))),
-            given: Stateful::new(cx.color(colors.status.bad.fg)),
+            given: Stateful::new(cx.color(colors.status.bad.text)),
         }
     }
 

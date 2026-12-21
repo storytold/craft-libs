@@ -397,6 +397,17 @@ pub fn crossings_on_within(path: &PathData, others: &[&PathData], work: &mut Wor
 /// indexes of the anchors at those places: the new ones, and existing ones where a place falls on
 /// an anchor). Places off the subpath are left out.
 pub fn insert_at(sp: &SubPath, places: &[(usize, f64)]) -> (SubPath, BTreeSet<usize>) {
+    insert_at_impl(sp, places, None)
+}
+
+/// [`insert_at`], also giving the new index of each of `sp`'s anchors.
+pub fn insert_at_mapped(sp: &SubPath, places: &[(usize, f64)]) -> (SubPath, BTreeSet<usize>, Vec<usize>) {
+    let mut moved = Vec::new();
+    let (out, marks) = insert_at_impl(sp, places, Some(&mut moved));
+    (out, marks, moved)
+}
+
+fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<usize>>) -> (SubPath, BTreeSet<usize>) {
     let (n, segs) = (sp.anchors.len(), sp.segment_count());
     let mut inner: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     let mut at_anchor = vec![];
@@ -456,6 +467,9 @@ pub fn insert_at(sp: &SubPath, places: &[(usize, f64)]) -> (SubPath, BTreeSet<us
     for (&seg, ts) in &inner {
         let base = seg + added_before(seg);
         marks.extend((1..=ts.len()).map(|m| base + m));
+    }
+    if let Some(moved) = moved {
+        moved.extend((0..n).map(|j| j + added_before(j)));
     }
     (out, marks)
 }

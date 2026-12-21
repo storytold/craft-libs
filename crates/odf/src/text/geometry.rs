@@ -78,6 +78,13 @@ impl Pending {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times an equation has been worked out on this thread (tests: each equation is
+    /// worked out once, however often it is referred to).
+    pub(super) static WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a geometry's values are worked out from.
 struct Env<'a> {
     vb: [f64; 4],
@@ -122,6 +129,8 @@ impl Env<'_> {
             return *v;
         }
         let f = &self.equations.get(i)?.1;
+        #[cfg(test)]
+        WORKED_OUT.with(|n| n.set(n.get().saturating_add(1)));
         self.memo.borrow_mut().insert(i, None);
         let mut p = Formula { s: f.as_bytes(), at: 0, env: self, depth: depth + 1 };
         let v = p.expr().map(|v| if v.is_finite() { v } else { 0.0 });

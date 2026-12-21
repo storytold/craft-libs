@@ -24,6 +24,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.config/nextest.toml'
+      - 'scripts/ci-deny-warnings.py'
       - '.github/workflows/wasm-checks.yml'
   pull_request:
     paths:
@@ -43,6 +44,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.config/nextest.toml'
+      - 'scripts/ci-deny-warnings.py'
       - '.github/workflows/wasm-checks.yml'
 
 permissions:
@@ -59,7 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -69,18 +71,18 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           key: wasm-checks-stable
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check crates individually (default features, avoid cross-crate unification)
         run: |
-          cargo check --target wasm32-unknown-unknown --locked -p craft-ai-core
-          cargo check --target wasm32-unknown-unknown --locked -p craft-ecproj-format
-          cargo check --target wasm32-unknown-unknown --locked -p craft-font-store
-          cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-ai-core
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-ecproj-format
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-font-store
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
       - name: Check craft-doc (all features)
-        run: cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
+        run: python scripts/ci-deny-warnings.py cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
 
   wasm-msrv:
     name: Format crates WASM (1.95)
@@ -88,7 +90,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -98,14 +100,14 @@ jobs:
         with:
           toolchain: "1.95"
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           key: wasm-checks-msrv
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check format crates individually (1.95, preserve per-crate flate2 features)
         run: |
-          cargo check --target wasm32-unknown-unknown --locked -p craft-pcraft-format
-          cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
+          python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --target wasm32-unknown-unknown --locked -p craft-pcraft-format
+          python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
 
   raster3d:
     # fmt, native clippy and the native tests run in the Workspace gate; this runs craft-raster3d's
@@ -117,7 +119,7 @@ jobs:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -128,7 +130,7 @@ jobs:
           toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           key: wasm-checks-raster3d
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -144,7 +146,7 @@ jobs:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},cargo-nextest@0.9.150
           fallback: cargo-install
       - name: Clippy craft-raster3d for wasm32
-        run: cargo clippy -p craft-raster3d --all-targets --locked --target wasm32-unknown-unknown -- -D warnings
+        run: python scripts/ci-deny-warnings.py cargo clippy -p craft-raster3d --all-targets --locked --target wasm32-unknown-unknown -- -D warnings
       - name: Run the headless wasm32 tests
         run: 'cargo test -p craft-raster3d --locked --target wasm32-unknown-unknown --test it headless::'
       - name: Build the headless_scene example for wasm32
