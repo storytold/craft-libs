@@ -8,6 +8,7 @@ use crate::contract::cx::CxCore;
 use crate::contract::overlay::{OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
+use crate::runtime::egui::injected;
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
 use crate::runtime::env::{EnvView, ShellEntry};
@@ -216,6 +217,9 @@ struct WindowSize {
     start: Rect,
     /// The rect the resize reported last.
     at: Rect,
+    /// The window's desktop pixels per point and interface zoom at the press, used to read system pointer samples
+    /// in the coordinates of `pressed` and `start` throughout a physical mouse drag.
+    system: Option<(f32, f32)>,
 }
 
 /// The outer rect of a viewport mount's OS window as the container last learnt it: the window's placement, which the
@@ -714,11 +718,18 @@ impl BodyHooks<'_> {
     /// The resize of an OS window its caller sizes: a drag of a grip moves the edges the grip holds by the pointer's
     /// travel since the press, within `limits`, and each step is reported through `placement_changed` as a layer's
     /// resize is, from Begin to Commit or Cancel. The app sends the window no size: the caller places the size it
-    /// makes of the steps. The press holds the pointer, so its moves arrive while it is outside the window. A pointer
-    /// move of this pass is relative to where the window reports itself now, as in [`Self::window_move`].
+    /// makes of the steps. The press holds the pointer, so its moves arrive while it is outside the window. A drag of
+    /// the physical mouse reads the system pointer using the scale and interface zoom of the window's starting rects,
+    /// wherever the pointer is ([`WindowHost::system_pointer_at`](windows::WindowHost::system_pointer_at)). The caller
+    /// moves the window while the drag runs (a left or top grip, or a size its steps round to), and a pointer event is
+    /// relative to the window as it was when the system sent it, not where the window reports itself now. Where the
+    /// platform tells no system pointer or reports the primary button up, and for a touch, a pen or an automation
+    /// client's drag, a pointer move of this pass is taken as relative to where the window reports itself now. The
+    /// release commits the rect the drag reported last.
     fn window_resize(&mut self, viewport: ViewportId, limits: &Limits, core: &mut CxCore<'_>) {
         let ctx = core.ctx.clone();
-        let Some(facts) = windows::WindowHost::of(&ctx).facts(viewport) else { return };
+        let host = windows::WindowHost::of(&ctx);
+        let Some(facts) = host.facts(viewport) else { return };
         let outer = facts.outer.unwrap_or(facts.inner);
         let phase = |index: usize| core.results.get(&(GRIP, Some(index as u64))).map(|result| result.press.phase);
         let change = |rect: Rect, phase: GesturePhase, grip: usize| {
@@ -735,7 +746,15 @@ impl BodyHooks<'_> {
                 _ => None,
             });
             let Some((grip, origin, pos)) = started else { return };
-            let sizing = WindowSize { grip, pressed: facts.inner.min + origin.to_vec2(), start: outer, at: outer };
+            // The system pointer stands for a mouse the platform does not name as a pen or touch, and not for an
+            // automation client's press, which holds the button in the injected input.
+            let mouse = pointer::pass_pointer(&ctx)
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.kind == PointerKind::Mouse && matches!(frame.verified_kind, None | Some(PointerKind::Mouse)))
+                && !injected::held_button(&ctx, viewport, egui::PointerButton::Primary);
+            let system = mouse.then(|| host.pixels_per_point_of(viewport)).flatten();
+            let sizing = WindowSize { grip, pressed: facts.inner.min + origin.to_vec2(), start: outer, at: outer, system };
             self.reports.push(change(outer, GesturePhase::Begin, grip));
             let at = resized(&sizing, facts.inner.min + pos.to_vec2());
             self.reports.push(change(at, GesturePhase::Update, grip));
@@ -756,12 +775,15 @@ impl BodyHooks<'_> {
             self.mode.held = None;
             return;
         }
-        let moved = pointer::pass_pointer(&ctx)
-            .events
-            .iter()
-            .rev()
-            .find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None });
-        let Some(at) = moved.map(|at| resized(&sizing, facts.inner.min + at.to_vec2())).filter(|at| *at != sizing.at) else { return };
+        let desktop = match sizing.system.filter(|_| !host.system_primary_up()).and_then(|(scale, zoom)| host.system_pointer_at(scale, zoom)) {
+            Some(pointer) => Some(pointer),
+            None => pointer::pass_pointer(&ctx)
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(facts.inner.min + at.to_vec2()) } else { None }),
+        };
+        let Some(at) = desktop.map(|desktop| resized(&sizing, desktop)).filter(|at| *at != sizing.at) else { return };
         sizing.at = at;
         self.reports.push(change(at, GesturePhase::Update, sizing.grip));
         self.mode.sizing = Some(sizing);
