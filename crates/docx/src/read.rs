@@ -42,6 +42,7 @@ use story::StoryCtx;
 mod meta;
 mod parts;
 mod styles;
+pub(crate) use styles::omitted_para_defaults;
 mod toc;
 
 pub(crate) use meta::PROTECTION_HASH_ATTRS;
