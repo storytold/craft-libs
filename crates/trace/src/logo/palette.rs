@@ -79,8 +79,13 @@ impl Lcg {
 fn kmeans(px: &[[f64; 3]], k: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<usize>, f64) {
     let mut rng = Lcg(seed);
     let mut c: Vec<[f64; 3]> = vec![px[(rng.next() * px.len() as f64) as usize % px.len()]];
+    let mut d = if k > 1 { vec![f64::MAX; px.len()] } else { Vec::new() };
     while c.len() < k {
-        let d: Vec<f64> = px.iter().map(|p| c.iter().map(|q| dist2(*p, *q)).fold(f64::MAX, f64::min)).collect();
+        // Existing nearest distances can only shrink when the latest center is added.
+        let latest = c[c.len() - 1];
+        for (point, nearest) in px.iter().zip(&mut d) {
+            *nearest = nearest.min(dist2(*point, latest));
+        }
         let total: f64 = d.iter().sum();
         if total <= 0.0 {
             break;
@@ -96,13 +101,17 @@ fn kmeans(px: &[[f64; 3]], k: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<usize>, f
         }
         c.push(px[pick]);
     }
+    drop(d);
     let mut lab = vec![0usize; px.len()];
+    let mut sum = vec![[0.0f64; 3]; c.len()];
+    let mut cnt = vec![0usize; c.len()];
     for _ in 0..30 {
         for (i, p) in px.iter().enumerate() {
-            lab[i] = (0..c.len()).min_by(|&a, &b| dist2(*p, c[a]).total_cmp(&dist2(*p, c[b]))).unwrap_or(0);
+            lab[i] =
+                c.iter().enumerate().map(|(index, center)| (index, dist2(*p, *center))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |entry| entry.0);
         }
-        let mut sum = vec![[0.0f64; 3]; c.len()];
-        let mut cnt = vec![0usize; c.len()];
+        sum.fill([0.0; 3]);
+        cnt.fill(0);
         for (p, &l) in px.iter().zip(&lab) {
             for j in 0..3 {
                 sum[l][j] += p[j];
