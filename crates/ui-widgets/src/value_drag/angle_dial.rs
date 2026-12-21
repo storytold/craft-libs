@@ -229,8 +229,8 @@ pub struct AngleDialStyle {
 
 /// An angle in degrees: a dial whose needle points where the pointer is.
 ///
-/// Shift while pointing snaps the direction to 45 degrees, as Photoshop's angle dial does, so Alt is the fine factor
-/// of the keys and the wheel (a tenth of a step); Shift on a key or a wheel notch takes the large step.
+/// Shift while pointing snaps the direction to 45 degrees. Alt takes a fine step on an arrow key or a wheel notch.
+/// By default Shift takes a large step on either.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct AngleDial<'a> {
     #[common]
@@ -249,6 +249,10 @@ pub struct AngleDial<'a> {
     /// in this mode moves at least one grid step.
     #[prop(quantity = "degrees")]
     key_step: Option<f64>,
+    /// Whether Shift+Arrow takes the same fine step as Alt+Arrow. Defaults to false.
+    /// Pressing both modifiers still takes a regular step. Page keys, wheel and pointer input are unchanged.
+    #[prop]
+    shift_fine_arrows: bool,
     /// Where zero degrees sits and which way angles increase.
     #[prop]
     orientation: AngleOrientation,
@@ -312,6 +316,7 @@ impl<'a> AngleDial<'a> {
             range: DEFAULT_RANGE.0..=DEFAULT_RANGE.1,
             step: DEFAULT_STEP,
             key_step: None,
+            shift_fine_arrows: false,
             orientation: AngleOrientation::default(),
             wrap: None,
             normalize_display: false,
@@ -431,7 +436,7 @@ impl<'a> AngleDial<'a> {
 
     /// The angle after an arrow, Page, Home or End key, or `None` for a key that does not change it. Right and Up raise
     /// the angle in either reading direction, because the dial is not mirrored. Page keys move a pointing dial by an
-    /// octant and a relative dial by the same large step as a Shift arrow. Home and End go to the range's ends on a
+    /// octant and a relative dial by its large step. Home and End go to the range's ends on a
     /// dial that does not wrap. A wrapping dial has both ends at the same place on the circle.
     fn key(&self, value: Option<f64>, mv: NavMove, mods: MoveMods, rtl: bool) -> Option<f64> {
         let raise = match mv {
@@ -748,8 +753,12 @@ impl Component for AngleDial<'_> {
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         // The spatial group owns the arrow keys. An accessibility increment or decrement is
         // also a Forward or Back move, but adjusts the value in either reading direction.
-        while let Some((mv, mods, horizontal_key)) = cx.intents().take_keyed_move() {
+        while let Some((mv, mut mods, horizontal_key)) = cx.intents().take_keyed_move() {
             let arrow = horizontal_key || matches!(mv, NavMove::Up | NavMove::Down);
+            if self.shift_fine_arrows && arrow && mods.extend && !mods.fine {
+                mods.extend = false;
+                mods.fine = true;
+            }
             if let Some(next) = self.key(now, mv, mods, rtl && horizontal_key).filter(|_| !running && !(self.spatial && arrow)) {
                 cx.set(next);
                 now = Some(next);

@@ -1182,6 +1182,78 @@ fn left_and_right_walk_the_faders_of_strips_the_row_has_not_built() {
     }
 }
 
+/// A master and one insert with full control-sized dials. The master and insert have different widths.
+fn pan_desk(widths: [StripWidth; 2], density: craft_theme::Size, pair: bool) -> Fixture {
+    use craft_behavior::Roving;
+    use craft_behavior::nav::NavShape;
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(DialSize::Control);
+            },
+            |ui| {
+                Row::new().fill().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+                    StripRow::new("Mixer").fixed(1).show(ui, &[0, 1], |ui, index| {
+                        let key = move |what: &str| format!("mixer.{index}.{what}");
+                        ChannelStrip::new("Strip", "Channel")
+                            .layout(StripLayout::Desk)
+                            .width(widths[index])
+                            .pair_pan_dials(pair)
+                            .pan(move |ui, _| {
+                                let _ = AngleDial::new(Bind::given(0.0)).label("Pan").automation_key(key("pan")).show(ui);
+                            })
+                            .under_pan(move |ui, _| {
+                                let _ = AngleDial::new(Bind::given(0.0)).label("Width").automation_key(key("width")).show(ui);
+                            })
+                            .fader_meter(move |ui, _| {
+                                let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
+                            })
+                            .show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.density(density).room(Vec2::new(400.0, 600.0)).settle();
+    fixture
+}
+
+#[trial]
+fn desk_dials_share_a_row_only_when_both_fit_and_give_the_fader_the_space() {
+    use craft_theme::Size;
+    use egui::{Key, Modifiers};
+    let wide = [StripWidth::MasterWide, StripWidth::Wide];
+    let large = [StripWidth::MasterLarge, StripWidth::Large];
+    for (widths, density) in [(wide, Size::Compact), (large, Size::Comfortable)] {
+        let stacked = pan_desk(widths, density, false);
+        let mut paired = pan_desk(widths, density, true);
+        let controls = |desk: &Fixture, index: usize| {
+            ["pan", "width", "volume"].map(|what| keyed(desk, &format!("mixer.{index}.{what}")).expect("strip control"))
+        };
+        for index in 0..2 {
+            let [before_pan, before_width, before_fader] = controls(&stacked, index);
+            let [pan, width, fader] = controls(&paired, index);
+            assert!(before_pan.bottom() <= before_width.top());
+            assert!(pan.right() < width.left() && pan.y_range() == width.y_range(), "{pan:?} and {width:?}");
+            assert_eq!(pan.size(), before_pan.size());
+            assert_eq!(width.size(), before_width.size());
+            assert!(fader.height() > before_fader.height(), "{fader:?} after {before_fader:?}");
+        }
+        let target = paired.target(node_keyed(&paired, "mixer.1.pan")).expect("pan");
+        paired.access(AccessActionKind::Focus, &target).settle();
+        paired.key(Key::ArrowRight, Modifiers::NONE).settle();
+        assert_eq!(paired.tree().focused_key(), node_keyed(&paired, "mixer.1.width"));
+    }
+    // Comfortable dials need more room than a Wide insert offers. Keep its master in step.
+    let desk = pan_desk(wide, Size::Comfortable, true);
+    for index in 0..2 {
+        let pan = keyed(&desk, &format!("mixer.{index}.pan")).expect("pan");
+        let width = keyed(&desk, &format!("mixer.{index}.width")).expect("width");
+        assert!(pan.bottom() <= width.top(), "{pan:?} over {width:?}");
+    }
+}
+
 /// A spatial roving row of two desk strips keyed `mixer.<n>`, each with a mute switch, a pan dial, a width dial, a
 /// peak button, a fader and a send, then a button after the row; and the pan values the dials hold.
 fn walked_desk() -> (Fixture, Rc<RefCell<[f64; 2]>>) {

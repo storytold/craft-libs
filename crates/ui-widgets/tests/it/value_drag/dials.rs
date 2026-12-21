@@ -94,6 +94,37 @@ fn larger_keyboard_steps_preserve_a_dials_fine_grid_and_start_at_the_current_val
     assert_eq!(dial.tree().numeric_of(node).and_then(|n| n.step), Some(regular));
 }
 
+#[trial]
+fn shift_can_fine_tune_a_dial_without_changing_its_page_step() {
+    let mut dial = focused(|ui, data| {
+        AngleDial::new(data.bind("angle", 603.0))
+            .label("Tuning")
+            .range(0.0..=2400.0)
+            .step(1.0)
+            .key_step(24.0)
+            .drag(DialDrag::Relative)
+            .shift_fine_arrows(true)
+            .show(ui)
+            .into()
+    });
+    let start = angle(&dial);
+    key(&mut dial, Key::ArrowUp, Modifiers::SHIFT);
+    let fine = angle(&dial) - start;
+    key(&mut dial, Key::ArrowLeft, Modifiers::ALT);
+    assert_eq!(angle(&dial), start, "Alt reverses a Shift step");
+    key(&mut dial, Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(angle(&dial) - start, fine, "Shift also fine-tunes horizontal arrows");
+    key(&mut dial, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(angle(&dial), start);
+    key(&mut dial, Key::ArrowUp, Modifiers::NONE);
+    let regular = angle(&dial) - start;
+    assert!(fine > 0.0 && fine < regular);
+    key(&mut dial, Key::ArrowDown, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(angle(&dial), start, "the two modifiers still cancel");
+    key(&mut dial, Key::PageUp, Modifiers::NONE);
+    assert!(angle(&dial) - start > regular, "Page Up still takes a large step");
+}
+
 /// A fixed angular Page step sent a normalized pan dial straight to its end. Relative dials use their own
 /// coarse step across different scales, while a pointing dial still pages by an octant.
 #[trial]

@@ -54,6 +54,8 @@ pub struct SliderStyle {
     ring: ThumbRing,
     /// The size of the drawn thumb.
     thumb: Vec2,
+    /// Extra room on either end of a short cap for grabbing it.
+    grab: Vec2,
     /// The thickness of a colour channel's band, the track face over a triangle pointer: `size.ramp.bar`.
     band: f32,
     /// The length a slider asks for along its axis.
@@ -237,6 +239,12 @@ pub enum SliderCapLook {
     Ridged,
     /// A ridged cap picked out in the accent, for a primary fader in a bank.
     AccentRidged,
+    /// A low, three-ridge face for short mixing desks. The pointer target keeps
+    /// the normal cap length wherever the track has room for it.
+    ShortRidged {
+        /// Pick out the primary fader in the bank.
+        accent: bool,
+    },
 }
 
 /// The shape of a slider's thumb.
@@ -476,8 +484,14 @@ impl Component for Slider<'_> {
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
         let cap_look = cx.env::<SliderCapLook>();
+        let (thumb, grab) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && matches!(cap_look, SliderCapLook::ShortRidged { .. }) {
+            let inset = if key.axis == Axis::X { Vec2::new(thumb.x * 0.25, 0.0) } else { Vec2::new(0.0, thumb.y * 0.25) };
+            (thumb - inset * 2.0, inset)
+        } else {
+            (thumb, Vec2::ZERO)
+        };
         let (cap, grip) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && cap_look != SliderCapLook::Tab {
-            let (face, grip) = track::ridged_cap(cx, cap_look == SliderCapLook::AccentRidged);
+            let (face, grip) = track::ridged_cap(cx, matches!(cap_look, SliderCapLook::AccentRidged | SliderCapLook::ShortRidged { accent: true }));
             (face, Some(grip))
         } else {
             let mut cap = knob.clone();
@@ -507,6 +521,7 @@ impl Component for Slider<'_> {
             shape,
             ring: ThumbRing::new(cx),
             thumb,
+            grab,
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.text),
@@ -550,7 +565,7 @@ impl Component for Slider<'_> {
         }
         let along = self.along(rect, cx.style, cx.flow);
         let value = cx.value().copied().unwrap_or_else(|| scale.place(f64::NAN));
-        let thumb = along.thumb_rect(scale.position(value));
+        let thumb = along.thumb_rect(scale.position(value)).expand2(cx.style.grab).intersect(along.area);
         if self.track_face.is_some() {
             cx.part(track::GROOVE, self.face_rect(cx.style, along));
         }

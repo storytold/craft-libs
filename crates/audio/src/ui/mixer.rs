@@ -43,6 +43,10 @@ pub struct ChannelStrip<'a> {
     routing: Option<Region<'a>>,
     pan: Option<Region<'a>>,
     under_pan: Option<Region<'a>>,
+    /// In a desk of wide or large tracks, place two control-sized dials side by side when both fit.
+    /// Opt in only when each of the pan and under-pan regions holds one such dial.
+    #[prop]
+    pair_pan_dials: bool,
     mode: Option<Region<'a>>,
     switches: Option<Region<'a>>,
     fader_meter: Option<Region<'a>>,
@@ -87,6 +91,7 @@ impl<'a> ChannelStrip<'a> {
             routing: None,
             pan: None,
             under_pan: None,
+            pair_pan_dials: false,
             mode: None,
             switches: None,
             fader_meter: None,
@@ -142,7 +147,7 @@ impl<'a> ChannelStrip<'a> {
 
     /// Sets the region under the pan, in both layouts: a second dial beside the pan's purpose (a stereo width). It is
     /// the first region a strip too short for the rest leaves out (`ContainerProps::fit_rank` in its stack), so the
-    /// fader keeps its least length and the value and routing stay; with room it stands right under the pan.
+    /// fader keeps its least length and the value and routing stay. With `pair_pan_dials`, it can share the pan's row.
     pub fn under_pan(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.under_pan = Some(Box::new(region));
         self
@@ -301,9 +306,23 @@ impl<'a> ChannelStrip<'a> {
             };
             section(ui, "head", Some(&mut head_section));
             desk_control(ui, "switches", self.switches.as_mut(), None);
-            desk_control(ui, "pan", self.pan.as_mut(), None);
-            // The second dial under the pan is the first region a short strip leaves out.
-            desk_control(ui, "under_pan", self.under_pan.as_mut(), Some(1));
+            if self.pair_pan_dials
+                && self.kind == StripKind::Track
+                && self.width.fits_pan_pair(ui)
+                && let (Some(pan), Some(second)) = (self.pan.as_mut(), self.under_pan.as_mut())
+            {
+                let mut pair = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                    built_apart(|| Row::new().fill_width().align(RowAlign::Center).gap(Gap::Stack)).show(ui, |ui, cx| {
+                        pan(ui, cx);
+                        second(ui, cx);
+                    });
+                };
+                section(ui, "pan", Some(&mut pair));
+            } else {
+                desk_control(ui, "pan", self.pan.as_mut(), None);
+                // The second dial under the pan is the first region a short strip leaves out.
+                desk_control(ui, "under_pan", self.under_pan.as_mut(), Some(1));
+            }
             // The value is a caption line over the fader: a button there (a peak that a press resets) stands as dense as a
             // rack's, so its number fits the narrowest strip.
             with_env(
@@ -373,6 +392,18 @@ impl StripWidth {
     /// Width of a strip in the row, including the divider drawn after the column.
     pub fn points(self, ui: &Ui) -> f32 {
         self.role().points(&Env::of(ui).tokens) + Divider::vertical().measure_in(ui, Proposal::Ideal).x
+    }
+
+    /// Use the narrower column in the bank so the master and the inserts keep their faders level.
+    fn fits_pan_pair(self, ui: &Ui) -> bool {
+        let tokens = &Env::of(ui).tokens;
+        let lengths = &tokens.size.length;
+        let room = match self {
+            Self::Wide | Self::MasterWide => lengths.strip_wide.min(lengths.strip_master_wide),
+            Self::Large | Self::MasterLarge => lengths.strip_large.min(lengths.strip_master_large),
+            _ => return false,
+        };
+        room >= 2.0 * tokens.size.control.md + Gap::Stack.points(ui)
     }
 
     /// The width role of a strip of this width.
