@@ -336,6 +336,38 @@ fn surround_speakers_are_dim_dots() {
     assert!(dots >= 5, "the five speakers are dots in the names' dim ink {name_ink:?}: {dots} found");
 }
 
+/// A console can protect its levels from stray clicks while letting a drag begin anywhere on the rail.
+#[trial]
+fn drag_only_faders_ignore_single_track_clicks_and_still_follow_drags() {
+    use craft_ui::contract::Bind;
+    use craft_ui::value_drag::TrackPress;
+    use std::{cell::RefCell, rc::Rc};
+
+    for drag_only in [false, true] {
+        let volume = Rc::new(RefCell::new(0.0));
+        let bound = Rc::clone(&volume);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = bound.borrow_mut();
+            let fader = Fader::new("Volume", Bind::bound(&mut *value), -96.0..=15.0).automation_key("volume");
+            let fader = if drag_only { fader.track_press(TrackPress::DragOnly) } else { fader };
+            fader.show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 400.0)).settle();
+        let node = *fixture.tree().find_key("volume.track").first().expect("the keyed track");
+        let middle = fixture.target(node).expect("the track's bounds").center();
+        let before = *volume.borrow();
+        fixture.click_at(middle).settle();
+        let clicked = *volume.borrow();
+        if drag_only {
+            assert_eq!(clicked, before, "a bare click must leave the level alone");
+        } else {
+            assert!(clicked < before, "the default fader still jumps to a track click");
+        }
+        fixture.drag_at(middle + Vec2::new(0.0, 42.0), Vec2::new(0.0, 24.0)).settle();
+        assert!(*volume.borrow() < clicked, "a drag can start below the cap");
+    }
+}
+
 /// A script drags a fader from the middle of its keyed cap (`<key>.thumb`, L-222): the node is the part a press grabs,
 /// not the slider with its scale labels beside the track, and it reads the fader's value.
 #[trial]

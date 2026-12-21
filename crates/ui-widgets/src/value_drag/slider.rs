@@ -1,5 +1,5 @@
 //! `Slider`: a thumb on a track over an `f64` range. A press on the thumb grabs it and a drag moves it by the pointer's
-//! travel; a press on the track, or any press while the value is mixed, jumps the thumb there; arrows, the wheel and
+//! travel. Track presses follow [`TrackPress`], including when a mixed value has no thumb. Arrows, the wheel and
 //! AccessKit step the value; a double click or the reset intent restores the binding's reset value. The vertical wheel
 //! steps it while it is focused or armed, so a panel scrolls over it; inside a `WheelScope::Free` scope (an adjustment
 //! dialog) without focus too. The track maps positions to values through a [`SliderScale`], linear by default.
@@ -160,8 +160,8 @@ pub struct Slider<'a> {
     /// moves along the track and ignores it. A custom stepper also overrides it.
     #[prop(quantity = "step")]
     wheel_step: Option<f64>,
-    /// When a press on the track sets the value: on its release or drag (the default), or as the primary button goes
-    /// down. Presses on the thumb and keyboard, wheel and editor input do not change.
+    /// When a press on the track sets the value. The default is on release or drag.
+    /// This leaves thumb, keyboard, wheel and editor input unchanged.
     #[prop]
     track_press: TrackPress,
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
@@ -225,6 +225,8 @@ pub enum TrackPress {
     /// The value lands where the primary button goes down, in the same pass, and a drag goes on from there: an
     /// editor whose preview should answer the first touch. A double click still restores the reset value.
     OnPress,
+    /// A single click leaves the value alone. A drag still follows the pointer, and a double click still resets.
+    DragOnly,
 }
 
 /// The face of a fader's [cap](SliderThumb::Cap). Set once at an app's root or on a scope of faders.
@@ -627,7 +629,7 @@ impl Component for Slider<'_> {
             snapped.unwrap_or_else(|| scale.snap(scale.at_position(position)))
         };
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
-        // A mixed value has no thumb to grab, so a press anywhere jumps it to the pointer: a click sets that value.
+        // A mixed value has no thumb to grab, so every press follows the track policy.
         let press_at = |cx: &Cx<'_, Self>, point: Pos2| match cx.value() {
             Some(value) => pick.press(&[along.at(scale.position(*value))], along.coord(point)),
             None => Some(Press::Jump(0)),
@@ -698,6 +700,7 @@ impl Component for Slider<'_> {
                         }
                         cx.commit();
                     } else if click
+                        && self.track_press != TrackPress::DragOnly
                         && start.clicks < 2
                         && let Some(jump @ Press::Jump(_)) = press_at(&*cx, start.origin)
                         && let Some(next) = travel.value(jump, 0.0, &press, false)

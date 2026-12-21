@@ -15,7 +15,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{StyleCx, TypeRole};
 use craft_ui::text::{FieldLook, NumberField};
-use craft_ui::value_drag::{AngleDial, DialDrag, DialFill, Slider, SliderScale, SliderThumb};
+use craft_ui::value_drag::{AngleDial, DialDrag, DialFill, Slider, SliderScale, SliderThumb, TrackPress};
 use egui::Ui;
 
 use super::built_apart;
@@ -39,6 +39,9 @@ pub struct Fader<'a> {
     /// Pointer fine and coarse bindings for the cap. Keys and wheel steps keep their bindings.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
+    /// When a press beside the cap sets the level. The default is on release or drag.
+    #[prop]
+    track_press: TrackPress,
     /// Whether pointer edits snap to nearby marks. Defaults to true.
     /// Set to false to keep the printed scale without attracting the thumb.
     #[prop]
@@ -84,6 +87,7 @@ impl<'a> Fader<'a> {
             key: None,
             scale: SliderScale::Linear,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
+            track_press: TrackPress::default(),
             snap_to_marks: true,
             marks: Vec::new(),
             thin_marks: Vec::new(),
@@ -129,6 +133,7 @@ impl<'a> Fader<'a> {
                 .axis(Axis::Y)
                 .scale(self.scale)
                 .pointer_modifiers(self.pointer_modifiers)
+                .track_press(self.track_press)
                 .snap_to_marks(self.snap_to_marks)
                 .thumb(SliderThumb::Cap)
                 .sizing(Sizing::FillHeight)
