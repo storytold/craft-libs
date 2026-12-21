@@ -1351,6 +1351,26 @@ fn rectangles_sharing_an_edge_stay_within_the_closed_gap_work_limit() {
 }
 
 #[test]
+fn coincident_closed_contours_with_different_starts_use_no_gap_bridges() {
+    let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+    let mut rotated = square;
+    rotated.rotate_left(1);
+    let mut shapes: Vec<_> = (0..1500)
+        .map(|i| {
+            let points = if i % 2 == 0 { &square } else { &rotated };
+            Shape::new(PathData::single(poly(points, true)), FillRule::NonZero, i)
+        })
+        .collect();
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(vec![]));
+
+    let separate = [rect(1000.0, 0.0, 1100.0, 100.0, 1500), rect(1102.0, 0.0, 1202.0, 100.0, 1501)];
+    let gaps = try_find_gaps(&separate, 3.0).unwrap();
+    assert_eq!(gaps.len(), 1);
+    shapes.extend(separate);
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(gaps));
+}
+
+#[test]
 fn shallow_crossings_are_not_closed_contour_gaps() {
     let tilted = SubPath::polyline(
         &[Point::new(-100_000.0, -0.004), Point::new(1_100_000.0, 0.008), Point::new(1_100_000.0, 0.0082), Point::new(-100_000.0, -0.0038)],
