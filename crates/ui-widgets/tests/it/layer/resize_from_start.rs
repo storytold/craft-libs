@@ -1,0 +1,80 @@
+//! A popover hung centred under its opener that resizes from its start edge: widened by its end edge, closed and
+//! opened again at once, while its close fade still runs, it opens centred under its opener at the new width.
+
+use craft_behavior::overlay::{Align, Side};
+use craft_ui::buttons::Button;
+use craft_ui::contract::overlay::Place;
+use craft_ui::contract::{Bind, SaveKey, Show as _, ShowContainer as _};
+use craft_ui::popover::Popover;
+use craft_ui::testing::contract::clicked;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Rect, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
+
+const OPENER: &str = "Brush";
+const POPOVER: &str = "Brush presets";
+
+fn rig() -> Fixture {
+    let open = Rc::new(Cell::new(false));
+    let mut fixture = Fixture::new(move |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(300.0);
+            let opener = Button::new(OPENER).show(ui);
+            let mut is_open = open.get();
+            if clicked(&opener) {
+                is_open = !is_open;
+            }
+            Popover::new(POPOVER, Bind::bound(&mut is_open))
+                .opened_by(&opener)
+                .overlay(|overlay| match overlay.place.clone() {
+                    Place::Anchored { anchor, .. } => overlay
+                        .place(Place::anchored(anchor, Side::Below, Align::Center))
+                        .opening_size(Vec2::new(200.0, 160.0))
+                        .resize_from_start(true),
+                    _ => overlay,
+                })
+                .resizable(true)
+                .remember(SaveKey::new("craft_ui_tests.resize_from_start"))
+                .show(ui, |ui, _| {
+                    ui.label("Presets");
+                });
+            open.set(is_open);
+        });
+    });
+    fixture.window(Vec2::new(900.0, 700.0));
+    fixture.settle();
+    fixture
+}
+
+fn rect_of(fixture: &Fixture, label: &str) -> Rect {
+    fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect
+}
+
+fn open(fixture: &mut Fixture) {
+    let opener = fixture.by_label(OPENER).expect("the opener");
+    fixture.click(&opener);
+    fixture.idle(3);
+}
+
+#[trial]
+fn a_widened_popover_opened_again_during_its_close_fade_centres_under_its_opener() {
+    let mut fixture = rig();
+    open(&mut fixture);
+    let opener = rect_of(&fixture, OPENER);
+    let start = rect_of(&fixture, POPOVER);
+    assert!((start.center().x - opener.center().x).abs() < 1.5, "it opens centred: {start:?} under {opener:?}");
+
+    fixture.drag_at(start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(120.0, 0.0));
+    fixture.idle(3);
+    let wider = rect_of(&fixture, POPOVER);
+    assert!(wider.width() > start.width() + 80.0, "the right edge widens it: {start:?} -> {wider:?}");
+    assert!((wider.left() - start.left()).abs() < 1.5, "the left edge stays: {start:?} -> {wider:?}");
+
+    // Escape closes it; the opener's click right after opens it again while the close fade runs.
+    fixture.key(Key::Escape, Modifiers::NONE);
+    open(&mut fixture);
+    let again = rect_of(&fixture, POPOVER);
+    assert!((again.width() - wider.width()).abs() < 1.5, "it opens again at the new width: {wider:?} -> {again:?}");
+    assert!((again.center().x - opener.center().x).abs() < 1.5, "it opens again centred: {again:?} under {opener:?}");
+}

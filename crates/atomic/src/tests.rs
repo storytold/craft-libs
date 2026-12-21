@@ -49,6 +49,14 @@ struct Faulty {
     /// Simulate a share that refuses every rename.
     refuse_renames: bool,
     refuse_hard_links: bool,
+    /// The portal entry and the host location it reports.
+    portal_names: Option<(PathBuf, PathBuf)>,
+    /// Internal recovery copies can have a different name on the host.
+    hidden_portal_recovery: bool,
+    /// The first lookups of the portal entry report no name, as before the copy into an existing file.
+    portal_quiet_lookups: Cell<u32>,
+    /// A failed lookup of the portal's name, once the entry is asked for.
+    portal_lookup_error: Option<io::ErrorKind>,
     fail_recovery_create: bool,
     /// Simulate a share that refuses new staging files in this folder.
     refuse_stage_in: Option<PathBuf>,
@@ -129,6 +137,25 @@ impl AtomicFs for Faulty {
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("remove");
         RealFs.remove(path)
+    }
+    fn document_portal_host_path(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        if self.hidden_portal_recovery && path.extension().is_some_and(|extension| extension == "new") {
+            self.events.borrow_mut().push("portal_recovery");
+            return Ok(Some(PathBuf::from("/host/.xdp-recovery")));
+        }
+        let Some((target, host)) = self.portal_names.as_ref() else { return Ok(None) };
+        if path != target {
+            return Ok(None);
+        }
+        self.events.borrow_mut().push("portal");
+        if let Some(kind) = self.portal_lookup_error {
+            return Err(io::Error::new(kind, "injected portal lookup failure"));
+        }
+        if self.portal_quiet_lookups.get() > 0 {
+            self.portal_quiet_lookups.set(self.portal_quiet_lookups.get() - 1);
+            return Ok(None);
+        }
+        Ok(Some(host.clone()))
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("sync_dir");
@@ -824,6 +851,228 @@ fn names(dir: &Path) -> Vec<String> {
 #[cfg(not(target_arch = "wasm32"))]
 fn copying() -> WriteOptions {
     WriteOptions::default().with_copy_when_refused(true)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn portal_checks_the_host_name_after_renaming() -> io::Result<()> {
+    let d = TempDir::new("portal_rename");
+    let target = d.0.join("edit.psd");
+    let unrelated = d.0.join(".xdp-reported");
+    std::fs::write(&target, ORIGINAL)?;
+    std::fs::write(&unrelated, b"separate entry")?;
+    let fs = Faulty { portal_names: Some((target.clone(), unrelated.clone())), ..Default::default() };
+
+    let err = atomic_write_custom(&fs, NO_RETRY, &target, b"new content").unwrap_err();
+    assert!(err.to_string().contains("document portal"), "{err}");
+    assert!(!read_only_location(&err));
+    assert!(err.to_string().contains(&unrelated.display().to_string()), "{err}");
+    assert_eq!(std::fs::read(&target)?, b"new content");
+    assert_eq!(std::fs::read(&unrelated)?, b"separate entry");
+    let events = fs.events.borrow();
+    let rename = events.iter().position(|event| *event == "rename").unwrap();
+    let check = events.iter().position(|event| *event == "portal").unwrap();
+    let flush = events.iter().position(|event| *event == "sync_dir").unwrap();
+    assert!(rename < check && check < flush);
+    assert!(!events.contains(&"remove"));
+
+    let granted = Faulty { portal_names: Some((target.clone(), PathBuf::from("/host/edit.psd"))), ..Default::default() };
+    atomic_write_custom(&granted, NO_RETRY, &target, b"granted")?;
+    assert_eq!(std::fs::read(&target)?, b"granted");
+    atomic_write_custom(&Faulty::default(), NO_RETRY, &target, b"no attribute")?;
+    assert_eq!(std::fs::read(&target)?, b"no attribute");
+    assert_no_temp(&d.0);
+
+    // The checked writers in a folder named like a portal mount. The stage carries the attribute the
+    // portal would set, which the rename or the link keeps.
+    {
+        use rustix::fs::XattrFlags;
+        use std::os::unix::fs::MetadataExt;
+        const NAME: &str = "user.document-portal.host-path";
+        let uid = std::fs::metadata("/proc/self")?.uid();
+        let mount = PathBuf::from(format!("/run/user/{uid}/doc/craft-atomic-{}", std::process::id()));
+        let made = std::fs::create_dir_all(&mount);
+        let mount = TempDir(mount);
+        let probe = mount.0.join("probe");
+        let usable = made.and_then(|()| std::fs::write(&probe, b"x")).is_ok()
+            && rustix::fs::lsetxattr(&probe, NAME, b"/host/probe", XattrFlags::empty()).is_ok();
+        if usable {
+            let reported = |value: Option<&'static str>| {
+                move |f: &mut File| {
+                    if let Some(value) = value {
+                        rustix::fs::fsetxattr(&*f, NAME, value.as_bytes(), XattrFlags::empty())?;
+                    }
+                    f.write_all(b"checked")
+                }
+            };
+            let target = mount.0.join("edit.psd");
+            let err = atomic_write_checked(&target, reported(Some("/host/.xdp-staging")), |_| Ok(())).unwrap_err();
+            assert!(err.to_string().contains("document portal"), "{err}");
+            assert!(err.to_string().contains(&target.display().to_string()), "{err}");
+            assert!(err.to_string().contains("/host/.xdp-staging"), "{err}");
+            assert!(!read_only_location(&err));
+            assert_eq!(std::fs::read(&target)?, b"checked");
+            atomic_write_checked(&target, reported(Some("/host/edit.psd")), |_| Ok(()))?;
+            atomic_write_checked(&target, reported(None), |_| Ok(()))?;
+
+            let created = mount.0.join("created.psd");
+            let err = write_new_checked(&created, reported(Some("/host/.xdp-staging")), |_| Ok(())).unwrap_err();
+            assert!(err.to_string().contains("document portal"), "{err}");
+            assert_eq!(std::fs::read(&created)?, b"checked");
+            let granted = mount.0.join("granted.psd");
+            write_new_checked(&granted, reported(Some("/host/granted.psd")), |_| Ok(()))?;
+        } else {
+            eprintln!("skipped: no writable portal-like folder with user attributes here");
+        }
+    }
+
+    // The lookup the checked writer makes through its open folder reads the name the portal reports.
+    {
+        use rustix::fs::{Mode, OFlags, XattrFlags};
+        let d = TempDir::new("portal_anchored");
+        let file = d.0.join("edit.psd");
+        std::fs::write(&file, b"x")?;
+        let folder = rustix::fs::open(&d.0, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        let name = std::ffi::OsStr::new("edit.psd");
+        // No attribute: the file is not in a portal, or the portal is an older one.
+        assert_eq!(portal::host_path_through(&folder, name)?, None);
+        // A file system that keeps no user attributes cannot show the rest.
+        let long = format!("/host/{}/edit.psd", "d".repeat(5000));
+        match rustix::fs::lsetxattr(&file, "user.document-portal.host-path", long.as_bytes(), XattrFlags::empty()) {
+            Ok(()) => {}
+            Err(e) if e == rustix::io::Errno::NOTSUP || e == rustix::io::Errno::NOSPC || e == rustix::io::Errno::TOOBIG => {
+                eprintln!("skipped: no user attributes here ({e})");
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+        // A value longer than a fixed buffer is read whole.
+        assert_eq!(portal::host_path_through(&folder, name)?, Some(PathBuf::from(&long)));
+        assert_eq!(portal::host_path_through(&folder, std::ffi::OsStr::new("missing.psd")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn portal_copy_refuses_a_hidden_name_and_keeps_recovery_bytes() -> io::Result<()> {
+    for existed in [false, true] {
+        let d = TempDir::new("portal_copy");
+        let target = d.0.join("edit.psd");
+        if existed {
+            std::fs::write(&target, ORIGINAL)?;
+        }
+        let fs = Faulty {
+            refuse_renames: true,
+            refuse_hard_links: true,
+            portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
+            hidden_portal_recovery: true,
+            ..Default::default()
+        };
+        let err = copying().atomic_write_custom(&fs, NO_RETRY, &target, b"recoverable").unwrap_err();
+        assert!(err.to_string().contains("document portal"), "{err}");
+        assert!(err.to_string().contains("new content is kept"), "{err}");
+        assert_eq!(err.to_string().matches("cannot save").count(), 1, "{err}");
+        if existed {
+            assert_eq!(std::fs::read(&target)?, ORIGINAL);
+        } else {
+            assert_eq!(std::fs::read(&target)?, b"recoverable");
+        }
+        let events = fs.events.borrow();
+        assert!(events.contains(&"portal"));
+        assert!(!events.contains(&"portal_recovery"));
+        let copies = std::fs::read_dir(&d.0)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "new"))
+            .map(|entry| std::fs::read(entry.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(copies, [b"recoverable".to_vec()]);
+    }
+
+    // An existing destination: the check before the copy sees no name, the one after it sees the hidden one.
+    {
+        let d = TempDir::new("portal_copy_after");
+        let target = d.0.join("edit.psd");
+        std::fs::write(&target, ORIGINAL)?;
+        let fs = Faulty {
+            refuse_renames: true,
+            refuse_hard_links: true,
+            portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
+            // The check before the copy sees no name; the one after the copy sees the hidden one.
+            portal_quiet_lookups: Cell::new(1),
+            ..Default::default()
+        };
+        let err = copying().atomic_write_custom(&fs, NO_RETRY, &target, b"recoverable").unwrap_err();
+        assert!(err.to_string().contains("document portal"), "{err}");
+        assert!(err.to_string().contains("new content is kept"), "{err}");
+        assert!(err.to_string().contains("the file as it was in"), "{err}");
+        assert_eq!(err.to_string().matches("cannot save").count(), 1, "{err}");
+        assert!(!read_only_location(&err));
+        assert_eq!(fs.events.borrow().iter().filter(|event| **event == "portal").count(), 2);
+        assert_eq!(std::fs::read(&target)?, b"recoverable");
+        let kept = |extension: &str| {
+            std::fs::read_dir(&d.0)?
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|e| e == extension))
+                .map(|entry| std::fs::read(entry.path()))
+                .collect::<io::Result<Vec<_>>>()
+        };
+        assert_eq!(kept("new")?, [b"recoverable".to_vec()]);
+        assert_eq!(kept("old")?, [ORIGINAL.to_vec()]);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn portal_write_new_preserves_the_name_error_on_link_and_copy() -> io::Result<()> {
+    for refuse_hard_links in [false, true] {
+        let d = TempDir::new("portal_create");
+        let target = d.0.join("edit.psd");
+        let fs = Faulty { refuse_hard_links, portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))), ..Default::default() };
+        let err = write_new_custom(&fs, &target, b"new content").unwrap_err();
+        assert!(err.to_string().contains("document portal"), "{err}");
+        assert!(!read_only_location(&err));
+        assert_eq!(std::fs::read(&target)?, b"new content");
+        assert!(fs.events.borrow().contains(&"sync_dir"));
+        assert_no_temp(&d.0);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn portal_refusal_reports_a_failed_folder_flush_without_claiming_success() -> io::Result<()> {
+    let d = TempDir::new("portal_flush");
+    let target = d.0.join("edit.psd");
+    let fs = Faulty {
+        portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
+        sync_dir_error: Some(io::ErrorKind::StorageFull),
+        ..Default::default()
+    };
+    let err = atomic_write_custom(&fs, NO_RETRY, &target, b"retained content").unwrap_err();
+    assert!(err.to_string().contains("document portal"), "{err}");
+    assert!(err.to_string().contains("injected folder flush failure"), "{err}");
+    assert!(!read_only_location(&err));
+    assert!(!written_but_not_flushed(&err));
+    assert_eq!(std::fs::read(&target)?, b"retained content");
+
+    // A lookup that fails is not an absent name: the save fails and the bytes stay.
+    {
+        let d = TempDir::new("portal_lookup");
+        let target = d.0.join("edit.psd");
+        let fs = Faulty {
+            portal_names: Some((target.clone(), PathBuf::from("/host/edit.psd"))),
+            portal_lookup_error: Some(io::ErrorKind::PermissionDenied),
+            ..Default::default()
+        };
+        let err = atomic_write_custom(&fs, NO_RETRY, &target, b"retained content").unwrap_err();
+        assert!(err.to_string().contains("document portal"), "{err}");
+        assert!(err.to_string().contains("injected portal lookup failure"), "{err}");
+        assert!(!read_only_location(&err));
+        assert_eq!(std::fs::read(&target)?, b"retained content");
+    }
+    Ok(())
 }
 
 /// Without the opt-in, a refused rename fails and leaves the file and its folder as they were.
@@ -2957,4 +3206,79 @@ fn a_checked_write_keeps_its_folder_in_place_on_windows() {
         assert_eq!(std::fs::read(&target).ok(), Some(b"new".to_vec()));
         assert_no_temp(&dir);
     }
+}
+
+/// While one locked write of a file is between its last check and its rename, a second locked
+/// write of that file does not check until the first has renamed, so every check it makes sees
+/// the first writer's bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_locked_write_checks_only_after_another_writer_of_the_file_renamed() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let d = TempDir::new("locked_write");
+    let locks = d.0.join("locks");
+    let path = d.0.join("doc.craft");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    assert!(WriteLock::hold(&locks, &path).is_ok(), "the test needs file locks");
+
+    let (in_check, first_checking) = mpsc::channel();
+    let first = {
+        let (locks, path) = (locks.clone(), path.clone());
+        std::thread::spawn(move || {
+            let calls = Cell::new(0);
+            atomic_write_checked_locked(
+                &locks,
+                &path,
+                |f| f.write_all(b"first"),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 2 {
+                        let _ = in_check.send(());
+                        // Long enough for an unlocked second writer to check, stage and rename meanwhile.
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    Ok(())
+                },
+            )
+        })
+    };
+    first_checking.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = std::thread::spawn(move || {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let written = atomic_write_checked_locked(
+            &locks,
+            &path,
+            |f| f.write_all(b"second"),
+            |_| {
+                seen.borrow_mut().push(std::fs::read(&path).ok());
+                Ok(())
+            },
+        );
+        (written, seen.into_inner(), std::fs::read(&path).ok())
+    });
+    first.join().unwrap().unwrap();
+    let (written, seen, last) = second.join().unwrap();
+    written.unwrap();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|s| s.as_deref() == Some(&b"first"[..])),
+        "the second writer checked before the first one's rename: {:?}",
+        seen.iter().map(|s| s.as_deref().map(String::from_utf8_lossy)).collect::<Vec<_>>()
+    );
+    assert_eq!(last.as_deref(), Some(&b"second"[..]));
+}
+
+/// A link to a file not created yet and that file's own path take the same lock, as both writes
+/// replace the same file.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_and_the_file_it_names_share_a_lock() {
+    let d = TempDir::new("lock_dangling_link");
+    let locks = d.0.join("locks");
+    let doc = d.0.join("doc.craft");
+    let alias = d.0.join("alias.craft");
+    std::os::unix::fs::symlink("doc.craft", &alias).unwrap();
+    drop(WriteLock::hold(&locks, &alias).unwrap());
+    drop(WriteLock::hold(&locks, &doc).unwrap());
+    assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1, "the link and its file took different locks");
 }

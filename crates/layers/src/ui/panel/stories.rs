@@ -1,6 +1,6 @@
 //! Stories of `LayersPanel`: a tree with groups, masks and effects; no active layer; a filtered
 //! tree; extra columns; effects and Smart Filters open; filtered by Artboard and by Group, which keep each group open or
-//! closed.
+//! closed; header-less stacks, the empty mask slot, the solo marks, rename on the whole name column and no footer.
 
 use craft_ui::contract::{Entry, Show as _, Tracked};
 use craft_ui::menu::MenuRow;
@@ -8,11 +8,11 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{LayerRowLook, LayersOutput, LayersPanel};
+use super::{EyeAlt, LayerRowLook, LayersEvent, LayersFooter, LayersOutput, LayersPanel, RenameOn, TrailingFit};
 use crate::ui::filter::{FilterBy, LayerFilter};
 use crate::ui::mock::FakeLayers;
-use crate::ui::tree::{LayerInfo, LayerPart, LayerSelection};
-use craft_behavior::IconId;
+use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerSelection};
+use craft_behavior::{IconId, SelectionChange};
 use craft_ui::display::Icon;
 use craft_ui::primitives::IconSpec;
 
@@ -61,7 +61,10 @@ fn layers_panel_filtered(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_target_cell(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = selected();
-    let target = |_: &u32, info: &LayerInfo| Icon::new(IconSpec::svg(IconId::new(if info.visible { "target" } else { "circle" })));
+    // Illustrator targets layers only: an effects or Smart Filter row has no circle.
+    let target = |row: &LayerRowKey<u32>, info: &LayerInfo| {
+        row.is_layer().then(|| Icon::new(IconSpec::svg(IconId::new(if info.visible { "target" } else { "circle" }))))
+    };
     let shown = LayersPanel::new(&Tracked::new(tree)).trailing(target, |_, _| {}).show(ui);
     with_readout(data, shown)
 }
@@ -90,7 +93,82 @@ fn layers_panel_host_footer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let footer = |ui: &mut Ui| {
         let _ = Icon::new(IconSpec::svg(IconId::new("folder"))).show(ui);
     };
-    let shown = LayersPanel::new(&Tracked::new(tree)).footer(footer).show(ui);
+    let shown = LayersPanel::new(&Tracked::new(tree)).footer(LayersFooter::Host(Box::new(footer))).show(ui);
+    with_readout(data, shown)
+}
+
+/// No footer region: the rows reach the panel's bottom edge.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_footer_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = selected();
+    let shown = LayersPanel::new(&Tracked::new(tree)).footer(LayersFooter::Off).show(ui);
+    with_readout(data, shown)
+}
+
+/// TextureCraft's stacks: "Rust"'s effect stack and its mask's stack listed under it with no header row, each opened
+/// from the disclosure badge on its thumbnail, each item with its picture and its remove part, and the layers' detail
+/// lines. The host's cell on each layer row drops before the name gets narrower than its least width.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_headless_stacks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut tree = FakeLayers::stacks();
+    // The host's open stacks, by layer. The mock keeps one flag for all of a layer's groups.
+    let open = data
+        .note("open", None::<Vec<u32>>)
+        .get_or_insert_with(|| tree.layers.iter().filter(|layer| layer.effects_open).map(|layer| layer.id).collect())
+        .clone();
+    for layer in &mut tree.layers {
+        layer.effects_open = open.contains(&layer.id);
+    }
+    let cell = |row: &LayerRowKey<u32>, _: &LayerInfo| row.is_layer().then(|| Icon::new(IconSpec::svg(IconId::new("target"))));
+    let shown = LayersPanel::new(&Tracked::new(tree.clone())).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
+    // A click, key or Expand/Collapse on a badged thumbnail selects with its part; the host opens or closes its stack.
+    for event in &shown.events {
+        let LayersEvent::Select(select) = event else { continue };
+        let (SelectionChange::Set(layers), Some(part)) = (&select.change, select.part) else { continue };
+        let Some(&layer) = layers.last() else { continue };
+        let badged = tree.layers.iter().any(|held| held.id == layer && held.info.stack_thumbs.iter().any(|(shown, _)| *shown == part));
+        if badged {
+            let open = data.note("open", None::<Vec<u32>>).get_or_insert_with(Vec::new);
+            match open.iter().position(|id| *id == layer) {
+                Some(at) => {
+                    open.remove(at);
+                }
+                None => open.push(layer),
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+    with_readout(data, shown)
+}
+
+/// The empty add-mask well after "Paint"'s thumbnail: a click on it opens the row menu at the mask, hung under the
+/// well, and selects nothing.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_mask_slot(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut tree = FakeLayers::stacks();
+    tree.selection = LayerSelection::new(vec![3], Some(3), LayerPart::Pixels);
+    let menu = |_: &super::MenuTarget<u32>| {
+        vec![Entry::new(String::from("add_mask"), "Add Mask").into(), Entry::new(String::from("add_black_mask"), "Add Black Mask").into()]
+    };
+    let shown = LayersPanel::new(&Tracked::new(tree)).row_menu(menu).show(ui);
+    with_readout(data, shown)
+}
+
+/// The solo marks: "Scratches" soloed, its row outlined and its eye in the warning tone, and "Rust"'s mask the view,
+/// its thumbnail outlined. Alt and Alt+Shift on an eye are the host's (`EyeAlt::Host`): the readout shows the cell click.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_solo_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = FakeLayers::stacks();
+    let shown = LayersPanel::new(&Tracked::new(tree)).eye_alt(EyeAlt::Host).show(ui);
+    with_readout(data, shown)
+}
+
+/// A double click anywhere on a row's name column opens its name for editing (`RenameOn::Column`), not only on the
+/// painted name.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_rename_on_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = FakeLayers::stacks();
+    let shown = LayersPanel::new(&Tracked::new(tree)).rename_on(RenameOn::Column).show(ui);
     with_readout(data, shown)
 }
 
