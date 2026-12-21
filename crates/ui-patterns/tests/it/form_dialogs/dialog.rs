@@ -1674,6 +1674,71 @@ fn a_previewed_colour_shows_in_its_row_and_leaves_the_fields() {
     assert!(paints(&fixture.frame_shapes(), blue.into()), "ending the preview shows the stored colour again");
 }
 
+// The host's drawn color stands in for a colour row's stored and previewed colors, each mapped from the color it
+// stands for, and leaves the dialog's values alone; taking it away draws the stored colour again.
+#[trial]
+fn a_colour_row_draws_the_hosts_drawn_color() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let (red, blue) = (craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0), craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0));
+    let (cyan, yellow) = (craft_theme::Srgba::new(0.0, 1.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
+    host.borrow_mut().open(HostedParamDialog::new(
+        fixture.ctx(),
+        "tint",
+        DialogFields::from_pairs([("tint", FieldValue::Color([0.0, 0.0, 1.0]))]),
+        tint,
+    ));
+    fixture.idle(10);
+    let before = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog is open");
+
+    host.borrow_mut().drawn_colors(dialog_id("tint"), Some(inverted()));
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(paints(&shapes, yellow.into()), "the swatch draws the host's color for the stored blue");
+    assert!(!paints(&shapes, blue.into()), "the stored blue is not drawn");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before.clone()), "the drawn color leaves the fields");
+
+    on_dialog(&host, |dialog| dialog.preview_color("tint", Some(red)));
+    fixture.idle(4);
+    assert!(paints(&fixture.frame_shapes(), cyan.into()), "a previewed red draws the host's color for red");
+
+    host.borrow_mut().drawn_colors(dialog_id("tint"), None);
+    fixture.idle(4);
+    assert!(paints(&fixture.frame_shapes(), red.into()), "without the host's color the previewed red draws as it is");
+
+    on_dialog(&host, |dialog| dialog.preview_color("tint", None));
+    fixture.idle(4);
+    assert!(paints(&fixture.frame_shapes(), blue.into()), "without the host's color the swatch draws the stored blue");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before), "the fields stay as they opened");
+}
+
+/// The drawn color of a test host: each color's inverse, so a drawn color differs from the color it stands for.
+fn inverted() -> craft_ui::dialog::DrawnColors {
+    std::sync::Arc::new(|c: craft_theme::Srgba| craft_theme::Srgba::new(1.0 - c.r, 1.0 - c.g, 1.0 - c.b, 1.0))
+}
+
+// A drawn color the dialog's own build gives shows until the host gives one; the host's `None` then draws the stored
+// colour, over the build's.
+#[trial]
+fn the_hosts_drawn_color_replaces_the_builds_own() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let (blue, yellow) = (craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
+    host.borrow_mut().open(HostedParamDialog::new(
+        fixture.ctx(),
+        "tint",
+        DialogFields::from_pairs([("tint", FieldValue::Color([0.0, 0.0, 1.0]))]),
+        |fields| tint(fields).drawn_colors(Some(inverted())),
+    ));
+    fixture.idle(10);
+    assert!(paints(&fixture.frame_shapes(), yellow.into()), "the build's drawn color shows before the host gives one");
+
+    host.borrow_mut().drawn_colors(dialog_id("tint"), None);
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(paints(&shapes, blue.into()) && !paints(&shapes, yellow.into()), "the host's None draws the stored blue");
+}
+
 // A field the host sets before the dialog's first pass is a change from the values the dialog opened with: Reset
 // restores the opening value.
 #[trial]
