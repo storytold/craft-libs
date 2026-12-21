@@ -14,6 +14,8 @@ mod bzip;
 #[cfg(test)]
 mod tests;
 mod xz;
+#[cfg(test)]
+mod xz_tests;
 
 const CHUNK: usize = 32 * 1024;
 

@@ -21,10 +21,10 @@ its public entry points. No tile decoder or framing test is part of this assessm
 | Component | Evidence and disposition |
 | --- | --- |
 | gzip | The adapter delegates members to flate2 1.1.10. RFC 1952 describes concatenation. Terminal zero padding and strict hint handling are reader policies. |
-| XZ | The documented PhotoCraft migration and XZ references below support the header, padding and Index checks. The validator compares ordered size pairs with blake3 1.8.7. lzma-rust2 0.23.0 decodes the data. |
+| XZ | lzma-rust2 0.23.0 decodes the data. The [independent validator](#independent-xz-validator-2026-12-21) checks ordered Index records directly against Block framing. |
 | bzip2 | The bounded borrowed-input adapter uses crabz2 0.7.0. Its retry window is a resource policy. The package identity and licence are verified. The [December 21 review](https://github.com/storytold/craft-libs/pull/3246#pullrequestreview-6443182926) accepted only the pinned, unmodified, std-only 0.7.0 dependency. |
 
-The four local registry archives matched their SHA-256 entries in
+At the earlier audit, the four local registry archives matched their SHA-256 entries in
 [`Cargo.lock`](../../Cargo.lock). That identifies the packages without
 establishing how they were authored. The available migration record
 supports reviewing the wrapper adapters separately. It cannot certify
@@ -112,6 +112,74 @@ and XZ (644) were each recognized correctly and produced the same 2,421
 bytes, SHA-256 `67d6f177cf25a05f72424bd79c8e9aa828f29adb7c74699013e939b3cffc8a25`.
 This checks wrapper interoperability independently of pixel decoding.
 
+## Independent XZ validator, 2026-12-21
+
+The [review of the migrated validator](https://github.com/storytold/craft-libs/pull/3246#pullrequestreview-6443402334)
+identified exposure to external Index and footer implementation code. The
+history below remains a record of the superseded validator. The replacement
+in [7062dc925faa](https://github.com/storytold/craft-libs/commit/7062dc925faaf0b742b95271b8ab80d5492cbcab)
+was written in a fresh session without inherited conversation history, in
+a separate directory outside the checkout. The implementer received the
+function signature, error and cancellation interfaces, the full-decode
+precondition, structural requirements and resource limits. The session
+reported no inspection of either prior implementation, repository, PR or
+history. The integration session had seen the earlier code and did not
+write or edit the replacement validator.
+
+### Format inputs
+
+The isolated implementation used these descriptions of the wire format.
+Hashes identify the downloaded bytes, including HTML for the second item.
+
+- [The .xz File Format 1.2.1](https://tukaani.org/xz/xz-file-format-1.2.1.txt),
+  sections 1.2, 2–4 and 5.3.1–5.3.3. These define the integer encoding,
+  streams, Blocks, Index, padding and filter metadata.
+  SHA-256 `acc324b995261e6d9d5793c6a504639a6dfe97f2ccaf3cf8667f20a2486fc85b`.
+- [LZMA2 packet format, revision 1375472761](https://en.wikipedia.org/w/index.php?oldid=1375472761#LZMA2_format).
+  The control byte determines the big-endian length fields and presence
+  of a properties byte. SHA-256 of the HTML retrieved at the article URL
+  `d6c02ca1c8ba2f789fc5347b06f9fe7ca3fc4423a1c9226b9346ab5c760d9b00`.
+
+### Integration and verification
+
+The standalone Rust 2024 harness had no dependencies. Its five original
+synthetic tests passed on Rust 1.95.0, as did strict Clippy. The production
+file was copied unchanged into `src/transport/xz.rs`. The standalone file
+and committed blob both have SHA-256
+`60944a7a5f0a6ecb2532441f5280f2122c27e33ec7b5df8679090c3a3e8e791e`.
+Reproduce this from the repository root, independent of checkout line endings.
+
+```sh
+git show 7062dc925faaf0b742b95271b8ab80d5492cbcab:crates/xcf/src/transport/xz.rs | sha256sum
+```
+
+After the decoder verifies compressed data and checksums, the first pass
+locates the Index by walking Block framing. A second pass compares each
+Block's unpadded and uncompressed sizes directly with its ordered Index
+record. This uses constant auxiliary space and does not decompress twice.
+The old hash comparison is gone, so this crate no longer needs BLAKE3.
+The decoder pins, wrapper API and tile reader are unchanged.
+
+The [framing tests](src/transport/xz_tests.rs) adapt the standalone
+fixtures to the real cancellation state, also check sticky cancellation,
+and locate the two-record Index relative to the footer. Their placeholder
+checksums and opaque packet data exercise only the post-decode contract.
+The [existing wrapper suite](src/transport/tests.rs) remains unchanged
+and exercises full decoding.
+
+On Windows with Rust 1.99.0, the integrated crate passed 58 unit tests,
+one doctest, formatting, strict all-target Clippy and checks for
+`wasm32-unknown-unknown` and `i686-pc-windows-msvc`. Before and after the
+replacement, a local public-API comparison checked the three wrappers
+of [the same corpus image](https://github.com/storytold/photocraft-corpus/blob/3b741707c28e4c7d6abfa2e5ddaa53991ff2f131/SHA256SUMS)
+described below. All four input hashes matched the manifest. Another
+24 cases used Python's lzma encoder with preset 1, the four Check types
+(none, CRC32, CRC64, SHA-256), and either no prefilter, Delta distance 3
+or x86 BCJ. Each combination used one stream and a pair split at byte 97
+with eight padding bytes between streams and four after the pair. All
+27 full reads matched the 2,421 original bytes in each run. No corpus
+files or generated compressed data are added here.
+
 ## Wrapper implementation sources reconstructed on 2026-12-21
 
 This account covers `src/transport.rs` and `src/transport/xz.rs` only.
@@ -176,7 +244,7 @@ declaration or a claim that every source access was recorded.
   both at extraction and at `e8cf2f33`. The outer transport module was
   adapted to the shared API and is not byte-identical.
 
-## Wrapper references and dependency notices
+## Historical wrapper references and dependency notices
 
 The wrapper code in `src/transport.rs` and `src/transport/xz.rs` can be reviewed
 against these public format descriptions:
@@ -190,7 +258,7 @@ against these public format descriptions:
 
 Retained review records show that XZ format 1.2.1 was opened while reviewing
 PhotoCraft #11029, including the block header, LZMA2 framing and the
-constant-memory Index comparison. The shared validator carries the same
+constant-memory Index comparison. The superseded validator carried the same
 block walk and Index comparison forward from the
 [PhotoCraft validator](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/transport/xz.rs)
 into [the transport extraction](https://github.com/storytold/craft-libs/commit/f9a63fc4b70d02ce7a04bf8a9059ccaa6783df74).
