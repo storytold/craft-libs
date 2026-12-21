@@ -1,3 +1,5 @@
+use std::collections::{BTreeSet, HashMap};
+
 use super::{Palette, Raster, TraceParams, oklab};
 
 #[derive(Clone, Copy, Default)]
@@ -25,6 +27,7 @@ impl Bin {
 pub(super) struct HistKey {
     lo: [u8; 3],
     shift: [u8; 3],
+    exact: Option<HashMap<[u8; 3], usize>>,
 }
 
 impl HistKey {
@@ -51,10 +54,37 @@ impl HistKey {
                 shift[ch] += 1;
             }
         }
-        Self { lo, shift }
+        Self { lo, shift, exact: None }
+    }
+
+    /// For Full Tone, keep sparse artwork colors separate when coarse bins would prevent
+    /// the requested minimum tone count. More colorful images keep the normal histogram.
+    pub(super) fn full_tone(img: &Raster, detail: f64) -> Self {
+        let mut key = Self::new(img);
+        let least = full_tone_least(detail);
+        if least <= 1 {
+            return key;
+        }
+        let mut colors = BTreeSet::new();
+        for p in img.rgba.as_chunks::<4>().0 {
+            if p[3] >= 128 {
+                colors.insert([p[0], p[1], p[2]]);
+                if colors.len() > FULL_TONE_MAX {
+                    return key;
+                }
+            }
+        }
+        let coarse: BTreeSet<_> = colors.iter().map(|&[r, g, b]| key.key(r, g, b)).collect();
+        if coarse.len() < least && coarse.len() < colors.len() {
+            key.exact = Some(colors.into_iter().enumerate().map(|(i, color)| (color, i)).collect());
+        }
+        key
     }
 
     pub(super) fn key(&self, r: u8, g: u8, b: u8) -> usize {
+        if let Some(i) = self.exact.as_ref().and_then(|colors| colors.get(&[r, g, b])) {
+            return *i;
+        }
         let c = |v: u8, ch: usize| (v.saturating_sub(self.lo[ch]) >> self.shift[ch]).min(31) as usize;
         (c(r, 0) << 10) | (c(g, 1) << 5) | c(b, 2)
     }
@@ -551,6 +581,26 @@ mod tests {
         // Automatic's continuous-tone colors are not raised to the count.
         let automatic = color_palette(&ramp, &TraceParams { palette: Palette::Automatic, color_detail: 85.0, ..TraceParams::default() });
         assert!(automatic.len() < 85, "{} colors with Automatic", automatic.len());
+    }
+
+    #[test]
+    fn full_tone_preserves_the_available_tones_of_a_gray_ramp() {
+        let img = Raster::from_fn(256, 8, |x, _| [x as u8, x as u8, x as u8, 255]);
+        let used = |key: HistKey| {
+            let mut hist = vec![Bin::default(); 1 << 15];
+            for p in img.rgba.as_chunks::<4>().0 {
+                hist[key.key(p[0], p[1], p[2])].add(p);
+            }
+            hist.iter().enumerate().filter(|(_, b)| b.n > 0).map(|(i, b)| (i, b.mean(), b.n as f64)).collect::<Vec<_>>()
+        };
+        assert_eq!(used(HistKey::new(&img)).len(), 32);
+        let precise = used(HistKey::full_tone(&img, 0.85));
+        assert_eq!(precise.len(), 256);
+        let params = TraceParams { palette: Palette::FullTone, color_detail: 85.0, ..TraceParams::default() };
+        assert_eq!(color_palette(&precise, &params).len(), 85);
+
+        let colorful = Raster::from_fn(256, 2, |x, y| [x as u8, y as u8, 20, 255]);
+        assert!(HistKey::full_tone(&colorful, 0.85).exact.is_none());
     }
 
     /// `colors`, each with `n` pixels, as histogram bins.
