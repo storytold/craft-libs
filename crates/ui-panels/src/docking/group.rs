@@ -287,8 +287,8 @@ struct MenuAsked(Option<Pos2>);
 /// press aims for the other state from the one the first click found, not a toggle of what that click left. The
 /// pointer counts a second click after any press, so a second press counts only on the tab last picked, within the
 /// double-click time of that pick: after a press that picked nothing (a tab's close button, a middle click, the empty
-/// room) or another tab, the tab that slid under the pointer is only picked. A Shift or Cmd/Ctrl click on the shown
-/// tab reports no pick, so only a plain double click minimizes from it.
+/// room) or another tab, the tab that slid under the pointer is only picked; a close or a menu forgets the pick. Only a
+/// plain double click minimizes: a Shift or Cmd/Ctrl one does not.
 #[derive(Clone, Copy, Default)]
 struct TabPick(Option<(PanelKey, bool, f64)>);
 
@@ -1319,11 +1319,17 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let minimized = self.minimized;
         let last_pick = if self.tab_double_click_minimizes {
             let now = crate::runtime::frame::clock(ui.ctx());
-            // A pick in this pass has changed nothing yet: it is the baseline, even beside the double press.
-            if let Some(key) = sent.iter().rev().find_map(|event| if let TabEvent::Picked(key) = event { Some(*key) } else { None }) {
-                cx.memory::<TabPick>().0 = Some((key, minimized, now));
+            // A pick in this pass has changed nothing yet: it is the baseline, even beside the double press. A close or a
+            // menu after it is a press that picked nothing, so a click that follows starts no double click on that tab.
+            let mut pick = cx.memory::<TabPick>().0;
+            for event in &sent {
+                match event {
+                    TabEvent::Picked(key) => pick = Some((*key, minimized, now)),
+                    TabEvent::Closed(_) | TabEvent::Menu(_) => pick = None,
+                    _ => {}
+                }
             }
-            let pick = cx.memory::<TabPick>().0;
+            cx.memory::<TabPick>().0 = pick;
             if sent.iter().any(|event| matches!(event, TabEvent::TabDouble(_))) {
                 cx.memory::<TabPick>().0 = None;
             }
@@ -1594,6 +1600,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
             crate::contract::CollectionEvent::Activate(key)
                 if row.double_minimizes
                     && strip.response.activation_clicks == 2
+                    && ui.input(|input| !(input.modifiers.shift || input.modifiers.command || input.modifiers.ctrl))
                     && panels.iter().any(|panel| panel.key == key && panel.tab_double_click_minimizes) =>
             {
                 row.sent.send(TabEvent::TabDouble(key));

@@ -11,7 +11,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   room does. With many tabs the strip has no empty room left, so the tab is the only place to double-click. A double
   click on a tab behind the front one in a minimized group restores the group and shows that tab. Both clicks must land
   on the same tab: a click on a tab that slid under the pointer after a close only shows it. A Shift or Cmd/Ctrl double
-  click on the shown tab does not minimize. A double press that turns
+  click does not minimize. A double press that turns
   into a drag also drags the tab, as on the empty room.
 - `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs and Enter on a tab
   never minimize, so keys keep the paths they had, such as the group menu's Minimize row
