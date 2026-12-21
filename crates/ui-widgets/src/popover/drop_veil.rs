@@ -2,8 +2,8 @@
 //! dims the body, frames it and shows a card with the label; a drop is reported in the output.
 
 use crate::contract::{
-    Accessible as _, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, Inner, NoValue, OsFiles, Outcome, Pad, PaintUi,
-    PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, ShowContainer, Sizing, WindowDropTarget, WordSetCx as _,
+    Accessible as _, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, Inner, NoValue, OsFile, OsFiles, Outcome, Pad,
+    PaintUi, PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, ShowContainer, Sizing, WindowDropTarget, WordSetCx as _,
 };
 use crate::display::StatusCard;
 use crate::runtime::drag;
@@ -42,23 +42,45 @@ impl Outcome for DropVeilOutput {
     }
 }
 
-/// The accepting side of a veil: any files, anywhere in the window, by any operation. Other containers that report
-/// the files nothing else in their window took use it too.
+/// Which of the files the OS drags a window target takes ([`WholeWindow::accepting`]).
+type FileFilter = Arc<dyn Fn(&OsFile) -> bool + Send + Sync>;
+
+/// The accepting side of a veil: by default any files, anywhere in the window, by any operation, and none while a
+/// modal layer holds input. Other containers that report the files nothing else in their window took use it too.
+#[derive(Clone)]
 pub struct WholeWindow {
     rect: Rect,
     positional: bool,
+    under_modal: bool,
+    accepting: Option<FileFilter>,
 }
 
 impl WholeWindow {
     /// A target over the window, marked with `rect` while files hover.
     pub fn new(rect: Rect) -> Self {
-        WholeWindow { rect, positional: false }
+        WholeWindow { rect, positional: false, under_modal: false, accepting: None }
     }
 
     /// Waits for the pointer so a more specific target can take the drop at that position.
     #[must_use]
     pub fn positional(mut self) -> Self {
         self.positional = true;
+        self
+    }
+
+    /// Whether the window takes files while a modal layer holds input ([`WindowDropTarget::under_modal`]): an app whose
+    /// modal dialog lets dropped files through to the window (images for an import list under a configuration dialog).
+    #[must_use]
+    pub fn under_modal(mut self, under_modal: bool) -> Self {
+        self.under_modal = under_modal;
+        self
+    }
+
+    /// Takes only the files `takes` accepts: a drop of several files keeps those, in the OS's order, and is refused when
+    /// none is left. While files hover, the OS may tell only their types, with empty names.
+    #[must_use]
+    pub fn accepting(mut self, takes: impl Fn(&OsFile) -> bool + Send + Sync + 'static) -> Self {
+        self.accepting = Some(Arc::new(takes));
         self
     }
 }
@@ -71,11 +93,19 @@ impl WindowDropTarget<OsFiles> for WholeWindow {
     }
 
     fn accept(&self, payload: &OsFiles, _op: DropOperation) -> Option<OsFiles> {
-        (!payload.files.is_empty()).then(|| payload.clone())
+        let mut taken = payload.clone();
+        if let Some(takes) = &self.accepting {
+            taken.files.retain(|file| takes(file));
+        }
+        (!taken.files.is_empty()).then_some(taken)
     }
 
     fn mark(&self, _drop: &OsFiles) -> DropMark {
         DropMark::Into(self.rect)
+    }
+
+    fn under_modal(&self) -> bool {
+        self.under_modal
     }
 }
 
@@ -93,7 +123,8 @@ pub struct DropVeil {
     #[container]
     props: ContainerProps,
     hovering: bool,
-    positional: bool,
+    /// The window target's options; its rect is the veil's, set in `update`.
+    target: WholeWindow,
     /// The files dropped this pass: `update` writes them before the body runs, the body and `finish` read them. A veil
     /// is built anew every pass, so nothing outlives it.
     dropped: Arc<Mutex<Option<OsFiles>>>,
@@ -105,13 +136,30 @@ impl DropVeil {
     /// A veil saying `label` ("Import 3 photos") while files hover.
     pub fn new(label: impl Into<Label>) -> Self {
         let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None);
-        DropVeil { common: Common::new(), props, hovering: false, positional: false, dropped: Arc::default(), card: None }.label(label)
+        let target = WholeWindow::new(Rect::NOTHING);
+        DropVeil { common: Common::new(), props, hovering: false, target, dropped: Arc::default(), card: None }.label(label)
     }
 
     /// Waits for the pointer before accepting a drop, allowing a target under it to take the files first.
     #[must_use]
     pub fn positional(mut self) -> Self {
-        self.positional = true;
+        self.target = self.target.positional();
+        self
+    }
+
+    /// Whether the veil takes files while a modal layer holds input, as [`WholeWindow::under_modal`] says. Its scrim and
+    /// card show below the modal layer.
+    #[must_use]
+    pub fn under_modal(mut self, under_modal: bool) -> Self {
+        self.target = self.target.under_modal(under_modal);
+        self
+    }
+
+    /// Takes only the files `takes` accepts, as [`WholeWindow::accepting`] says: the body gets those of a drop, and a drop
+    /// with none of them is refused.
+    #[must_use]
+    pub fn accepting(mut self, takes: impl Fn(&OsFile) -> bool + Send + Sync + 'static) -> Self {
+        self.target = self.target.accepting(takes);
         self
     }
 
@@ -149,8 +197,7 @@ impl Component for DropVeil {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let held = drag::active::<OsFiles>(&cx.ctx).is_some_and(|files| !files.files.is_empty());
-        let target = WholeWindow::new(cx.rect);
-        let target = if self.positional { target.positional() } else { target };
+        let target = WholeWindow { rect: cx.rect, ..self.target.clone() };
         let (id, ordinal) = (cx.id, drag::next_ordinal(&cx.ctx, cx.id));
         let dropped = cx.window_drop_target::<OsFiles, _>(&target);
         // The veil shows only while it is the target that would take the drop.

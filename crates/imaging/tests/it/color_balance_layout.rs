@@ -12,6 +12,10 @@ use std::{cell::RefCell, rc::Rc};
 
 type Dialog = HostedAdjustDialog<ColorBalance>;
 fn start(opt_in: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    start_with_key(opt_in.then_some('p'))
+}
+
+fn start_with_key(key: Option<char>) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
@@ -21,7 +25,7 @@ fn start(opt_in: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
         ColorBalanceEditor::new("Color Balance", Bind::bound(value)).context(cx.context).show(ui);
         None
     });
-    let dialog = if opt_in { dialog.button_place(ButtonPlace::Side).initial_focus(Initial::Field).preview_key('P') } else { dialog };
+    let dialog = if let Some(key) = key { dialog.button_place(ButtonPlace::Side).initial_focus(Initial::Field).preview_key(key) } else { dialog };
     host.borrow_mut().open(dialog);
     fixture.idle(10);
     (fixture, host)
@@ -138,9 +142,25 @@ fn color_balance_side_actions_follow_the_editor_and_preview_is_a_scoped_access_k
     assert_eq!(f.tree().access_key_of(preview.node), Some('P'));
     f.key(Key::P, Modifiers::ALT).settle();
     assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing());
+    assert!(craft_ui::runtime::frame::take_output(f.ctx()).announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == "Preview off"));
     assert_eq!(value(&host).midtones[0], 31.0, "the preview key doesn't edit the selected number");
     f.key(Key::P, Modifiers::ALT).settle();
     assert!(host.borrow().get::<Dialog>().unwrap().is_previewing());
+    assert!(craft_ui::runtime::frame::take_output(f.ctx()).announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == "Preview on"));
+}
+
+#[trial]
+fn color_balance_unsupported_preview_key_has_no_hint_capture_or_access_key() {
+    let (mut f, host) = start_with_key(Some('\u{2603}'));
+    f.os(craft_host::target::Os::Windows).idle(2);
+    let _ = f.frame_shapes();
+    assert!(!f.texts().iter().any(|text| text.text.starts_with("Alt+")));
+    let preview = f.by_label("Preview").unwrap();
+    assert_eq!(f.tree().access_key_of(preview.node), None);
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing());
+    f.click(&preview).settle();
+    assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing());
 }
 
 #[trial]

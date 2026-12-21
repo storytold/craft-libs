@@ -59,6 +59,11 @@ impl<'a> ContentPainterCx<'a> {
         StyleCx::of_env(self.painter.ctx(), self.env).surface_ink(self.ink)
     }
 
+    /// The light or dark mode of this painter's scope, including a container's theme override.
+    pub fn mode(&self) -> craft_theme::Mode {
+        self.env.view().mode()
+    }
+
     /// Paints framework content with the scope's tokens, direction and surface ink. The draw inherits this
     /// painter's clipping, fades and disabled data treatment.
     pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R {
@@ -98,6 +103,14 @@ impl<'a> ContentPainterCx<'a> {
             data: self.data,
         };
         paint(&faded);
+    }
+
+    /// Runs `paint` with a `ContentPainterCx` that paints as under `direction`: a specimen of the other reading
+    /// direction, such as an icon sheet's right-to-left samples, where the content cannot have its own scope.
+    pub fn directed(&self, direction: Direction, paint: impl FnOnce(&ContentPainterCx<'_>)) {
+        let directed =
+            ContentPainterCx { painter: self.painter.clone(), tokens: self.tokens, direction, env: self.env, ink: self.ink, data: self.data };
+        paint(&directed);
     }
 
     /// Runs `paint` with a `ContentPainterCx` whose painting is clipped to `rect` (inside the clip it already has).

@@ -21,6 +21,7 @@ use craft_ui::text::TextField;
 use egui::{Response, Ui};
 
 use crate::panel::app::FontsPanel;
+use crate::panel::browse::issued_date;
 
 /// The address shown in the empty add-source field.
 const ADDRESS_EXAMPLE: &str = "https://example.org/fonts/index.json";
@@ -32,6 +33,8 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct FontSourcesWords {
         title: "fontSources.title" = "Font sources";
+        /// `{date}`: when the font list in use was issued.
+        list_date: template "fontSources.listDate" = "Font list from {date}";
         /// `{n}` families.
         families: count "fontSources.families" = "{n} family" | "{n} families";
         remove: "fontSources.remove" = "Remove";
@@ -103,6 +106,9 @@ impl<'a> FontSources<'a> {
 
         let shown = Section::new(words.title.clone()).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
+                if let Some(issued) = index.as_ref().and_then(|i| i.issued()) {
+                    Text::new(words.list_date.fill(&[("date", &issued_date(issued))])).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                }
                 for src in sources().filter(|src| src.user_url.is_none()) {
                     Row::new().show(ui, |ui, _| {
                         Text::new(src.name.clone()).show(ui);

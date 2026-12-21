@@ -1,4 +1,4 @@
-//! Stories of `FamilyCard` in its four states, and of the card list.
+//! Stories of `FamilyCard` in its states, and of the card list.
 
 use craft_ui::contract::ShowCollection as _;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
@@ -23,12 +23,12 @@ fn data(name: &str, state: CardState) -> CardData {
 
 #[story(FamilyCard, covers = [Default], drive = Drive::Never)]
 fn family_card_not_installed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    show_as_only_item(ui, FamilyCard::new(data("Hack", CardState::Offer { preview: true, destinations: true }))).into()
+    show_as_only_item(ui, FamilyCard::new(data("Hack", CardState::Offer { preview: true, destinations: true, installed_from: None }))).into()
 }
 
 #[story(FamilyCard, covers = [], drive = Drive::Never)]
 fn family_card_craft_apps_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    show_as_only_item(ui, FamilyCard::new(data("Hack", CardState::Offer { preview: true, destinations: false }))).into()
+    show_as_only_item(ui, FamilyCard::new(data("Hack", CardState::Offer { preview: true, destinations: false, installed_from: None }))).into()
 }
 
 #[story(FamilyCard, covers = [], drive = Drive::Never)]
@@ -47,8 +47,19 @@ fn family_card_installed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 #[story(FamilyCard, covers = [], drive = Drive::Never)]
+fn family_card_installed_from_another_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let state = CardState::Offer { preview: true, destinations: true, installed_from: Some("Google Fonts".to_owned()) };
+    show_as_only_item(ui, FamilyCard::new(data("Hack", state))).into()
+}
+
+#[story(FamilyCard, covers = [], drive = Drive::Never)]
+fn family_card_same_name_installed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(ui, FamilyCard::new(data("Hack", CardState::SameName))).into()
+}
+
+#[story(FamilyCard, covers = [], drive = Drive::Never)]
 fn family_card_not_curated(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let mut card = data("Hack", CardState::Offer { preview: false, destinations: true });
+    let mut card = data("Hack", CardState::Offer { preview: false, destinations: true, installed_from: None });
     card.curated = false;
     show_as_only_item(ui, FamilyCard::new(card)).into()
 }
@@ -56,7 +67,8 @@ fn family_card_not_curated(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn cards(ui: &mut Ui, keys: &[usize]) -> StoryOutput {
     FamilyCards::new("Families")
         .show_items(ui, &CardKeys::new(keys, |_| None), &mut |key, _| {
-            let state = if key % 2 == 0 { CardState::Installed } else { CardState::Offer { preview: true, destinations: true } };
+            let state =
+                if key % 2 == 0 { CardState::Installed } else { CardState::Offer { preview: true, destinations: true, installed_from: None } };
             FamilyCard::new(data(&format!("Family {key}"), state))
         })
         .into()

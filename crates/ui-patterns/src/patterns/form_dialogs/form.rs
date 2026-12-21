@@ -13,7 +13,7 @@ use crate::runtime::requests::HostAnswer;
 
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput, HeldAnswer};
 
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, EnvValue, Label, with_env};
 
 use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
@@ -41,6 +41,8 @@ craft_ui::words! {
     /// The words a form dialog adds beside the common OK and Cancel.
     pub struct FormDialogWords {
         preview: "formDialog.preview" = "Preview";
+        preview_on: "formDialog.previewOn" = "Preview on";
+        preview_off: "formDialog.previewOff" = "Preview off";
         /// The one closing button of a form without OK ([`FormButtons::Close`]).
         close: "formDialog.close" = "Close";
     }
@@ -63,6 +65,16 @@ pub enum FormButtons {
 /// The dialog's own undo history of its value while it is open: made on the opening pass, stepped by Undo and Redo.
 #[derive(Clone)]
 struct History<V>(Option<EditHistory<V>>);
+
+/// The latest explicit Undo or Redo applied to a form's values.
+#[derive(Clone, Copy, Default, PartialEq, crate::contract::MemoProps)]
+pub(super) struct HistoryRevision(pub(super) u64);
+
+impl EnvValue for HistoryRevision {
+    fn root() -> Self {
+        Self::default()
+    }
+}
 
 impl<V> Default for History<V> {
     fn default() -> Self {
@@ -179,6 +191,8 @@ type FooterExtraFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 type OnResetFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
 
+type EditedFn<'a> = Box<dyn Fn(&mut BodyCx<'_>) -> bool + 'a>;
+
 type ResetWithFn<'a, V> = Box<dyn Fn(&V, &V, &mut BodyCx<'_>) -> V + 'a>;
 
 /// A dialog over one value `V`.
@@ -228,12 +242,14 @@ pub struct FormDialog<'a, V: Value + Default> {
     footer_extra: Option<FooterExtraFn<'a>>,
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
     preview: Option<Option<Bind<'a, bool>>>,
-    preview_key: Option<char>,
+    preview_key: Option<(char, Chord)>,
     extra_buttons: Vec<FooterButton>,
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
     reset_with: Option<ResetWithFn<'a, V>>,
     on_reset: Option<OnResetFn<'a>>,
+    /// Whether what the body keeps in its own memory differs from the opening: counts as an edit for Reset.
+    kept_edited: Option<EditedFn<'a>>,
     /// The host's opening values: each pass given them keeps them as the values Reset restores.
     opening: Option<V>,
     /// Where OK files the values instead of closing; a refusal shows until the values change.
@@ -277,6 +293,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             reset_with: None,
             opening: None,
             on_reset: None,
+            kept_edited: None,
             held: None,
             automation_key: None,
         }
@@ -441,9 +458,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     }
 
     /// An optional Alt access key for the Preview checkbox. Only the drawing top modal captures it;
-    /// nested dialogs and popups retain their own keys. None preserves the existing behavior.
+    /// nested dialogs and popups retain their own keys. An unmapped character behaves like no shortcut.
     pub fn preview_key(mut self, key: Option<char>) -> Self {
-        self.preview_key = key;
+        self.preview_key = key.and_then(|letter| Key::from_char(letter).map(|key| (letter.to_ascii_uppercase(), Chord::new(Mods::ALT, key))));
         self
     }
 
@@ -497,6 +514,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Says whether what the body keeps in its own memory (what [`on_reset`](FormDialog::on_reset) restores) differs from
+    /// the opening: it counts as an edit, so Reset is enabled when only that changed.
+    pub fn kept_edited(mut self, edited: impl Fn(&mut BodyCx<'_>) -> bool + 'a) -> Self {
+        self.kept_edited = Some(Box::new(edited));
+        self
+    }
+
     /// Shows the dialog: `body` edits the value and says whether it can be accepted.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut FormCx<'_, '_>, &mut V) -> bool) -> FormOutput<V> {
         let FormDialog {
@@ -531,6 +555,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             mut answers,
             reset_with,
             on_reset,
+            kept_edited,
             opening,
             held: hold,
             automation_key,
@@ -630,48 +655,37 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         None => !cx.memory::<PreviewOff>().0,
                     };
                     let mut value = before;
-                    if let Some(letter) = preview_key.and_then(|letter| Key::from_char(letter).map(|key| (letter, key))) {
-                        // Match the footer buttons' scoped capture: do not read raw global key events or
-                        // consume another modal's chord, and never toggle twice in a measuring/rerun pass.
-                        if crate::runtime::overlay::drawing_top_modal(ui.ctx())
-                            && crate::runtime::overlay::open_popups(ui.ctx()).is_empty()
-                            && !crate::runtime::measure::active(ui.ctx())
-                            && !ui.is_sizing_pass()
-                        {
-                            let owner = cx.key("preview-access-key");
-                            let chord = Chord::new(Mods::ALT, letter.1);
-                            crate::runtime::keys::capture(ui.ctx(), owner, chord);
-                            if crate::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
-                                value = !value;
-                                // Reuse the existing translated On/Off words, rather than introducing another
-                                // catalogue or separate Preview-state phrases. Both word sets live in this crate.
-                                let env = Env::of(ui);
-                                let states = env.words::<super::pdf_export::PdfExportWords>();
-                                let state = if value { &states.on } else { &states.off };
-                                let caption = env.words::<CommonWords>().caption.fill(&[("caption", label.as_str())]);
-                                crate::runtime::access::announce(
-                                    ui.ctx(),
-                                    format!("{caption} {}", state.as_str()),
-                                    crate::runtime::access::Politeness::Polite,
-                                );
-                            }
+                    // Only the top modal owns the chord. A measuring pass must never toggle a second time.
+                    if let Some((_, chord)) = preview_key
+                        && crate::runtime::overlay::drawing_top_modal(ui.ctx())
+                        && crate::runtime::overlay::open_popups(ui.ctx()).is_empty()
+                        && !crate::runtime::measure::active(ui.ctx())
+                        && !ui.is_sizing_pass()
+                    {
+                        let owner = cx.key("preview-access-key");
+                        crate::runtime::keys::capture(ui.ctx(), owner, chord);
+                        if crate::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+                            value = !value;
+                            let words = Env::of(ui).words::<FormDialogWords>();
+                            let message = if value { &words.preview_on } else { &words.preview_off };
+                            crate::runtime::access::announce(ui.ctx(), message.as_str(), crate::runtime::access::Politeness::Polite);
                         }
                     }
                     // Build after the shortcut changes `value`, so the checkbox and host agree this pass.
                     let mut show_checkbox = |ui: &mut Ui| {
                         let mut checkbox = Checkbox::new(Bind::bound(&mut value)).label(label.clone());
-                        if let Some(letter) = preview_key {
-                            checkbox = checkbox.access_key(letter.to_ascii_uppercase());
+                        if let Some((letter, _)) = preview_key {
+                            checkbox = checkbox.access_key(letter);
                         }
                         checkbox.show(ui)
                     };
-                    let shown = match preview_key.and_then(Key::from_char) {
-                        Some(key) => {
+                    let shown = match preview_key {
+                        Some((_, chord)) => {
                             Row::new()
                                 .show(ui, |ui, _| {
                                     let shown = show_checkbox(ui);
                                     // A separate native chord keeps Preview's translated accessible name intact.
-                                    Kbd::chord(Chord::new(Mods::ALT, key)).show(ui);
+                                    Kbd::chord(chord).show(ui);
                                     shown
                                 })
                                 .inner
@@ -724,10 +738,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 while let Some(step) = cx.take_step(can(&steps).0, can(&steps).1) {
                     if let Some(steps) = steps.as_mut() {
                         crate::runtime::edit::cancel_all(ui.ctx(), CancelReason::UndoDuringGesture);
-                        steps.step(&mut values, step);
+                        if steps.step(&mut values, step) {
+                            let revision = cx.memory::<HistoryRevision>();
+                            revision.0 = revision.0.wrapping_add(1);
+                        }
                     }
                 }
             }
+            let history_revision = if history { *cx.memory::<HistoryRevision>() } else { HistoryRevision::default() };
             let (ok, running, activated) = {
                 let mut requests = requests.borrow_mut();
                 let mut form = FormCx {
@@ -738,7 +756,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     accept: false,
                 };
                 let ctx = ui.ctx().clone();
-                let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || body(ui, &mut form, &mut values));
+                let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || {
+                    with_env(
+                        ui,
+                        |scope| {
+                            scope.values.set(history_revision);
+                        },
+                        |ui| body(ui, &mut form, &mut values),
+                    )
+                });
                 (ok, running, form.accept && !measuring && !no_ok)
             };
             match &opening {
@@ -766,7 +792,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     cx.request_close_as(CloseReason::Activated);
                 }
             }
-            let edited = cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values);
+            let edited = cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values)
+                || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
             ResetFooter::report(cx, edited, can_accept);
             if values != before || first {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));

@@ -114,6 +114,17 @@ pub enum ScreenPickGesture {
     },
 }
 
+/// The space the Compact picker's channel rows show and edit in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ShownSpace {
+    /// The encoded values, as the colour is held.
+    #[default]
+    Encoded,
+    /// The linear triplet; the bound colour stays encoded.
+    Linear,
+}
+
 /// Input a field of the picker held to its range and replaced with the closest value, which the host reports with the
 /// reference image editor's "Closest value inserted" alert ([`ColorPickerDialog::take_range_alert`](super::ColorPickerDialog::take_range_alert)).
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +155,10 @@ pub struct ColorPickerOutput {
     pub held: Option<HeldInput>,
     /// The compare block's current half was activated this pass.
     pub restored: bool,
+    /// The space the user switched to this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched to this pass.
+    pub model: Option<&'static str>,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -192,6 +207,20 @@ craft_ui::words! {
         sample_screen: "colorPicker.sampleScreen" = "Sample color from the screen";
         /// The channel rows' group name.
         channels: "colorPicker.channels" = "Channels";
+        /// The space choice's accessible name.
+        space: "colorPicker.space" = "Space";
+        /// The encoded space's name.
+        srgb: "colorPicker.srgb" = "sRGB";
+        /// The linear space's name.
+        linear: "colorPicker.linear" = "Linear";
+        /// The working-values line's name.
+        working_space: "colorPicker.workingSpace" = "Working values";
+        /// The "More" menu's name.
+        more: "colorPicker.more" = "More";
+        /// The menu entry that copies the RGB values.
+        copy_rgb: "colorPicker.copyRgb" = "Copy RGB values";
+        /// The menu entry that copies the hex colour.
+        copy_hex: "colorPicker.copyHex" = "Copy hex color";
         /// Opens the system colour panel.
         choose_color: "colorPicker.chooseColor" = "Choose Color…";
         /// A channel row's units cell's accessible name; `{channel}` is the row's name.
@@ -242,6 +271,8 @@ struct Collected {
     restored: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
+    /// The space the space choice picked.
+    space_pick: Option<ShownSpace>,
     /// The mode the "Field shows" group picked.
     mode_pick: Option<AreaMode>,
     /// The Only Web Colors check box was set to this.
@@ -301,6 +332,9 @@ struct Pass<'a> {
     mode: AreaMode,
     /// The model of the Compact rows.
     model: Option<&'static str>,
+    /// The space the host holds, when it binds one: the Compact layout then shows the space choice and the
+    /// working-values line. The rows convert through `rules.space`.
+    space: Option<ShownSpace>,
     /// Only Web Colors, as the host or the picker holds it.
     web: bool,
     /// The compare block's current half: the host's colour, or the colour at the first show.
@@ -344,10 +378,11 @@ impl Pass<'_> {
 ///   colour's 8-bit sRGB: greys keep their hue, black its hue and saturation, a typed Lab colour outside sRGB its
 ///   values. [`PickedColor::model`] carries them, and the host's binding holds them between passes. A host that gives
 ///   back the colour alone, or the colour a few float steps off (it stores it in other units), gets no model values
-///   back: while the host holds the colour the picker last emitted without model values (within 1e-4 per channel,
-///   exactly where the picker works in exact float RGB), the picker shows its own copy, model values included. A host
-///   that has given the model values back keeps them itself, so a model-less colour it holds afterwards is its own
-///   change and is shown as it is.
+///   back: while the host holds the color the picker last emitted without model values (within 1e-4 per channel
+///   and the same 8-bit RGBA, exactly where the picker works in exact float RGB), the picker shows its own copy, model
+///   values included. [`host_echo`](ColorPicker::host_echo) lets the host identify an echo across an 8-bit boundary
+///   or distinguish a new host value from an echo within that boundary. A host that returns model values keeps them
+///   itself; a subsequent color without those values is shown as a host change.
 /// - Only Web Colors ([`web_colors`](ColorPicker::web_colors), else kept by the picker): every colour reported has each
 ///   of red, green and blue on a multiple of 0x33, whichever child made it. The Full layout shows the check box. A hex
 ///   value typed meanwhile (`123456`) commits snapped per channel (`003366`); while it is typed, its draft shows as is.
@@ -359,6 +394,13 @@ impl Pass<'_> {
 pub struct ColorPicker<'a> {
     label: Label,
     value: Bind<'a, PickedColor>,
+    /// Whether the bound value echoes the picker's latest edit. Set true while the host holds that echo, including
+    /// later passes with no new edit; set false for an independent host change. True permits an echo across an 8-bit
+    /// channel boundary within 1e-4 per channel. Exact float RGB still requires exact equality. False discards the
+    /// cached edit. Without this signal, both the tolerance and the same 8-bit RGBA are required. Values with model
+    /// components, and mixed values, always discard the cached edit.
+    #[prop]
+    host_echo: Option<bool>,
     /// A stable script name for the picker and its parts.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
@@ -394,6 +436,10 @@ pub struct ColorPicker<'a> {
     /// Disables the screen-pick button while the host samples.
     #[prop]
     eyedropper_busy: bool,
+    /// Whether the hex field also takes a colour written as `0x` digits, `rgb(r, g, b)` or three channel values
+    /// (`HexCodec::notations`); off by default.
+    #[prop]
+    hex_notations: bool,
     /// Incomplete hex digits stay in the hex field when it loses the focus, marked invalid, and the colour stays the
     /// last valid one typed, instead of the field putting back the colour it started from.
     #[prop]
@@ -425,6 +471,13 @@ pub struct ColorPicker<'a> {
     /// The Compact rows' model, held by the host; kept per picker without it.
     #[prop]
     shown_model: Option<Bind<'a, Option<&'static str>>>,
+    /// Compact: the space the channel rows show, held by the host. When bound, a space choice and a working-values
+    /// line show; `Linear` edits the linear triplet while the bound colour stays encoded.
+    #[prop]
+    space: Option<Bind<'a, ShownSpace>>,
+    /// Compact: a "More" menu at the hex row's end with "Copy RGB values" and "Copy hex color".
+    #[prop]
+    copy: bool,
     /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
     #[prop]
     focus_lab_lightness: bool,
@@ -441,6 +494,7 @@ impl<'a> ColorPicker<'a> {
         ColorPicker {
             label: label.into(),
             value,
+            host_echo: None,
             automation_key: None,
             layout: ColorPickerLayout::default(),
             models: None,
@@ -452,6 +506,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks: true,
             eyedropper: false,
             eyedropper_busy: false,
+            hex_notations: false,
             keeps_incomplete_hex: false,
             incomplete_hex_note: None,
             hex_unfocused: false,
@@ -461,6 +516,8 @@ impl<'a> ColorPicker<'a> {
             constrain: None,
             sampled: None,
             shown_model: None,
+            space: None,
+            copy: false,
             focus_lab_lightness: false,
             lab_values_as_shown: false,
         }
@@ -514,6 +571,7 @@ impl<'a> ColorPicker<'a> {
         let ColorPicker {
             label,
             mut value,
+            host_echo,
             automation_key,
             layout,
             models,
@@ -523,6 +581,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,
@@ -532,6 +591,8 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
+            mut space,
+            copy,
             system_panel,
             hosted_panel,
             focus_lab_lightness,
@@ -566,6 +627,8 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            copy,
+            hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,
@@ -578,9 +641,11 @@ impl<'a> ColorPicker<'a> {
             full,
             models: &models,
             value: value.reborrow(),
+            host_echo,
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
+            space: space.as_mut().map(|held| held.reborrow()),
             focus_lab_lightness,
             lab_values_as_shown,
             constrain,
@@ -597,9 +662,25 @@ impl<'a> ColorPicker<'a> {
             stack = stack.automation_key(key);
         }
         let shown = stack.show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, choose, held, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored }
+        let Got { events, screen_pick, choose, held, restored, space, model } = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored, space, model }
     }
+}
+
+/// What one pass of the body reports to the output.
+#[derive(Default)]
+struct Got {
+    events: EditEvents<PickedColor>,
+    screen_pick: Option<ScreenPickGesture>,
+    /// The Choose Color press.
+    choose: bool,
+    /// Input a field committed held to its range.
+    held: Option<HeldInput>,
+    restored: bool,
+    /// The space the user switched to in this pass; a given binding does not show it to the host otherwise.
+    space: Option<ShownSpace>,
+    /// The model the user switched to in this pass.
+    model: Option<&'static str>,
 }
 
 /// One pass of the picker: its body settles the rules, shows the children and applies each child's output to the
@@ -611,10 +692,13 @@ struct Run<'s, 'a> {
     full: bool,
     models: &'s [&'a dyn ColorModel],
     value: BindMut<'s, PickedColor>,
+    host_echo: Option<bool>,
     mode: Option<BindMut<'s, AreaMode>>,
     web: Option<BindMut<'s, bool>>,
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
     shown_model: Option<BindMut<'s, Option<&'static str>>>,
+    /// The host's space of the Compact rows; without it the rows show the encoded colour.
+    space: Option<BindMut<'s, ShownSpace>>,
     focus_lab_lightness: bool,
     lab_values_as_shown: bool,
     constrain: Option<ColorConstraint<'a>>,
@@ -658,8 +742,14 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> Got {
         let memo = body.memory::<Memo>().clone();
+        // Only the Compact rows show a space; the Full layout's fields stay encoded whatever the host binds.
+        let space = match self.space.as_ref() {
+            Some(held) if !self.full => Some(held.read(&mut *body).and_then(|held| held.same().copied()).unwrap_or_default()),
+            _ => None,
+        };
+        let shown_space = space.unwrap_or_default();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
         let held_web = match self.web.as_ref() {
@@ -668,7 +758,7 @@ impl<'a> Run<'_, 'a> {
         };
         let exact_rgb =
             self.models.iter().copied().find(|model| model.id() == "rgb" && model.channel_precision() == craft_theme::ChannelPrecision::Float32);
-        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb };
+        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb, space: shown_space };
 
         // The Full layout shows a mode its models offer.
         if self.full {
@@ -690,13 +780,12 @@ impl<'a> Run<'_, 'a> {
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
         // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
         // changing the value under their gesture and cancel it. While the host holds what the picker emitted, the
-        // picker shows its own copy. A host that gives the model values back keeps them itself, so the copy is dropped:
-        // a model-less colour it holds later is its own change.
-        let emitted = if held.is_some_and(|held| held.model.is_some()) { None } else { memo.emitted };
-        let held = held.map(|held| match emitted {
-            Some(mine) if held.model.is_none() && same_color(&rules, mine.color, held.color) => mine,
-            _ => held,
-        });
+        // picker shows its own copy. The host can identify an echo across an RGBA8 boundary, or explicitly reject one.
+        // Drop the copy once the host supplies its own model, a different color or a mixed value, so returning to a
+        // previously emitted color cannot restore stale model values.
+        let echoed = held.filter(|held| held.model.is_none());
+        let emitted = memo.emitted.filter(|mine| echoed.is_some_and(|held| same_color(&rules, mine.color, held.color, self.host_echo)));
+        let held = emitted.or(held);
         let first = if first_show { held } else { memo.first };
         {
             let memo = body.memory::<Memo>();
@@ -724,6 +813,7 @@ impl<'a> Run<'_, 'a> {
             rules: rules.clone(),
             mode,
             model,
+            space,
             web: held_web,
             compare,
             initial_focus,
@@ -772,7 +862,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().web = on,
             }
             if on {
-                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb };
+                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb, space: shown_space };
                 let snapped = snapped_rules.apply(self.latest.color);
                 if !snapped_rules.same(snapped, self.latest.color) {
                     let next = self.latest.with_color(snapped, &snapped_rules);
@@ -789,7 +879,22 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored)
+        // A given binding never writes (`BindMut::write`), so a switch is also reported on the output; only a switch
+        // made in this pass, so a host that applies it does not see it again.
+        let space_switch = got.space_pick.filter(|next| *next != shown_space);
+        if let (Some(next), Some(held)) = (space_switch, self.space.as_mut()) {
+            let event = EditEvent::set(Mixed::Same(shown_space), next, Arc::from("Color space"), None);
+            let _ = held.write(&mut *body, &event);
+        }
+        Got {
+            events: std::mem::take(&mut self.events),
+            screen_pick: got.screen_pick,
+            choose: got.choose,
+            held: got.held,
+            restored: got.restored,
+            space: space_switch,
+            model: got.model_pick.filter(|next| Some(*next) != model),
+        }
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the
@@ -839,11 +944,69 @@ impl<'a> Run<'_, 'a> {
     }
 }
 
-/// Whether `a` and `b` are the same colour but for the float steps a host's own units add. Where the picker works in
-/// exact float RGB no step is allowed: the rules compare exactly.
-fn same_color(rules: &Rules<'_>, a: Srgba, b: Srgba) -> bool {
+/// Whether `a` and `b` are the same color but for the float steps a host's own units add. Where the picker works in
+/// exact float RGB no step is allowed: the rules compare exactly. Without a host signal, an 8-bit RGBA change is
+/// treated as a new color; an explicit echo may cross that boundary within the tolerance.
+fn same_color(rules: &Rules<'_>, a: Srgba, b: Srgba, host_echo: Option<bool>) -> bool {
+    if host_echo == Some(false) {
+        return false;
+    }
     if rules.exact_rgb.is_some() {
         return rules.same(a, b) && a.a == b.a;
     }
-    [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
+    (host_echo == Some(true) || a.to_rgba() == b.to_rgba())
+        && [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn a_close_host_color_in_a_different_rgb8_bucket_does_not_reuse_the_picker_color() {
+        let rules = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
+        let original = Srgba::rgb(0.50004, 0.25, 0.8);
+        let rounded_trip = Srgba::rgb(0.50005, 0.25, 0.8);
+        let host_changed = Srgba::rgb(0.49996, 0.25, 0.8);
+        assert!(same_color(&rules, original, rounded_trip, None));
+        assert!(!original.same_rgb8(host_changed));
+        assert!(!same_color(&rules, original, host_changed, None));
+    }
+
+    #[trial]
+    fn host_echo_signals_respect_channel_tolerance_and_exact_rgb() {
+        let float_rgb = craft_theme::FloatRgbModel::raw();
+        let ordinary = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
+        let exact = Rules { exact_rgb: Some(&float_rgb), ..ordinary.clone() };
+        let original = Srgba::rgb(0.50004, 0.50004, 0.50004).with_alpha(0.50004);
+        for channel in 0..4 {
+            let mut nearby = original;
+            match channel {
+                0 => nearby.r = 0.49996,
+                1 => nearby.g = 0.49996,
+                2 => nearby.b = 0.49996,
+                _ => nearby.a = 0.49996,
+            }
+            assert!(same_color(&ordinary, original, nearby, Some(true)), "an identified echo keeps channel {channel}");
+            assert!(!same_color(&ordinary, original, nearby, None), "an unmarked change crosses channel {channel}'s displayed boundary");
+            assert!(!same_color(&ordinary, original, nearby, Some(false)), "an independent change discards channel {channel}");
+            assert!(!same_color(&exact, original, nearby, Some(true)), "exact RGB does not accept a changed channel {channel}");
+            let mut distant = original;
+            match channel {
+                0 => distant.r -= 0.001,
+                1 => distant.g -= 0.001,
+                2 => distant.b -= 0.001,
+                _ => distant.a -= 0.001,
+            }
+            assert!(!same_color(&ordinary, original, distant, Some(true)), "even an identified echo must respect channel {channel}'s tolerance");
+        }
+        let rounded_trip = Srgba::rgb(0.50005, 0.50005, 0.50005).with_alpha(0.50005);
+        assert!(same_color(&ordinary, original, rounded_trip, None), "small round trips within every displayed channel's bucket remain echoes");
+        assert!(same_color(&exact, original, original, Some(true)));
+        assert!(same_color(&exact, original, original, None));
+        assert!(!same_color(&exact, original, original, Some(false)));
+        assert!(!same_color(&ordinary, original, original, Some(false)));
+        assert!(!same_color(&ordinary, original, Srgba { r: f32::NAN, ..original }, Some(true)));
+    }
 }

@@ -12,6 +12,11 @@ pub trait EnvValue: Clone + PartialEq + MemoProps + Send + Sync + 'static {
     /// A value that changes how components look is folded into the style key, so cached styles follow it.
     const AFFECTS_STYLE: bool = false;
 
+    /// A memoized view keys on the value only where its run read it (`EnvView::get`), so a change runs the views that
+    /// read it and the others replay. It is for a value that changes often and that most content never reads: the space
+    /// and the tool input a canvas gives its body in each pass.
+    const KEYED_WHEN_READ: bool = false;
+
     /// The value where nothing above sets one; computed at its first `get`, outside every hook.
     fn root() -> Self;
 
@@ -33,6 +38,9 @@ pub struct AppValues {
     entries: Arc<ValueEntries>,
 }
 
+/// Stands among a run's reads for every value keyed when read ([`AppValues::whole_scope`]).
+enum WholeScope {}
+
 /// Feeds the value behind an entry into a key.
 type Keyer = fn(&(dyn Any + Send + Sync), &mut MemoKey);
 
@@ -47,7 +55,7 @@ struct ValueEntries {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     /// How each value feeds a key, by type.
     keyers: HashMap<TypeId, Keyer>,
-    /// Geometry that only enters a memoized view's key when it read it.
+    /// Values that only enter a memoized view's key when it read them (`EnvValue::KEYED_WHEN_READ`).
     read_keyers: HashMap<TypeId, Keyer>,
     /// The hash of each style-affecting value, by type.
     style: HashMap<TypeId, u64>,
@@ -70,9 +78,10 @@ impl ValueEntries {
 }
 
 impl AppValues {
-    /// Geometry that a memoized view keys on only when a run reads it.
-    pub(crate) fn read_types() -> [TypeId; 2] {
-        [TypeId::of::<super::ShellEntry>(), TypeId::of::<super::PopupRegion>()]
+    /// What code that hands down every value keyed when read notes as its read ([`read_key`](Self::read_key)): the
+    /// values set now, and those a scope sets later.
+    pub(crate) fn whole_scope() -> TypeId {
+        TypeId::of::<WholeScope>()
     }
 
     /// Sets the value of type `T`.
@@ -88,7 +97,7 @@ impl AppValues {
             None => entries.style.remove(&TypeId::of::<T>()),
         };
         entries.map.insert(TypeId::of::<T>(), Arc::new(value));
-        let keyers = if Self::read_types().contains(&TypeId::of::<T>()) { &mut entries.read_keyers } else { &mut entries.keyers };
+        let keyers = if T::KEYED_WHEN_READ { &mut entries.read_keyers } else { &mut entries.keyers };
         keyers.insert(TypeId::of::<T>(), keyer::<T>);
         entries.rehash();
         self
@@ -108,9 +117,10 @@ impl AppValues {
         !self.entries.read_keyers.is_empty()
     }
 
-    /// Feeds the geometry the view read, or all geometry for a layout key.
+    /// Feeds the values keyed when read that the view read, or all of them for a layout key and for a view that read the
+    /// whole scope.
     pub(crate) fn read_key(&self, key: &mut MemoKey, reads: Option<&[TypeId]>) -> usize {
-        match reads {
+        match reads.filter(|reads| !reads.contains(&Self::whole_scope())) {
             Some(reads) => self.feed(key, reads.iter().filter_map(|ty| self.entries.read_keyers.get_key_value(ty))),
             None => self.feed(key, self.entries.read_keyers.iter()),
         }

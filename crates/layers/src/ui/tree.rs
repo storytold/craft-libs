@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -60,11 +60,12 @@ pub trait LayerTree: PlainData {
     /// the document). Not called for layers without children.
     fn is_open(&self, id: &Self::Id) -> bool;
 
-    /// Whether a layer shows its effects and Smart Filter rows (one flag for both, PhotoCraft).
-    fn effects_open(&self, id: &Self::Id) -> bool;
+    /// Whether a layer's sub-rows of `group` show; read by the display order, the `fx` disclosure and the
+    /// effects-open event. PhotoCraft answers one flag for every group.
+    fn sub_rows_open(&self, id: &Self::Id, group: SubRowGroup) -> bool;
 
     /// A number that changes whenever an answer the display order is built from changes: [`children`](Self::children),
-    /// [`is_open`](Self::is_open), [`effects_open`](Self::effects_open) and the number of each layer's
+    /// [`is_open`](Self::is_open), [`sub_rows_open`](Self::sub_rows_open) and the number of each layer's
     /// [`sub_rows`](Self::sub_rows). With it, the panel builds the display order again only when this number, the filter
     /// or a reveal's opens change, and keeps it when only the selection, a name or a toggle changed. While the filter is
     /// [`active`](LayerFilter::active) the order also follows the tracked revision, as [`listed`](Self::listed) reads
@@ -89,7 +90,7 @@ pub trait LayerTree: PlainData {
     /// The selected layers, the active one and the part edits go to.
     fn selection(&self) -> LayerSelection<Self::Id>;
 
-    /// The effects or Smart Filter rows of a layer; `None` when it has none of that group.
+    /// The sub-rows of `group` of a layer (effects, Smart Filters, mask effects); `None` when it has none of that group.
     fn sub_rows(&self, id: &Self::Id, group: SubRowGroup) -> Option<SubRows>;
 
     /// The active layer's properties for the blend, opacity, lock and fill rows; `None` with no
@@ -118,7 +119,7 @@ pub trait LayerTree: PlainData {
     /// Whether the dragged `rows` may lie at the top level, beside its layers. Where they may not, a drop over any part
     /// of a top-level row goes into that row, and one below the last row in it stays in it (VectorCraft: objects lie
     /// only in layers). The mark is on the whole row, except over the lower edge of an open row, where it is the line
-    /// above its first child. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
+    /// above its first child, unless its effects or Smart Filter rows come first. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
     /// takes nothing refuses the drop in [`accepts_drop`](Self::accepts_drop). By default every row may lie at the top
     /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
     /// instead of going into it.
@@ -138,6 +139,23 @@ pub trait LayerTree: PlainData {
     fn accepts_mask_drop(&self, from: &Self::Id, part: LayerPart, to: &Self::Id) -> bool {
         let _ = from;
         !self.info(to).masks.iter().any(|mask| mask.part == part)
+    }
+
+    /// Whether the row of layer `to` takes Smart Filter rows dragged from another layer. A row that refuses shows no
+    /// marker and takes nothing. By default only a smart object takes them; an app that converts a layer to a smart
+    /// object as the filters land on it (PhotoCraft: the layers its Convert to Smart Object takes) takes those too.
+    /// [`accepts_filter_drop`](Self::accepts_filter_drop) asks this by default.
+    fn takes_smart_filters(&self, to: &Self::Id) -> bool {
+        self.info(to).kind == LayerKind::SmartObject
+    }
+
+    /// Whether the drop `transfer` would report may happen: Smart Filter rows of one layer (its Smart Filters row or some
+    /// of its filters), dragged out of that layer, moved or copied onto layer `transfer.to`. A layer that refuses shows
+    /// no marker and takes nothing. By default it asks [`takes_smart_filters`](Self::takes_smart_filters) about the
+    /// target, so only a smart object takes them, as in the reference application; an app whose answer depends on the
+    /// rows or on whether they are copied overrides this. Effects rows are not asked about: every other layer takes them.
+    fn accepts_filter_drop(&self, transfer: &RowTransfer<Self::Id>) -> bool {
+        self.takes_smart_filters(&transfer.to)
     }
 
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
@@ -199,6 +217,11 @@ pub struct LayerInfo {
     /// on its name reports [`ActivateOn::Row`](super::panel::ActivateOn::Row)) and greys blend,
     /// opacity and fill.
     pub background: bool,
+    /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
+    /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
+    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
+    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
@@ -210,6 +233,10 @@ pub struct LayerInfo {
     /// The blend label at the row's trailing end: `Some` when the mode is neither Normal nor Pass
     /// Through. Dropped first when the name would get narrower than `list.min_label`.
     pub blend_label: Option<String>,
+    /// A glyph just before the blend label, and its name for a screen reader and its tooltip (the mode's group, such
+    /// as "Darken modes"): `None` for none. Unlike the label it always shows, so a narrow panel keeps the mark of a
+    /// blended layer; the name joins the row's description.
+    pub blend_icon: Option<BlendIcon>,
     /// The kinds of the layer's effects that are on, for the Effect filter.
     pub effect_kinds: Vec<EffectKind>,
     /// Whether an Advanced Blending option is away from its default (a channel left out,
@@ -219,7 +246,8 @@ pub struct LayerInfo {
     pub smart: Option<SmartSource>,
     /// The layer's masks, pixel mask first, then the vector mask; at most one of each.
     pub masks: Vec<MaskInfo>,
-    /// The layer has effects: the `fx` indicator and the effects triangle.
+    /// The layer has effects: the `fx` indicator and the effects triangle, unless the panel leaves them out
+    /// ([`LayersPanel::effects_parts`](crate::ui::panel::LayersPanel::effects_parts)), and the Effects filter.
     pub has_effects: bool,
     /// The layer is a smart object with Smart Filters: their badge.
     pub has_smart_filters: bool,
@@ -250,6 +278,18 @@ pub struct LayerInfo {
     /// Whether the row shows a thumbnail; false shows the kind glyph (or `icon`) where it would be and keeps the
     /// thumbnail row's height.
     pub thumbnail: bool,
+    /// A second line under the row's label.
+    pub detail: Option<String>,
+    /// Whether the row shows an empty add-mask well.
+    pub mask_slot: bool,
+    /// Whether the layer is soloed: the row's outline and eye show in the warning tone.
+    pub soloed: bool,
+    /// The named thumbnails that carry a disclosure badge for the sub-row group they open. Each is a button announced
+    /// as expanded while [`LayerTree::sub_rows_open`] answers true for its group. Its click, Enter, Space and Expand or
+    /// Collapse arrive as the thumbnail's own click: a [`LayersEvent::Select`](super::panel::LayersEvent::Select) with
+    /// the thumbnail's part (a [`ThumbClick`](super::panel::LayersEvent::ThumbClick) with a modifier). The host opens or
+    /// closes the group itself; the panel sends no `FxOpen` for it.
+    pub stack_thumbs: Vec<(LayerPart, SubRowGroup)>,
 }
 
 /// What the eye cell of a layer row shows while the layer is on: `eye`, `eye_outline` or `layer_template`. Off is
@@ -279,11 +319,13 @@ impl LayerInfo {
             locks: LayerLocks::default(),
             inherited_lock: false,
             background: false,
+            lock_hint: None,
             renamable: true,
             clipped: false,
             linked: false,
             blend_key: String::from("normal"),
             blend_label: None,
+            blend_icon: None,
             effect_kinds: Vec::new(),
             advanced_blending: false,
             smart: None,
@@ -301,16 +343,38 @@ impl LayerInfo {
             italic: false,
             underline: LabelUnderline::default(),
             thumbnail: true,
+            detail: None,
+            mask_slot: false,
+            soloed: false,
+            stack_thumbs: Vec::new(),
         }
     }
 
     /// The parts a layer row's thumbnails show, in the row's order: the layer's pixels (a frame's shape), a frame's
-    /// content, then the masks. A row at thumbnail size None, and an artboard's row without masks, shows none of them.
+    /// content, the masks, then the empty mask slot, which stands for the layer mask it adds. A row at thumbnail size
+    /// None, and an artboard's row without masks, shows none of them.
     fn thumb_parts(&self) -> impl Iterator<Item = LayerPart> {
         let frame = self.kind == LayerKind::Frame;
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         let content = frame.then_some(LayerPart::FrameContent);
-        std::iter::once(first).chain(content).chain(self.masks.iter().map(|mask| mask.part))
+        let slot = self.shows_mask_slot().then_some(LayerPart::LayerMask);
+        std::iter::once(first).chain(content).chain(self.masks.iter().map(|mask| mask.part)).chain(slot)
+    }
+
+    /// Whether the row shows the empty mask slot: `mask_slot` is set and no mask is a layer mask.
+    pub(crate) fn shows_mask_slot(&self) -> bool {
+        self.mask_slot && !self.masks.iter().any(|mask| mask.part == LayerPart::LayerMask)
+    }
+
+    /// The extra thumbnail the masks start at: after a frame's content, else right after the first thumbnail.
+    pub(crate) fn masks_from(&self) -> usize {
+        usize::from(self.kind == LayerKind::Frame)
+    }
+
+    /// Whether `which` is the empty mask slot: the row [`shows_mask_slot`](Self::shows_mask_slot) and `which` is the
+    /// extra thumbnail after the masks.
+    pub(crate) fn is_mask_slot(&self, which: ThumbTarget) -> bool {
+        self.shows_mask_slot() && which == ThumbTarget::Extra(self.masks_from() + self.masks.len())
     }
 
     /// The part the layer row's thumbnail `which` shows; `None` past the last.
@@ -346,6 +410,9 @@ pub enum ThumbBadge {
     /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
     /// (photocraft#20359). The row's description names the layer a video layer.
     Video,
+    /// A type layer set in a font that is not installed: a warning triangle in the theme's warning colour
+    /// (photocraft#18326). The row's description says the font is missing, so the badge is not colour alone.
+    MissingFont,
 }
 
 /// What a layer is.
@@ -418,6 +485,11 @@ pub struct MaskInfo {
     /// Whether the chain before the mask thumbnail shows linked (an unlinked chain shows only on
     /// hover).
     pub linked: bool,
+    /// Whether the mask has a link to its layer at all: without one the row shows no chain before its thumbnail
+    /// (`MaskInfo::without_link`), whatever `linked` says.
+    pub has_link: bool,
+    /// Whether the mask is the view: its thumbnail is outlined in the warning tone.
+    pub in_view: bool,
 }
 
 /// A layer's locks. Start from `LayerLocks::default()` (nothing locked) and set the fields that are on.
@@ -436,10 +508,35 @@ pub struct LayerLocks {
     pub all: bool,
 }
 
+/// The glyph a layer row shows just before its blend label ([`LayerInfo::blend_icon`]). Build it with
+/// [`BlendIcon::new`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct BlendIcon {
+    /// The glyph.
+    pub icon: IconId,
+    /// Its name for a screen reader and its tooltip, such as "Darken modes".
+    pub name: String,
+}
+
+impl BlendIcon {
+    /// A glyph `icon` named `name`.
+    pub fn new(icon: IconId, name: impl Into<String>) -> Self {
+        Self { icon, name: name.into() }
+    }
+}
+
 impl MaskInfo {
     /// A mask of `part` that is `enabled` and `linked` or not.
     pub fn new(part: LayerPart, enabled: bool, linked: bool) -> Self {
-        Self { part, enabled, linked }
+        Self { part, enabled, linked, has_link: true, in_view: false }
+    }
+
+    /// The mask has no link to its layer, as in an app whose masks always move with their layer: no chain shows.
+    #[must_use]
+    pub fn without_link(mut self) -> Self {
+        self.has_link = false;
+        self
     }
 }
 
@@ -525,13 +622,19 @@ pub enum LayerRowKey<Id> {
     /// A mask thumbnail being dragged: a drag payload only, never a row. The footer's Delete
     /// and the rows of other layers take it.
     Mask(Id, LayerPart),
+    /// A row of the mask-effects group of a layer: `None` is the header row, `Some(i)` the `i`-th item.
+    MaskEffects(Id, Option<usize>),
 }
 
 impl<Id> LayerRowKey<Id> {
     /// The layer the row belongs to.
     pub fn layer(&self) -> &Id {
         match self {
-            LayerRowKey::Layer(id) | LayerRowKey::Effects(id, _) | LayerRowKey::Filters(id, _) | LayerRowKey::Mask(id, _) => id,
+            LayerRowKey::Layer(id)
+            | LayerRowKey::Effects(id, _)
+            | LayerRowKey::Filters(id, _)
+            | LayerRowKey::Mask(id, _)
+            | LayerRowKey::MaskEffects(id, _) => id,
         }
     }
 
@@ -539,32 +642,73 @@ impl<Id> LayerRowKey<Id> {
     pub fn is_layer(&self) -> bool {
         matches!(self, LayerRowKey::Layer(_))
     }
+
+    /// The group of a sub-row's key and its index (`None`: the header); `None` for a layer row or a mask.
+    pub(crate) fn sub_row(&self) -> Option<(SubRowGroup, Option<usize>)> {
+        match self {
+            LayerRowKey::Effects(_, index) => Some((SubRowGroup::Effects, *index)),
+            LayerRowKey::Filters(_, index) => Some((SubRowGroup::SmartFilters, *index)),
+            LayerRowKey::MaskEffects(_, index) => Some((SubRowGroup::MaskEffects, *index)),
+            LayerRowKey::Layer(_) | LayerRowKey::Mask(..) => None,
+        }
+    }
+
+    /// The key of the row `index` of `layer`'s `group` (`None`: the header).
+    pub(crate) fn of_sub_row(layer: Id, group: SubRowGroup, index: Option<usize>) -> Self {
+        match group {
+            SubRowGroup::Effects => LayerRowKey::Effects(layer, index),
+            SubRowGroup::SmartFilters => LayerRowKey::Filters(layer, index),
+            SubRowGroup::MaskEffects => LayerRowKey::MaskEffects(layer, index),
+        }
+    }
+}
+
+/// The sub-row `key` names in `tree`: its group's header or an item; `None` for a layer row, a mask, and a row the
+/// group no longer has (a header-less group has no header row).
+pub(crate) fn sub_row_of<T: LayerTree>(tree: &T, key: &LayerRowKey<T::Id>) -> Option<SubRow> {
+    let (group, index) = key.sub_row()?;
+    let rows = tree.sub_rows(key.layer(), group)?;
+    match index {
+        None => rows.header,
+        Some(at) => rows.items.into_iter().nth(at),
+    }
 }
 
 /// Which sub-rows of a layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum SubRowGroup {
     /// The "Effects" row and one row per effect.
     Effects,
     /// The "Smart Filters" row and one row per filter.
     SmartFilters,
+    /// The mask's effects, listed after `Effects`.
+    MaskEffects,
 }
 
-/// The effects or Smart Filter rows of a layer: a header row, then the items, top first.
+/// The sub-rows of one group of a layer: a header row (or none), then the items, top first.
 #[derive(Clone, Debug, PartialEq, PlainData)]
 #[non_exhaustive]
 pub struct SubRows {
-    /// The "Effects" or "Smart Filters" row; its eye shows or hides them all.
-    pub header: SubRow,
+    /// The "Effects" or "Smart Filters" row; its eye shows or hides them all. `None` lists the items at the header's
+    /// depth.
+    pub header: Option<SubRow>,
     /// One row per effect or filter, top first.
     pub items: Vec<SubRow>,
+    /// Whether the items drag within the group, which reports a
+    /// [`LayerDrop::SubRows`](super::panel::LayerDrop::SubRows); a host that wants it sets the field.
+    pub reorderable: bool,
 }
 
 impl SubRows {
-    /// A `header` row and its `items`.
+    /// A `header` row and its `items`; not reorderable.
     pub fn new(header: SubRow, items: Vec<SubRow>) -> Self {
-        Self { header, items }
+        Self { header: Some(header), items, reorderable: false }
+    }
+
+    /// A group of `items` with no header row; not reorderable.
+    pub fn headless(items: Vec<SubRow>) -> Self {
+        Self { header: None, items, reorderable: false }
     }
 }
 
@@ -588,12 +732,31 @@ pub struct SubRow {
     /// [`LayersEvent::Activate`](super::panel::LayersEvent::Activate) on
     /// [`ActivateOn::Options`](super::panel::ActivateOn::Options).
     pub options: bool,
+    /// Whether an item row shows a picture thumbnail one size step below the panel's
+    /// ([`LayerThumbKind::SubRow`](super::thumbs::LayerThumbKind::SubRow)); its `icon` stands in until the picture is
+    /// ready. None at thumbnail size None.
+    pub picture: bool,
+    /// Whether the row's label renames in place.
+    pub renamable: bool,
+    /// Whether the row has a remove part, which reports `LayersEvent::Delete`.
+    pub removable: bool,
 }
 
 impl SubRow {
-    /// An "on" row with an eye, no icon, no mask thumbnail and no options button, reading `label`.
+    /// An "on" row with an eye, no icon, no mask thumbnail, no options button, no picture, no rename and no remove part,
+    /// reading `label`.
     pub fn new(label: impl Into<String>) -> Self {
-        Self { label: label.into(), on: true, eye_shown: true, icon: None, mask: false, options: false }
+        Self {
+            label: label.into(),
+            on: true,
+            eye_shown: true,
+            icon: None,
+            mask: false,
+            options: false,
+            picture: false,
+            renamable: false,
+            removable: false,
+        }
     }
 }
 
@@ -633,9 +796,11 @@ impl LayerProperties {
 }
 
 /// What the footer shows, from [`LayerTree::footer`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayersFooterState {
+    /// The New Layer button is enabled.
+    pub new_layer_enabled: bool,
     /// Link Layers is enabled (two or more layers selected, PhotoCraft).
     pub link_enabled: bool,
     /// The mask button's tooltip and name: "Add layer mask" or "Add vector mask"; `None` greys
@@ -656,10 +821,11 @@ pub struct LayersFooterState {
 }
 
 impl LayersFooterState {
-    /// A footer whose Delete button reads `delete_label`: Link Layers disabled, the mask button
+    /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
     /// greyed, Delete disabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
+            new_layer_enabled: true,
             link_enabled: false,
             mask_label: None,
             delete_label: delete_label.into(),
