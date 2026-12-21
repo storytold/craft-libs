@@ -1036,7 +1036,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Quantize an explicit accessibility value to a whole number before applying the range.
-    pub(crate) fn whole_scalar_values(mut self) -> Self {
+    pub fn whole_scalar_values(mut self) -> Self {
         self.whole_scalar_values = true;
         self
     }

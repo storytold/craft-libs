@@ -657,10 +657,11 @@ impl Look {
             .pointer_modifiers(self.pointer_modifiers)
             .scalar_access_step(self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0));
         let field = match typed_decimals {
-            Some(0) => field.max_decimals(0).whole_scalar_values(),
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
+        let whole = !self.round_trip_f32 && typed_decimals == Some(0) && self.typing_decimals.unwrap_or(0) == 0;
+        let field = if whole { field.whole_scalar_values() } else { field };
         // Fixed decimals win over the most decimals and over the percent look.
         let shown = match self.field_decimals {
             FieldDecimals::Look | FieldDecimals::AtMost(_) => None,
