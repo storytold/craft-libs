@@ -9,7 +9,9 @@ use crate::contract::collection::{
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
-use craft_behavior::{ColumnKey, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav};
+use craft_behavior::{
+    ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav,
+};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The pass's moves: lead, selection, expand and collapse.
@@ -189,13 +191,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// request a `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. With no lead the intent stays
     /// untaken, so the collection's own context request covers it, as a secondary release on its empty area does.
     pub(super) fn context_key(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement, lead_at: Option<usize>) {
+        // Focus on a part of a row the lead never reached (an access focus straight onto a row's thumbnail button) asks
+        // at that row: the row whose children's group holds the focused stop.
+        let lead_at = lead_at.or_else(|| {
+            if cx.core.intents.peek() != Some(&Intent::ContextMenu) {
+                return None;
+            }
+            let group = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.part.is_some())?.stop.group?;
+            let id = cx.core.id;
+            (0..self.source.len()).find(|&row| super::rows::row_group(super::members::item_id(&cx.core.ctx, id, &self.source.key(row))) == group)
+        });
         if let Some(row) = lead_at
             && cx.core.intents.take(Intent::ContextMenu)
         {
             let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
             crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
             let place = self.on_screen(rect.left_bottom());
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None, pointer: None });
+            // A focused part of an item (a row's thumbnail that is a button) is where the key asks, as the part under the
+            // pointer is for a secondary click.
+            let part = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.id != cx.core.id).and_then(|rec| rec.stop.part);
+            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part, pointer: None });
         }
     }
 
@@ -216,7 +231,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&picked)));
                 return;
             }
-            let current = props.current.as_deref().and_then(|key| key.downcast_ref::<C::Key>()).and_then(|key| self.index_of(key));
+            // The first listed current key the source holds, in the host's list order.
+            let current = props
+                .current
+                .as_deref()
+                .and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())
+                .and_then(|keys| keys.iter().find_map(|key| self.index_of(key)));
             if let Some(row) = current.or(lead_at) {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&[row])));
             }
@@ -224,6 +244,31 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let Some(row) = lead_at else { return };
         self.events.push(CollectionEvent::Delete(self.keys_at(&self.acted_on(row))));
+    }
+
+    /// The edit commands the collection declares (`ItemsShape::keys`): Copy of a `copy_rows` collection puts the
+    /// selected rows' text on the clipboard in display order, one row per line; with nothing selected the command is
+    /// inactive and is taken without a write, so it never reaches the commands around the collection. Select All of
+    /// a multi-select collection selects every shown row that can be picked, in display order, as one change; rows in
+    /// a closed group are not shown and stay out of it. The lead stays where it is when its row is in the selection:
+    /// `Set` takes its last key as the lead, so the lead's key goes last. A focused text field in the rows declares
+    /// both itself and takes them first, since focus decides.
+    pub(super) fn edit_commands(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout) {
+        if props.copy_rows && cx.core.intents.take_exact(&Intent::Edit(EditCommand::Copy)) {
+            let rows = self.placed().rows();
+            if !rows.is_empty() {
+                let lines: Vec<_> = rows.iter().map(|&at| self.source.text(at).unwrap_or_default()).collect();
+                crate::runtime::egui::clipboard::copy_text(&cx.core.ctx, lines.join("\n"));
+            }
+        }
+        if props.select_all && Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
+            let mut keys: Vec<C::Key> =
+                (0..self.source.len()).filter(|&at| layout.shown(at) && self.pickable(at)).map(|at| self.source.key(at)).collect();
+            if let Some(held) = self.lead.key.as_ref().and_then(|lead| keys.iter().position(|key| key == lead)) {
+                keys[held..].rotate_left(1);
+            }
+            self.change_by(SelectionChange::Set(keys), PickBy::Keys);
+        }
     }
 
     /// Space on the lead row `row`, as `CollectionProps.space` says.

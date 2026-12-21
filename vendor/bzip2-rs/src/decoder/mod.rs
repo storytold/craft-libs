@@ -107,10 +107,8 @@ impl Decoder {
     pub fn new() -> Self {
         Self {
             header_block: None,
-
             skip_bits: 0,
             in_buf: Vec::new(),
-
             eof: false,
         }
     }

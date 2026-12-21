@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed, Selection};
-use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote, read_swatches};
+use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchKind, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelRamp, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked,
     HarmonyWheel, PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu,
@@ -1603,6 +1603,115 @@ fn swatch(name: &str) -> Srgba {
 
 const RECENT: [Srgba; 1] = [Srgba::rgb(0.40, 0.10, 0.50)];
 
+/// The filled corner triangle (a Draw polygon mesh) and dot inside a cell, independent of their token sizes.
+fn palette_kind_marks(shapes: &[egui::Shape], cell: egui::Rect) -> (bool, bool) {
+    let mut triangle = false;
+    let mut dot = false;
+    for shape in shapes {
+        match shape {
+            egui::Shape::Mesh(mesh) => {
+                let points: Vec<_> = mesh.vertices.iter().filter(|vertex| vertex.color.a() > 0).map(|vertex| vertex.pos).collect();
+                if points.len() == 3 {
+                    let bounds = egui::Rect::from_points(&points);
+                    triangle |= cell.contains_rect(bounds)
+                        && bounds.width() < cell.width()
+                        && bounds.height() < cell.height()
+                        && bounds.center().distance(cell.center()) > cell.width() * 0.1;
+                }
+            }
+            egui::Shape::Circle(circle) => {
+                let bounds = egui::Rect::from_center_size(circle.center, Vec2::splat(circle.radius * 2.0));
+                dot |= circle.fill.a() > 0 && circle.radius > 0.0 && cell.contains_rect(bounds) && bounds.width() < cell.width();
+            }
+            _ => {}
+        }
+    }
+    (triangle, dot)
+}
+
+/// Same displayed color in every cell, including recent, so kind metadata must distinguish the faces by index.
+fn kind_palette_marks(optional: bool, kinds: Option<&'static [SwatchKind]>) -> [(bool, bool); 4] {
+    let mut fixture = Fixture::new(move |ui| {
+        let swatches = [(Label::from("Plain"), BLUE), (Label::from("Linked"), BLUE), (Label::from("Ink"), BLUE)];
+        let palette = if optional {
+            SwatchPalette::optional("Swatches", Bind::given(Some(RED)), &swatches)
+        } else {
+            SwatchPalette::new("Swatches", Bind::given(RED), &swatches)
+        };
+        let palette = match kinds {
+            Some(kinds) => palette.swatch_kinds(kinds),
+            None => palette,
+        };
+        let _ = palette.recent("Recent", &[BLUE]).show(ui);
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let shapes = flat(fixture.frame_shapes());
+    ["Plain", "Linked", "Ink", BLUE.to_hex().as_str()].map(|name| {
+        let cell = fixture.by_label(name).expect("the named palette option");
+        palette_kind_marks(&shapes, cell.rect)
+    })
+}
+
+#[trial]
+fn a_palette_paints_a_global_corner_only_on_the_global_swatch() {
+    assert_eq!(kind_palette_marks(false, None), [(false, false); 4], "the original constructor paints plain colors");
+    let marks = kind_palette_marks(false, Some(&[SwatchKind::Process, SwatchKind::Global]));
+    assert_eq!(marks[0], (false, false), "the process swatch is plain");
+    assert_eq!(marks[2], (false, false), "a swatch without metadata is plain");
+    assert_eq!(marks[3], (false, false), "a recent cell is plain even with the same color");
+    assert_eq!(marks[1], (true, false), "the global swatch has a corner triangle");
+}
+
+#[trial]
+fn an_optional_palette_paints_a_spot_dot_only_on_the_spot_swatch() {
+    let marks = kind_palette_marks(true, Some(&[SwatchKind::Process, SwatchKind::Global, SwatchKind::Spot]));
+    assert!(!marks[0].1 && !marks[1].1 && !marks[3].1, "only the spot swatch has a dot");
+    assert!(marks[2].1, "the spot swatch has a filled dot");
+}
+
+#[trial]
+fn rich_palette_picks_keep_duplicate_swatch_and_recent_indices() {
+    let reports = Reports::default();
+    let out = reports.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let swatches = [(Label::from("Plain"), BLUE), (Label::from("Linked"), BLUE), (Label::from("Ink"), BLUE)];
+        collect(
+            &out,
+            SwatchPalette::new("Swatches", Bind::given(BLUE), &swatches)
+                .swatch_kinds(&[SwatchKind::Process, SwatchKind::Global, SwatchKind::Spot])
+                .selected_swatch(Some(1))
+                .recent("Recent", &[BLUE])
+                .show(ui),
+        );
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let linked = fixture.by_label("Linked").expect("the linked swatch");
+    assert_eq!(fixture.tree().role_of(linked.node), Some(Role::LIST_BOX_OPTION));
+    assert_eq!(fixture.tree().value_of(linked.node), Some(BLUE.to_hex().as_str()));
+    assert_eq!(fixture.tree().selected_of(linked.node), Some(true));
+    assert_eq!(fixture.by_role(Role::LIST_BOX_OPTION).len(), 4);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("Linked"));
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(reports.borrow().picked.is_empty(), "moving focus does not pick");
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("Ink"));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let picked = std::mem::take(&mut *reports.borrow_mut());
+    assert_eq!(picked.swatches, [2]);
+    assert_eq!(picked.cells, [PaletteCell::Swatch(2)]);
+    assert_eq!(picked.picked.iter().map(|color| color.to_rgba()).collect::<Vec<_>>(), [BLUE.to_rgba()]);
+    assert!(picked.edits.is_empty());
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some(BLUE.to_hex().as_str()));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let picked = std::mem::take(&mut *reports.borrow_mut());
+    assert_eq!(picked.cells, [PaletteCell::Recent(0)]);
+    assert!(picked.swatches.is_empty() && picked.edits.is_empty());
+}
+
 /// What a host shows under a palette with room for a number of swatches stays in place from the empty palette to the
 /// full one, with wells and with small cells, touching or spaced.
 #[trial]
@@ -1960,6 +2069,37 @@ fn default_swatches_fit_the_ten_grays_in_a_narrow_dock_and_still_zoom() {
     let shown = fixture.tree().numeric_of(slider.node).expect("the slider's accessible value and range");
     assert_eq!(shown.value, Some(1.75), "a previously chosen larger zoom is still displayed");
     assert_eq!(*shown.range.end(), 5.0, "the larger end of the zoom range stays available");
+}
+
+#[trial]
+fn a_host_zoom_range_lets_swatches_draw_smaller_than_the_default_floor() {
+    use craft_ui::tile_grid::TileZoom;
+
+    let grays = SwatchLibrary::default().groups.into_iter().find(|group| group.name == "Grays").expect("the factory Grays group");
+    let groups = vec![grays];
+    let first_name = swatch_rows(&groups, &SwatchesWords::default()).into_iter().find_map(|row| row.accessible_name).expect("a named gray swatch");
+    let width = |zoom: f64, range: Option<TileZoom>| {
+        let mut state = SwatchesState::default();
+        state.browser.zoom = zoom;
+        let held = Rc::new(RefCell::new(state));
+        let groups = groups.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow().clone();
+            let mut panel = SwatchesPanel::new(&groups, Bind::bound(&mut current), RED);
+            if let Some(range) = range {
+                panel = panel.thumb_range(range);
+            }
+            let _ = panel.show(ui);
+            *held.borrow_mut() = current;
+        });
+        fixture.room(Vec2::new(320.0, 400.0)).settle();
+        let tile = fixture.by_label(&first_name).and_then(|tile| fixture.visible(&tile)).expect("the first gray is visible");
+        tile.rect.width()
+    };
+    let small = TileZoom::bounded(0.25, 5.0, 1.0 / 12.0, 1.0 / 3.0);
+    assert!(width(0.25, Some(small)) < width(1.0 / 3.0, Some(small)), "a range that reaches 0.25 draws smaller swatches at 0.25");
+    assert_eq!(width(0.1, Some(small)), width(0.25, Some(small)), "a zoom below the host's floor draws at the floor");
+    assert_eq!(width(0.25, None), width(1.0 / 3.0, None), "the default range keeps its floor of a third");
 }
 
 /// Through the panel, a selected swatch deleted reports one `Delete`, and a swatch dragged onto another group's header
@@ -2973,4 +3113,40 @@ fn a_current_colors_pick_is_marked_at_the_end_it_moved() {
         assert!(ring_at(&mut fixture, end), "Alt {alt}: the picked colour is marked at the end it moved");
         assert!(!ring_at(&mut fixture, picked), "Alt {alt}: the drag's point no longer shows the picked colour");
     }
+}
+
+/// Kind marks describe the swatch even when all the palette's colours are identical.
+#[trial]
+fn a_palette_describes_global_and_spot_swatches() {
+    use craft_ui::choice::CellMarks;
+
+    let mut fixture = Fixture::new(|ui| {
+        let swatches = [(Label::from("Plain"), BLUE), (Label::from("Linked"), BLUE), (Label::from("Ink"), BLUE)];
+        let _ = SwatchPalette::new("Swatches", Bind::given(RED), &swatches)
+            .swatch_kinds(&[SwatchKind::Process, SwatchKind::Global, SwatchKind::Spot])
+            .show(ui);
+        // Palette kinds cannot carry an inverted flag. The shared table can combine both on the same cell.
+        let combined = [(Label::from("Reversed"), BLUE)];
+        let _ = SwatchTable::new("Combined marks", &combined).marks(|_| CellMarks::default().spot(true).inverted(true)).show_all(ui);
+    });
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), "@id\tchoice.inverted\tInvertiert\n".to_owned(), String::new())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let german = i18n.from_code("de").expect("the test language");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(std::sync::Arc::new(i18n))
+        .build()
+        .with_lang(german);
+    fixture.host(std::sync::Arc::new(host)).room(PALETTE_WIDE).settle();
+
+    let tree = fixture.tree();
+    let [plain, global, spot, combined] = ["Plain", "Linked", "Ink", "Reversed"].map(|name| {
+        let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} swatch is in the tree"));
+        assert_eq!(tree.role_of(cell.node), Some(Role::LIST_BOX_OPTION));
+        assert_eq!(tree.value_of(cell.node), Some(BLUE.to_hex().as_str()));
+        tree.description_of(cell.node).unwrap_or_default().to_lowercase()
+    });
+    assert!(!plain.contains("global") && !plain.contains("spot"), "the ordinary swatch has no kind mark: {plain:?}");
+    assert!(global.contains("global") && !global.contains("spot"), "the linked swatch describes its global kind: {global:?}");
+    assert!(spot.contains("spot") && !spot.contains("global"), "the ink swatch describes its spot kind: {spot:?}");
+    assert!(combined.contains("spot") && combined.contains("invertiert"), "both the spot kind and translated inverted mark are read: {combined:?}");
 }

@@ -58,6 +58,24 @@ fn painted(frames: &mut Frames, cursor: PaintedCursor) -> Seen {
     frame(frames, &[(Cursor::Painted(cursor), CursorPriority::Tool)])
 }
 
+/// Child document windows have their own OS cursor image and do not borrow the root's last look.
+#[trial]
+fn child_windows_send_their_own_cursor_images() {
+    let mut frames = frames(linux().os(Os::Mac), 2.0);
+    let root = painted(&mut frames, PaintedCursor::anchor_selection(false));
+    let root = root.image.expect("the root sends an image");
+    let child_id = ViewportId::from_hash_of("detached document");
+    let child = frame_in(&mut frames, child_id, &[(Cursor::Painted(PaintedCursor::anchor_selection(true)), CursorPriority::Tool)]);
+    let child_image = child.image.expect("a child document sends its own image");
+    assert_eq!(child.shapes, 0, "the OS cursor image is not also painted in the document");
+    assert_ne!(root.rgba, child_image.rgba, "the child shows its selected-anchor look");
+    let root_again = painted(&mut frames, PaintedCursor::anchor_selection(false));
+    assert_eq!(root_again.image.expect("the root still sends its own image").rgba, root.rgba);
+    let system = frame_in(&mut frames, child_id, &[(Cursor::System(CursorIcon::Text), CursorPriority::Tool)]);
+    assert!(system.image.is_none(), "a system cursor clears the child's previous custom image");
+    assert_eq!(system.icon, egui::CursorIcon::Text);
+}
+
 fn alpha(image: &CustomCursorImage, x: u16, y: u16) -> u8 {
     image.rgba[(usize::from(y) * usize::from(image.size[0]) + usize::from(x)) * 4 + 3]
 }
@@ -109,16 +127,17 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     let whole = painted(&mut frames_mac, PaintedCursor::circle(300.0));
     assert!(whole.image.expect("macOS takes large images").size[0] > 600 && whole.shapes == 0);
 
-    // Only the root window takes an image: the framework's other windows are egui's immediate viewports, which drop
-    // it, so a child window paints its pointer.
+    // Native child windows take the same image at the same scale instead of painting a second pointer.
     let mut frames_child = frames(linux(), 1.0);
-    painted(&mut frames_child, PaintedCursor::circle(20.0));
+    let root = painted(&mut frames_child, PaintedCursor::circle(20.0));
     let child = frame_in(
         &mut frames_child,
         ViewportId::from_hash_of("child window"),
         &[(Cursor::Painted(PaintedCursor::circle(20.0)), CursorPriority::Tool)],
     );
-    assert!(child.image.is_none() && child.shapes > 0 && child.icon == egui::CursorIcon::None, "a child window paints its pointer");
+    assert_eq!(child.image.expect("the child window takes its image").rgba, root.image.expect("the root image").rgba);
+    assert_eq!(child.shapes, 0, "the child does not also paint the OS cursor image");
+    assert_eq!(child.icon, egui::CursorIcon::Crosshair);
 
     // Every pointer the overlay host draws has an image, apart from the badged system cursor (the OS draws its arrow)
     // and the hidden pointer.
