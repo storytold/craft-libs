@@ -24,7 +24,7 @@ mod level_table;
 mod live_room;
 mod looks;
 mod memo;
-mod memo_view;
+pub(crate) mod memo_view;
 mod mount;
 pub mod overlay;
 mod pages;
