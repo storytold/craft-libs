@@ -674,9 +674,10 @@ pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: O
                 if !color_bitmaps {
                     return None;
                 }
-                BitmapStrikes::with_format(&f, BitmapFormat::Sbix)
-                    .or_else(|| BitmapStrikes::with_format(&f, BitmapFormat::Cbdt))
-                    .filter(|strikes| !strikes.is_empty())
+                [BitmapFormat::Sbix, BitmapFormat::Cbdt]
+                    .into_iter()
+                    .filter_map(|format| BitmapStrikes::with_format(&f, format))
+                    .find(|strikes| !strikes.is_empty())
                     .map(|_| Outlines::ColorBitmap)
             })?;
             Some((i, kind, f))
