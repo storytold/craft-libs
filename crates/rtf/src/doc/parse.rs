@@ -54,9 +54,6 @@ fn parse_full(bytes: &[u8], marks: bool) -> Result<Parsed, String> {
             }
             b'}' => {
                 r.close();
-                if r.info_depth.is_some_and(|d| r.depth() < d) {
-                    r.info_depth = None;
-                }
                 first_in_group = false;
                 starred = false;
                 i += 1;
@@ -123,9 +120,6 @@ fn parse_full(bytes: &[u8], marks: bool) -> Result<Parsed, String> {
                         r.skip_chars -= 1;
                         first_in_group = false;
                         continue;
-                    }
-                    if word == "info" {
-                        r.info_depth = Some(r.depth());
                     }
                     r.word(word, param, starred, first_in_group);
                     first_in_group = false;
@@ -240,6 +234,7 @@ fn finalize(mut r: Reader) -> Parsed {
     r.end_sub();
     r.end_shape_text();
     r.end_header_footer();
+    r.attach_trailing_bookmark_ends();
     if r.para_has || !r.para.inlines.is_empty() {
         r.end_para(false);
     }

@@ -5,6 +5,7 @@
 //! (1980): between two points the curve does not overshoot, so a curve whose points rise never
 //! falls.
 
+use std::cmp::Ordering;
 use std::fmt;
 
 use serde::de::{IgnoredAny, SeqAccess, Visitor};
@@ -131,13 +132,38 @@ impl MonotoneCurve {
             Ok(i) => return self.ys[i],
             Err(i) => i - 1,
         };
-        hermite(self.xs[i], self.ys[i], self.ms[i], self.xs[i + 1], self.ys[i + 1], self.ms[i + 1], x)
+        self.eval_segment(i, x)
     }
 
     /// The curve sampled at `n` evenly spaced points over `0..1` (at least 2).
     pub fn to_lut(&self, n: usize) -> Lut1 {
         let n = n.clamp(2, MAX_LUT);
-        Lut1 { v: (0..n).map(|i| self.eval(i as f64 / (n - 1) as f64) as f32).collect() }
+        let last = self.xs.len() - 1;
+        let mut next = 1;
+        let mut v = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = i as f64 / (n - 1) as f64;
+            let y = if x <= self.xs[0] {
+                self.ys[0]
+            } else if x >= self.xs[last] {
+                self.ys[last]
+            } else {
+                // Samples are ordered. Use the same knot ordering as the scalar evaluation.
+                loop {
+                    match self.xs[next].total_cmp(&x) {
+                        Ordering::Less => next += 1,
+                        Ordering::Equal => break self.ys[next],
+                        Ordering::Greater => break self.eval_segment(next - 1, x),
+                    }
+                }
+            };
+            v.push(y as f32);
+        }
+        Lut1 { v }
+    }
+
+    fn eval_segment(&self, i: usize, x: f64) -> f64 {
+        hermite(self.xs[i], self.ys[i], self.ms[i], self.xs[i + 1], self.ys[i + 1], self.ms[i + 1], x)
     }
 
     /// The points, sorted by x.
@@ -223,6 +249,32 @@ impl Lut1 {
             None if inner.v.len() >= self.v.len() => on_inner(),
             None => resampled(self.v.len()),
         }
+    }
+
+    /// Resample this table to `n` evenly spaced entries over `0..1` (2 to [`MAX_LUT`]).
+    pub fn resample(&self, n: usize) -> Lut1 {
+        let n = n.clamp(2, MAX_LUT);
+        if self.v.len() == n {
+            return self.clone();
+        }
+        Lut1::from_fn(n, |x| self.eval(x))
+    }
+
+    /// `self ∘ inner` sampled at `n` evenly spaced entries over `0..1` (2 to [`MAX_LUT`]).
+    ///
+    /// Preserves fixed-size GPU LUT contracts (such as 1,024-entry shader tables) where
+    /// [`Lut1::compose`] would expand to the common refinement grid. When `inner` is empty it
+    /// resamples `self` to `n` entries; when `inner` already has `n` entries it evaluates `self`
+    /// directly at each of `inner`'s samples.
+    pub fn compose_len(&self, inner: &Lut1, n: usize) -> Lut1 {
+        let n = n.clamp(2, MAX_LUT);
+        if inner.v.is_empty() {
+            return self.resample(n);
+        }
+        if inner.v.len() == n {
+            return Lut1 { v: inner.v.iter().map(|&x| self.eval(x)).collect() };
+        }
+        Lut1::from_fn(n, |x| self.eval(inner.eval(x)))
     }
 
     pub fn is_identity(&self) -> bool {
@@ -312,11 +364,44 @@ mod tests {
     }
 
     #[test]
+    fn ascending_lut_samples_match_scalar_evaluation_at_and_between_knots() {
+        for points in [
+            &[(0.0, 0.0), (0.25, 0.1), (0.75, 0.9), (1.0, 1.0)][..],
+            &[(0.125, 0.2), (0.5, 0.8), (0.875, 0.6)][..],
+            &[(-0.5, -0.0), (-0.0, -0.0), (0.125, 0.0), (0.125_001, 0.75), (1.5, 1.0)][..],
+        ] {
+            let curve = MonotoneCurve::new(points);
+            for n in [2, 9, 1024] {
+                let lut = curve.to_lut(n);
+                for (i, value) in lut.v.into_iter().enumerate() {
+                    let x = i as f64 / (n - 1) as f64;
+                    assert_eq!(value.to_bits(), (curve.eval(x) as f32).to_bits(), "{points:?} at {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn luts_compose() {
         let a = Lut1::from_fn(1024, |x| x * x);
         let b = Lut1::from_fn(1024, f32::sqrt);
         assert!((a.compose(&b).eval(0.3) - 0.3).abs() < 2e-3);
         assert_eq!(a.compose(&Lut1 { v: vec![] }), a);
+    }
+
+    #[test]
+    fn compose_len_preserves_fixed_gpu_lut_size() {
+        const N: usize = 1024;
+        let a = Lut1::from_fn(N, |x| x * x);
+        let b = Lut1::from_fn(N, f32::sqrt);
+        let c = a.compose_len(&b, N);
+        assert_eq!(c.v.len(), N);
+        assert!((c.eval(0.3) - 0.3).abs() < 2e-3);
+        assert_eq!(a.compose_len(&Lut1 { v: vec![] }, N), a);
+        let small = Lut1::from_fn(17, f32::sqrt);
+        let d = a.compose_len(&small, N);
+        assert_eq!(d.v.len(), N);
+        assert!((d.eval(0.3) - a.eval(small.eval(0.3))).abs() < 2e-3);
     }
 
     /// A short `inner` does not drop the outer table's points between its own.

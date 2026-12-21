@@ -76,7 +76,15 @@ impl Xy {
     /// XYZ with Y = 1, or `None` when `y` is not above 0, a coordinate is not finite, or `y` is
     /// so small that X or Z overflows.
     pub fn to_xyz(self) -> Option<[f64; 3]> {
-        if !(self.x.is_finite() && self.y.is_finite() && self.y > 0.0) {
+        if self.y <= 0.0 {
+            return None;
+        }
+        self.primary_xyz()
+    }
+
+    // Virtual RGB primaries can have negative y. A white point still needs positive y.
+    fn primary_xyz(self) -> Option<[f64; 3]> {
+        if !self.x.is_finite() || !self.y.is_finite() || self.y == 0.0 {
             return None;
         }
         let xyz = math::xy_to_xyz([self.x, self.y]);
@@ -118,6 +126,11 @@ pub const REC601_525: RgbSpace = RgbSpace { r: Xy::new(0.630, 0.340), g: Xy::new
 pub const REC2020: RgbSpace = RgbSpace { r: Xy::new(0.708, 0.292), g: Xy::new(0.170, 0.797), b: Xy::new(0.131, 0.046), white: D65 };
 /// The DCI-P3 primaries with a D65 white (SMPTE EG 432-1).
 pub const DISPLAY_P3: RgbSpace = RgbSpace { r: Xy::new(0.680, 0.320), g: Xy::new(0.265, 0.690), b: Xy::new(0.150, 0.060), white: D65 };
+/// ProPhoto RGB (ROMM RGB, ISO 22028-2) primaries with a D50 white.
+pub const PROPHOTO: RgbSpace =
+    RgbSpace { r: Xy::new(0.734699, 0.265301), g: Xy::new(0.159597, 0.840403), b: Xy::new(0.036598, 0.000105), white: D50 };
+/// The 1998 Adobe RGB primaries with a D65 white.
+pub const ADOBE_RGB: RgbSpace = RgbSpace { r: Xy::new(0.64, 0.33), g: Xy::new(0.21, 0.71), b: Xy::new(0.15, 0.06), white: D65 };
 
 impl From<Primaries> for RgbSpace {
     fn from(p: Primaries) -> RgbSpace {
@@ -133,10 +146,10 @@ impl From<Primaries> for RgbSpace {
 
 impl RgbSpace {
     /// Linear RGB in this space to XYZ, with the space's white at Y = 1 (the normalized primary
-    /// matrix of SMPTE RP 177). Primaries or a white that do not define a space (collinear
+    /// matrix of SMPTE RP 177). Virtual primaries may have negative `y`. Invalid inputs (collinear
     /// primaries, a `y` of 0, a white on a primary or on the line between two) give the identity.
     pub fn to_xyz(&self) -> Mat3 {
-        let (Some(r), Some(g), Some(b), Some(w)) = (self.r.to_xyz(), self.g.to_xyz(), self.b.to_xyz(), self.white.to_xyz()) else {
+        let (Some(r), Some(g), Some(b), Some(w)) = (self.r.primary_xyz(), self.g.primary_xyz(), self.b.primary_xyz(), self.white.to_xyz()) else {
             return Mat3::IDENTITY;
         };
         let m = Mat3([[r[0], g[0], b[0]], [r[1], g[1], b[1]], [r[2], g[2], b[2]]]);
@@ -189,9 +202,9 @@ mod tests {
     use super::*;
 
     fn close(a: &Mat3, b: &[[f64; 3]; 3], tol: f64) {
-        for i in 0..3 {
-            for j in 0..3 {
-                assert!((a.0[i][j] - b[i][j]).abs() < tol, "[{i}][{j}] {} vs {}", a.0[i][j], b[i][j]);
+        for (i, row) in a.0.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                assert!((v - b[i][j]).abs() < tol, "[{i}][{j}] {} vs {}", v, b[i][j]);
             }
         }
     }
@@ -200,6 +213,26 @@ mod tests {
     #[test]
     fn srgb_matrix_matches_iec_61966_2_1() {
         close(&SRGB.to_xyz(), &[[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]], 1e-4);
+    }
+
+    #[test]
+    fn virtual_primaries_preserve_the_blue_chromaticity_and_white() {
+        // AP0 (SMPTE ST 2065-1), S-Gamut3.Cine and V-Gamut.
+        let ap0 = RgbSpace { r: Xy::new(0.7347, 0.2653), g: Xy::new(0.0, 1.0), b: Xy::new(0.0001, -0.077), white: Xy::new(0.32168, 0.33767) };
+        let cine = RgbSpace { r: Xy::new(0.766, 0.275), g: Xy::new(0.225, 0.8), b: Xy::new(0.089, -0.087), white: D65 };
+        let v_gamut = RgbSpace { r: Xy::new(0.730, 0.280), g: Xy::new(0.165, 0.840), b: Xy::new(0.100, -0.030), white: D65 };
+        for space in [ap0, cine, v_gamut] {
+            let m = space.to_xyz();
+            let blue = Xy::from_xyz(m.apply([0.0, 0.0, 1.0])).unwrap();
+            assert!((blue.x - space.b.x).abs() < 1e-12 && (blue.y - space.b.y).abs() < 1e-12);
+            let white = space.white.to_xyz().unwrap();
+            for (actual, expected) in m.apply([1.0; 3]).into_iter().zip(white) {
+                assert!((actual - expected).abs() < 1e-12);
+            }
+            close(&space.from_xyz().mul(&m), &Mat3::IDENTITY.0, 1e-12);
+        }
+        assert_eq!(RgbSpace { white: Xy::new(0.31, -0.33), ..ap0 }.to_xyz(), Mat3::IDENTITY);
+        assert_eq!(RgbSpace { b: Xy::new(0.1, 0.0), ..ap0 }.to_xyz(), Mat3::IDENTITY);
     }
 
     /// ITU-R BT.2020 and BT.709 give the luminance coefficients.
@@ -291,5 +324,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<RgbSpace>(&json).unwrap(), read);
         let m: [[f64; 3]; 3] = read.to_xyz().into();
         assert_eq!(Mat3::from(m), read.to_xyz());
+    }
+
+    #[test]
+    fn prophoto_and_adobe_rgb_map_white_and_roundtrip() {
+        for sp in [PROPHOTO, ADOBE_RGB] {
+            let w = sp.to_space(&REC2020).apply([1.0, 1.0, 1.0]);
+            assert!(w.iter().all(|c| (c - 1.0).abs() < 1e-3), "{sp:?} -> {w:?}");
+        }
+        let a = SRGB.to_space(&PROPHOTO);
+        let b = PROPHOTO.to_space(&SRGB);
+        let v = b.apply(a.apply([0.2, 0.5, 0.9]));
+        assert!((v[0] - 0.2).abs() < 1e-9 && (v[1] - 0.5).abs() < 1e-9 && (v[2] - 0.9).abs() < 1e-9);
     }
 }
