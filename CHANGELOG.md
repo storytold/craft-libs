@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: block inserts that repeat without end
+
+- `paths::import` limits how much content all block inserts together repeat, and refuses a drawing past it with
+  `Error::TooManyPaths`. A block that held only an arrayed insert of itself drew nothing, so no limit stopped it and the
+  import never finished.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
