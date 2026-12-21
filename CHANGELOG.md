@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: the part limit counts text boxes
+
+- `read` gives no text to a text box, linked text box or WordArt past 50,000 parts, the limit that headers, notes and
+  comments already have. A crafted file could make millions of parts from text boxes. The shapes themselves are kept.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

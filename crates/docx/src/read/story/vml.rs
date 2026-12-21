@@ -1,6 +1,6 @@
 use super::{
-    Anchor, Arc, CharProps, El, Float, FloatAlign, InlineObject, MAX_STORY_DEPTH, MAX_VML_GROUP_DEPTH, Paragraph, PartKind, Reader, Rels, Rgb,
-    ShapeExtra, ShapeKind, StoryCtx, TextColor, TextWarp, Wrap, int, measure, para_block, vml_color, vml_fill, vml_fraction, vml_preset_kind,
+    Anchor, Arc, CharProps, El, Float, FloatAlign, InlineObject, MAX_STORY_DEPTH, MAX_VML_GROUP_DEPTH, Paragraph, Reader, Rels, Rgb, ShapeExtra,
+    ShapeKind, StoryCtx, TextColor, TextWarp, Wrap, int, measure, para_block, vml_color, vml_fill, vml_fraction, vml_preset_kind,
 };
 
 #[derive(Clone, Copy)]
@@ -348,8 +348,8 @@ impl Reader<'_> {
                 color: attr("fillcolor").and_then(vml_color).map(TextColor::Rgb),
                 ..CharProps::default()
             };
-            let id = self.doc.add_part(PartKind::TextBox, vec![para_block(Paragraph::with_text(&text, props))]);
-            if let Some(part) = self.doc.parts.get_mut(&id) {
+            let story = self.add_textbox(vec![para_block(Paragraph::with_text(&text, props))]);
+            if let Some(part) = story.and_then(|id| self.doc.parts.get_mut(&id)) {
                 part.body.anchor = craft_wordmodel::props::VAlign::Center;
                 part.body.inset = Some([0; 4]);
             }
@@ -361,7 +361,7 @@ impl Reader<'_> {
                 stroke: None,
                 stroke_width,
                 float,
-                story: Some(id),
+                story,
                 freeform: None,
                 effects: Default::default(),
                 extra: ShapeExtra { warp, ..ShapeExtra::default() },
@@ -370,8 +370,8 @@ impl Reader<'_> {
         if let Some((tb, t)) = vml_textbox(shape, 0)
             && sc.story_depth < MAX_STORY_DEPTH
         {
-            let id = self.read_textbox(sc, t, rels);
-            if let Some(part) = self.doc.parts.get_mut(&id) {
+            let story = self.read_textbox(sc, t, rels);
+            if let Some(part) = story.and_then(|id| self.doc.parts.get_mut(&id)) {
                 // Text direction (#5193), as Word reads it: `mso-layout-flow-alt:bottom-to-top` is
                 // `vert270` whatever `layout-flow` says; otherwise `layout-flow:vertical…` (also
                 // `vertical-ideographic`, our `eaVert`) is `vert`, and anything else horizontal.
@@ -407,7 +407,6 @@ impl Reader<'_> {
                     };
                 }
             }
-            let story = Some(id);
             // Text in a preset shape keeps the shape around it; otherwise it is a text box.
             let kind = kind.filter(|k| *k != ShapeKind::Rectangle && !k.is_open()).unwrap_or(ShapeKind::TextBox);
             return Some(InlineObject::Shape {
