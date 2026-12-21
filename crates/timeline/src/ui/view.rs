@@ -981,8 +981,11 @@ impl Component for TimelineView<'_> {
         // The zoom ease runs only now, toward the bound view this pass settled on (a fit's included):
         // easing toward the handed bound first and the fitted bound later in the same pass chases
         // between the two on every pass when the host re-hands its own fit and drops the written-back one.
+        // Compared against the bound value actually accepted: a read-only fitted view refuses the
+        // write above, so `next` can stay at the fitted zoom while the shown zoom settles at the
+        // host's external one.
         let shown = self.shown(cx).points_per_second;
-        if shown == next.points_per_second && shown.is_finite() && shown > 0.0 {
+        if cx.value().is_some_and(|accepted| shown == accepted.points_per_second) && shown.is_finite() && shown > 0.0 {
             self.anim.settled = Some(shown);
         }
         *cx.memory::<Anim>() = self.anim;
