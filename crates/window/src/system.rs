@@ -134,8 +134,8 @@ impl WindowSystem for NoWindows {
 }
 
 /// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
-/// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It lists no monitors.
+/// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons,
+/// Ctrl and the connected monitors; elsewhere none is told and no monitor is listed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -261,8 +261,21 @@ impl WindowSystem for SystemWindows {
         }
     }
 
+    /// The connected displays on Windows, each with its effective DPI scale and the work area the taskbar leaves
+    /// free, read afresh: placement asks several times a frame, so a caller that wants one listing per second wraps
+    /// this in [`ListingWindows`]. No monitor elsewhere, and none when the displays change while they are listed.
     fn monitors(&self) -> Vec<Monitor> {
-        Vec::new()
+        #[cfg(windows)]
+        {
+            let Some(displays) = displays_px() else { return Vec::new() };
+            // A monitor whose DPI the system does not tell (before Windows 8.1) is taken at 96.
+            let scale_of = |monitor| craft_win32::monitor_handle_dpi(monitor).map_or(1.0, |dpi| dpi as f32 / 96.0);
+            monitors_from_displays(&displays, scale_of, monitor_areas_px).unwrap_or_default()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
     }
 }
 
@@ -544,6 +557,19 @@ fn for_placement_with(monitors: Vec<Monitor>, needs_areas: bool, areas: impl Fn(
 #[cfg(not(target_arch = "wasm32"))]
 type PixelArea = ([i32; 2], [u32; 2]);
 
+/// The monitors of `displays`, each at the scale `scale_of` gives its handle, with the work area `areas` gives for its
+/// corner. `None` when a handle has no display (they changed between the listings) or, on Windows, when a display's
+/// work area cannot be read.
+#[cfg(not(target_arch = "wasm32"))]
+fn monitors_from_displays(
+    displays: &[Display],
+    scale_of: impl Fn(isize) -> f32,
+    areas: impl Fn([i32; 2]) -> Option<(PixelArea, PixelArea)>,
+) -> Option<Vec<Monitor>> {
+    let handles = displays.iter().map(|(handle, _, _, _)| (*handle, scale_of(*handle)));
+    for_placement_with(monitors_of_displays(handles, displays)?, cfg!(windows), areas)
+}
+
 /// The area and the work area (the part the taskbar leaves free) of the monitor that shows the desktop pixel `pos_px`,
 /// in desktop pixels. Windows only, through `GetMonitorInfo`; `None` elsewhere, and where no monitor shows that pixel.
 #[cfg(not(target_arch = "wasm32"))]
@@ -802,7 +828,9 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod listing {
-        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only};
+        use super::super::{
+            ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_from_displays, monitors_of_displays, one_scale_only,
+        };
         use craft_behavior::{Monitor, MonitorKey};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -1095,6 +1123,48 @@ mod tests {
             let second = monitors_of_displays([(9, 1.5)], &displays).and_then(|monitors| monitors.into_iter().next());
             assert_eq!(second.map(|monitor| (monitor.pos_px, monitor.size_px, monitor.scale)), Some(([1920, 0], [2560, 1440], 1.5)));
             assert!(monitors_of_displays([(7, 1.0), (8, 1.0)], &displays).is_none(), "a display that went away fails the listing");
+        }
+
+        /// The platform's own monitor list reads each display's DPI as its scale and the taskbar's
+        /// work area, so placement sees the real screens without an app-supplied listing.
+        #[test]
+        fn system_monitors_take_their_dpi_and_work_area() {
+            let displays = vec![(9, "A".to_owned(), [0, 0], [1920, 1080]), (7, "B".to_owned(), [1920, 0], [1280, 720])];
+            let scale_of = |handle| match handle {
+                9 => 1.5,
+                7 => 1.25,
+                _ => 1.0,
+            };
+            let areas = |at: [i32; 2]| match at {
+                [0, 0] => Some((([0, 0], [1920, 1080]), ([0, 0], [1920, 1032]))),
+                [1920, 0] => Some((([1920, 0], [1280, 720]), ([1920, 0], [1280, 680]))),
+                _ => None,
+            };
+            let monitors = monitors_from_displays(&displays, scale_of, areas).expect("every display is listed");
+            assert_eq!(names(monitors.clone()), ["A", "B"]);
+            assert_eq!(monitors.iter().map(|monitor| monitor.scale).collect::<Vec<_>>(), [1.5, 1.25], "the DPI is its scale");
+            if cfg!(windows) {
+                assert_eq!(monitors[0].work_px, Some(([0, 0], [1920, 1032])), "the taskbar's work area");
+                assert_eq!(monitors[1].work_px, Some(([1920, 0], [1280, 680])));
+                assert!(monitors_from_displays(&displays, scale_of, |_| None).is_none(), "a display that moved fails the listing");
+            }
+        }
+
+        /// The desktop's own monitors come from the system, so an app that installs no listing still places windows on
+        /// them: the system lists every display Windows reports, with its rectangle, DPI scale and work area.
+        #[cfg(windows)]
+        #[test]
+        fn the_system_lists_this_desktops_monitors() {
+            use super::super::SystemWindows;
+            let Some(displays) = super::super::displays_px() else { return };
+            let mut expected: Vec<_> = displays.into_iter().map(|(_, name, pos, size)| (name, pos, size)).collect();
+            expected.sort();
+            let monitors = SystemWindows.monitors();
+            let mut listed: Vec<_> = monitors.iter().map(|monitor| (monitor.key.name.clone(), monitor.pos_px, monitor.size_px)).collect();
+            listed.sort();
+            assert_eq!(listed, expected, "every display is listed at its rectangle");
+            assert!(monitors.iter().all(|monitor| monitor.scale > 0.0), "each has a scale");
+            assert!(monitors.iter().all(|monitor| monitor.work_px.is_some()), "and the taskbar's work area");
         }
 
         #[test]

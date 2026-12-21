@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-window: the system lists the Windows monitors
+
+- `SystemWindows::monitors` lists the connected displays on Windows, each with its effective DPI
+  scale and the work area the taskbar leaves free. It listed none, so placement applied a saved
+  window position and size as stored, even off the screen, and a cascade had no monitor to stay in.
+  Elsewhere it still lists none.
+- `craft-win32::monitor_handle_dpi` gives a monitor's effective DPI by its `HMONITOR` value.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

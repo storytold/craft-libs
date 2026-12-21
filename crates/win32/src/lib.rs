@@ -289,12 +289,17 @@ fn system_dpi(window: &w::HWND) -> Option<u32> {
 
 /// The effective DPI of the monitor `window` is mostly on, where the system tells it (Windows 8.1 and later).
 fn monitor_dpi(window: &w::HWND) -> Option<u32> {
+    monitor_handle_dpi(window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).ptr() as isize)
+}
+
+/// The effective DPI of the monitor `monitor` (an `HMONITOR` value, from `HMONITOR::ptr() as isize`), where the
+/// system tells it (Windows 8.1 and later): `None` before that, and for a monitor that is gone.
+pub fn monitor_handle_dpi(monitor: isize) -> Option<u32> {
     let dpi_for_monitor = (*DPI_FOR_MONITOR)?;
-    let monitor = window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST);
     let (mut x, mut y) = (0, 0);
     // SAFETY: `x` and `y` are live locals the function writes; 0 is `MDT_EFFECTIVE_DPI`; the system validates the
     // monitor handle.
-    let result = unsafe { dpi_for_monitor(monitor.ptr(), 0, &mut x, &mut y) };
+    let result = unsafe { dpi_for_monitor(monitor as *mut c_void, 0, &mut x, &mut y) };
     (result >= 0 && x > 0).then_some(x)
 }
 
@@ -310,6 +315,9 @@ mod tests {
             return;
         }
         assert!(monitor_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
+        // The same monitor by its handle, as a monitor listing passes it.
+        let monitor = w::HWND::GetDesktopWindow().MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST);
+        assert!(monitor_handle_dpi(monitor.ptr() as isize).is_some_and(|dpi| dpi > 0));
     }
 
     /// The Windows 7 fallback reads a real device context, so a wrong capability index shows.
