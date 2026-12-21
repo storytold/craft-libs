@@ -53,7 +53,8 @@ API has no signed integer type. Use `image.fields` for ordered label entries, `i
 for instrument data.
 
 The reader handles one uncompressed, band-sequential (BSQ) image band with fixed-length
-records. It leaves calibration, missing-data decisions and display scaling to the caller.
+records. The opening label must describe the complete image layout. Additional metadata can
+follow the last row. The reader leaves calibration, missing-data decisions and display scaling to the caller.
 Keep the source file. There is no VICAR writer.
 
 ## Capability matrix (default build)

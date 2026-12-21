@@ -38,12 +38,35 @@ fn signature_is_the_first_assignment_only() {
 }
 
 #[test]
-fn label_length_can_cross_the_signature_probe_boundary() {
-    let mut bytes = format!("LBLSIZE={:55}420 {BYTE}", "").into_bytes();
-    bytes.resize(420, 0);
-    bytes.extend([1; 6]);
-    assert!(vicar::matches(&bytes));
-    assert_eq!(decode(&bytes, &Limits::default()).unwrap().label.len(), 420);
+fn spaces_on_either_side_of_the_first_equals_are_allowed() {
+    for (before, after) in [(0, 55), (57, 0), (80, 80)] {
+        let mut bytes = format!("LBLSIZE{}={}420 {BYTE}", " ".repeat(before), " ".repeat(after)).into_bytes();
+        bytes.resize(420, 0);
+        bytes.extend([1; 6]);
+        assert!(vicar::matches(&bytes));
+        assert_eq!(decode(&bytes, &Limits::default()).unwrap().label.len(), 420);
+    }
+    assert!(!vicar::matches(b"LBLSIZE    X=420"));
+    assert!(!vicar::matches(b"LBLSIZE    "));
+}
+
+#[test]
+fn end_label_can_extend_system_metadata_before_the_first_group() {
+    let mut bytes = file(&format!("{BYTE} EOL=1"), &[9; 6]);
+    bytes.extend(label(120, "EXTRA=1 PROPERTY='MAP' NS=9"));
+    let image = decode(&bytes, &Limits::default()).unwrap();
+    assert_eq!(image.system().last(), Some(&("EXTRA", "1")));
+    assert_eq!(image.fields.last(), Some(&("NS", "9")));
+    assert_eq!(image.samples, Samples::Byte(vec![9; 6]));
+}
+
+#[test]
+fn end_label_cannot_change_the_record_layout() {
+    for field in ["INTFMT='HIGH'", "NLB=1", "NBB=0", "COMPRESS='BASIC'", "ORG='BIL'", "EOL=0", "N1=3", "NB=2"] {
+        let mut bytes = file(&format!("{BYTE} EOL=1"), &[9; 6]);
+        bytes.extend(label(120, &format!("EXTRA=1 {field} TASK='EDIT'")));
+        assert!(decode(&bytes, &Limits::default()).is_err(), "{field}");
+    }
 }
 
 #[test]

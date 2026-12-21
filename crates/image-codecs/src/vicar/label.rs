@@ -10,15 +10,14 @@ const MAX_LIST: usize = 65_536;
 
 /// Only look at the initial assignment. Never search arbitrary file content for LBLSIZE.
 pub(super) fn size_prefix(bytes: &[u8]) -> Option<&[u8]> {
-    let key = bytes.strip_prefix(b"LBLSIZE")?;
-    let equals = key.iter().take(64 - b"LBLSIZE".len()).position(|&b| b != b' ')?;
+    let probe = &bytes[..bytes.len().min(MAX_LABEL)];
+    let key = probe.strip_prefix(b"LBLSIZE")?;
+    let equals = key.iter().position(|&b| b != b' ')?;
     key.get(equals..)?.strip_prefix(b"=")
 }
 
 pub(super) fn read<'a>(bytes: &'a [u8], fields: &mut Vec<(&'a str, &'a str)>) -> Result<(&'a [u8], &'a [u8]), Error> {
-    let size = size_prefix(bytes).ok_or(Malformed("expected LBLSIZE at a label boundary"))?;
-    // Only the signature probe stops at byte 64. Never parse a partial length there.
-    let (size, _) = size.split_at(size.len().min(MAX_LABEL));
+    let size = size_prefix(bytes).ok_or(if fields.is_empty() { Error::NotVicar } else { Malformed("expected LBLSIZE in end label") })?;
     let start = size.iter().position(|&b| b != b' ').ok_or(Malformed("missing label length"))?;
     let digits = size[start..].split(|&b| b == b' ' || b == 0).next().unwrap_or_default();
     let len = str::from_utf8(digits).ok().and_then(|n| n.parse::<usize>().ok()).ok_or(Malformed("invalid LBLSIZE"))?;

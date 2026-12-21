@@ -89,19 +89,17 @@ impl<'a> Image<'a> {
     }
 }
 
-/// Check for the opening `LBLSIZE=` assignment within the first 64 bytes, regardless of filename.
+/// Check for an opening `LBLSIZE` and equals sign within the label size limit, regardless of filename.
 /// A damaged or unsupported VICAR file can still match.
 pub fn matches(bytes: &[u8]) -> bool {
     label::size_prefix(bytes).is_some()
 }
 
 /// Read one complete VICAR file. [`Limits`] bound the dimensions and decoded sample buffer.
+/// All layout fields must precede the image. Other metadata can continue in the end label.
 /// Each label allocation is capped at 16 MiB, with up to 65,536 fields total and 65,536 items
 /// in any list. Binary header and prefix bytes are borrowed, never interpreted as samples.
 pub fn decode<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Image<'a>, Error> {
-    if !matches(bytes) {
-        return Err(Error::NotVicar);
-    }
     let mut fields = Vec::new();
     let (label, body) = label::read(bytes, &mut fields)?;
     let front_system = system(&fields);
@@ -119,8 +117,10 @@ pub fn decode<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Image<'a>, Error> 
         if !end.len().is_multiple_of(record_size) || !extra.is_empty() {
             return Err(Malformed("invalid end label extent"));
         }
-        if system(&fields).len() != system_len {
-            return Err(Malformed("system fields must fit in the front label"));
+        // The end label continues the current group. Only assignments still in the system
+        // section could change the interpretation of the records we just located.
+        if system(&fields)[system_len..].iter().any(|(key, _)| is_layout_key(key)) {
+            return Err(Unsupported("layout fields in end label"));
         }
         Some(end)
     } else {
@@ -243,6 +243,30 @@ impl Layout {
 fn system<'s, 'a>(fields: &'s [(&'a str, &'a str)]) -> &'s [(&'a str, &'a str)] {
     let end = fields.iter().position(|(key, _)| matches!(*key, "PROPERTY" | "TASK")).unwrap_or(fields.len());
     &fields[..end]
+}
+
+fn is_layout_key(key: &str) -> bool {
+    matches!(
+        key,
+        "TYPE"
+            | "COMPRESS"
+            | "DIM"
+            | "N4"
+            | "ORG"
+            | "INTFMT"
+            | "FORMAT"
+            | "NS"
+            | "NL"
+            | "NB"
+            | "N1"
+            | "N2"
+            | "N3"
+            | "EOL"
+            | "BUFSIZ"
+            | "NBB"
+            | "NLB"
+            | "RECSIZE"
+    )
 }
 
 struct System<'a>(&'a [(&'a str, &'a str)]);
