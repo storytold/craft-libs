@@ -2191,6 +2191,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         grip.inner
     }
 
+    /// A click wins over the host's focus request, even on the front tab.
+    /// The host hears every click. Only a change of tab activates a panel.
+    fn pick_group_tab(&mut self, group: Id, front: &P, clicked: Option<&P>, shows: Option<&P>) {
+        if let Some(panel) = clicked {
+            self.report.picked = Some(panel.clone());
+        }
+        if let Some(panel) = clicked.or(shows).filter(|panel| *panel != front) {
+            self.report.actions.push(Action::activate(panel.clone()));
+            self.report.picks.push((group, panel.clone()));
+        }
+    }
+
     /// One group, by the host's `group_view` when it takes the group, else as a `DockGroup` over the host's panels:
     /// shown in a rect, or measured at a width the way it would show, returning its height, or at its content's size
     /// ([`GroupRun::Ideal`]), returning its width.
@@ -2544,19 +2556,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // A document's tab shows its panel, as the panel's own tab does, and names the document to the host.
         let document = output.picked_document.and_then(|(key, document)| Some((scene.panel(key)?, document)));
         let clicked = output.picked.and_then(|key| scene.panel(key)).or(document.map(|(panel, _)| panel));
-        if let Some(panel) = clicked {
-            self.report.picked = Some(panel.clone());
-        }
-        // The host's focus request picks its panel's tab as a click does; the user's click of the pass wins. A click on
-        // the front tab is a pick for the host, and no change of the workspace.
-        let front = &members[front];
-        let picked = match clicked {
-            Some(panel) => (panel != front).then_some(panel),
-            None => shows.filter(|panel| *panel != front),
-        };
-        if let Some(panel) = picked {
-            self.report.actions.push(Action::activate(panel.clone()));
-        }
+        self.pick_group_tab(output.response.id, &members[front], clicked, shows);
         if let Some((panel, document)) = document {
             self.report.events.push(DockEvent::DocumentPicked { panel: panel.clone(), document });
         }
@@ -2569,9 +2569,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // A tab picked in this pass is the group's shown panel from now on, though this pass drew the one before.
         if reports {
             self.report.shown[at_shown].id = Some(output.response.id);
-        }
-        if let Some(panel) = picked {
-            self.report.picks.push((output.response.id, panel.clone()));
         }
         for panel in output.closed.into_iter().filter_map(|key| scene.panel(key)) {
             self.report.actions.push(Action::close(panel.clone()));
