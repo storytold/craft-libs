@@ -478,6 +478,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// Shift+Up and Shift+Down take the same fine step as Alt where the field can show it.
+    /// Defaults to false. Page keys retain the coarse step. Dialog and options bar keys,
+    /// step buttons, the wheel and assistive steps keep their own bindings.
+    #[prop]
+    shift_fine_arrows: bool,
     /// Dialog arrow keys add from the current value (Shift ten steps), including Alt and Ctrl. Page keys do
     /// nothing, including in this field's popup slider; Alt+Down steps instead of opening it. Pointer, wheel,
     /// accessibility, custom steppers and fields without this opt-in retain their existing rules.
@@ -730,6 +735,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_typed: false,
             truncate_scrubbed: false,
             step_keeps_decimals: false,
+            shift_fine_arrows: false,
             dialog_step_keys: false,
             whole_steps: false,
             step_from_typed: false,
@@ -1626,9 +1632,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    fn move_step(&self, mv: NavMove, mods: MoveMods, keyed: bool, fine_shows: bool) -> Option<(i32, f64)> {
+    fn move_step(&self, mv: NavMove, mut mods: MoveMods, keyed: bool, fine_shows: bool) -> Option<(i32, f64)> {
         if self.dialog_step_keys && matches!(mv, NavMove::PageUp | NavMove::PageDown) {
             return None;
+        }
+        if self.shift_fine_arrows && fine_shows && !self.dialog_step_keys && mods.extend && !mods.fine && matches!(mv, NavMove::Up | NavMove::Down) {
+            mods.extend = false;
+            mods.fine = true;
         }
         // Whole-step dialog modifiers belong to the built-in additive path, not a host's custom ladder.
         let scale =

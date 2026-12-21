@@ -147,6 +147,8 @@ pub enum DialDragAxes {
     Both,
     /// Only vertical travel turns the knob. Up increases the value.
     Vertical,
+    /// Vertical travel that discards motion past either end. Reversing a turn moves the value immediately.
+    VerticalClamped,
 }
 
 /// Pointer sensitivity keys for [relative dials](DialDrag::Relative). Set in the app's environment or a local scope.
@@ -164,8 +166,22 @@ pub enum DialDragModifiers {
 #[derive(Clone, Default)]
 struct RelativeDrag {
     start: f64,
+    overshoot: f64,
     x: DragSegments,
     y: DragSegments,
+}
+
+impl RelativeDrag {
+    /// Keep the excess in value space after sensitivity and sweep direction. Replaying the same
+    /// pointer position on release must not apply the excess twice.
+    fn limit(&mut self, axes: DialDragAxes, next: f64, min: f64, max: f64) -> f64 {
+        if axes != DialDragAxes::VerticalClamped || !next.is_finite() {
+            return next;
+        }
+        let bounded = (next - self.overshoot).clamp(min, max);
+        self.overshoot = next - bounded;
+        bounded
+    }
 }
 
 /// Where the lit value arc of a swept [`AngleDial`] starts.
@@ -701,12 +717,13 @@ impl Component for AngleDial<'_> {
                 let y = travel(Axis::Y, &mut state.y);
                 let next = match axes {
                     DialDragAxes::Both => travel(Axis::X, &mut state.x).zip(y).map(|(x, y)| x + y - start),
-                    DialDragAxes::Vertical => y,
+                    DialDragAxes::Vertical | DialDragAxes::VerticalClamped => y,
                 };
                 if let Some(next) = next {
                     let next = if self.reverse_sweep && self.sweep.is_some() { start - (next - start) } else { next };
+                    let next = state.limit(axes, next, min, max);
                     // A sideways drag must not snap an off-grid value. Returning to the start restores it exactly.
-                    if axes == DialDragAxes::Vertical && next == start {
+                    if axes != DialDragAxes::Both && next == start {
                         if shown.is_some_and(|value| value != start) {
                             cx.propose(start);
                         }

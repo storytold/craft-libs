@@ -248,6 +248,8 @@ struct Looks {
     whole: bool,
     /// An arrow step keeps the value's decimals (`step_keeps_decimals`).
     keeps: bool,
+    /// Shift nudges the value by the fine step.
+    shift_fine: bool,
 }
 
 impl Rig {
@@ -310,7 +312,7 @@ fn show(
     looks: Looks,
 ) {
     let mut guard = value.borrow_mut();
-    let mut field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size");
+    let mut field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").shift_fine_arrows(looks.shift_fine);
     if let Some(range) = range {
         field = field.range(range.clone());
     }
@@ -365,6 +367,26 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(7.0), "up at the end stays there");
     rig.key(Key::ArrowDown, Modifiers::SHIFT);
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
+}
+
+#[trial]
+fn shift_can_fine_tune_a_number_without_changing_the_page_step() {
+    let mut rig = Rig::new(START, None);
+    rig.looks.shift_fine = true;
+    rig.looks.keeps = true;
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::SHIFT);
+    let fine = rig.value().unwrap() - START;
+    rig.key(Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(rig.value(), Some(START), "Alt reverses the Shift step");
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    let plain = rig.value().unwrap() - START;
+    assert!(fine > 0.0 && fine < plain);
+    rig.key(Key::PageUp, Modifiers::NONE);
+    assert!(rig.value().unwrap() - (START + plain) > plain);
+    rig.key(Key::PageDown, Modifiers::NONE);
+    rig.key(Key::ArrowDown, Modifiers::SHIFT);
+    assert!((rig.value().unwrap() - START - (plain - fine)).abs() < 1e-9);
 }
 
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.

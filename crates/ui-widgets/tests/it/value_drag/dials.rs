@@ -405,6 +405,36 @@ fn vertical_dial_travel_ignores_sideways_movement_even_on_a_diagonal() {
 }
 
 #[trial]
+fn a_clamped_vertical_turn_backs_off_each_limit_without_retracing_the_overshoot() {
+    for reverse in [false, true] {
+        let mut fixture = shown(|ui, data| {
+            let reversed = *data.value("reverse", false);
+            AngleDial::new(data.bind("angle", 0.0))
+                .label("Angle")
+                .range(-100.0..=100.0)
+                .drag(DialDrag::Relative)
+                .sweep(135.0)
+                .reverse_sweep(reversed)
+                .show(ui)
+                .into()
+        });
+        *fixture.data().value("reverse", false) = reverse;
+        fixture.root_value(DialTravel::Fixed(140)).root_value(DialDragAxes::VerticalClamped).root_value(DialDragModifiers::ShiftFine).settle();
+        let at = fixture.by_label("Angle").expect("the dial").rect.center();
+        let up = Vec2::new(0.0, -100.0);
+        fixture.drag_hold_at(at, up);
+        let limit = angle(&fixture);
+        assert!(if reverse { limit < 0.0 } else { limit > 0.0 });
+        let end = at + up * 0.86;
+        fixture.hold(Modifiers::SHIFT).frame(vec![craft_ui::testing::pointer::moved(end)]);
+        let backed_off = angle(&fixture);
+        assert!(backed_off.abs() < limit.abs());
+        fixture.hold(Modifiers::NONE).release_at(end);
+        assert_eq!(angle(&fixture), backed_off);
+    }
+}
+
+#[trial]
 fn shift_fine_scales_only_the_relative_dial_travel_made_while_shift_is_down() {
     let mut fixture = shown(relative_dial);
     fixture.root_value(DialTravel::Fixed(140)).root_value(DialDragModifiers::ShiftFine).settle();
