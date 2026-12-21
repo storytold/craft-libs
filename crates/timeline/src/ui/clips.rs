@@ -684,8 +684,8 @@ pub(super) enum LaneStep {
     Set(ClipEdit),
     /// The drag's edit now, beginning the gesture if none runs.
     Propose(ClipEdit),
-    /// The drag was released.
-    Commit,
+    /// The drag was released, optionally with a final edit from the release position.
+    Commit(Option<ClipEdit>),
     /// The press ended without a release.
     Cancel(PressCancel),
 }
@@ -2036,7 +2036,16 @@ impl<'a> ClipLane<'a> {
                     events.snapped_at = snapped;
                 }
             }
-            PressPhase::Release { click: false, .. } => events.step = Some(LaneStep::Commit),
+            PressPhase::Release { click: false, .. } => {
+                // The last motion can share a frame with button-up. A stretch back to the press
+                // restores the original speed even if clamping left the displayed edge in place.
+                let last = if matches!(rest, ClipEdit::Trim { kind: TrimKind::Stretch, .. }) {
+                    geometry.edit(&pressed, x, mods).map(|(edit, _)| edit)
+                } else {
+                    None
+                };
+                events.step = Some(LaneStep::Commit(last));
+            }
             _ => {}
         }
     }
@@ -2524,15 +2533,15 @@ impl<'a> ClipLane<'a> {
                 }
                 Some(EditEvent::update(id, edit))
             }
-            (LaneStep::Commit, Some((id, before, now))) => {
+            (LaneStep::Commit(last), Some((id, before, now))) => {
                 *cx.press_slot::<OwnGesture>() = None;
-                Some(EditEvent::commit(id, Mixed::Same(before), now))
+                Some(EditEvent::commit(id, Mixed::Same(before), last.unwrap_or(now)))
             }
             (LaneStep::Cancel(reason), Some((id, before, _))) => {
                 *cx.press_slot::<OwnGesture>() = None;
                 Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(before))))
             }
-            (LaneStep::Commit | LaneStep::Cancel(_), None) => None,
+            (LaneStep::Commit(_) | LaneStep::Cancel(_), None) => None,
         }
     }
 }
@@ -3105,6 +3114,11 @@ impl Lane<'_> {
     fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods) -> Option<(ClipEdit, Option<Tick>)> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
+        // A stretch returned to its press must restore the exact source span, even
+        // when the clip's original edge falls between two frames of the current rate.
+        if moved == Tick::ZERO && matches!(pressed.grab, Grab::Edge { kind: TrimKind::Stretch, .. }) {
+            return self.rest(pressed).map(|edit| (edit, None));
+        }
         let frame = self.axis.frame();
         // A clip as it stood at the press: the edit's deltas are from there, whatever the preview shows now.
         let held = |id: ClipId| {
