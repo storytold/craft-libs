@@ -1364,7 +1364,7 @@ fn curved_contours_sharing_a_base_stay_within_the_closed_gap_work_limit() {
             Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, u64::from(i))
         })
         .collect();
-    let separate = [rect(150.0, 0.0, 200.0, 100.0, 70), rect(200.5, 0.0, 250.0, 100.0, 71)];
+    let separate = [rect(150.0, 0.0, 200.0, 100.0, 70), rect(150.25, 0.25, 199.75, 99.75, 71)];
     let gaps = try_find_gaps(&separate, 1.0).unwrap();
     assert_eq!(gaps.len(), 1);
     shapes.extend(separate);
