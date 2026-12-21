@@ -147,7 +147,7 @@ impl<'a> Ops<'a> {
     fn new(data: &'a [u8], ends: &'a [usize]) -> Self {
         Ops {
             data,
-            lx: Lexer::new(data, 0),
+            lx: Lexer::keeping_broken(data),
             operands: Vec::new(),
             start: None,
             skipped: 0,
@@ -202,6 +202,14 @@ impl Iterator for Ops<'_> {
             }
             let operand_start = matches!(b, b'/' | b'(' | b'<' | b'[' | b'+' | b'-' | b'.') || b.is_ascii_digit();
             if operand_start {
+                if lx.is_broken(at) {
+                    // It failed inside an outer array or dictionary: skip its first byte, as
+                    // below, without reading to the same failure again.
+                    *broken += 1;
+                    lx.pos = at + 1;
+                    *skipped += 1;
+                    continue;
+                }
                 match lx.object() {
                     Ok(o) => {
                         start.get_or_insert(at);

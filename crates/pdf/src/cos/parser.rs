@@ -4,6 +4,7 @@
 //! never panics on malformed input (every index is bounds-checked). Depth is limited to defend
 //! against pathological nesting.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::cos::object::{Dict, ObjRef, Object, PdfString, Stream};
@@ -37,11 +38,30 @@ pub struct Lexer<'a> {
     max_nodes: usize,
     /// Whether the current top-level [`Lexer::object`] call reached [`MAX_DEPTH`].
     too_deep: bool,
+    /// Where the arrays and dictionaries that could not be read open, for a lexer that keeps them
+    /// ([`Lexer::keeping_broken`]).
+    broken: Option<HashSet<usize>>,
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(data: &'a [u8], pos: usize) -> Self {
-        Self { data, pos: pos.min(data.len()), nodes: 0, max_nodes: MAX_NODES, too_deep: false }
+        Self { data, pos: pos.min(data.len()), nodes: 0, max_nodes: MAX_NODES, too_deep: false, broken: None }
+    }
+
+    /// A lexer that remembers which arrays and dictionaries it could not read, those inside
+    /// another one included, for a caller that reads on from the byte after a broken opener:
+    /// [`Lexer::is_broken`] saves it from reading each inner one to the same failure again.
+    #[cfg(feature = "content")]
+    pub(crate) fn keeping_broken(data: &'a [u8]) -> Self {
+        Self { broken: Some(HashSet::new()), ..Self::new(data, 0) }
+    }
+
+    /// Whether the array or dictionary that opens at `at` is known to be unreadable. What
+    /// follows an opener decides that, not what it is nested in, except for the limits on depth
+    /// and size: failures at those are not kept.
+    #[cfg(feature = "content")]
+    pub(crate) fn is_broken(&self, at: usize) -> bool {
+        self.broken.as_ref().is_some_and(|broken| broken.contains(&at))
     }
 
     fn peek(&self) -> Option<u8> {
@@ -110,6 +130,24 @@ impl<'a> Lexer<'a> {
     }
 
     fn object_depth(&mut self, depth: usize) -> Result<Object, CosError> {
+        if self.broken.is_none() {
+            return self.object_at_depth(depth);
+        }
+        self.skip_ws();
+        let start = self.pos;
+        let object = self.object_at_depth(depth);
+        let within_limits = !self.too_deep && !self.over_budget();
+        if object.is_err()
+            && within_limits
+            && matches!(self.data.get(start), Some(b'[' | b'<'))
+            && let Some(broken) = &mut self.broken
+        {
+            broken.insert(start);
+        }
+        object
+    }
+
+    fn object_at_depth(&mut self, depth: usize) -> Result<Object, CosError> {
         if depth > MAX_DEPTH {
             self.too_deep = true;
             return Err(self.err("nesting too deep"));
