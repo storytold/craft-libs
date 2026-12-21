@@ -32,8 +32,11 @@ fn flat(c: &CubicBez) -> bool {
     let len = chord.hypot();
     let off = |p: Point| {
         if len > 1e-12 {
-            let t = ((p - c.p0).dot(chord) / (len * len)).clamp(0.0, 1.0);
-            p.distance(c.p0 + chord * t)
+            let direction = chord / len;
+            let delta = p - c.p0;
+            let along = delta.dot(direction);
+            let outside = along - along.clamp(0.0, len);
+            delta.cross(direction).hypot(outside)
         } else {
             p.distance(c.p0)
         }
