@@ -73,16 +73,34 @@ pub struct ImageSizeValues {
 /// opening values Reset puts back, the undo steps) share one memory, so a change to it is never lost with a copy and
 /// Reset and undo leave it. It takes no part in equality, which compares what the dialog shows.
 #[derive(Clone, Debug)]
-struct LastPhysical(Arc<Mutex<UnitKind>>);
+struct LastPhysical(Arc<Mutex<UnitChoice>>);
+
+#[derive(Clone, Copy, Debug)]
+struct UnitChoice {
+    unit: UnitKind,
+    revision: u64,
+}
+
+impl UnitChoice {
+    fn select(&mut self, unit: UnitKind) {
+        self.unit = unit;
+        // Choosing the current unit again still supersedes an earlier choice.
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
 
 impl LastPhysical {
     fn new(unit: UnitKind) -> Self {
-        LastPhysical(Arc::new(Mutex::new(unit)))
+        LastPhysical(Arc::new(Mutex::new(UnitChoice { unit, revision: 0 })))
+    }
+
+    fn snapshot(&self) -> Option<UnitChoice> {
+        self.0.lock().ok().map(|choice| *choice)
     }
 
     /// The unit remembered; Inches if the memory cannot be read.
     fn get(&self) -> UnitKind {
-        self.0.lock().map_or(UnitKind::Inches, |unit| *unit)
+        self.snapshot().map_or(UnitKind::Inches, |choice| choice.unit)
     }
 
     /// Remembers `unit` when it is a physical length.
@@ -90,7 +108,7 @@ impl LastPhysical {
         if is_physical(unit)
             && let Ok(mut remembered) = self.0.lock()
         {
-            *remembered = unit;
+            remembered.select(unit);
         }
     }
 }
@@ -569,18 +587,29 @@ impl StackDialog for HostedImageSize {
         let before = self.values.clone();
         // Clones share unit memory across undo and reset. Stage changes privately so a refusal
         // never writes through that shared handle over a change made by another clone.
-        let original = before.physical.get();
-        self.values.physical = LastPhysical::new(original);
+        self.values.physical = LastPhysical::new(before.physical.get());
+        let mut staged_revision = 0;
+        let mut pending = None;
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
                 self.values = before;
                 return Err(refusal);
             }
+            // The builder can update another clone between fields. Remember which shared
+            // choice this field superseded, only when it actually selected a physical unit.
+            if let Some(staged) = self.values.physical.snapshot()
+                && staged.revision != staged_revision
+            {
+                staged_revision = staged.revision;
+                pending = before.physical.snapshot().map(|shared| (shared.revision, staged.unit));
+            }
         }
-        let staged = self.values.physical.get();
         self.values.physical = before.physical;
-        if staged != original {
-            self.values.physical.note(staged);
+        if let Some((revision, unit)) = pending
+            && let Ok(mut shared) = self.values.physical.0.lock()
+            && shared.revision == revision
+        {
+            shared.select(unit);
         }
         Ok(())
     }
