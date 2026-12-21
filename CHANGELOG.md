@@ -1403,7 +1403,8 @@ Breaking (migrate as shown):
   before a stop is read again after it also when later files were created at its moment; a kept file the driver still
   had open as the stop was asked for is read again once the job has stopped; a final list that names fewer files
   than Windows counted no longer costs the completed files still in the scan folder, which are kept in their places
-  with a warning; a link put in a scan file's place is refused, not followed; and a settings change is refused
+  with a warning; a link put in a scan file's place is refused, not followed; a page saved before a stop keeps its
+  place when the final list can be read only in part; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass

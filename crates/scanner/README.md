@@ -94,6 +94,7 @@ process. A folder left to be removed once its driver stops, which then cannot be
   The Windows job may finish, fail or remain unconfirmed after a cancellation request.
   A page saved before a stop stays in the scan when Windows' final list of files leaves it out, in
   its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
+  It keeps that place when the list could be read only in part, too.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
   open, is read again once the job has stopped.
   A final list that names no file, or fewer files than Windows counted as completed, does not cost
@@ -178,7 +179,9 @@ milestone and admission exception await maintainer confirmation. No exception to
   dimensions are used when millimetre ranges or a known pixel scale are available. With no usable
   geometry, the driver default applies and may cover less than the full bed.
 - Linux hardware-controlled settings are checked against the acquired pages. Missing or
-  inconsistent density gives an unknown resolution (zero) and a warning. A hardware-controlled
+  inconsistent density gives an unknown resolution (zero) and a warning. The density is the one
+  the driver wrote into each page, so a change made at the scanner between sheets shows only if
+  the driver writes it. A hardware-controlled
   deskew switch without acquisition evidence yields `Deskew::Unconfirmed`. No second driver
   session is opened to infer what happened during a scan. A feeder's own duplex switch is read
   again when the job is prepared: the job is refused if it changed since the scanner was opened,

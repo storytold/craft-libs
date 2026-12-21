@@ -1066,25 +1066,25 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
         })();
         result = result.and(read);
     }
-    if result.is_ok() && !saved.is_empty() {
-        // A list read in full that leaves out a page saved before the stop does not take the page away: each goes
-        // back after the last kept page the snapshot had before it, or first. The list is then not the whole scan,
-        // which the caller is told, so it clears no stop on the list's word.
-        for (index, name) in order.iter().enumerate() {
-            if let Some(data) = saved.remove(name) {
-                let earlier = &order[..index];
-                let at = scan.files.iter().rposition(|(other, _)| earlier.contains(other)).map_or(0, |last| last + 1);
-                scan.files.insert(at, (name.clone(), data));
-            }
-        }
-        return Err("Windows' list of the scan's files left out a page saved before the scan stopped.".into());
-    }
     if result.is_err() {
         // A partially readable list keeps everything already safe. The files it reached were each read in full within
-        // the limits, and the list sets their order; the snapshot's files it did not reach follow in their own order.
+        // the limits, and the list sets their order, each once.
         let mut seen = std::collections::HashSet::new();
         scan.files.retain(|(name, _)| seen.insert(name.clone()));
-        scan.files.extend(order.into_iter().filter_map(|name| saved.remove(&name).map(|data| (name, data))));
+    }
+    let left_out = !saved.is_empty();
+    // A list that leaves out a page saved before the stop, read in full or only in part, does not take the page away
+    // or move it: each goes back after the last kept page the snapshot had before it, or first.
+    for (index, name) in order.iter().enumerate() {
+        if let Some(data) = saved.remove(name) {
+            let earlier = &order[..index];
+            let at = scan.files.iter().rposition(|(other, _)| earlier.contains(other)).map_or(0, |last| last + 1);
+            scan.files.insert(at, (name.clone(), data));
+        }
+    }
+    if result.is_ok() && left_out {
+        // The list is then not the whole scan, which the caller is told, so it clears no stop on the list's word.
+        return Err("Windows' list of the scan's files left out a page saved before the scan stopped.".into());
     }
     result
 }
@@ -3794,6 +3794,7 @@ mod tests {
         assert!(names.contains(&"page-1.png"), "the snapshot is kept: {names:?}");
         assert!(names.contains(&"page-2.png"), "the complete file read before the failure is kept: {names:?}");
         assert_eq!(names.len(), 2, "each file once: {names:?}");
+        assert_eq!(names, ["page-1.png", "page-2.png"], "the saved page lost its place before the page listed after it");
     }
 
     #[test]
