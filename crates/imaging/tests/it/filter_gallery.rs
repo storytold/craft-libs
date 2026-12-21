@@ -217,37 +217,46 @@ fn a_color_reply_follows_its_layer_and_ignores_a_deleted_layer() {
         let requests: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                FilterGalleryEvent::PickColor(request) => Some(request.key.as_str()),
+                FilterGalleryEvent::PickColor(request) => Some(request.key.clone()),
                 _ => None,
             })
             .collect();
-        assert_eq!(requests, ["glowColor"]);
+        assert_eq!(requests.len(), 1);
+        requests.into_iter().next().unwrap()
     };
     let colors = |rig: &Rig| rig.workspace.borrow().session().effects.iter().map(|effect| effect.fields.color("glowColor")).collect::<Vec<_>>();
     let default = Some([1.0, 0.0, 0.5]);
-    pick_color(&mut rig);
+    let first_key = pick_color(&mut rig);
     let add = rig.fixture.by_label("New effect layer").expect("the stack offers New");
     rig.fixture.click(&add).settle();
     let down = rig.fixture.by_label("Move effect layer down").expect("the stack offers Move Down");
     rig.fixture.click(&down).settle();
     assert_eq!(rig.workspace.borrow().selected(), 0);
     assert_eq!(rig.workspace.borrow().session().position(original), Some(1));
+    let second_key = pick_color(&mut rig);
+    assert_ne!(first_key, second_key, "each layer's same parameter has an independent reply key");
     let color = Srgba::from_rgb_array([0.2, 0.7, 0.9]);
-    rig.workspace.borrow_mut().set_color("glowColor", color);
+    let second_color = Srgba::from_rgb_array([0.3, 0.1, 0.6]);
+    rig.workspace.borrow_mut().set_color(&second_key, second_color);
+    rig.workspace.borrow_mut().set_color(&first_key, color);
     rig.fixture.settle();
-    assert_eq!(colors(&rig), [default, Some(color.to_rgb_array())]);
+    assert_eq!(colors(&rig), [Some(second_color.to_rgb_array()), Some(color.to_rgb_array())]);
     rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
-    assert_eq!(colors(&rig), [default, default], "one undo restores the requesting layer's color");
+    assert_eq!(colors(&rig), [Some(second_color.to_rgb_array()), default], "one undo restores the original layer's color");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(colors(&rig), [default, default], "a second undo restores the other layer's color");
 
-    pick_color(&mut rig);
+    let deleted_key = pick_color(&mut rig);
     let deleted = rig.workspace.borrow().session().effects[0].id;
     let delete = rig.fixture.by_label("Delete effect layer").expect("the stack offers Delete");
     rig.fixture.click(&delete).settle();
     assert_eq!(rig.workspace.borrow().session().position(deleted), None);
     assert_eq!(rig.workspace.borrow().session().position(original), Some(0));
-    rig.workspace.borrow_mut().set_color("glowColor", color);
+    rig.workspace.borrow_mut().set_color(&deleted_key, color);
     rig.fixture.settle();
     assert_eq!(colors(&rig), [default], "the deleted layer's answer must not recolor the survivor");
+    rig.workspace.borrow_mut().set_color("glowColor", color);
+    assert_eq!(colors(&rig), [Some(color.to_rgb_array())], "a plain parameter key still edits the selected layer");
 }
 
 fn host() -> Arc<Host> {

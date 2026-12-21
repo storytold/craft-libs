@@ -37,7 +37,6 @@ pub use tree::{FilterTree, FilterTreeLayout, FilterTreeOutput};
 pub use words::FilterGalleryWords;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_behavior::edit_history::Step;
@@ -108,7 +107,8 @@ pub enum FilterGalleryEvent {
     Stack(EffectChange),
     /// Another effect layer selected.
     Select(usize),
-    /// A colour parameter's swatch was pressed: the app opens its picker and answers with `set_color`.
+    /// A colour parameter's swatch was pressed: the app opens its picker and answers with `set_color`, passing
+    /// the request's reply key unchanged.
     PickColor(ColorRequest),
     /// A Browse button was pressed on the layer `layer`: the app opens its file picker and answers with
     /// `set_layer_fields`, which follows the layer if it moved meanwhile.
@@ -164,9 +164,11 @@ pub struct FilterGalleryWorkspace {
     status: Pending<PreviewDone, String>,
     /// Events from calls outside `show`, reported by the next pass.
     queued: Vec<FilterGalleryEvent>,
-    /// The layer that requested each color, until the host answers its key.
-    color_targets: HashMap<String, LayerId>,
 }
+
+/// A picker reply key carries the layer's identity as well as the parameter key. Two layers can request the same
+/// parameter independently; a canceled request needs no outstanding workspace state.
+const COLOR_REPLY_PREFIX: &str = "filterGallery.color/";
 
 impl FilterGalleryWorkspace {
     /// A workspace on the stack and layer that `open` describes.
@@ -189,7 +191,6 @@ impl FilterGalleryWorkspace {
             view: FullWindowView::new(),
             status: Pending::default(),
             queued: Vec::new(),
-            color_targets: HashMap::new(),
         }
     }
 
@@ -211,14 +212,19 @@ impl FilterGalleryWorkspace {
         (PixelRect::new(part.x0 as i32, part.y0 as i32, part.x1 as i32, part.y1 as i32), self.zoom)
     }
 
-    /// The color the app picked for a [`FilterGalleryEvent::PickColor`] request: written into the request's
-    /// `key` of the effect that made the request, even if the selection changed (one undo step).
-    /// An answer for a deleted layer does nothing. Without a request for `key`, edits the selected effect.
+    /// The color the app picked for a [`FilterGalleryEvent::PickColor`] request. Pass the request's reply key
+    /// unchanged: it identifies the parameter and the effect that made the request, even if the selection changed
+    /// (one undo step). An answer for a deleted layer does nothing. A plain parameter key edits the selected effect.
     pub fn set_color(&mut self, key: &str, color: Srgba) {
-        let layer = self.color_targets.remove(key).or_else(|| self.session.effects.get(self.clamped_selection()).map(|effect| effect.id));
-        if let Some(layer) = layer {
-            self.set_layer_fields(layer, [(key.to_owned(), FieldValue::Color(color.to_rgb_array()))]);
-        }
+        let (layer, field) = if let Some(reply) = key.strip_prefix(COLOR_REPLY_PREFIX) {
+            let Some((id, field)) = reply.split_once('/') else { return };
+            let Ok(id) = id.parse() else { return };
+            (LayerId(id), field)
+        } else {
+            let Some(effect) = self.session.effects.get(self.clamped_selection()) else { return };
+            (effect.id, key)
+        };
+        self.set_layer_fields(layer, [(field.to_owned(), FieldValue::Color(color.to_rgb_array()))]);
     }
 
     /// The answer to a [`FilterGalleryEvent::PickPath`]: writes `entries` into the fields of the layer `layer` as one
@@ -359,10 +365,10 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                     changes.extend(stack.change);
                     FullWindowStatus::of(&workspace.status).show(ui);
                 });
-                if let Some(request) = pick_color
+                if let Some(mut request) = pick_color
                     && let Some(layer) = workspace.session.effects.get(current).map(|effect| effect.id)
                 {
-                    workspace.color_targets.insert(request.key.clone(), layer);
+                    request.key = format!("{COLOR_REPLY_PREFIX}{}/{}", layer.0, request.key);
                     workspace.queued.push(FilterGalleryEvent::PickColor(request));
                 }
                 if let Some(request) = pick_path
