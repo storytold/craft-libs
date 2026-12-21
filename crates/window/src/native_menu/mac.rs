@@ -359,7 +359,9 @@ impl Installed {
 
     /// [`Installed::apply`] when it would rebuild nothing; false, changing nothing, when it would.
     pub(super) fn update_in_place(&mut self, bar: &Bar) -> bool {
-        if self.menu.is_none() || bar.structure != self.structure || self.window.as_ref().map(|w| w.2) != Some(bar.windows) {
+        // A bar without a Windows menu has no window list to rebuild: the same structure means the incoming bar has
+        // none either.
+        if self.menu.is_none() || bar.structure != self.structure || self.window.as_ref().is_some_and(|w| w.2 != bar.windows) {
             return false;
         }
         self.set_items(bar);

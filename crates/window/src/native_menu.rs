@@ -357,7 +357,7 @@ impl NativeBar {
     }
 
     /// Update labels, enabled and checked in place, as [`NativeBar::apply`] does when `bar` has the installed
-    /// [`Bar::structure`] and [`Bar::windows`]. Returns false and changes nothing when `bar` needs a rebuild; the
+    /// [`Bar::structure`] and, for a bar with a [`MenuKind::Windows`] menu, the installed [`Bar::windows`]. Returns false and changes nothing when `bar` needs a rebuild; the
     /// caller keeps it for [`NativeBar::apply`]. It changes no menu, only the items' properties, so it can run while a
     /// menu is open, which then shows the new state.
     pub fn update_in_place(&mut self, bar: &Bar) -> bool {
