@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-panels, craft-ui-patterns: a double click on a panel tab minimizes its group
+### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
 
 - `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
   tab row and a second one restores it, in dock columns and floating windows, as a double click on the strip's empty

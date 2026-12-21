@@ -161,6 +161,7 @@ fn a_click_after_a_right_click_on_a_tab_does_not_minimize() {
     fixture.frame(vec![pointer::secondary(five, true)]);
     fixture.frame(vec![pointer::secondary(five, false)]);
     fixture.idle(2);
+    assert!(fixture.by_label("Float").is_some(), "the right click opens the menu");
     fixture.key(Key::Escape, Modifiers::NONE);
     assert!(state(&workspace, 5).2, "the right click shows Panel 5");
     assert!(fixture.by_label("Float").is_none(), "Escape closes the menu");

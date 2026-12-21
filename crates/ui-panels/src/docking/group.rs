@@ -1323,7 +1323,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             // tab last picked. A pick in this pass has changed nothing yet: it is the baseline, even beside the double
             // press.
             let mut pick = cx.memory::<TabPick>().0;
-            // A right click on a tab behind picks it and opens the menu in one pass: the menu wins.
+            // A right click on a tab behind picks it on the press and opens the menu on the release, which may pick it
+            // again: the menu wins.
             if sent.iter().any(|event| matches!(event, TabEvent::Closed(_) | TabEvent::Menu(_))) {
                 pick = None;
             } else if let Some(key) = sent.iter().rev().find_map(|event| if let TabEvent::Picked(key) = event { Some(*key) } else { None }) {
