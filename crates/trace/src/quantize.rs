@@ -75,7 +75,7 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
             let own = own_colours(img);
             let own_choosing = choosing_own_colours(img, &choose, &own);
             let (mut every, mut calm) = ([0u64; 256], [0u64; 256]);
-            for ((p, &f), &c) in img.rgba.as_chunks::<4>().0.iter().zip(&own_choosing).zip(&choose) {
+            for ((p, &f), &c) in img.rgba.as_chunks::<4>().0.iter().zip(own_choosing.iter()).zip(&choose) {
                 if p[3] >= 128 && c {
                     let level = luma(*p) as usize;
                     every[level] += 1;
@@ -110,7 +110,7 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
             let own = own_colours(img);
             let own_choosing = choosing_own_colours(img, &choose, &own);
             let (mut all, mut every, mut calm) = (vec![Bin::default(); 1 << 15], vec![Bin::default(); 1 << 15], vec![Bin::default(); 1 << 15]);
-            for ((p, &f), &c) in pixels.iter().zip(&own_choosing).zip(&choose) {
+            for ((p, &f), &c) in pixels.iter().zip(own_choosing.iter()).zip(&choose) {
                 if p[3] >= 128 {
                     let k = hk.key(p[0], p[1], p[2]);
                     all[k].add(p);
@@ -217,8 +217,12 @@ fn own_colours(img: &Raster) -> Vec<bool> {
 
 /// When the palette chooses every opaque pixel, the neighborhood classification is the
 /// one already computed for all opaque pixels. Only a differing mask needs another walk.
-fn choosing_own_colours(img: &Raster, choose: &[bool], own: &[bool]) -> Vec<bool> {
-    if choose.iter().copied().eq(img.rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128)) { own.to_vec() } else { own_colours_among(img, choose) }
+fn choosing_own_colours<'a>(img: &Raster, choose: &[bool], own: &'a [bool]) -> std::borrow::Cow<'a, [bool]> {
+    if choose.iter().copied().eq(img.rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128)) {
+        std::borrow::Cow::Borrowed(own)
+    } else {
+        std::borrow::Cow::Owned(own_colours_among(img, choose))
+    }
 }
 
 /// [`own_colours`] among the pixels that `among` marks: the others are neither own colours nor
