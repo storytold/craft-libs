@@ -28,6 +28,8 @@ pub use crate::runtime::egui::injected::{InjectedPointer, Released};
 pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, ScreenshotSlot};
 
 mod band;
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod beside_tests;
 mod hit;
 mod host;
 pub(crate) mod lift;
@@ -208,6 +210,8 @@ pub(crate) struct Record {
     tool_window: Option<bool>,
     /// The viewport that opened this window.
     owner: Option<ViewportId>,
+    /// For a window beside its opener's modal: the root frame it opened in and the last one it showed in.
+    beside: Option<(u64, u64)>,
     /// The next focused pass announces the window's title.
     announce_focus: bool,
     chrome: Option<WindowChrome>,
@@ -1149,6 +1153,26 @@ fn in_family(ctx: &Context, viewport: ViewportId, window: ViewportId) -> bool {
     }
     false
 }
+
+/// For a window that stands beside its opener's modal (`Overlay::beside_modal`), or a popup window opened from one at
+/// any depth: the opener and the root frame the beside window opened in. A modal of the opener that opened no later
+/// does not block it. A lifted layer's window is not a popup here: it hands its input to its opener first.
+pub(crate) fn beside_modal(ctx: &Context, viewport: ViewportId) -> Option<(ViewportId, u64)> {
+    let mut at = viewport;
+    for _ in 0..MAX_POPUP_DEPTH {
+        let (found, opener) = PerViewport::<Record>::with_existing(ctx, at, |record| {
+            (record.owner.zip(record.beside.map(|(opened, _)| opened)), record.opener.filter(|_| !record.lifted))
+        })?;
+        if found.is_some() {
+            return found;
+        }
+        at = opener?;
+    }
+    None
+}
+
+/// How many popup windows deep [`beside_modal`] looks for the window they were opened from.
+const MAX_POPUP_DEPTH: usize = 16;
 
 /// Whether [`show_viewport`] opened `viewport`'s window: not the root's or one the app opens itself.
 fn mounted(ctx: &Context, viewport: ViewportId) -> bool {

@@ -4,4 +4,5 @@
 
 pub(crate) mod dialog;
 pub(crate) mod panel;
+pub(crate) mod preview_window;
 pub(crate) mod print;
