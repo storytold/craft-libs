@@ -432,20 +432,29 @@ thread_local! {
 }
 
 /// Trace a flat-colour logo.
-pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize) -> Result<TraceResult, TraceError> {
+pub(crate) fn trace_logo(
+    img: &Raster,
+    params: &TraceParams,
+    max_anchors: usize,
+    steps: &(dyn Fn(u64, u64) -> bool + Sync),
+) -> Result<TraceResult, TraceError> {
+    let go_on = || if steps(0, 0) { Ok(()) } else { Err(TraceError::Cancelled) };
     let (w0, h0) = (img.width as usize, img.height as usize);
     if w0 == 0 || h0 == 0 || w0.checked_mul(h0).and_then(|n| n.checked_mul(4)) != Some(img.rgba.len()) {
         return Ok(TraceResult::default());
     }
     let (mut pix, mut w, mut h, mut factor) = working_copy(img, 1);
+    go_on()?;
     // (`tones`: the image's own colors as found, each tone of an unevenly lit colour on its own,
     // also when colors are named. Whether the image is flat art is asked of them: a paper's tones
     // are flat colour too, and how far the named colors are from the image's does not change the answer.)
     let (mut palette, tones) = choose_palette(params, &pix, w, h)?;
+    go_on()?;
     if palette.is_empty() {
         return Ok(TraceResult::default());
     }
     let fraction = flat_fraction(&pix, w, h, &tones);
+    go_on()?;
     if fraction < MIN_FLAT {
         return Err(TraceError::NotFlat { fraction });
     }
@@ -460,11 +469,14 @@ pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize)
             break;
         }
         (pix, w, h, factor) = working_copy(img, factor * 2);
+        go_on()?;
     }
     let (mut planes, residual, switched) = unmix(&pix, w, h, &classes);
+    go_on()?;
     let (mut planes, mut switched) = if params.logo_colors.is_empty() && palette.len() < MAX_COLOURS {
         // Colours too small to be found at first show up as pixels nothing explains: add them.
         let extra = unexplained_colours(&pix, w, h, &residual, &palette);
+        go_on()?;
         if extra.is_empty() {
             (planes, switched)
         } else {
@@ -473,6 +485,7 @@ pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize)
             palette = fold_tones(&pix, palette);
             classes = classes_for(&palette, own_white);
             let (planes, _, switched) = unmix(&pix, w, h, &classes);
+            go_on()?;
             (planes, switched)
         }
     } else {
@@ -502,6 +515,7 @@ pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize)
     if own_white {
         fill_knockouts(&mut planes, w, h, white, transparent);
     }
+    go_on()?;
     let n = w * h;
     let dominant: Vec<u8> = (0..n)
         .map(|i| (0..planes.len()).max_by(|&a, &b| plane_at(&planes, a, i).total_cmp(&plane_at(&planes, b, i))).unwrap_or(transparent) as u8)
@@ -529,6 +543,7 @@ pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize)
                 second[i] = v;
             }
         }
+        go_on()?;
     }
     let mut style = style(params);
     if aliased {
@@ -544,10 +559,11 @@ pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize)
     let to_source = ToSource { factor: factor as f64, work: (w, h), source: (w0, h0) };
     let mut shapes: Vec<Kept> = Vec::new();
     let mut anchors_made = 0usize;
-    for class in 0..transparent {
-        if class == white && params.ignore_white {
-            continue;
-        }
+    let total = (transparent - usize::from(white < transparent && params.ignore_white)) as u64;
+    if !steps(0, total) {
+        return Err(TraceError::Cancelled);
+    }
+    for (done, class) in (0..transparent).filter(|&class| class != white || !params.ignore_white).enumerate() {
         let m = upsample(padded.get(class).map_or(&[][..], Vec::as_slice), wp, hp, u);
         let f: Vec<f32> = m.iter().enumerate().map(|(i, &v)| v - if usize::from(best_id[i]) == class { second[i] } else { best[i] }).collect();
         drop(m);
@@ -589,6 +605,9 @@ pub(crate) fn trace_logo(img: &Raster, params: &TraceParams, max_anchors: usize)
             let hole_fits: Vec<Vec<Cubic>> =
                 holes.iter().zip(&owner).filter(|(_, o)| **o == Some(idx)).filter_map(|(hole, _)| fit_outline(hole, &style, &mut stats)).collect();
             keep_shape(&Shape { class, area, outer, holes: hole_fits }, &to_source, &mut shapes, &mut anchors_made, max_anchors)?;
+        }
+        if !steps(done as u64 + 1, total) {
+            return Err(TraceError::Cancelled);
         }
     }
     // Painter's order: biggest shapes first, so smaller ones sit on top of what they belong to.

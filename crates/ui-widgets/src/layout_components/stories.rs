@@ -2,7 +2,7 @@
 
 use super::{Grid, Row, Stack};
 use crate::contract::{Bind, Bracket, Gap, LeastWidth, MostHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
-use crate::display::Text;
+use crate::display::{Elide, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout::{CellAlign, GridFit, empty_cell};
 use crate::story_kit::sample::{outlined, words};
@@ -174,7 +174,7 @@ fn stack_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .pad(Pad::Regular)
             .show(ui, |ui, _| {
                 words(ui, 0..1);
-                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").show(ui);
+                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").elide(Elide::End).show(ui);
             })
             .into()
     })

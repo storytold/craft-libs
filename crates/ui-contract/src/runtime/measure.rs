@@ -494,14 +494,14 @@ pub enum MemoRun {
 }
 
 /// How each memoized view took part in one pass (real runs only), and in every pass of one frame (every call, the
-/// calls of sizing and measuring runs included).
+/// calls of sizing and measuring runs included, each with its pass).
 #[cfg(feature = "testing")]
 #[derive(Default)]
 pub(crate) struct MemoLog {
     pass: u64,
     runs: Vec<(&'static str, Id, MemoRun)>,
     frame: u64,
-    frame_runs: Vec<(&'static str, Id, MemoRun)>,
+    frame_runs: Vec<(u64, &'static str, Id, MemoRun)>,
 }
 
 /// Counts how the view `name` (`id`) took part in a call of this pass; `real` for a call in a real run. Fed by
@@ -518,7 +518,7 @@ pub(crate) fn count_memo_run(ctx: &Context, name: &'static str, id: Id, run: Mem
             log.frame = frame;
             log.frame_runs.clear();
         }
-        log.frame_runs.push((name, id, run));
+        log.frame_runs.push((pass, name, id, run));
         if real {
             if log.pass != pass {
                 log.pass = pass;
@@ -542,6 +542,13 @@ pub fn last_pass_memo_runs(ctx: &Context) -> Vec<(&'static str, Id, MemoRun)> {
 /// none.
 #[cfg(feature = "testing")]
 pub fn last_frame_memo_runs(ctx: &Context) -> Vec<(&'static str, Id, MemoRun)> {
+    last_frame_memo_runs_by_pass(ctx).into_iter().map(|(_, name, id, run)| (name, id, run)).collect()
+}
+
+/// [`last_frame_memo_runs`] with the pass of each call (`Context::cumulative_pass_nr` during it): the last of them is
+/// the pass the frame showed, [`last_pass_memo_runs`]'s, and the passes before it were discarded.
+#[cfg(feature = "testing")]
+pub fn last_frame_memo_runs_by_pass(ctx: &Context) -> Vec<(u64, &'static str, Id, MemoRun)> {
     let viewport = super::egui::pass::current_viewport(ctx);
     let last = super::egui::pass::frame_nr(ctx, viewport).saturating_sub(1);
     pass_state::with::<MemoLog, _>(ctx, |log| if log.frame == last { log.frame_runs.clone() } else { Vec::new() })

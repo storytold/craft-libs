@@ -6,6 +6,8 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::BTreeSet;
+
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
@@ -81,7 +83,7 @@ pub enum PageBorder {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ArtboardEdge {
-    /// The active artboard's edge in `accent.solid`, the others in `line.border`, all at `stroke.thin`.
+    /// The active artboard's edge in `accent.indicator`, the others in `line.border`, all at `stroke.thin`.
     #[default]
     Accent,
     /// Colours that read against the paper rather than the chrome: the active artboard's edge black at `stroke.thin`,
@@ -281,7 +283,7 @@ impl<'a> Pasteboard<'a> {
         if !(canvas.x1 > canvas.x0 && canvas.y1 > canvas.y0 && canvas.area().is_finite()) {
             return Vec::new();
         }
-        let boards: Vec<DocRect> =
+        let mut boards: Vec<DocRect> =
             pages.iter().map(|page| page.rect).chain(uncovered.iter().copied()).filter_map(|rect| clip(rect.abs(), canvas)).collect();
         let mut xs = vec![canvas.x0, canvas.x1];
         for board in &boards {
@@ -289,22 +291,41 @@ impl<'a> Pasteboard<'a> {
         }
         xs.sort_by(f64::total_cmp);
         xs.dedup();
+
+        // Keep the boards in vertical order once. The active set then yields the same sorted spans for each strip
+        // without visiting the boards to its left or right.
+        boards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
         let mut out = Vec::new();
+        // A direct scan of a short, already sorted list or a small number of strips costs less than preparing a sweep.
+        if boards.len() <= 64 || xs.len() <= 32 {
+            for pair in xs.windows(2) {
+                let (x0, x1) = (pair[0], pair[1]);
+                let spans = boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1);
+                append_gaps(view, canvas, x0, x1, spans, &mut out);
+            }
+            return out;
+        }
+        let mut starts: Vec<_> = (0..boards.len()).collect();
+        let mut ends = starts.clone();
+        starts.sort_unstable_by(|&a, &b| boards[a].x0.total_cmp(&boards[b].x0));
+        ends.sort_unstable_by(|&a, &b| boards[a].x1.total_cmp(&boards[b].x1));
+        let (mut start, mut end) = (0, 0);
+        let mut active = BTreeSet::new();
         for pair in xs.windows(2) {
             let (x0, x1) = (pair[0], pair[1]);
-            let mut spans: Vec<(f64, f64)> =
-                boards.iter().filter(|board| board.x0 <= x0 && board.x1 >= x1).map(|board| (board.y0, board.y1)).collect();
-            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut y = canvas.y0;
-            for (top, bottom) in spans {
-                if top > y {
-                    out.push(view.quad(DocRect::new(x0, y, x1, top)));
-                }
-                y = y.max(bottom);
+            while let Some(&index) = starts.get(start)
+                && boards[index].x0 <= x0
+            {
+                active.insert(index);
+                start += 1;
             }
-            if y < canvas.y1 {
-                out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
+            while let Some(&index) = ends.get(end)
+                && boards[index].x1 <= x0
+            {
+                active.remove(&index);
+                end += 1;
             }
+            append_gaps(view, canvas, x0, x1, active.iter().map(|&index| &boards[index]), &mut out);
         }
         out
     }
@@ -312,6 +333,20 @@ impl<'a> Pasteboard<'a> {
     /// The page under the document point `at`, if any; of overlapping pages the last one.
     pub fn page_at(pages: &[PageFrame], at: Point) -> Option<usize> {
         pages.iter().rposition(|page| page.rect.abs().contains(at))
+    }
+}
+
+/// The uncovered vertical spans in one strip, with the covering boards in ascending top-edge order.
+fn append_gaps<'a>(view: &CanvasView, canvas: DocRect, x0: f64, x1: f64, spans: impl Iterator<Item = &'a DocRect>, out: &mut Vec<[Pos2; 4]>) {
+    let mut y = canvas.y0;
+    for board in spans {
+        if board.y0 > y {
+            out.push(view.quad(DocRect::new(x0, y, x1, board.y0)));
+        }
+        y = y.max(board.y1);
+    }
+    if y < canvas.y1 {
+        out.push(view.quad(DocRect::new(x0, y, x1, canvas.y1)));
     }
 }
 
@@ -398,7 +433,7 @@ impl Component for Pasteboard<'_> {
             turned_shadow: cx.color(Rgba(ink.to_srgba_unmultiplied())),
             shadow_offset: offset,
             outline: cx.color(color.line.border),
-            active_edge: cx.color(color.accent.solid),
+            active_edge: cx.color(color.accent.indicator),
             edge: tokens.stroke.thin,
             name: cx.color(color.text.muted),
             name_active: cx.color(color.text.normal),

@@ -67,6 +67,11 @@ pub enum RowPreview {
     Named,
     /// No preview: the dragged row shows alone.
     None,
+    /// The item ghost ([`DragPreview::Item`]): the picture [`CollectionProps::drag_picture`] maps, or the name chip when
+    /// it maps none.
+    ///
+    /// [`DragPreview::Item`]: crate::runtime::drag::DragPreview::Item
+    Item,
 }
 
 /// How the user may reorder items.
@@ -82,6 +87,10 @@ pub struct ReorderRule {
     pub keys: ReorderKeys,
     /// Pointer drops stay between complete subtrees of the grabbed row's actual parent.
     pub siblings_only: bool,
+    /// With `into_groups`, a drop in the empty space below the last row lands at the end of the top level at any
+    /// indent, even when an open group ends the list (a layers panel); without it the pointer's indent picks the depth
+    /// there, as under the last row's bottom edge.
+    pub below_rows_at_top_level: bool,
 }
 
 impl ReorderRule {
@@ -94,7 +103,7 @@ impl ReorderRule {
 
     /// A rule that only moves.
     pub const fn new() -> Self {
-        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false }
+        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false, below_rows_at_top_level: false }
     }
 
     /// The key scheme that reorders the items.
@@ -108,6 +117,13 @@ impl ReorderRule {
     #[must_use]
     pub const fn into_groups(mut self) -> Self {
         self.into_groups = true;
+        self
+    }
+
+    /// A drop in the empty space below the rows lands at the end of the top level (see `below_rows_at_top_level`).
+    #[must_use]
+    pub const fn below_rows_at_top_level(mut self) -> Self {
+        self.below_rows_at_top_level = true;
         self
     }
 
@@ -250,6 +266,9 @@ pub struct CollectionProps {
     /// A plain click on the label of the only selected item, with no second click within the double-click interval,
     /// opens its rename editor (Finder and Bridge on a tile's caption).
     pub slow_click_rename: bool,
+    /// The rename editor selects the name without its extension, the text before its last dot, as a file browser
+    /// renames a file; off, it selects the whole name.
+    pub rename_selects_name: bool,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -346,13 +365,23 @@ pub struct CollectionProps {
     /// The collection's items are pages: Ctrl+Tab and Ctrl+Shift+Tab (and the platform's other page-switch keys) move
     /// the lead and the selection to the next and previous item, wrapping at the ends.
     pub pages: bool,
-    /// The key of the current item (the page a document shows, the slide on screen). It is not the lead or the
-    /// selection: the item shows the current mark and its access node reports itself as the current one of its set.
+    /// The keys of the current items (the page a document shows, the slide on screen), a `Vec<K>`. They are not the lead
+    /// or the selection: each item shows the current mark and its access node reports itself as the current one of its
+    /// set.
     pub current: Option<Arc<dyn Any + Send + Sync>>,
     /// The selection is a pick kept beside the current item (Acrobat's Pages panel): a plain click on an item moves
     /// the lead there and empties the selection, and Cmd/Ctrl- and Shift-clicks pick without moving the lead, counting
     /// the current item as picked while nothing is. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
+    /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
+    pub drag_picture: Option<DragPicture>,
+    /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
+    pub copy_rows: bool,
+    /// Select All on a focused multi-select collection selects every shown row (on by default). Off, Select All stays
+    /// with the commands around the collection: a layers list whose app's Select All selects pixels.
+    pub select_all: bool,
+    /// Rows take the width of the widest row, and the collection scrolls sideways to reach long rows.
+    pub unwrapped_rows: bool,
     /// While a drag whose payload is neither the collection's own nor one of its drop kinds rests over an item that is
     /// not selected, the item becomes the lead and the selection in that pass.
     pub select_under_drag: bool,
@@ -373,6 +402,8 @@ pub struct CollectionProps {
     /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
     /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
     pub bar_zooms: bool,
+    /// Reset the collection's unbound scroll when its containing overlay opens.
+    pub reset_scroll_on_open: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -400,6 +431,33 @@ impl DragPayload {
 
     pub(crate) fn of<K: 'static>(&self, drag: &ListDrag<K>) -> Option<Arc<dyn Any + Send + Sync>> {
         (self.map)(drag)
+    }
+}
+
+/// The type-erased map a [`DragPicture`] holds: a drag of the collection's keys to the picture it shows.
+type PictureMap = Arc<dyn Fn(&dyn Any) -> Option<egui::TextureId> + Send + Sync>;
+
+/// A mapping from a row drag to the picture an item drag shows by the pointer (`RowPreview::Item`); a row the map gives
+/// `None` for shows the name chip.
+#[derive(Clone)]
+pub struct DragPicture {
+    map: PictureMap,
+}
+
+impl DragPicture {
+    /// The picture `map` makes of a drag of the collection whose keys are `K`.
+    pub fn new<K: 'static>(map: impl Fn(&ListDrag<K>) -> Option<egui::TextureId> + Send + Sync + 'static) -> Self {
+        DragPicture { map: Arc::new(move |drag| map(drag.downcast_ref::<ListDrag<K>>()?)) }
+    }
+
+    pub(crate) fn of<K: 'static>(&self, drag: &ListDrag<K>) -> Option<egui::TextureId> {
+        (self.map)(drag)
+    }
+}
+
+impl std::fmt::Debug for DragPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DragPicture")
     }
 }
 
@@ -448,6 +506,7 @@ impl CollectionProps {
             rename: false,
             rename_column: None,
             slow_click_rename: false,
+            rename_selects_name: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
             columns: Vec::new(),
@@ -487,12 +546,17 @@ impl CollectionProps {
             pages: false,
             current: None,
             picks_beside_current: false,
+            drag_picture: None,
+            copy_rows: false,
+            select_all: true,
+            unwrapped_rows: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
             content_align: ContentAlign::Start,
             lead_room: false,
             docked_bar: false,
             bar_zooms: false,
+            reset_scroll_on_open: false,
         }
     }
 
@@ -607,6 +671,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn slow_click_rename(mut self, on: bool) -> Self {
         self.slow_click_rename = on;
+        self
+    }
+
+    /// The rename editor selects the name without its extension: the text before its last dot.
+    #[must_use]
+    pub const fn rename_selects_name(mut self, on: bool) -> Self {
+        self.rename_selects_name = on;
         self
     }
 
@@ -845,7 +916,45 @@ impl CollectionProps {
     /// a key of another type marks nothing.
     #[must_use]
     pub fn current<K: Send + Sync + 'static>(mut self, key: Option<K>) -> Self {
-        self.current = key.map(|key| Arc::new(key) as Arc<dyn Any + Send + Sync>);
+        self.current = key.map(|key| Arc::new(vec![key]) as Arc<dyn Any + Send + Sync>);
+        self
+    }
+
+    /// Several current items through the same field as [`CollectionProps::current`]: every listed key shows the current
+    /// mark and reports itself as current.
+    #[must_use]
+    pub fn current_keys<K: Send + Sync + 'static>(mut self, keys: Vec<K>) -> Self {
+        self.current = (!keys.is_empty()).then(|| Arc::new(keys) as Arc<dyn Any + Send + Sync>);
+        self
+    }
+
+    /// The picture an item drag shows by the pointer, mapped from the row drag.
+    #[must_use]
+    pub fn drag_picture(mut self, picture: DragPicture) -> Self {
+        self.drag_picture = Some(picture);
+        self
+    }
+
+    /// Copy on the focused collection puts the selected rows' text on the clipboard in display order, joined by
+    /// newlines.
+    #[must_use]
+    pub const fn copy_rows(mut self, on: bool) -> Self {
+        self.copy_rows = on;
+        self
+    }
+
+    /// Whether Select All on the focused multi-select collection selects its rows ([`select_all`](Self::select_all),
+    /// on by default); off, it stays with the commands around the collection.
+    #[must_use]
+    pub const fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
+        self
+    }
+
+    /// Rows take the width of the widest row, and long rows scroll sideways.
+    #[must_use]
+    pub const fn unwrapped_rows(mut self, on: bool) -> Self {
+        self.unwrapped_rows = on;
         self
     }
 
