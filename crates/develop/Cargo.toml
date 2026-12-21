@@ -24,6 +24,8 @@ serde_json = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+# the X-Trans demosaic tools in examples/ write JPEG previews
+craft-jpeg = { workspace = true }
 craft-render-parity = { workspace = true }
 craft-testkit = { workspace = true }
 proptest = { workspace = true }
