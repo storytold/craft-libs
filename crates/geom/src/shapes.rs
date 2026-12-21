@@ -103,12 +103,12 @@ pub fn ellipse(r: Rect) -> PathData {
     PathData::single(SubPath::new(anchors, true))
 }
 
-/// Ellipse inscribed in `r` with `n` smooth anchors (at least 2) spaced evenly by angle, clockwise
+/// Ellipse inscribed in `r` with `n` smooth anchors (2 to 1000) spaced evenly by angle, clockwise
 /// on screen from the left one, as [`ellipse`] runs. Each segment is a cubic whose handles are
 /// 4/3·tan(θ/4) of the tangent at its ends (θ = 360°/`n`), scaled along each axis; the path is then
 /// fitted to `r`, so its bounds are `r` whatever the count. 4 anchors give [`ellipse`].
 pub fn ellipse_with_anchors(r: Rect, n: u32) -> PathData {
-    let n = n.max(2);
+    let n = n.clamp(2, 1000);
     let r = r.abs();
     let c = r.center();
     let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
@@ -422,9 +422,9 @@ pub fn circle_with_anchors_at(center: Point, radius: f64, points: &[Point]) -> P
     PathData::single(SubPath::new(anchors, true))
 }
 
-/// Regular polygon with `sides` (≥ 3), first vertex straight up from the centre.
+/// Regular polygon with `sides` (3 to 1000), first vertex straight up from the centre.
 pub fn polygon(center: Point, radius: f64, sides: u32, rotation_deg: f64) -> PathData {
-    let n = sides.max(3);
+    let n = sides.clamp(3, 1000);
     let rot = rotation_deg.to_radians();
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -438,11 +438,12 @@ pub fn polygon(center: Point, radius: f64, sides: u32, rotation_deg: f64) -> Pat
 /// Regular polygon with `sides` (≥ 3), bezier tangent `rounded` factor and deterministic
 /// `randomized` vertex jitter.
 pub fn polygon_configured(center: Point, radius: f64, sides: u32, rotation_deg: f64, rounded: f64, randomized: f64) -> PathData {
+    let rotation_deg = if rotation_deg.is_finite() { rotation_deg } else { 0.0 };
     if (!rounded.is_finite() || rounded.abs() < 1e-9) && (!randomized.is_finite() || randomized.abs() < 1e-9) {
         return polygon(center, radius, sides.clamp(3, 1000), rotation_deg);
     }
     let n = sides.clamp(3, 1000);
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = rotation_deg.to_radians();
     let rand_amt = if randomized.is_finite() { randomized.clamp(0.0, 10.0) } else { 0.0 };
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -472,11 +473,12 @@ pub fn star(center: Point, r1: f64, r2: f64, points: u32, rotation_deg: f64) -> 
 /// Star with `points` tips (≥ 2), outer radius `r1`, inner radius `r2`, bezier tangent `rounded`
 /// factor and deterministic `randomized` vertex jitter.
 pub fn star_configured(center: Point, r1: f64, r2: f64, points: u32, rotation_deg: f64, rounded: f64, randomized: f64) -> PathData {
+    let rotation_deg = if rotation_deg.is_finite() { rotation_deg } else { 0.0 };
     if (!rounded.is_finite() || rounded.abs() < 1e-9) && (!randomized.is_finite() || randomized.abs() < 1e-9) {
         return star(center, r1, r2, points.clamp(2, 1000), rotation_deg);
     }
     let n = points.clamp(2, 1000) * 2;
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = rotation_deg.to_radians();
     let rand_amt = if randomized.is_finite() { randomized.clamp(0.0, 10.0) } else { 0.0 };
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -762,8 +764,9 @@ impl CircularArc {
     }
 }
 
-/// Logarithmic spiral with decay per full wind (`segments` quarter turns).
+/// Logarithmic spiral with decay per full wind (`segments` quarter turns, at most 1000).
 pub fn spiral(center: Point, radius: f64, decay_percent: f64, segments: u32, clockwise: bool) -> PathData {
+    let segments = segments.min(1000);
     let decay = (decay_percent / 100.0).clamp(0.05, 0.9999);
     let step_decay = decay.powf(0.25);
     let dir = if clockwise { 1.0 } else { -1.0 };
@@ -941,8 +944,9 @@ fn skewed(t: f64, skew: f64) -> f64 {
 /// Rectangular grid, bottom object first: the outside as one rectangle (`frame`) or as its four
 /// sides (top, bottom, left, right), then the horizontal and the vertical dividers as open lines.
 /// A positive `h_skew` crowds the horizontal dividers toward the top and a positive `v_skew` the
-/// vertical ones toward the right (percent, see [`GRID_SKEW_MAX`]).
+/// vertical ones toward the right (percent, see [`GRID_SKEW_MAX`]). Each divider count is at most 1000.
 pub fn rectangular_grid(r: Rect, (h_dividers, h_skew): (u32, f64), (v_dividers, v_skew): (u32, f64), frame: bool) -> Vec<PathData> {
+    let (h_dividers, v_dividers) = (h_dividers.min(1000), v_dividers.min(1000));
     let r = r.abs();
     let (tl, tr, br, bl) = (Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1));
     let mut out = if frame { vec![rectangle(r)] } else { vec![line(tl, tr), line(bl, br), line(tl, bl), line(tr, br)] };
@@ -963,8 +967,9 @@ pub fn rectangular_grid(r: Rect, (h_dividers, h_skew): (u32, f64), (v_dividers, 
 /// and a positive `r_skew` the radial dividers clockwise of the top one (percent, see
 /// [`GRID_SKEW_MAX`]). With `compound`, the ellipses pair up from the outside in into rings (two
 /// subpaths, the inner one reversed so that it is a hole under either fill rule); an odd one out
-/// is the innermost ellipse alone.
+/// is the innermost ellipse alone. Each count is at most 1000.
 pub fn polar_grid(r: Rect, (concentric, c_skew): (u32, f64), (radial, r_skew): (u32, f64), compound: bool) -> Vec<PathData> {
+    let (concentric, radial) = (concentric.min(1000), radial.min(1000));
     let r = r.abs();
     let c = r.center();
     let mut out: Vec<PathData> = Vec::new();
@@ -980,11 +985,29 @@ pub fn polar_grid(r: Rect, (concentric, c_skew): (u32, f64), (radial, r_skew): (
             None => out.push(e),
         }
     }
+    // Solve in unit-circle coordinates so the same rays stay well conditioned for thin ellipses.
+    // The outer ellipse uses this exact four-cubic geometry, scaled independently on each axis.
+    let unit = ellipse(Rect::new(-1.0, -1.0, 1.0, 1.0));
+    let outer = &unit.subpaths[0];
     // No dividers at 0 (the loop never divides by it).
     for i in 0..radial {
         // The turn runs clockwise on screen: clockwise of the top is toward its start.
         let a = -PI / 2.0 + TAU * skewed(i as f64 / radial as f64, -r_skew);
-        out.push(line(c, Point::new(c.x + r.width() / 2.0 * a.cos(), c.y + r.height() / 2.0 * a.sin())));
+        let direction = Vec2::new(a.cos(), a.sin());
+        let segment = ((a + PI).rem_euclid(TAU) / (PI / 2.0)) as usize;
+        let curve = outer.segment(segment.min(3));
+        use kurbo::ParamCurve as _;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..48 {
+            let mid = (lo + hi) / 2.0;
+            if direction.cross(curve.eval(mid).to_vec2()) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let tip = curve.eval((lo + hi) / 2.0);
+        out.push(line(c, Point::new(c.x + r.width() / 2.0 * tip.x, c.y + r.height() / 2.0 * tip.y)));
     }
     out
 }
@@ -1493,6 +1516,30 @@ mod tests {
         assert!((r2 - 38.196_601).abs() < 1e-3);
     }
 
+    /// The largest counts give a bounded shape at finite points instead of overflowing or
+    /// building billions of anchors (#5745). The grids go first: before the fix their `count + 1`
+    /// overflows.
+    #[test]
+    fn the_largest_counts_give_bounded_finite_shapes() {
+        let r = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let finite =
+            |p: &PathData| p.subpaths.iter().flat_map(|s| s.anchors.iter()).all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite());
+        let grids = [rectangular_grid(r, (u32::MAX, 0.0), (u32::MAX, 0.0), true), polar_grid(r, (u32::MAX, 0.0), (u32::MAX, 0.0), true)];
+        for grid in grids {
+            assert!(grid.len() < 3000, "{}", grid.len());
+            assert!(grid.iter().all(finite));
+        }
+        let shapes = [
+            polygon(Point::new(50.0, 50.0), 40.0, u32::MAX, 0.0),
+            ellipse_with_anchors(r, u32::MAX),
+            spiral(Point::ZERO, 100.0, 80.0, u32::MAX, true),
+        ];
+        for shape in shapes {
+            assert!(shape.anchor_count() <= 1001, "{}", shape.anchor_count());
+            assert!(finite(&shape));
+        }
+    }
+
     #[test]
     fn spiral_has_segments() {
         let p = spiral(Point::ZERO, 100.0, 80.0, 10, true);
@@ -1683,8 +1730,10 @@ mod tests {
         assert!(rect_slice.is_closed() && rect_slice.subpaths[0].anchors[0].p == r.center());
 
         // Polygon and Star with rounded and randomized, and unconfigured parity
-        assert_eq!(polygon_configured(Point::ZERO, 50.0, 6, 0.0, 0.0, 0.0), polygon(Point::ZERO, 50.0, 6, 0.0));
-        assert_eq!(star_configured(Point::ZERO, 50.0, 25.0, 5, 0.0, 0.0, 0.0), star(Point::ZERO, 50.0, 25.0, 5, 0.0));
+        for rotation in [0.0, 30.0] {
+            assert_eq!(polygon_configured(Point::ZERO, 50.0, 6, rotation, 0.0, 0.0), polygon(Point::ZERO, 50.0, 6, rotation));
+            assert_eq!(star_configured(Point::ZERO, 50.0, 25.0, 5, rotation, 0.0, 0.0), star(Point::ZERO, 50.0, 25.0, 5, rotation));
+        }
         let poly_round = polygon_configured(Point::ZERO, 50.0, 6, 0.0, 0.5, 0.1);
         assert_eq!(poly_round.anchor_count(), 6);
         assert!(poly_round.subpaths[0].anchors.iter().all(|a| a.has_in() && a.has_out()));
@@ -1698,6 +1747,22 @@ mod tests {
         // 3D Box
         let b3d = box3d(r, 30.0, 35.0, 0.0, true, true, true);
         assert!(!b3d.subpaths.is_empty() && b3d.subpaths.iter().all(|s| s.closed && s.anchors.len() == 4));
+    }
+
+    #[test]
+    fn configured_polygon_and_star_treat_non_finite_rotation_as_zero() {
+        for (rounded, randomized) in [(0.0, 0.0), (f64::NAN, f64::INFINITY), (0.5, 0.25)] {
+            let polygon_at = |rotation| polygon_configured(Point::ZERO, 50.0, 6, rotation, rounded, randomized);
+            let star_at = |rotation| star_configured(Point::ZERO, 50.0, 25.0, 5, rotation, rounded, randomized);
+            let zero_polygon = polygon_at(0.0);
+            let zero_star = star_at(0.0);
+            for rotation in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(polygon_at(rotation), zero_polygon, "polygon rotation: {rotation}");
+                assert_eq!(star_at(rotation), zero_star, "star rotation: {rotation}");
+            }
+            assert_ne!(polygon_at(30.0), zero_polygon);
+            assert_ne!(star_at(30.0), zero_star);
+        }
     }
 
     /// Rounded with no Randomize still builds the rounded contour, for stars and polygons alike.

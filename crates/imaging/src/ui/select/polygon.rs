@@ -42,8 +42,6 @@ pub struct PolygonLassoTool {
     inside: Option<InsideDrag>,
     /// Alt was held at the click that began the open outline.
     alt_start: bool,
-    /// The press now down added to an outline already open (not the click that began it).
-    adding: bool,
     report: Report,
     /// What a dragged selection snaps to.
     snap: SelectSnap,
@@ -66,7 +64,6 @@ impl PolygonLassoTool {
             mods: Mods::NONE,
             inside: None,
             alt_start: false,
-            adding: false,
             report: Report::default(),
             snap: SelectSnap::ALL,
         }
@@ -150,7 +147,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         let tool = &*self.tool;
         // An Alt drag back over the first vertex still draws freehand (no click closes there), so the Lasso's icon wins
         // over the close cursor until the button is up (photocraft#20371).
-        let freehand = tool.draft.is_down() && tool.adding && !tool.alt_start && cx.mods.alt;
+        let freehand = tool.draft.is_down() && !tool.alt_start && cx.mods.alt;
         if !freehand
             && tool.draft.is_open()
             && let Some(place) = Place::of(cx)
@@ -199,7 +196,6 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         if !open {
             tool.alt_start = pointer.mods.alt;
         }
-        tool.adding = open;
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
         ToolAction::Claimed
     }

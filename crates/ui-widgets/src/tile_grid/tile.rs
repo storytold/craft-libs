@@ -554,6 +554,15 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop(flag)]
     flat_thumbnail: bool,
+    /// A tile that is not a card paints no `surface.sunken` plate behind its picture: for pictures that paint their own
+    /// ground (a painter picker whose `.thumb` art sits on the dialog surface). Rings, dimming and the picture itself
+    /// stay. It also has no loading ground while a `.picture` is still loading.
+    ///
+    /// It is an opt-out for the ordinary tile only. A card keeps its sunken well and a `paper` tile its paper. A tile
+    /// whose actions sit in a band (`TileActionPlace::Band`) already has no picture well, and its selection fills the
+    /// whole tile, picture included; `plateless` changes nothing there.
+    #[prop(flag)]
+    plateless: bool,
     /// How the picture's edge shows when the tile is not a card: the grid's, applied to its tiles.
     #[style_key]
     #[prop]
@@ -694,6 +703,7 @@ impl<'a> Tile<'a> {
             card_text: CardText::File,
             caption_type: CaptionType::Small,
             flat_thumbnail: false,
+            plateless: false,
             picture_edge: PictureEdge::Open,
             ruled_row: false,
             card_mark: CardMark::Picture,
@@ -1130,7 +1140,7 @@ impl Component for Tile<'_> {
             Stateful::new(c(clear))
         };
         let framed = key.picture_edge == PictureEdge::Framed;
-        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.solid));
+        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.indicator));
         // A framed band tile keeps the frame line round its picture in every state: the whole tile shows the selection
         // (fill and border), so the picture needs no accent ring, only its edge.
         let band_framed = framed && key.action_place == TileActionPlace::Band;
@@ -1168,7 +1178,7 @@ impl Component for Tile<'_> {
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if whole {
             // A band tile, a page card or a whole-card mark: the selected tile is outlined as a whole.
-            let (line, accent) = (c(clear), c(colors.accent.solid));
+            let (line, accent) = (c(clear), c(colors.accent.indicator));
             surface = surface.border(Stateful::new(line).on(States::new(accent, accent, accent, accent)), tokens.stroke.medium);
         }
         let surface = if key.card && !page_card { surface.kind(SurfaceKind::Raised) } else { surface };
@@ -1207,7 +1217,7 @@ impl Component for Tile<'_> {
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             mark: IconLook::new(sizes.mark, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
-            stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
+            stars: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
             // A source card's glyph stands in the accent on the card itself, with no plate.
@@ -1217,7 +1227,7 @@ impl Component for Tile<'_> {
                 IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
             },
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
-            plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
+            plate_icon: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             tone_glyphs: Tone::ALL.map(|tone| cx.tone(tone)),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
@@ -1232,8 +1242,8 @@ impl Component for Tile<'_> {
             plate,
             pill: pill.fill.off.rest,
             band: c(colors.status.bad.solid),
-            range: c(colors.accent.solid),
-            scrub: c(colors.accent.solid),
+            range: c(colors.accent.indicator),
+            scrub: c(colors.accent.indicator),
             dot_edge: c(colors.line.mark),
             sheet: c(colors.surface.raised),
             sheet_edge: c(colors.line.frame),
@@ -1498,7 +1508,7 @@ impl Component for Tile<'_> {
                     ui.draw().data_fill(&PaintShape::Rect(picture, flat), paper);
                 } else if style.sizes.card {
                     ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
-                } else {
+                } else if !self.plateless {
                     ui.draw().fill(&PaintShape::Rect(picture, flat), placeholder);
                 }
             }
@@ -1542,7 +1552,7 @@ impl Component for Tile<'_> {
                 };
                 let color = match (face.color, paper) {
                     (Some(color), _) => color,
-                    (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.icon_ink_on(paper)),
+                    (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.ink_on(paper)),
                     (None, None) => face_ink,
                 };
                 draw.icon(icon, &face.color(color));
