@@ -208,3 +208,30 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
         assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
     }
 }
+
+#[trial]
+fn word_paragraph_spacing_steps_only_on_alt_scroll() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    let format = ParagraphFormat { space_before: Some(6.0), ..ParagraphFormat::default() };
+    let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format).word(true)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.room(egui::vec2(1000.0, 900.0)).settle();
+    let field = fixture.by_label("Spacing before").expect("spacing field");
+    let spacing = || dialog.borrow().format().space_before.expect("points");
+    let before = spacing();
+    fixture.click(&field).settle();
+    fixture.frame(vec![moved(field.rect.center())]);
+    fixture.frame(vec![wheel_lines(1.0)]).settle();
+    assert_eq!(spacing(), before, "plain scroll leaves a focused value alone");
+    fixture.advance(craft_behavior::GESTURE_GAP * 2.0);
+    let mut turn = wheel_lines(1.0);
+    if let egui::Event::MouseWheel { modifiers, .. } = &mut turn {
+        *modifiers = egui::Modifiers::ALT;
+    }
+    fixture.frame(vec![turn]).settle();
+    assert!(spacing() > before, "Alt-scroll steps the focused value");
+}
