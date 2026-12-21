@@ -1043,6 +1043,29 @@ fn enter_on_an_untyped_rename_commits_only_a_proposed_draft() {
     assert!(renamed("b").is_empty(), "a draft equal to the row's text reports no commit");
 }
 
+/// Replacing an item's displayed text during an open rename does not turn an untouched draft into a rename.
+#[trial]
+fn a_host_commit_ignores_an_untouched_rename_after_the_label_changes() {
+    let (log, enter, changed) = (Log::new(), Cell::new(false), Cell::new(false));
+    let before = Words::flat(&["a", "b", "c"]);
+    let after = Words::flat(&["a", "translated", "c"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").renaming("b", &enter);
+            let words = if changed.get() { &after } else { &before };
+            log.take(list.show_items(ui, words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    changed.set(true);
+    commit_rename::<usize>(&frames.ctx, log.id());
+    frames.idle(3, &mut show);
+    assert!(log.events.borrow().iter().all(|event| !matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. }))));
+}
+
 /// Guards `request_rename` keeping a pending `commit_rename`: a host that commits the open rename and starts another
 /// in the same pass keeps the typed name, and the new rename opens after the commit.
 #[trial]

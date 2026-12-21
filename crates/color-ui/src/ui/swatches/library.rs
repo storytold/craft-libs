@@ -975,7 +975,7 @@ fn source_rows(inputs: &SwatchInputs<'_>, env: &Env) -> Vec<PresetRow<SwatchKey>
                                 .labels
                                 .and_then(|labels| labels.get(&SwatchKey::Swatch(entry.name.clone())))
                                 .map(String::as_str)
-                                .filter(|label| *label != entry.name);
+                                .filter(|label| !label.trim().is_empty() && *label != entry.name);
                             std::iter::once(entry.name.as_str()).chain(translated)
                         }),
                     );
@@ -1010,7 +1010,7 @@ pub fn swatch_rows(groups: &[SwatchGroup], words: &SwatchesWords) -> Vec<PresetR
 }
 
 fn shown_label<'a>(labels: Option<&'a BTreeMap<SwatchKey, String>>, key: &SwatchKey, name: &'a str) -> &'a str {
-    labels.and_then(|labels| labels.get(key)).map_or(name, String::as_str)
+    labels.and_then(|labels| labels.get(key)).map(String::as_str).filter(|label| !label.trim().is_empty()).unwrap_or(name)
 }
 
 fn inline_rows(
@@ -1080,7 +1080,11 @@ pub(crate) mod tests {
         let groups = vec![group("Grays", &["White", "Other"])];
         let group_key = SwatchKey::Group("Grays".into());
         let swatch_key = SwatchKey::Swatch("White".into());
-        let labels = BTreeMap::from([(group_key.clone(), "Translated group".into()), (swatch_key.clone(), "Translated swatch".into())]);
+        let labels = BTreeMap::from([
+            (group_key.clone(), "Translated group".into()),
+            (swatch_key.clone(), "Translated swatch".into()),
+            (SwatchKey::Swatch("Other".into()), "  ".into()),
+        ]);
         let rows = inline_rows(&groups, &SwatchesWords::default(), true, Some(&labels));
         assert_eq!(rows[0].key, group_key);
         assert_eq!(rows[0].label, "Translated group");
