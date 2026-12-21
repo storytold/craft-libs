@@ -555,6 +555,13 @@ impl<'b> BodyHooks<'b> {
             if let (Some(_), Some(size)) = (placement.pos, placement.size) {
                 return Vec2::from(size);
             }
+            // A sized layer hung from its anchor (the user's size, or the size it opens at) shows at that size within
+            // the room the anchor leaves (`LayerHost`); the opener's flow may offer no bounded room at all (an options
+            // bar's row is unbounded along x), where a body that fills it would take an infinite width.
+            let opening = overlay.opens_at_size.then_some(overlay.size).flatten().map(|size| size.max(overlay.size_limits.min));
+            if let Some(size) = placement.size.map(Vec2::from).or(opening) {
+                return size.min(Self::layer_room(ctx, env, &overlay).size());
+            }
         }
         match (overlay_of(props), self.fixed) {
             (Some(overlay), false) => {

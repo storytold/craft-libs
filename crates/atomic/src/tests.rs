@@ -3207,3 +3207,78 @@ fn a_checked_write_keeps_its_folder_in_place_on_windows() {
         assert_no_temp(&dir);
     }
 }
+
+/// While one locked write of a file is between its last check and its rename, a second locked
+/// write of that file does not check until the first has renamed, so every check it makes sees
+/// the first writer's bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_locked_write_checks_only_after_another_writer_of_the_file_renamed() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let d = TempDir::new("locked_write");
+    let locks = d.0.join("locks");
+    let path = d.0.join("doc.craft");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    assert!(WriteLock::hold(&locks, &path).is_ok(), "the test needs file locks");
+
+    let (in_check, first_checking) = mpsc::channel();
+    let first = {
+        let (locks, path) = (locks.clone(), path.clone());
+        std::thread::spawn(move || {
+            let calls = Cell::new(0);
+            atomic_write_checked_locked(
+                &locks,
+                &path,
+                |f| f.write_all(b"first"),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 2 {
+                        let _ = in_check.send(());
+                        // Long enough for an unlocked second writer to check, stage and rename meanwhile.
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    Ok(())
+                },
+            )
+        })
+    };
+    first_checking.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = std::thread::spawn(move || {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let written = atomic_write_checked_locked(
+            &locks,
+            &path,
+            |f| f.write_all(b"second"),
+            |_| {
+                seen.borrow_mut().push(std::fs::read(&path).ok());
+                Ok(())
+            },
+        );
+        (written, seen.into_inner(), std::fs::read(&path).ok())
+    });
+    first.join().unwrap().unwrap();
+    let (written, seen, last) = second.join().unwrap();
+    written.unwrap();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|s| s.as_deref() == Some(&b"first"[..])),
+        "the second writer checked before the first one's rename: {:?}",
+        seen.iter().map(|s| s.as_deref().map(String::from_utf8_lossy)).collect::<Vec<_>>()
+    );
+    assert_eq!(last.as_deref(), Some(&b"second"[..]));
+}
+
+/// A link to a file not created yet and that file's own path take the same lock, as both writes
+/// replace the same file.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_and_the_file_it_names_share_a_lock() {
+    let d = TempDir::new("lock_dangling_link");
+    let locks = d.0.join("locks");
+    let doc = d.0.join("doc.craft");
+    let alias = d.0.join("alias.craft");
+    std::os::unix::fs::symlink("doc.craft", &alias).unwrap();
+    drop(WriteLock::hold(&locks, &alias).unwrap());
+    drop(WriteLock::hold(&locks, &doc).unwrap());
+    assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1, "the link and its file took different locks");
+}

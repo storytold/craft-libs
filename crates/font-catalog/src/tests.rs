@@ -377,6 +377,15 @@ fn system(root: &Path) -> Arc<Catalog> {
 }
 
 #[test]
+fn explicitly_listed_extensionless_font_survives_the_folder_walk() {
+    let root = temp("listed-extensionless");
+    let path = root.join("usr/share/fonts/test/no-extension");
+    write(&path, font(&spec("Listed Extensionless", "Regular", 400)));
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![path.clone()]));
+    assert_eq!(catalog.family("Listed Extensionless").as_deref(), Some("Listed Extensionless"));
+}
+
+#[test]
 fn lookup_by_every_name_kind() {
     let root = temp("lookup");
     let cat = system(&root);

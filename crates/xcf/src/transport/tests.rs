@@ -155,6 +155,27 @@ fn unrelated_wrappers_are_not_claimed_but_explicit_hints_reject_bad_content() {
 }
 
 #[test]
+fn undecodable_signatures_are_errors_but_prefix_callers_keep_fallback_evidence() {
+    for bytes in [b"BZh".as_slice(), &[0x1f, 0x8b], b"\xfd7zXZ\0"] {
+        let limits = Limits::default();
+        assert!(matches!(probe(bytes, None, limits, &|| true), Err(Error::Invalid(_))));
+        assert!(matches!(probe_prefix(bytes, None, limits, &|| true), Ok(PrefixProbe::Unrelated { error: Some(Error::Invalid(_)), .. })));
+    }
+}
+
+#[test]
+fn hinted_non_xcf_payload_does_not_imply_nesting() {
+    for payload in [b"<svg/>".as_slice(), b"unrelated drawing bytes"] {
+        for (wrapper, bytes) in wrappers(payload) {
+            assert!(matches!(
+                probe(&bytes, Some(wrapper), Limits::default(), &|| true),
+                Err(Error::Invalid(message)) if message == "wrapped payload is not an XCF file"
+            ));
+        }
+    }
+}
+
+#[test]
 fn unrelated_prefix_is_bounded_and_retains_partial_evidence_and_errors() {
     let plain = [b"other format ".as_slice(), &vec![b'x'; CHUNK * 4]].concat();
     let limits = Limits { probe_bytes: 37, ..Limits::default() };
@@ -283,6 +304,8 @@ fn xz_dictionary_overhead_indexes_and_terminal_alignment_remain_checked() {
     assert_eq!(&*source(&bytes, None, Limits::default(), &|| true).read().unwrap(), image());
     let too_small = Limits { max_xz_memory_kib: 64 * 1024, ..Limits::default() };
     assert!(matches!(probe(&bytes, Some(Wrapper::Xz), too_small, &|| true), Err(Error::Invalid(_))));
+    assert!(matches!(probe(&bytes, None, too_small, &|| true), Err(Error::Invalid(_))));
+    assert!(matches!(probe_prefix(&bytes, None, too_small, &|| true), Ok(PrefixProbe::Unrelated { error: Some(Error::Invalid(_)), .. })));
     let mut tail = xz(&image());
     tail.push(0);
     assert!(matches!(source(&tail, None, Limits::default(), &|| true).read(), Err(Error::Invalid(_))));

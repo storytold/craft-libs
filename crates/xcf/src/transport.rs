@@ -14,6 +14,8 @@ mod bzip;
 #[cfg(test)]
 mod tests;
 mod xz;
+#[cfg(test)]
+mod xz_tests;
 
 const CHUNK: usize = 32 * 1024;
 
@@ -56,6 +58,18 @@ impl Wrapper {
 }
 
 /// Independent prefix, retained-output and decoder-memory bounds.
+/// Start from [`Limits::default`] and set only the fields the caller needs.
+///
+/// ```
+/// use craft_xcf::transport::{Limits, Probe, probe};
+/// let mut limits = Limits::default();
+/// limits.probe_bytes = 128;
+/// match probe(b"other", None, limits, &|| true)? {
+///     Probe::Unrelated => {}
+///     _ => return Err("unexpected recognition".into()),
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Limits {
@@ -157,6 +171,9 @@ impl<'a> Source<'a> {
 }
 
 /// Probe without validating unread bytes. Call [`Source::read`] for full validation.
+/// If a recognized wrapper fails before the XCF signature can be checked,
+/// return its decoder or resource error even without a hint. Callers that
+/// need partial evidence for other formats can use [`probe_prefix`].
 /// Any `Some(hint)` makes recognition strict: malformed or non-XCF input is an
 /// error. The variant does not constrain compression. Plain XCF and any supported
 /// wrapper are accepted by signature, even if they differ from the hint.
@@ -164,7 +181,8 @@ impl<'a> Source<'a> {
 /// Cancellation always wins, including inside headers and empty members.
 pub fn probe<'a>(bytes: &'a [u8], hint: Option<Wrapper>, limits: Limits, keep_going: &'a dyn Fn() -> bool) -> Result<Probe<'a>> {
     match probe_inner(bytes, hint, limits, keep_going, false)? {
-        PrefixProbe::Unrelated { .. } => Ok(Probe::Unrelated),
+        PrefixProbe::Unrelated { error: Some(error), .. } => Err(error),
+        PrefixProbe::Unrelated { error: None, .. } => Ok(Probe::Unrelated),
         PrefixProbe::Xcf(source) => Ok(Probe::Xcf(source)),
     }
 }
@@ -172,7 +190,9 @@ pub fn probe<'a>(bytes: &'a [u8], hint: Option<Wrapper>, limits: Limits, keep_go
 /// Like [`probe`], any hint requests strict recognition without requiring a
 /// matching wrapper. Reads at most `limits.probe_bytes` of unrelated decoded
 /// evidence for a caller's own format selection. Full fallback validation remains
-/// the caller's responsibility. Cancellation is fatal, never fallback evidence.
+/// the caller's responsibility. Without a hint, an early decoder failure
+/// is retained in [`PrefixProbe::Unrelated`] for that decision. Cancellation
+/// always returns an error.
 pub fn probe_prefix<'a>(bytes: &'a [u8], hint: Option<Wrapper>, limits: Limits, keep_going: &'a dyn Fn() -> bool) -> Result<PrefixProbe<'a>> {
     probe_inner(bytes, hint, limits, keep_going, true)
 }
@@ -226,7 +246,7 @@ fn probe_inner<'a>(
     state.check()?;
     let is_xcf = length == magic.len() && magic == MAGIC;
     if !is_xcf && hint.is_some() {
-        return Err(invalid("wrapper does not hold a plain XCF; recursive wrappers are unsupported"));
+        return Err(invalid("wrapped payload is not an XCF file"));
     }
     let mut output = Vec::new();
     append(&mut output, magic.get(..length).ok_or_else(|| invalid("invalid XCF prefix length"))?, limits.max_inflated)?;
