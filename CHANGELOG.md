@@ -1407,7 +1407,8 @@ Breaking (migrate as shown):
   "unsupported" when no setting survives; a page size and orientation
   are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
   error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
-  with it; a file the final list cannot name is read from the scan folder, and the list's failure keeps Windows'
+  with it; a file the final list cannot name is read from the scan folder, when the job completed, and the list's
+  failure keeps Windows'
   code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
   out; the file limit, when it falls among complete files created at one moment, keeps those up to it; a final list
   that names no file no longer costs the completed files still in the scan folder; a file known to be completed

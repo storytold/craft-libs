@@ -99,8 +99,10 @@ process. A folder left to be removed once its driver stops, which then cannot be
   It keeps that place when the list could be read only in part, too.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
   open, is read again once the job has stopped, or three seconds after the stop was asked for when
-  Windows has not confirmed it by then. A page that cannot be read then either is not returned:
-  `warning` says so, and its file goes with the scan folder when the job ends.
+  Windows has not confirmed it by then. A page that no read has given by the time the scan
+  returns is not in it: `warning` says so, and its file goes with the scan folder when the job ends.
+  A file the final list cannot name is looked for in the scan folder only when the job completed:
+  after a stop or a failure, a file the driver had not finished could be taken for it.
   A final list that names no file, or fewer files than Windows counted as completed, does not cost
   those still in the scan folder: they are read before the folder is removed, each in its place
   among the listed pages, and `warning` says so. A counted file the driver has removed is not there
