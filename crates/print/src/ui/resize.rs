@@ -1,5 +1,5 @@
 use craft_behavior::{AccessAction, CursorIcon, NavMove, PartKey, PointerButton, PressPhase};
-use craft_ui::contract::{Cx, Focus as _, Pointer as _, Remember as _};
+use craft_ui::contract::{Cx, Focus as _, Pointer as _};
 use egui::{Pos2, Rect, Vec2};
 
 use super::{Placement, PrintPreview};
@@ -76,7 +76,7 @@ pub struct PrintResize {
     pub cancelled: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Drag {
     image: Rect,
     corner: PrintCorner,
@@ -84,17 +84,19 @@ struct Drag {
     last: Vec2,
 }
 
-#[derive(Clone, Default)]
-struct ResizeMemory {
+#[derive(Clone, Debug, Default)]
+pub(super) struct ResizeMemory {
     drag: Option<Drag>,
 }
 
-pub(super) fn cancel(cx: &mut Cx<'_, PrintPreview<'_>>) -> Option<PrintResize> {
-    let drag = cx.memory::<ResizeMemory>().drag.take()?;
-    Some(PrintResize { image: drag.image, corner: drag.corner, delta: Vec2::ZERO, finished: true, cancelled: true })
+impl ResizeMemory {
+    pub(super) fn cancel(&mut self) -> Option<PrintResize> {
+        let drag = self.drag.take()?;
+        Some(PrintResize { image: drag.image, corner: drag.corner, delta: Vec2::ZERO, finished: true, cancelled: true })
+    }
 }
 
-pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image: Rect) -> Option<PrintResize> {
+pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, state: &mut ResizeMemory, place: Placement, image: Rect) -> Option<PrintResize> {
     for corner in PrintCorner::ALL {
         let Some(result) = cx.part_if_declared(corner.key()) else { continue };
         let phase = result.press.phase;
@@ -106,26 +108,26 @@ pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image:
         if let PressPhase::DragStart { start, .. } = phase
             && start.button == PointerButton::Primary
         {
-            cx.memory::<ResizeMemory>().drag = Some(Drag { image, corner, place, last: Vec2::ZERO });
+            state.drag = Some(Drag { image, corner, place, last: Vec2::ZERO });
         }
-        let drag = cx.memory::<ResizeMemory>().drag.filter(|drag| drag.corner == corner);
+        let drag = state.drag.filter(|drag| drag.corner == corner);
         if let Some(drag) = drag {
             if drag.place != place || matches!(phase, PressPhase::Cancel { .. } | PressPhase::Idle | PressPhase::Hover) {
-                return cancel(cx);
+                return state.cancel();
             } else if let PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } =
                 phase
                 && start.button == PointerButton::Primary
             {
                 let finished = matches!(phase, PressPhase::Release { .. });
                 if finished {
-                    cx.memory::<ResizeMemory>().drag = None;
+                    state.drag = None;
                 }
                 let delta = (pos - start.origin) / drag.place.scale;
                 if !delta.is_finite() || !finished && delta == drag.last {
                     return None;
                 }
                 if !finished {
-                    cx.memory::<ResizeMemory>().drag = Some(Drag { last: delta, ..drag });
+                    state.drag = Some(Drag { last: delta, ..drag });
                 }
                 return Some(PrintResize { image: drag.image, corner, delta, finished, cancelled: false });
             }

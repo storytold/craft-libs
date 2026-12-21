@@ -448,7 +448,7 @@ pub enum PrintFinish {
 const PAPER_INSET: f32 = 0.04;
 
 /// Where the paper stands in the preview's room: the paper's top-left corner and the screen points per paper point.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
     origin: Pos2,
     scale: f32,
@@ -541,12 +541,15 @@ pub(super) struct PrintPreview<'a> {
     /// width, so the paper stands about as tall as the settings beside it.
     #[prop(vis = "pub(super)")]
     wide: bool,
+    /// The active resize belongs to the dialog, which remains even when its preview is gone.
+    #[prop(vis = "pub(super)", optional)]
+    resize_memory: Option<&'a mut resize::ResizeMemory>,
     resized: Option<PrintResize>,
 }
 
 impl<'a> PrintPreview<'a> {
     pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
-        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, resized: None }.label(label)
+        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, resize_memory: None, resized: None }.label(label)
     }
 
     /// The colour the pictures are multiplied by.
@@ -644,15 +647,19 @@ impl Component for PrintPreview<'_> {
     /// reports `click: false` within the slop too.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let place = self.place(cx.rect);
-        self.resized = if let Some(place) = place
-            && let Some(image) = self.sheet.image_box()
-            && self.sheet.shows_resize_handles(place.rect(image))
+        if !craft_ui::runtime::measure::active(&cx.core.ctx)
+            && let Some(memory) = self.resize_memory.as_deref_mut()
         {
-            resize::update(cx, place, image)
-        } else {
-            // A held corner must terminate when the host stops showing its handles.
-            resize::cancel(cx)
-        };
+            self.resized = if let Some(place) = place
+                && let Some(image) = self.sheet.image_box()
+                && self.sheet.shows_resize_handles(place.rect(image))
+            {
+                resize::update(cx, memory, place, image)
+            } else {
+                // A held corner must terminate when the host stops showing its handles.
+                memory.cancel()
+            };
+        }
         let Some(place) = place else { return };
         let Some(result) = cx.part_if_declared(IMAGE) else { return };
         let phase = result.press.phase;
@@ -885,6 +892,7 @@ struct Own {
     sheet: usize,
     name: String,
     picker: PresetState<String>,
+    resize: resize::ResizeMemory,
 }
 
 /// The value `bind` holds this pass; `None` while it holds none (a kept or mixed binding).
@@ -923,7 +931,7 @@ fn preview_room(
     sheet: Option<&PrintSheet>,
     message: Option<&Label>,
     index: &mut Bind<'_, usize>,
-    edits: (&mut EditEvents<Pos2>, &mut Option<PrintResize>),
+    edits: (&mut EditEvents<Pos2>, &mut Option<PrintResize>, &mut resize::ResizeMemory),
     stepped: &mut Option<usize>,
 ) {
     let Some(sheet) = sheet else {
@@ -933,7 +941,7 @@ fn preview_room(
         return;
     };
     let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
-    let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).show(ui);
+    let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).resize_memory(Some(edits.2)).show(ui);
     edits.0.extend(preview.edit.events);
     *edits.1 = preview.resized;
     Text::new(sheet.readout.clone()).show(ui);
@@ -1135,7 +1143,8 @@ pub struct PrintDialogOutput {
     pub finish: Option<PrintFinish>,
     /// The image box drag as the box's top-left corner on the paper, in paper points.
     pub moved: EditEvents<egui::Pos2>,
-    /// A corner resize, when the sheet has enabled resize handles.
+    /// A corner resize, when the sheet has enabled resize handles, or the cancellation of a
+    /// resize already under way when its sheet or handles are removed.
     pub resized: Option<PrintResize>,
     /// The panel's Refresh was pressed.
     pub refresh: bool,
@@ -1304,8 +1313,13 @@ impl<'a> PrintDialog<'a> {
                 }
             }
             let mut own = form.memory::<Own>().clone();
+            // A missing sheet has no preview child to terminate the drag. The dialog still owns
+            // the active corner and reports the cancellation even if no preview is drawn.
+            if sheet.is_none() && !craft_ui::runtime::measure::active(ui.ctx()) {
+                resized = own.resize.cancel();
+            }
             let accepted = {
-                let Own { section: own_section, sheet: own_sheet, name: own_name, picker } = &mut own;
+                let Own { section: own_section, sheet: own_sheet, name: own_name, picker, resize } = &mut own;
                 let mut section_bind = bound_or(&mut section, own_section);
                 let mut index_bind = bound_or(&mut sheet_index, own_sheet);
                 let mut name_bind = bound_or(&mut preset_name, own_name);
@@ -1346,7 +1360,7 @@ impl<'a> PrintDialog<'a> {
                         }
                     };
                     // The sheet preview, the pager under it in the `Document` layout, the readout and the notes.
-                    let mut sheet_column = |ui: &mut Ui, edits: (&mut EditEvents<Pos2>, &mut Option<PrintResize>)| {
+                    let mut sheet_column = |ui: &mut Ui, edits: (&mut EditEvents<Pos2>, &mut Option<PrintResize>, &mut resize::ResizeMemory)| {
                         let Some(sheet) = sheet else {
                             if let Some(message) = message.as_ref() {
                                 Text::new(message.clone()).show(ui);
@@ -1355,6 +1369,7 @@ impl<'a> PrintDialog<'a> {
                         };
                         let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
                         let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position))
+                            .resize_memory(Some(edits.2))
                             .grayscale(grayscale)
                             .wide(layout == PrintLayout::Panes)
                             .show(ui);
@@ -1379,9 +1394,17 @@ impl<'a> PrintDialog<'a> {
                             Row::new().show(ui, |ui, _| {
                                 Stack::new().show(ui, |ui, _| {
                                     if preview_pager.is_none() && sheet.is_some_and(|s| s.count > 1) {
-                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, (&mut moved, &mut resized), &mut stepped);
+                                        preview_room(
+                                            ui,
+                                            &words,
+                                            sheet,
+                                            message.as_ref(),
+                                            &mut index_bind,
+                                            (&mut moved, &mut resized, resize),
+                                            &mut stepped,
+                                        );
                                     } else {
-                                        preview_step = sheet_column(ui, (&mut moved, &mut resized));
+                                        preview_step = sheet_column(ui, (&mut moved, &mut resized, resize));
                                     }
                                 });
                                 Stack::new().show(ui, |ui, _| printer_setup(ui, values, form.requests()));
@@ -1395,7 +1418,7 @@ impl<'a> PrintDialog<'a> {
                                     // The wide preview keeps its paper size, grayscale and notes with several sheets too; the
                                     // step row follows it.
                                     let preview = Stack::new().show(ui, |ui, _| {
-                                        preview_step = sheet_column(ui, (&mut moved, &mut resized));
+                                        preview_step = sheet_column(ui, (&mut moved, &mut resized, resize));
                                         if let Some(sheet) = sheet.filter(|sheet| preview_pager.is_none() && sheet.count > 1) {
                                             step_row(ui, &words, sheet.count, &mut index_bind, &mut stepped);
                                         }
@@ -1465,12 +1488,12 @@ impl<'a> PrintDialog<'a> {
                             ui.columns_const(|[left, right]| {
                                 let (options, preview) = if env.direction.is_rtl() { (right, left) } else { (left, right) };
                                 Stack::new().fill_width().scroll(Scroll::both()).show(options, |ui, _| printer_setup(ui, values, form.requests()));
-                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, (&mut moved, &mut resized)));
+                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, (&mut moved, &mut resized, resize)));
                             });
                         }
                         PrintLayout::Sections => {
                             let mut preview = |ui: &mut Ui| {
-                                preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, (&mut moved, &mut resized), &mut stepped)
+                                preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, (&mut moved, &mut resized, resize), &mut stepped)
                             };
                             Stack::new().show(ui, |ui, _| {
                                 FieldGroup::new(words.title.clone()).show(ui, |ui, _| {

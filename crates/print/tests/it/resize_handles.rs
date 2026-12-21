@@ -21,24 +21,31 @@ struct Preview {
     fixture: Fixture,
     image: Rc<Cell<Rect>>,
     enabled: Rc<Cell<bool>>,
+    present: Rc<Cell<bool>>,
     proposals: Rc<RefCell<Vec<PrintResize>>>,
     moves: Rc<Cell<usize>>,
 }
 
 fn preview(enabled: bool, initial: Rect) -> Preview {
+    preview_in(PrintLayout::Panes, enabled, initial)
+}
+
+fn preview_in(layout: PrintLayout, enabled: bool, initial: Rect) -> Preview {
     let image = Rc::new(Cell::new(initial));
     let enabled = Rc::new(Cell::new(enabled));
     let handles = enabled.clone();
+    let present = Rc::new(Cell::new(true));
+    let show_sheet = present.clone();
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let moves = Rc::new(Cell::new(0));
     let (shown, record, record_moves) = (image.clone(), proposals.clone(), moves.clone());
     let mut host = DialogHost::new();
-    host.open(HostedPrint::new(State::default(), DialogFields::default(), vec![]).layout(PrintLayout::Panes));
+    host.open(HostedPrint::new(State::default(), DialogFields::default(), vec![]).layout(layout));
     let mut fixture = Fixture::new(move |ui| {
         let texture = SizedTexture::new(egui::TextureId::default(), vec2(10.0, 10.0));
         let sheet = PrintSheet::new(vec2(612.0, 792.0), shown.get(), texture, "Image size".into()).resize_handles(handles.get());
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
-            dialog.set_sheet(sheet);
+            dialog.set_sheet(show_sheet.get().then_some(sheet));
         }
         host.run(ui);
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
@@ -47,7 +54,7 @@ fn preview(enabled: bool, initial: Rect) -> Preview {
         }
     });
     fixture.room(vec2(1400.0, 1000.0)).settle();
-    Preview { fixture, image, enabled, proposals, moves }
+    Preview { fixture, image, enabled, present, proposals, moves }
 }
 
 #[trial]
@@ -212,5 +219,38 @@ fn losing_resize_handles_ends_the_gesture_once() {
         p.enabled.set(true);
         p.fixture.settle();
         assert_eq!(p.proposals.borrow().iter().filter(|proposal| proposal.finished).count(), 1);
+    }
+}
+#[trial]
+fn removing_the_print_sheet_ends_the_corner_drag_once() {
+    for layout in [PrintLayout::Panes, PrintLayout::Sections] {
+        let mut p = preview_in(layout, true, IMAGE);
+        let from = p.fixture.by_label("Resize from bottom right").expect("a sheet corner").center();
+        let travel = vec2(50.0, 20.0);
+        p.fixture.drag_hold_at(from, travel);
+        assert!(!p.proposals.borrow().last().expect("the original drag began").finished);
+
+        p.present.set(false);
+        p.fixture.settle();
+        assert!(p.fixture.by_label("Resize from bottom right").is_none(), "a removed sheet has no corner handles");
+        let cancel = *p.proposals.borrow().last().unwrap();
+        assert!(cancel.finished && cancel.cancelled, "the host receives a terminal cancellation while the sheet is absent");
+        assert_eq!(cancel.image, IMAGE);
+        assert_eq!(cancel.delta, egui::Vec2::ZERO);
+        let after_cancel = p.proposals.borrow().len();
+
+        p.fixture.release_at(from + travel);
+        assert_eq!(p.proposals.borrow().len(), after_cancel, "release without a sheet emits nothing");
+        let replacement = Rect::from_min_size(IMAGE.min + vec2(24.0, 36.0), IMAGE.size() * 0.8);
+        p.image.set(replacement);
+        p.present.set(true);
+        p.fixture.settle();
+        assert_eq!(p.proposals.borrow().len(), after_cancel, "the replacement cannot revive the old drag");
+
+        let next = p.fixture.by_label("Resize from bottom right").expect("replacement corner").center();
+        p.fixture.drag_at(next, travel).settle();
+        let completed = *p.proposals.borrow().last().expect("a fresh drag completes");
+        assert!(completed.finished && !completed.cancelled);
+        assert_eq!(completed.image, replacement, "only the new sheet supplies the resize anchor");
     }
 }
