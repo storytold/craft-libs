@@ -28,10 +28,15 @@ impl DockPanels<usize> for Empty {
 }
 
 fn info(rect: Rect) -> ViewportInfo {
+    framed(rect, rect)
+}
+
+/// A window whose OS frame, `outer`, reaches beyond its content, `inner`.
+fn framed(inner: Rect, outer: Rect) -> ViewportInfo {
     ViewportInfo {
         focused: Some(true),
-        inner_rect: Some(rect),
-        outer_rect: Some(rect),
+        inner_rect: Some(inner),
+        outer_rect: Some(outer),
         native_pixels_per_point: Some(1.0),
         ..ViewportInfo::default()
     }
@@ -48,6 +53,11 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        Self::with_right(info(RIGHT_AT))
+    }
+
+    /// The desk with the right palette's window reporting `right` once it opens.
+    fn with_right(right: ViewportInfo) -> Self {
         let windows = Windows::new();
         windows.root_info(info(MAIN_AT));
         let in_main = |rect: Rect| rect.translate(-MAIN_AT.min.to_vec2());
@@ -68,7 +78,7 @@ impl Desk {
         desk.left = at(LEFT_AT).expect("the left palette opens its OS window where it lies");
         desk.right = at(RIGHT_AT).expect("the right palette opens its OS window where it lies");
         desk.windows.own_info(desk.left, info(LEFT_AT));
-        desk.windows.own_info(desk.right, info(RIGHT_AT));
+        desk.windows.own_info(desk.right, right);
         for _ in 0..3 {
             desk.frame(vec![]);
         }
@@ -122,4 +132,26 @@ fn a_tab_dragged_from_one_palette_onto_another_joins_it_and_not_the_main_window_
         "the tab joins the right palette's group: {:?}",
         layout.floating
     );
+}
+
+/// A tab let go over the right palette's OS title bar, which lies outside its content and over the main window's dock,
+/// does not dock into the main window: the title bar covers the main window there.
+#[trial]
+fn a_tab_let_go_over_a_palettes_title_bar_does_not_dock_into_the_main_window_under_it() {
+    let title = Rect::from_min_max(Pos2::new(RIGHT_AT.min.x, RIGHT_AT.min.y - 30.0), RIGHT_AT.max);
+    let mut desk = Desk::with_right(framed(RIGHT_AT, title));
+    let from = desk.tab_of(desk.left).center();
+    let over = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y - 15.0) - LEFT_AT.min.to_vec2();
+    desk.frame(vec![moved(from)]);
+    desk.frame(vec![press(from)]);
+    for step in 1..=4 {
+        desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
+    }
+    desk.frame(vec![]);
+    desk.frame(vec![release(over)]);
+    for _ in 0..3 {
+        desk.frame(vec![]);
+    }
+    let layout = desk.workspace.layout();
+    assert!(layout.floating.iter().any(|window| window.contains(&LEFT)), "the tab stays in a palette, not docked into the main window: {:?}", layout);
 }

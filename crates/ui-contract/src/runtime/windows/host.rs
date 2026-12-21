@@ -625,6 +625,20 @@ impl WindowHost {
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
     }
 
+    /// Whether the desktop point `desktop` lies on `viewport`'s window, its title bar and frame included: within the
+    /// outer rect the window last reported, or its inner rect where it reported no finite outer one.
+    pub(crate) fn desktop_on(&self, viewport: ViewportId, desktop: Pos2) -> bool {
+        PerViewport::<Record>::with(&self.ctx, viewport, |record| {
+            let facts = record.facts?;
+            let outer = facts.outer.filter(|outer| outer.min.is_finite() && outer.max.is_finite());
+            match (facts.inner, outer) {
+                (Some(inner), Some(outer)) => Some(inner.union(outer)),
+                (inner, outer) => inner.or(outer),
+            }
+        })
+        .is_some_and(|rect| rect.contains(desktop))
+    }
+
     /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.
     pub(crate) fn system_pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
         let pixels = shared(&self.ctx, |shared| shared.system_pointer_pixels);

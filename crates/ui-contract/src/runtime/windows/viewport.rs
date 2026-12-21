@@ -363,16 +363,26 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 
 /// Whether a palette window of the app stands over `viewport`'s at the desktop point `desktop`: a shown palette window
 /// at the top level holds the point and `viewport`'s is not one, so the point shows that palette and not `viewport`'s
-/// window. A window opened from another (a popup or menu), one the pointer passes through, a minimized one and `moved`,
-/// the window a drag moves, which the drop looks through, are not counted. Two palettes have no order the app knows,
-/// so neither covers the other.
+/// window. The palette holds the point anywhere on its window, title bar and frame included. A window opened from another
+/// (a popup or menu), one the pointer passes through, a minimized one and `moved`, the window a drag moves, which the
+/// drop looks through, are not counted. Two palettes have no order the app knows, so neither covers the other. A
+/// layer of `viewport`'s lifted above the palettes that holds the point shows `viewport`'s window there.
 pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, moved: Option<ViewportId>) -> bool {
     let top = Some(egui::WindowLevel::AlwaysOnTop);
     if shown_palette_level(ctx, viewport) == top {
         return false;
     }
     let host = super::WindowHost::of(ctx);
-    viewports::reported(ctx).into_iter().any(|(window, listed)| {
+    let reported = viewports::reported(ctx);
+    let lifted_over = reported.iter().any(|(window, _)| {
+        PerViewport::<Record>::with_existing(ctx, *window, |record| record.lifted && record.opener == Some(viewport) && !record.is_hidden())
+            .unwrap_or(false)
+            && host.desktop_in(*window, desktop).is_some()
+    });
+    if lifted_over {
+        return false;
+    }
+    reported.into_iter().any(|(window, listed)| {
         window != viewport
             && Some(window) != moved
             && !listed.minimized
@@ -381,7 +391,7 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, mov
                 record.opener.is_none() && !record.passes_pointer && !record.facts.is_some_and(|facts| facts.minimized)
             })
             .unwrap_or(false)
-            && host.desktop_in(window, desktop).is_some()
+            && host.desktop_on(window, desktop)
     })
 }
 
