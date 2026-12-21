@@ -70,6 +70,8 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     let mut builder = ViewportBuilder::default()
         .with_title(spec.title)
         .with_resizable(spec.resizable)
+        .with_minimize_button(spec.min_max_buttons)
+        .with_maximize_button(spec.min_max_buttons)
         .with_taskbar(spec.taskbar)
         .with_tool_window(spec.tool_window)
         .with_mouse_passthrough(spec.passes_pointer)
@@ -82,9 +84,6 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     }
     if spec.x11_type != X11WindowType::Normal {
         builder = builder.with_window_type(spec.x11_type);
-    }
-    if !spec.min_max_buttons {
-        builder = builder.with_minimize_button(false).with_maximize_button(false);
     }
     if spec.hidden {
         builder = builder.with_visible(false);

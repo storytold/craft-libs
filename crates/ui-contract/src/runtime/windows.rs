@@ -1619,7 +1619,8 @@ fn follow_activity(ctx: &Context) {
         let changed = std::mem::replace(&mut shared.app, app) != app;
         (changed || matches!(step, Raise::Due(_)), raise)
     });
-    if let Some(modal) = raise.filter(|id| *id == ViewportId::ROOT) {
+    // Only mounted windows get their standing from our viewport builder.
+    if let Some(modal) = raise.filter(|id| !mounted(ctx, *id)) {
         act(ctx, modal, WindowAction::Raise);
     }
     if let Some(modal) = modal {

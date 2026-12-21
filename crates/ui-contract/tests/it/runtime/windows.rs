@@ -2600,6 +2600,8 @@ fn tool_windows_ask_for_the_windows_tool_window_style() {
         windows.frame(vec![], vec![], |ui| {
             let spec = if document { WindowSpec::document() } else { WindowSpec::tool() };
             Palette::new("tool", Some(spec)).show(ui, |_, _| {});
+            let changing = if document { WindowSpec::document() } else { WindowSpec::dialog() };
+            Palette::new("changing", Some(changing)).show(ui, |_, _| {});
             Palette::new("listed", Some(WindowSpec::tool().taskbar(true))).show(ui, |_, _| {});
             Palette::new("doc", Some(WindowSpec::document())).show(ui, |_, _| {});
         })
@@ -2610,6 +2612,10 @@ fn tool_windows_ask_for_the_windows_tool_window_style() {
     assert_eq!(builder_titled(&first, "doc").1.tool_window, Some(false), "a document window does not");
     frame(false);
     let turned = frame(true);
+    for (out, enabled) in [(&first, false), (&turned, true)] {
+        let builder = builder_titled(out, "changing").1;
+        assert_eq!((builder.minimize_button, builder.maximize_button), (Some(enabled), Some(enabled)));
+    }
     assert_eq!(builder_titled(&turned, "tool").1.tool_window, Some(false), "the window turned into a document window drops the style");
 }
 
