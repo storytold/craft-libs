@@ -1242,7 +1242,9 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
-    /// A host-owned key for the font menu's resize dimensions.
+    /// Lets the user resize the dropdown at its free corners and remembers its size under a host-owned key.
+    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
+    #[prop(name = "remember_popup_size", must_use)]
     popup_size: Option<SaveKey>,
 }
 
@@ -1315,14 +1317,6 @@ impl<'a> FontPicker<'a> {
     #[must_use]
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
-        self
-    }
-
-    /// Lets the user resize the dropdown at its free corners and remembers its size under `key`.
-    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
-    #[must_use]
-    pub fn remember_popup_size(mut self, key: SaveKey) -> Self {
-        self.popup_size = Some(key);
         self
     }
 
