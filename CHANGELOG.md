@@ -1309,7 +1309,8 @@ Breaking (migrate as shown):
 - Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
   `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
   installed (`TWAINDSM.dll`) is loaded from the app's own folder or the Windows system folder at run time, never
-  `PATH` or the working folder; the crate ships none of it. Each session enters a single-threaded COM apartment, so
+  `PATH` or the working folder; the crate ships none of it. A manager the app's process has already loaded is the
+  one Windows gives back. Each session enters a single-threaded COM apartment, so
   listing and opening are called from a thread outside the multithreaded one: on a thread inside it they return
   `Unsupported` and load nothing. `TwainScan::page_dpi` gives each
   page's horizontal and vertical resolution, which its BMP header carries too, and `TwainScan::own_window` whether
@@ -1334,9 +1335,11 @@ Breaking (migrate as shown):
   driver that did not close when a scan ended by a panic, or after `TwainScanner::open` read what it offers, is
   treated the same: the marker stays for the next load to ask about, and the device waits for its check, which the
   open's error and the refusal of its next job name. A stop asked for after the last page reports `Completed` only
-  when the scan succeeded; one before the first page names the source the driver's own window chose; and
+  when the scan succeeded with a page; one before the first page names the source the driver's own window chose; and
   `TwainScan::dpi` stays the first page's when the driver gave that page no resolution.
-- A TWAIN driver's name and maker that are not UTF-8 are read in the system's code page.
+- A TWAIN driver's name and maker are read in the system's code page.
+- A TWAIN scan is refused (`ErrorKind::Unsupported`) when the driver reads its source or colour mode back changed
+  once the other settings are written.
 - A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
   still names the maker it named when it was opened: two drivers sharing a name are refused
   (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as

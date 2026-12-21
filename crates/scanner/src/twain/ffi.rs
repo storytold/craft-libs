@@ -225,18 +225,20 @@ fn str32(text: &str) -> Str32 {
 }
 
 /// A TWAIN string's text. TWAIN's strings are bytes that name no encoding: a Windows driver writes them as it does
-/// any text it gives an ANSI call, in the system's code page. Text that is not UTF-8 is read in that code page, so a
-/// driver named in the system's language keeps its name.
+/// any text it gives an ANSI call, in the system's code page. They are read in that code page, so a driver named in
+/// the system's language keeps its name.
 fn text(value: &Str32) -> String {
     let end = value.iter().position(|&b| b == 0).unwrap_or(value.len());
     decoded(&value[..end], CP_ACP)
 }
 
-/// `bytes` as text: as they are when they are UTF-8, which all ASCII is, else read in `code_page`.
+/// `bytes` as text, read in `code_page`. Bytes that happen to be UTF-8 are read in it too: taken as UTF-8, they
+/// would give the name another driver has in the code page, and neither driver could then be told from the other.
 #[allow(unsafe_code)]
 fn decoded(bytes: &[u8], code_page: u32) -> String {
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return text.to_owned();
+    if bytes.is_ascii() {
+        // The same in every Windows code page, with no call needed (and none to make for an empty text).
+        return String::from_utf8_lossy(bytes).into_owned();
     }
     let mut wide = vec![0u16; bytes.len()];
     // SAFETY: both arguments are live slices, whose lengths the binding passes with them: the call reads no byte past
@@ -330,7 +332,9 @@ impl Library {
     fn load() -> Result<(Self, DsmEntry), ScanError> {
         const MISSING: &str = "TWAIN is not installed: the TWAIN manager (TWAINDSM.dll) is not in the application or Windows system folder.";
         // SAFETY: the name is a valid NUL-terminated wide string and no file handle is passed. Searching only the
-        // application directory and System32 (never PATH or CWD) matches RFC-0137 §2.2.2 and prevents DLL hijacking.
+        // application directory and System32 (never PATH or CWD) matches RFC-0137 §2.2.2 and keeps out a DLL planted
+        // on PATH or in the working folder. The flags settle where Windows looks, not what the process holds: a
+        // module of this name it has already loaded is the one returned, wherever the host loaded it from.
         let module = unsafe { LoadLibraryExW(w!("TWAINDSM.dll"), None, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) }
             .map_err(|_| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
         let library = Self(module);
@@ -1053,6 +1057,12 @@ pub(super) fn left_open() -> bool {
     left_open_flag(|flag| flag.load(Ordering::Acquire))
 }
 
+/// Record a session of this thread as ended without closing, for a test that stands in for one.
+#[cfg(test)]
+pub(super) fn record_left_open() {
+    left_open_flag(|flag| flag.store(true, Ordering::Release));
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         // What `close` did not finish (or an unwind skipped) gets one more try: a Source that refused to disable
@@ -1600,8 +1610,8 @@ mod tests {
     fn a_driver_name_in_the_systems_code_page_keeps_its_letters() {
         // Code page 1252, which every Windows has: 0xE9 is its "\u{e9}", and alone is not UTF-8.
         assert_eq!(decoded(b"Caf\xe9 Scan", 1252), "Caf\u{e9} Scan");
-        // Text that is UTF-8 stays as it is, whatever the code page.
-        assert_eq!(decoded("Caf\u{e9} Scan".as_bytes(), 1252), "Caf\u{e9} Scan");
+        // Bytes that are UTF-8 for the same letter are another name in that code page, and stay another name.
+        assert_ne!(decoded("Caf\u{e9} Scan".as_bytes(), 1252), decoded(b"Caf\xe9 Scan", 1252));
     }
 
     #[test]

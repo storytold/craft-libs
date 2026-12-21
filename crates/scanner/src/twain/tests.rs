@@ -342,6 +342,25 @@ fn a_resolution_the_driver_changes_while_setting_the_other_axis_is_refused() {
 }
 
 #[test]
+fn a_source_or_colour_the_driver_moves_with_a_later_setting_is_refused() {
+    // Setting the frame turns the feeder off, or the colour mode to colour, after the driver took each as asked.
+    let mut unfed = checking(|values, cap, _| {
+        if cap == FRAME {
+            values.insert(CAP_FEEDERENABLED, Container::One(0));
+        }
+    });
+    let mut recoloured = checking(|values, cap, _| {
+        if cap == FRAME {
+            values.insert(ICAP_PIXELTYPE, Container::One(pixel_type(Colour::Colour)));
+        }
+    });
+    for driver in [&mut unfed, &mut recoloured] {
+        let refused = configure(driver, feeder_scan());
+        assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "the scan would not run as chosen");
+    }
+}
+
+#[test]
 fn deskew_the_driver_turns_on_once_the_frame_is_set_counts_though_the_first_request_read_off() {
     // The driver keeps deskew off while it is asked, then turns it on for the scan frame.
     let mut late = checking(|values, cap, _| {
@@ -1335,13 +1354,15 @@ fn a_stop_asked_after_the_last_page_of_a_failed_or_undisabled_scan_is_not_comple
     let jam = || Err(ScanError::new(ErrorKind::PaperJam, "The paper jammed."));
     let scripts = || {
         [
-            // A jam after a kept page, a jam before any page, and a clean scan whose Source will not disable.
+            // A jam after a kept page, a jam before any page, a clean scan whose Source will not disable, and a Source
+            // that never sent a page.
             Script { notices: [Notice::Ready].into(), transfers: [page(), jam()].into(), pending: [-1, 0].into(), ..Script::default() },
             Script { notices: [Notice::Ready].into(), transfers: [jam()].into(), pending: [0].into(), ..Script::default() },
             Script { notices: [Notice::Ready].into(), transfers: [page()].into(), pending: [0].into(), refuses_disable: true, ..Script::default() },
+            Script::default(),
         ]
     };
-    let expected = [StopOutcome::Failed, StopOutcome::Failed, StopOutcome::Unconfirmed];
+    let expected = [StopOutcome::Failed, StopOutcome::Failed, StopOutcome::Unconfirmed, StopOutcome::Failed];
     for ((mut dry, mut driver), outcome) in scripts().into_iter().zip(scripts()).zip(expected) {
         // The request stands only at the scan's last check, after the transfers stopped looking for it.
         let checks = RefCell::new(0);
@@ -1660,9 +1681,6 @@ fn only_confirming_the_reload_lets_the_next_load_go_ahead() {
     }
     marker.confirm_reload(&shown).unwrap();
     assert_eq!(marker.left_over().unwrap(), None);
-    // The run that kept the marker still has its driver loaded, and starts no other load; then it ends.
-    assert_eq!(marker.begin(&DriverLoad::Listing).err().map(|e| e.kind()), Some(ErrorKind::Busy));
-    marker::end_run();
     // A later load of the same kind is left over too, as by another app sharing the marker: the agreement to the
     // first, given again, clears nothing.
     let mut flight = marker.begin(&DriverLoad::Listing).unwrap();
@@ -1673,7 +1691,6 @@ fn only_confirming_the_reload_lets_the_next_load_go_ahead() {
     assert_eq!(marker.left_over().unwrap().as_ref(), Some(&later), "an agreement to an earlier load cleared a later one");
     marker.confirm_reload(&later).unwrap();
     assert_eq!(marker.left_over().unwrap(), None);
-    marker::end_run();
     drop(marker.begin(&DriverLoad::Listing).expect("loading goes ahead once confirmed"));
     assert_eq!(marker.left_over().unwrap(), None, "a load that ended cleanly left the marker");
 }
@@ -1683,6 +1700,8 @@ fn a_load_that_did_not_close_keeps_another_instance_out_until_this_run_ends() {
     let (_dir, marker) = marker();
     let mut flight = marker.begin(&DriverLoad::Driver("Office feeder".into())).unwrap();
     flight.keep();
+    // The load's session ended still open, as the session of a real load records before its marker ends.
+    ffi::record_left_open();
     drop(flight);
     // Another instance of the app shares the marker file and nothing else: a thread of its own stands for it.
     let instance = |marker: &DriverMarker| {

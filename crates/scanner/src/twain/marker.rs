@@ -237,8 +237,8 @@ impl DriverMarker {
 }
 
 /// A load in progress. Ending it empties the marker and lets its lock go, unless [`InFlight::keep`] says the driver
-/// did not close cleanly: then the marker keeps its text, and its lock for as long as the app runs. Only a run that
-/// stops while it is held leaves the marker behind.
+/// did not close cleanly: then the marker keeps its text, and, when its session is still open as it ends, its lock
+/// for as long as the app runs. Only a run that stops while it is held leaves the marker behind.
 pub(super) struct InFlight {
     file: Option<File>,
     keep: bool,
@@ -255,12 +255,15 @@ impl InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         let Some(file) = self.file.take() else { return };
-        if self.keep {
-            // Still locked while the app runs, as the driver is still loaded in it.
-            unclosed(|kept| kept.push((std::mem::take(&mut self.path), file)));
-        } else {
+        if !self.keep {
             // A marker that cannot be emptied stays, and the next load asks first.
             let _ = file.set_len(0).and_then(|()| file.sync_data());
+        } else if super::ffi::left_open() {
+            // The session, which ended before this, is still open: the marker stays locked while the app runs, as the
+            // driver is still loaded in it.
+            unclosed(|kept| kept.push((std::mem::take(&mut self.path), file)));
         }
+        // A session that closed when asked again leaves the marker its text, for the next load to ask about, and lets
+        // the lock go with the file: nothing of it is loaded here.
     }
 }

@@ -3,7 +3,8 @@
 //! (TWAIN Working Group, 2015). Chapter 3 gives the session states this walks, chapter 12 the Windows details.
 //!
 //! The manager (TWAINDSM.dll) and the driver it loads run inside this process and are not part of this crate:
-//! it loads the manager from the application or Windows system folder at run time and ships, links and reads none of it. The calls
+//! it loads the manager from the application or Windows system folder at run time and ships, links and reads none of it.
+//! Windows gives back a module of that name the process has already loaded, wherever it came from. The calls
 //! that cross into them are in the private `ffi` module; this file is safe code that negotiates a scan and runs it. A 64-bit app can
 //! use only 64-bit TWAIN drivers.
 //!
@@ -799,6 +800,13 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     let deskew = deskew_result(feeder && s.straighten, deskew_on(d)?);
     // Setting the frame may move the resolution too, so both axes are read again once every write is done.
     resolution_kept(d, s.dpi)?;
+    // So are the source and the colour, which a driver that ties its settings together may move with a later write.
+    if moved(d, CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)) || moved(d, ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)) {
+        return Err(ScanError::new(
+            ErrorKind::Unsupported,
+            "The TWAIN driver changed the selected source or colour mode while it took the other settings.",
+        ));
+    }
     // A feeder that cannot detect paper may report none loaded (CAP_PAPERDETECTABLE, TWAIN 2.4 chapter 10): only one
     // that can is taken at its word. Otherwise the scan starts, and the driver's own no-paper error is what counts.
     let detects = d.get(CAP_PAPERDETECTABLE, true).ok().and_then(|c| c.current()).is_some_and(|can| can != 0);
@@ -815,6 +823,13 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
         ));
     }
     Ok(deskew)
+}
+
+/// Whether the driver now reads `cap` back as another value than the `wanted` one it took. A driver that does not
+/// give the value has shown no change.
+fn moved(d: &mut impl Negotiate, cap: u16, item_type: u16, wanted: u32) -> bool {
+    let mask = item_mask(item_type);
+    d.get(cap, true).ok().and_then(|c| c.current()).is_some_and(|got| (got & mask) != (wanted & mask))
 }
 
 /// Whether the driver keeps `dpi` on both axes, read back now.
@@ -1032,7 +1047,9 @@ fn run<D: Driver>(
         scan.failure = Some(scan.failure.filter(|earlier| *earlier != ErrorKind::FeederEmpty).unwrap_or(cleanup));
         scan.warn(&format!("The TWAIN driver did not end the scan: {}", e.message()));
     }
-    scan.stop = stop_outcome(scan.stopping, disabled.is_ok(), cancelled(), scan.failure.is_some());
+    // A scan that received no page is an error below, whatever the reason: a stop that finds it did not find a scan
+    // that completed.
+    scan.stop = stop_outcome(scan.stopping, disabled.is_ok(), cancelled(), scan.failure.is_some() || scan.files.is_empty());
     if scan.stop == Some(StopOutcome::Unconfirmed) {
         // A Source that did not go back to state 4 may still be scanning: not a cancel that took effect.
         if scan.failure == Some(ErrorKind::Cancelled) {
@@ -1049,7 +1066,7 @@ fn run<D: Driver>(
 }
 
 /// What became of a stop: `stopping` when the scan acted on the caller's request, `disabled` when the Source then went
-/// back to state 4, `asked` when the request stands at the end, `failed` when the scan failed. A request the scan
+/// back to state 4, `asked` when the request stands at the end, `failed` when the scan failed or received no page. A request the scan
 /// never reached, as after its last page, finds the scan completed only when it succeeded and the Source went back
 /// to state 4.
 fn stop_outcome(stopping: bool, disabled: bool, asked: bool, failed: bool) -> Option<StopOutcome> {
