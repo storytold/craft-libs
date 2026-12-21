@@ -108,7 +108,8 @@ impl<'a> ChannelStrip<'a> {
     }
 
     /// Sets the tooltip of the desk head's select target: what a press on it does in the host (for example that a
-    /// double click renames). Without one the head says that a click selects the strip, so its node is always hinted.
+    /// double click renames). Include the full name when it may be elided. Without a hint the head says that a
+    /// click selects the named strip.
     pub fn head_hint(mut self, hint: impl Into<Label>) -> Self {
         self.head_hint = Some(hint.into());
         self
@@ -261,10 +262,15 @@ impl<'a> ChannelStrip<'a> {
     fn desk(&mut self, ui: &mut Ui, sizing: Sizing, head: &mut Option<HeadOutput>) {
         let audible = self.audible;
         let (name, selected, turn, key) = (self.name.clone(), self.selected, self.name_turn, self.key.clone());
-        // The head says what a press on it does (L-196): the host's words, else that a click selects the strip.
+        // The head keeps one hint across hover, press and release, including over the name. A separate
+        // name tip would switch to the head's hint on press and back on release, rerunning an earlier reader.
         let head_hint = match self.head_hint.clone() {
             Some(hint) => hint,
-            None => Label::from(Env::of(ui).words::<ChannelStripWords>().head_hint.fill(&[("name", name.as_str())])),
+            None => {
+                let env = Env::of(ui);
+                let resolved = env.view().resolve(&name);
+                Label::from(env.words::<ChannelStripWords>().head_hint.fill(&[("name", resolved.as_str())]))
+            }
         };
         let track = self.kind == StripKind::Track;
         let column_label = self.label.clone();
@@ -659,7 +665,7 @@ struct StripNameStyle {
     muted: StyleColor,
 }
 
-/// The strip's name in the desk head, one line elided at its end with the full name as its tooltip: across the strip,
+/// The strip's name in the desk head, one line elided at its end with the head's shared tooltip: across the strip,
 /// or turned a quarter to read upward. It takes no press, so a click on it reaches the head. Shown only by
 /// `ChannelStrip`, one arrangement in every theme and density.
 #[derive(craft_ui::contract::Component)]
@@ -674,7 +680,8 @@ struct StripName {
 impl StripName {
     /// The part showing `name` turned as `turn` says, keyed `<key>.name` under the strip's key.
     fn new(name: &Label, turn: NameTurn, audible: bool, key: Option<&str>) -> Self {
-        let part = StripName { common: Common::new(), turn, audible }.label(name.clone()).tooltip(name.clone());
+        // An elided name would otherwise generate its own hint and replace the head’s action on hover.
+        let part = StripName { common: Common::new(), turn, audible }.label(name.clone()).tooltip("");
         match key {
             Some(key) => part.automation_key(part_key(key, "name")),
             None => part,
@@ -727,9 +734,9 @@ impl Component for StripName {
         self.turn == NameTurn::Level
     }
 
-    /// Hover only, for the tooltip: the press goes on to the head.
+    /// The head owns hover, press and focus over the entire name.
     fn sense(&self) -> Sense {
-        Sense::HOVER
+        Sense::empty()
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

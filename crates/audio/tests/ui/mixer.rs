@@ -1008,6 +1008,33 @@ fn a_click_anywhere_on_the_desk_head_selects_and_a_double_click_counts_two() {
     assert_eq!(*clicks.borrow(), vec![1, 2], "a double click counts its first click, then two");
 }
 
+/// A hint well above the mixer reads before the strips run. A name with its own tooltip would replace the
+/// head's action hint on hover and release, costing another pass at each transition.
+#[trial]
+fn hovering_and_pressing_a_desk_name_share_the_head_hint() {
+    use craft_ui::contract::tooltip::hovered_hint;
+    for turn in [NameTurn::Upward, NameTurn::Level] {
+        let hint = Rc::new(RefCell::new(None));
+        let reader = Rc::clone(&hint);
+        let mut fixture = Fixture::new(move |ui| {
+            *reader.borrow_mut() = hovered_hint(ui.ctx());
+            let _ = ChannelStrip::new("A7", LONG_NAME).layout(StripLayout::Desk).name_turn(turn).automation_key("mixer.0").show(ui);
+        });
+        fixture.room(Vec2::new(400.0, 600.0)).settle();
+        let name = keyed(&fixture, "mixer.0.name").expect("the strip name is shown").center();
+        fixture.frame(vec![pointer::moved(name)]);
+        let arrived = hint.borrow().clone().expect("the hint reaches the reader on arrival");
+        assert!(arrived.contains(LONG_NAME), "the hint includes the full name: {arrived}");
+        fixture.frame(Vec::new());
+        let idle = fixture.passes();
+        for event in [pointer::press(name), pointer::release(name)] {
+            fixture.frame(vec![event]);
+            assert_eq!(hint.borrow().as_deref(), Some(arrived.as_ref()), "the hint stays on the head");
+            assert_eq!(fixture.passes(), idle, "a press over the name needs no extra hint pass");
+        }
+    }
+}
+
 /// A desk strip's head and its keyed fader say what a press on them does (L-196) with no words from the host: both
 /// nodes are hinted, so an agent reading the tree finds them explained. The host's words take the defaults' place.
 #[trial]
