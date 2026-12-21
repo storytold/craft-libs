@@ -2,7 +2,9 @@ use super::RADIUS_RANGE;
 use super::ShapeChange;
 use super::panel::{Cells, NumberCell};
 use crate::ui::shape_drag::BoxConstraints;
+use craft_behavior::{EditEvent, GestureId, Mixed};
 use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::runtime::memory;
 use craft_ui::text::link_toggle;
 use egui::Ui;
 
@@ -47,14 +49,12 @@ impl Cells<'_, '_> {
         }
 
         let outer_corner = NumberCell::pixels(units, ppi, "star-outer-corner", &words.star_outer_corner, star.outer_corner, RADIUS_RANGE);
-        let outer_edit = |outer| match star.inner_corner {
-            Some(inner) => ShapeChange::StarCornerRadii { outer, inner: if linked { outer } else { inner } },
-            None => ShapeChange::CornerRadius(outer),
-        };
-        self.number_row(ui, outer_corner, outer_edit);
         if let Some(inner) = star.inner_corner {
+            self.star_corner_row(ui, outer_corner, CornerSide::Outer, inner, linked);
             let cell = NumberCell::pixels(units, ppi, "star-inner-corner", &words.star_inner_corner, inner, RADIUS_RANGE);
-            self.number_row(ui, cell, |inner| ShapeChange::StarCornerRadii { outer: if linked { inner } else { star.outer_corner }, inner });
+            self.star_corner_row(ui, cell, CornerSide::Inner, star.outer_corner, linked);
+        } else {
+            self.number_row(ui, outer_corner, ShapeChange::CornerRadius);
         }
         let outer = NumberCell::pixels(units, ppi, "star-outer-radius", &words.star_outer_radius, star.outer, BoxConstraints::FIXED);
         self.number_row(ui, outer, ShapeChange::StarOuterRadius);
@@ -63,5 +63,63 @@ impl Cells<'_, '_> {
         const POINTS: std::ops::RangeInclusive<f64> = 3.0..=20.0;
         let points = NumberCell::count(units, "star-points", &words.star_points, f64::from(star.points), POINTS);
         self.number_row(ui, points, |points| ShapeChange::StarPoints(points.round().clamp(*POINTS.start(), *POINTS.end()) as u32));
+    }
+
+    fn star_corner_row(&mut self, ui: &mut Ui, cell: NumberCell, side: CornerSide, other: f64, linked: bool) {
+        if !linked {
+            self.number_row(ui, cell, |value| side.change(value, other));
+            return;
+        }
+        let slot = memory::sub(ui.scope_id(), ("star-corner-start", cell.key));
+        let (events, alert) = cell.labelled(ui);
+        memory::with_shown(ui.ctx(), slot, slot, |start: &mut Option<(GestureId, f64)>| {
+            for event in events {
+                let id = event.id();
+                if let Some(id) = id
+                    && matches!(event, EditEvent::Begin { .. })
+                {
+                    // Host feedback can pair both corners before the next pass. Undo still needs the original other side.
+                    *start = Some((id, other));
+                }
+                let original_other = (*start).filter(|(gesture, _)| Some(*gesture) == id).map_or(other, |(_, radius)| radius);
+                let mut change = event.map(|value| side.change(value, value));
+                match &mut change {
+                    EditEvent::Begin { before, .. }
+                    | EditEvent::Commit { before, .. }
+                    | EditEvent::Set { before, .. }
+                    | EditEvent::Cancel { before: Some(before), .. } => side.restore_other(before, original_other),
+                    _ => {}
+                }
+                if matches!(change, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && start.is_some_and(|(gesture, _)| Some(gesture) == id) {
+                    *start = None;
+                }
+                self.events.push(change);
+            }
+        });
+        self.alert(alert);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CornerSide {
+    Outer,
+    Inner,
+}
+
+impl CornerSide {
+    fn change(self, value: f64, other: f64) -> ShapeChange {
+        match self {
+            Self::Outer => ShapeChange::StarCornerRadii { outer: value, inner: other },
+            Self::Inner => ShapeChange::StarCornerRadii { outer: other, inner: value },
+        }
+    }
+
+    fn restore_other(self, before: &mut Mixed<ShapeChange>, other: f64) {
+        if let Mixed::Same(ShapeChange::StarCornerRadii { outer, inner }) = before {
+            match self {
+                Self::Outer => *inner = other,
+                Self::Inner => *outer = other,
+            }
+        }
     }
 }

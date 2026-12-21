@@ -80,3 +80,107 @@ fn star_properties_link_keeps_existing_radii_and_pairs_the_next_corner_edit() {
     enter(&mut fixture, "Inner corner radius", "10");
     assert_eq!(*events.borrow(), [ShapeChange::StarCornerRadii { outer: 10.0, inner: 10.0 }], "the linked corner edit updates both radii atomically");
 }
+
+const START_CORNERS: (f64, f64) = (3.0, 7.0);
+
+struct LinkedCorners {
+    pair: (f64, f64),
+    events: Vec<EditEvent<ShapeChange>>,
+}
+
+fn linked_corners() -> (Fixture, Rc<RefCell<LinkedCorners>>) {
+    let host = Rc::new(RefCell::new(LinkedCorners { pair: START_CORNERS, events: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let (outer, inner) = host.pair;
+        let shape = LiveShape::Star(StarProperties::new(180.0, 75.0, 5, outer).corner_radii(inner, true));
+        let appearance = ShapeAppearance::new(Paint::None, Paint::None, 0.0);
+        let out = ShapePanel::new("Shape properties", &shape, &appearance, 72.0).show(ui);
+        for event in out.events {
+            if let Some(ShapeChange::StarCornerRadii { outer, inner }) = event.landed() {
+                host.pair = (*outer, *inner);
+            }
+            host.events.push(event);
+        }
+    });
+    fixture.settle();
+    (fixture, host)
+}
+
+fn corner_pair(change: &ShapeChange) -> (f64, f64) {
+    match change {
+        ShapeChange::StarCornerRadii { outer, inner } => (*outer, *inner),
+        other => panic!("expected a corner pair, got {other:?}"),
+    }
+}
+
+#[trial]
+fn a_linked_typed_corner_edit_keeps_the_unequal_pair_for_undo() {
+    use craft_behavior::Mixed;
+
+    for field in ["Outer corner radius", "Inner corner radius"] {
+        let (mut fixture, host) = linked_corners();
+        enter(&mut fixture, field, "10");
+        let host = host.borrow();
+        let [
+            EditEvent::Begin { id, before: Mixed::Same(opening), .. },
+            EditEvent::Update { id: preview, .. },
+            EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. },
+        ] = host.events.as_slice()
+        else {
+            panic!("{field}: one typed gesture, got {:?}", host.events);
+        };
+        assert_eq!((preview, ended), (id, id), "{field}: the host gets one undo step");
+        assert_eq!(corner_pair(opening), START_CORNERS, "{field}: the typed edit starts with both original radii");
+        assert_eq!(corner_pair(before), START_CORNERS, "{field}: undo restores both original radii");
+        assert_eq!(corner_pair(after), (10.0, 10.0), "{field}: only the proposal is linked");
+        assert_eq!(host.pair, corner_pair(after));
+    }
+}
+
+#[trial]
+fn a_linked_corner_scrub_preserves_the_starting_pair_through_feedback() {
+    use craft_behavior::Mixed;
+
+    for field in ["Outer corner radius", "Inner corner radius"] {
+        for cancel in [false, true] {
+            let (mut fixture, host) = linked_corners();
+            let at = fixture.by_label(field).expect("the corner field").center();
+            let by = egui::vec2(40.0, 0.0);
+            fixture.drag_hold_at(at, by).settle();
+            let proposal = host.borrow().pair;
+            assert_ne!(proposal, START_CORNERS, "{field}: the host has applied a live proposal");
+            assert_eq!(proposal.0, proposal.1, "{field}: linked feedback pairs both corners");
+
+            if cancel {
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+            }
+            fixture.release_at(at + by).settle();
+
+            let host = host.borrow();
+            let [EditEvent::Begin { id, before: Mixed::Same(before), .. }, middle @ .., terminal] = host.events.as_slice() else {
+                panic!("{field}: a scrub with a beginning and a terminal event, got {:?}", host.events);
+            };
+            assert_eq!(corner_pair(before), START_CORNERS, "{field}: the gesture begins with both original radii");
+            assert!(!middle.is_empty(), "{field}: the host observed updates");
+            assert!(middle.iter().all(|event| matches!(event, EditEvent::Update { id: update, .. } if update == id)));
+            if cancel {
+                let EditEvent::Cancel { id: ended, before: Some(Mixed::Same(before)), .. } = terminal else {
+                    panic!("{field}: Escape cancels once, got {terminal:?}");
+                };
+                assert_eq!(ended, id);
+                assert_eq!(corner_pair(before), START_CORNERS, "{field}: cancellation restores both original radii");
+                assert_eq!(host.pair, START_CORNERS, "{field}: the host reapplied the cancellation pair");
+            } else {
+                let EditEvent::Commit { id: ended, before: Mixed::Same(before), after, .. } = terminal else {
+                    panic!("{field}: release commits once, got {terminal:?}");
+                };
+                assert_eq!(ended, id);
+                assert_eq!(corner_pair(before), START_CORNERS, "{field}: commit keeps the same undo pair after feedback");
+                assert_eq!(corner_pair(after), proposal, "{field}: commit keeps the linked preview at release");
+                assert_eq!(host.pair, proposal);
+            }
+        }
+    }
+}
