@@ -1,6 +1,7 @@
 use super::index::segment_footprint;
 use super::map::build;
 use super::*;
+use std::hash::{Hash, Hasher};
 
 /// The Live Paint planar map of `shapes` (back → front).
 ///
@@ -689,6 +690,21 @@ fn gap_report_marks_both_limits_and_checked_stops_before_loose_search() {
     assert_eq!(find_gaps_with_report(&shapes, 0.0), GapSearchReport::default());
 }
 
+#[test]
+fn repeated_closed_segments_can_match_after_a_different_start() {
+    let square = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(100.0, 100.0), Point::new(0.0, 100.0)];
+    let mut points: Vec<_> = square.into_iter().cycle().take(80).collect();
+    points.extend([Point::new(0.0, 0.0), Point::new(25.0, 25.0)]);
+    let copies: Vec<_> = (0..16)
+        .map(|key| {
+            points.rotate_left(4);
+            Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+        })
+        .collect();
+    let report = find_gaps_with_work(&copies, 3.0, true, &mut [32, 0], GAP_GRID_ENTRIES).unwrap();
+    assert!(report.gaps.is_empty());
+}
+
 /// The subpaths of `shapes` as [`find_gaps`] searches them, a grid of their segments when any of
 /// them is open (holding at most `entries` cell listings), and the distance within which two points
 /// count as one.
@@ -974,18 +990,27 @@ const RETRY_DEPTH: u32 = 3;
 fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64, left: &mut usize) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     let mut closed: Vec<_> = tracks.iter().filter(|t| t.closed).collect();
     closed.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    let contour_ids = closed_contour_ids(&closed);
+    let mut contour_run_ends = vec![closed.len(); closed.len()];
+    for i in (1..closed.len()).rev() {
+        contour_run_ends[i - 1] = if contour_ids[i - 1] == contour_ids[i] { contour_run_ends[i] } else { i };
+    }
     let mut segment_boxes = vec![None; closed.len()];
     let search = ChannelSearch { tracks, grid, limits: (max_gap, eps) };
     let mut gaps = vec![];
     for (i, a) in closed.iter().enumerate() {
-        for (j, b) in closed.iter().enumerate().skip(i + 1) {
+        let mut next = i + 1;
+        while let Some(b) = closed.get(next) {
             if b.bounds.x0 > a.bounds.x1 + max_gap {
                 break;
             }
-            gap_work(left, 1)?;
-            if a.segs == b.segs {
+            let j = next;
+            next += 1;
+            if contour_ids[i] == contour_ids[j] {
+                next = contour_run_ends[j];
                 continue;
             }
+            gap_work(left, 1)?;
             if !boxes_meet(a.bounds.inflate(max_gap, max_gap), b.bounds) {
                 continue;
             }
@@ -998,6 +1023,102 @@ fn closed_gaps(tracks: &[Track], grid: Option<&SegGrid>, max_gap: f64, eps: f64,
         }
     }
     Ok(gaps)
+}
+
+/// Gives closed contours with the same cyclic segment sequence the same ID.
+fn closed_contour_ids(closed: &[&Track]) -> Vec<usize> {
+    let mut candidates = std::collections::HashMap::<_, Vec<usize>>::new();
+    for (i, track) in closed.iter().enumerate() {
+        let bounds = track.bounds;
+        let bounds = [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(coordinate_bits);
+        candidates.entry((bounds, track.segs.len())).or_default().push(i);
+    }
+    let mut segment_orders = std::collections::HashMap::new();
+    let mut ids: Vec<_> = (0..closed.len()).collect();
+    for group in candidates.values().filter(|group| group.len() > 1) {
+        for &i in group {
+            let segments = &closed[i].segs;
+            let start = canonical_contour_start(segments);
+            ids[i] = *segment_orders.entry(SegmentOrder { segments, start }).or_insert(i);
+        }
+    }
+    ids
+}
+
+struct SegmentOrder<'a> {
+    segments: &'a [PathSeg],
+    start: usize,
+}
+
+impl SegmentOrder<'_> {
+    fn cycle(&self) -> impl Iterator<Item = &PathSeg> {
+        self.segments[self.start..].iter().chain(&self.segments[..self.start])
+    }
+}
+
+impl PartialEq for SegmentOrder<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cycle().eq(other.cycle())
+    }
+}
+
+// Tracks contain only finite control points.
+impl Eq for SegmentOrder<'_> {}
+
+impl Hash for SegmentOrder<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.segments.len().hash(state);
+        for segment in self.cycle() {
+            segment_key(segment).hash(state);
+        }
+    }
+}
+
+fn coordinate_bits(value: f64) -> u64 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+fn segment_key(segment: &PathSeg) -> (usize, [u64; 8]) {
+    let points: &[Point] = match segment {
+        PathSeg::Line(line) => &[line.p0, line.p1],
+        PathSeg::Quad(quad) => &[quad.p0, quad.p1, quad.p2],
+        PathSeg::Cubic(cubic) => &[cubic.p0, cubic.p1, cubic.p2, cubic.p3],
+    };
+    let mut coordinates = [0; 8];
+    for (xy, point) in coordinates.as_chunks_mut::<2>().0.iter_mut().zip(points) {
+        *xy = [coordinate_bits(point.x), coordinate_bits(point.y)];
+    }
+    (points.len(), coordinates)
+}
+
+/// Finds the lexicographically first rotation in linear work.
+fn canonical_contour_start(segments: &[PathSeg]) -> usize {
+    use std::cmp::Ordering;
+
+    let count = segments.len();
+    let (mut a, mut b, mut matched) = (0, 1, 0);
+    while a < count && b < count && matched < count {
+        let first = segment_key(&segments[(a + matched) % count]);
+        let second = segment_key(&segments[(b + matched) % count]);
+        match first.cmp(&second) {
+            Ordering::Equal => matched += 1,
+            Ordering::Less => {
+                b += matched + 1;
+                if b == a {
+                    b += 1;
+                }
+                matched = 0;
+            }
+            Ordering::Greater => {
+                a += matched + 1;
+                if a == b {
+                    a += 1;
+                }
+                matched = 0;
+            }
+        }
+    }
+    a.min(b)
 }
 
 /// A contour's segments for [`closed_gaps`]: (segment, box) by the left edge of the box, and the
