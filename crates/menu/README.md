@@ -217,8 +217,9 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   An enabled row ignores it, and the native macOS menu does too.
 - **Detail and keep open:** `Item::detail(text)` shows `text` as a muted line under the label (a recent file that is gone),
   which is also the row's accessible description while it has no tooltip. `Item::keep_open(true)` leaves the menus open
-  when the row is chosen, for a row that changes what the open menu shows (Show All Menu Items). The native macOS menu
-  ignores both.
+  when the row is chosen, for a row that changes what the open menu shows (Show All Menu Items). Focus stays in the menu,
+  so such a row's command does not reach the control that had focus before: don't use it for Copy, Paste and other
+  commands that act on the focused control. The native macOS menu ignores both.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
   shows model rows as command rows.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add

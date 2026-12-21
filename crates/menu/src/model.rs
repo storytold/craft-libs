@@ -248,7 +248,9 @@ pub struct Item {
     /// reports it as the row's accessible description while the row shows no tooltip; the native macOS menu ignores it.
     pub detail: Option<String>,
     /// Choosing the row in the in-window bar leaves the menus open, for a row that changes what the open menu shows
-    /// (Show All Menu Items). The native macOS menu ignores it: AppKit closes the menu on every choice.
+    /// (Show All Menu Items). Focus stays in the menu, so the command does not reach the control that had focus before
+    /// the menu opened: keep it for commands that don't act on the focused control (not Copy or Paste). The native
+    /// macOS menu ignores it: AppKit closes the menu on every choice.
     pub keep_open: bool,
 }
 
