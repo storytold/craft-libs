@@ -184,7 +184,7 @@ fn page_label_color_marks_the_active_page_with_a_filled_square() {
     let shown = Rc::clone(&active);
     let mut fixture = Fixture::new(move |ui| {
         let rows = [PageListRow::new("Front").color_label(red, "Berry label"), PageListRow::new("Back").color_label(green, "Leaf label")];
-        let mut picked = Selection::single(shown.get());
+        let mut picked = Selection::single(0);
         let _ = PageList::new("Artboards", &rows, &mut picked, shown.get()).show(ui);
     });
     fixture.window(PANEL).settle();
