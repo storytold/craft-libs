@@ -6,7 +6,7 @@ use craft_theme::Srgba;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::contract::{FieldLayout, SideLabel};
-use craft_ui::form::{Field, SliderField};
+use craft_ui::form::{AfterSlider, Field, SliderField};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
@@ -215,6 +215,7 @@ impl<'a> ColorBalanceEditor<'a> {
                         .id_salt(*key)
                         .step(1.0)
                         .wheel_step(1.0)
+                        .after_slider(AfterSlider::FocusNumber)
                         .explicit_plus()
                         .select_on_focus();
                     if context.dynamic_color_sliders()

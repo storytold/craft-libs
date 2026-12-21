@@ -312,6 +312,8 @@ pub(crate) struct Pass {
     /// The dialog stack place of the layers recorded now, and the dialog they show for (`stack_place`).
     place: Option<usize>,
     dialog: Option<Id>,
+    /// The host already routed input to another dialog, even if its overlay has not been drawn yet.
+    dialog_covered: bool,
     /// The layer the dialog whose `stack_place_from` runs now was opened from, and how many layer bodies were running
     /// when its `stack_place_from` started (`adopted_parent`).
     opener: Option<(Id, usize)>,
@@ -405,6 +407,7 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
             pass.raise.clear();
             pass.place = None;
             pass.dialog = None;
+            pass.dialog_covered = false;
             pass.opener = None;
             pass.modal_order = None;
         },
@@ -1088,14 +1091,22 @@ pub fn stack_place<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, show: im
 /// so focus moving into it does not leave `opener`. The dialog still closes only through its host.
 #[doc(hidden)]
 pub fn stack_place_from<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, opener: Option<Id>, show: impl FnOnce(&mut Ui) -> R) -> R {
+    stack_place_routed(ui, place, dialog, scope, opener, true, show)
+}
+
+/// Like [`stack_place_from`], with the dialog host's live routing decision for this opening.
+#[doc(hidden)]
+pub fn stack_place_routed<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, opener: Option<Id>, top: bool, show: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let outer = with_pass(&ctx, |pass| {
         let opener = opener.map(|opener| (opener, pass.drawing.len()));
-        (pass.place.replace(place), pass.dialog.replace(dialog), std::mem::replace(&mut pass.opener, opener))
+        let covered = pass.dialog_covered;
+        pass.dialog_covered = covered || !top;
+        (pass.place.replace(place), pass.dialog.replace(dialog), std::mem::replace(&mut pass.opener, opener), covered)
     });
     let mut child = crate::runtime::egui::memory::salted_child(ui, scope);
     let out = show(&mut child);
-    with_pass(&ctx, |pass| (pass.place, pass.dialog, pass.opener) = outer);
+    with_pass(&ctx, |pass| (pass.place, pass.dialog, pass.opener, pass.dialog_covered) = outer);
     out
 }
 
@@ -1697,7 +1708,7 @@ pub fn is_top_modal(ctx: &Context, id: Id) -> bool {
 /// focus is inside it.
 #[doc(hidden)]
 pub fn drawing_top_modal(ctx: &Context) -> bool {
-    modal_drawing(ctx).is_some_and(|id| is_top_modal(ctx, id))
+    !with_pass(ctx, |pass| pass.dialog_covered) && modal_drawing(ctx).is_some_and(|id| is_top_modal(ctx, id))
 }
 
 /// Whether a modal layer stands above the layer whose body is running (the window itself outside every layer), as of

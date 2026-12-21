@@ -96,6 +96,29 @@ impl<V> Default for Opened<V> {
 #[derive(Clone, Default)]
 struct PreviewOff(bool);
 
+/// Resolve a proposal before painting or announcing a shortcut. A binding may refuse or correct it.
+fn apply_preview(cx: &mut BodyCx<'_>, owner: Option<&mut Bind<'_, bool>>, before: bool, proposed: bool, label: &str) -> bool {
+    let Some(owner) = owner else {
+        cx.memory::<PreviewOff>().0 = !proposed;
+        return proposed;
+    };
+    let mut bind = owner.reborrow();
+    if bind.is_given() {
+        // The caller takes the proposed value from FormOutput for a non-writing binding.
+        return match bind.validity(&proposed) {
+            crate::contract::Validity::Refuse(_) => before,
+            crate::contract::Validity::Fix(value) => value,
+            _ => proposed,
+        };
+    }
+    if bind.write(cx, &EditEvent::set(Mixed::Same(before), proposed, label.into(), None))
+        && let Some(Mixed::Same(effective)) = bind.read(cx)
+    {
+        return effective;
+    }
+    before
+}
+
 /// The value a binding holds this pass; `None` while it holds none (a kept or mixed binding).
 pub(crate) fn read_bind<T: Value>(bind: &mut Bind<'_, T>) -> Option<T> {
     match bind.reborrow().get() {
@@ -654,24 +677,29 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         Some(_) => true,
                         None => !cx.memory::<PreviewOff>().0,
                     };
-                    let mut value = before;
                     // Only the top modal owns the chord. A measuring pass must never toggle a second time.
-                    if let Some((_, chord)) = preview_key
-                        && crate::runtime::overlay::drawing_top_modal(ui.ctx())
-                        && crate::runtime::overlay::open_popups(ui.ctx()).is_empty()
-                        && !crate::runtime::measure::active(ui.ctx())
-                        && !ui.is_sizing_pass()
-                    {
+                    let shortcut = preview_key.is_some_and(|(_, chord)| {
+                        if !crate::runtime::overlay::drawing_top_modal(ui.ctx())
+                            || !crate::runtime::overlay::open_popups(ui.ctx()).is_empty()
+                            || crate::runtime::measure::active(ui.ctx())
+                            || ui.is_sizing_pass()
+                        {
+                            return false;
+                        }
                         let owner = cx.key("preview-access-key");
                         crate::runtime::keys::capture(ui.ctx(), owner, chord);
-                        if crate::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
-                            value = !value;
-                            let words = Env::of(ui).words::<FormDialogWords>();
-                            let message = if value { &words.preview_on } else { &words.preview_off };
-                            crate::runtime::access::announce(ui.ctx(), message.as_str(), crate::runtime::access::Politeness::Polite);
-                        }
+                        crate::runtime::keys::take_claimed(ui.ctx(), owner, chord)
+                    });
+                    // A given binding reports a proposal to the caller, which has yet to accept it.
+                    let given = owner.as_mut().is_some_and(|bind| bind.reborrow().is_given());
+                    let mut apply = |before, value| apply_preview(cx, owner.as_mut(), before, value, label.as_str());
+                    let effective = if shortcut { apply(before, !before) } else { before };
+                    if !given && effective != before {
+                        let words = Env::of(ui).words::<FormDialogWords>();
+                        let message = if effective { &words.preview_on } else { &words.preview_off };
+                        crate::runtime::access::announce(ui.ctx(), message.as_str(), crate::runtime::access::Politeness::Polite);
                     }
-                    // Build after the shortcut changes `value`, so the checkbox and host agree this pass.
+                    let mut value = effective;
                     let mut show_checkbox = |ui: &mut Ui| {
                         let mut checkbox = Checkbox::new(Bind::bound(&mut value)).label(label.clone());
                         if let Some((letter, _)) = preview_key {
@@ -692,13 +720,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         }
                         None => Some(show_checkbox(ui)),
                     };
-                    if value != before {
-                        match owner.as_mut() {
-                            Some(bind) => {
-                                let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), value, label.as_str().into(), None));
-                            }
-                            None => cx.memory::<PreviewOff>().0 = !value,
-                        }
+                    if value != effective {
+                        value = apply(effective, value);
                     }
                     on.set(value);
                     // The box toggles at the release: while it is held it still shows its value.

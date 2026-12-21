@@ -51,6 +51,17 @@ fn color_balance_signed_fields_and_initial_selection_replace_the_opening_value()
 }
 
 #[trial]
+fn moving_a_balance_slider_focuses_its_number_for_a_precise_correction() {
+    let (mut f, host) = start(true);
+    let slider = f.by_role(Role::SLIDER).into_iter().find(|target| name(f.tree(), target.node) == Some("Cyan · Red")).unwrap();
+    f.drag(&slider, Vec2::new(-35.0, 0.0)).settle();
+    assert_ne!(value(&host).midtones[0], 31.0);
+    assert_eq!(f.tree().focused_key(), field(&f, "Cyan · Red").node);
+    f.type_text("8").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(value(&host).midtones[0], 8.0);
+}
+
+#[trial]
 fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() {
     let (mut f, host) = start(true);
     let shadow = f.by_label("Shadows").unwrap();
@@ -198,6 +209,9 @@ fn color_balance_preview_shortcut_does_not_reach_under_a_child_dialog() {
         BrightnessContrastEditor::new("Other adjustment", Bind::bound(value)).context(cx.context).show(ui);
         None::<()>
     }));
+    // The child is on the host stack now, but the previous overlay pass still names the parent.
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing(), "the parent ignores the handoff key");
     f.idle(8).key(Key::P, Modifiers::ALT).settle();
     assert!(host.borrow().get::<Dialog>().unwrap().is_previewing(), "the lower Color Balance ignores keys in the child modal");
     f.key(Key::Escape, Modifiers::NONE).settle();
