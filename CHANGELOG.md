@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: listing the pages of a TIFF
+
+- `tiff_info` ends the list early (`complete` is `false`) once its pages list more extra samples than the file has room
+  for. Thousands of directories could point at one array of 65,535 values, so a file of a few hundred kilobytes took
+  gigabytes to list.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
