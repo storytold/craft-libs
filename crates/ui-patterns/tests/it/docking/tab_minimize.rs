@@ -87,12 +87,19 @@ fn a_double_click_on_a_tab_minimizes_and_restores_its_group() {
     double_click_tab(&mut fixture, "Panel 0");
     assert!(!state(&workspace, 0).1, "a second double click restores the group");
 
+    // Panel 4 is in front. A tab from behind is shown by the first click, which restores a minimized group; the
+    // double click still lands on the other state from the one it found.
     let (floating, _, _) = state(&workspace, 5);
     double_click_tab(&mut fixture, "Panel 5");
     let (place, minimized, shown) = state(&workspace, 5);
-    assert!(minimized && shown && place == floating, "a floating window's tab minimizes its group in place");
-    double_click_tab(&mut fixture, "Panel 5");
-    assert!(!state(&workspace, 5).1, "and restores it");
+    assert!(minimized && shown && place == floating, "a floating window's tab from behind minimizes its group in place");
+    double_click_tab(&mut fixture, "Panel 4");
+    let (_, minimized, shown) = state(&workspace, 4);
+    assert!(!minimized && shown, "a tab from behind restores the minimized group and shows its panel");
+    double_click_tab(&mut fixture, "Panel 4");
+    assert!(state(&workspace, 4).1, "the front tab minimizes it");
+    double_click_tab(&mut fixture, "Panel 4");
+    assert!(!state(&workspace, 4).1, "and restores it");
 
     let (mut plain, workspace) = bed(DockConfig::default());
     for name in ["Panel 0", "Panel 5"] {

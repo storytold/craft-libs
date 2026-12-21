@@ -312,8 +312,8 @@ pub struct PanelSpec {
     pub hide_lone_tab: bool,
     /// A double click on the panel's tab minimizes or restores its group where the dock turns that on
     /// ([`DockConfig::tab_double_click_minimizes`](super::DockConfig::tab_double_click_minimizes)); on by default. A
-    /// panel whose tab takes double clicks for its own purpose, or whose group should never shrink to its tab row,
-    /// turns it off. The strip's empty room, the drag band and the menus still minimize the group.
+    /// panel turns it off for its own tab only: the group's other tabs, the strip's empty room, the drag band and the
+    /// menus still minimize the group.
     pub tab_double_click_minimizes: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style

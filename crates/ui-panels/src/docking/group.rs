@@ -282,6 +282,12 @@ struct ShowHidden(bool);
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
+/// Whether the group was minimized when a tab was last picked. The first click of a double click on a tab picks it, and
+/// the host restores a minimized group to show a tab that was not in front, so the second press aims for the other
+/// state from the one the first click found, not a toggle of what that click left.
+#[derive(Clone, Copy, Default)]
+struct MinimizedAtPick(Option<bool>);
+
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
@@ -1305,6 +1311,11 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
         // right click on it does.
         let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
+        let minimized = self.minimized;
+        let at_pick = cx.memory::<MinimizedAtPick>().0;
+        if !sent.iter().any(|event| matches!(event, TabEvent::TabDouble)) && sent.iter().any(|event| matches!(event, TabEvent::Picked(_))) {
+            cx.memory::<MinimizedAtPick>().0 = Some(minimized);
+        }
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
             Some(document) => reported.picked_document = Some(document),
@@ -1326,7 +1337,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 TabEvent::TornOff(torn) => reported.torn_off = Some(torn),
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,
-                TabEvent::EmptyDouble | TabEvent::TabDouble => reported.toggle_minimized = true,
+                TabEvent::EmptyDouble => reported.toggle_minimized = true,
+                // The first click already restored the group when it showed a tab from behind: the double click is done.
+                TabEvent::TabDouble => reported.toggle_minimized |= at_pick.is_none_or(|was| was == minimized),
                 // The tab's drag records the arrangement it started on and the group's size, which only the group reads:
                 // the tab row's measuring runs see no size.
                 TabEvent::DragStarted => {
