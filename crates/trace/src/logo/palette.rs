@@ -437,7 +437,7 @@ pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]])
     // Require a locally uniform run as well as matching the palette. A gradient can have every
     // pixel represented by a palette colour without any flat run of ink.
     // A textured or shaded opaque region still needs solid samples to qualify.
-    if !has_opaque_neighbourhood {
+    if px.is_empty() && !has_opaque_neighbourhood {
         let (mut opaque, mut flat) = (0, 0);
         for y in 0..h {
             for x in 0..w {
@@ -450,10 +450,14 @@ pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]])
                 let mut neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
                     .flat_map(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |xx| (xx, yy)))
                     .filter(|&(xx, yy)| (xx, yy) != (x, y))
-                    .filter_map(|(xx, yy)| pix.get(yy * w + xx).filter(|p| p[3] > 0.98));
+                    .filter_map(|(xx, yy)| pix.get(yy * w + xx).filter(|p| p[3] > 0.98))
+                    .peekable();
+                // Use the flat-bar colour tolerance: a small rounding difference in recovered
+                // opaque ink is fine, but gradual changes along the ink are not a flat run.
+                let same_ink = |q| dist2(c, rgb255(q)) < 12.0;
                 let flat_at = |xx: isize, yy: isize| {
                     let (Ok(xx), Ok(yy)) = (usize::try_from(xx), usize::try_from(yy)) else { return false };
-                    xx < w && yy < h && pix.get(yy * w + xx).is_some_and(|q| q[3] > 0.98 && dist2(c, rgb255(q)) < 100.0)
+                    xx < w && yy < h && pix.get(yy * w + xx).is_some_and(|q| q[3] > 0.98 && same_ink(q))
                 };
                 // Adjacent flat strokes may have different colours. A run of three matching
                 // pixels in any direction still supplies a solid sample along the stroke.
@@ -462,7 +466,7 @@ pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]])
                         .into_iter()
                         .any(|(dx, dy)| (-2..=0).any(|start| (start..start + 3).all(|k| flat_at(x as isize + dx * k, y as isize + dy * k))))
                 };
-                if neighbours.all(|q| dist2(c, rgb255(q)) < 100.0) || flat_run() {
+                if (neighbours.peek().is_some() && neighbours.all(same_ink)) || flat_run() {
                     flat += 1;
                 }
             }
@@ -548,18 +552,36 @@ mod tests {
 
     #[test]
     fn thin_gradients_are_not_flat_even_when_each_colour_is_in_the_palette() {
-        let palette: Vec<[u8; 3]> = (0..8).map(|i| [24 + 24 * i, 80, 160]).collect();
-        for width in [1, 2] {
-            let pix = blocks(24, 24, |x, y| {
-                if (8..16).contains(&x) && (10..10 + width).contains(&y) {
-                    let [r, g, b] = palette[x - 8];
-                    [r, g, b, 255]
-                } else {
-                    [0, 0, 0, 0]
-                }
-            });
-            assert_eq!(flat_fraction(&pix, 24, 24, &palette), 0.0);
+        for step in [7, 24] {
+            let palette: Vec<[u8; 3]> = (0..8).map(|i| [24 + step * i, 80, 160]).collect();
+            for width in [1, 2] {
+                let pix = blocks(24, 24, |x, y| {
+                    if (8..16).contains(&x) && (10..10 + width).contains(&y) {
+                        let [r, g, b] = palette[x - 8];
+                        [r, g, b, 255]
+                    } else {
+                        [0, 0, 0, 0]
+                    }
+                });
+                assert_eq!(flat_fraction(&pix, 24, 24, &palette), 0.0);
+            }
         }
+    }
+
+    #[test]
+    fn isolated_opaque_pixels_do_not_provide_flat_stroke_samples() {
+        let pix = blocks(24, 24, |x, y| if x % 4 == 0 && y % 4 == 0 { [30, 90, 200, 255] } else { [0, 0, 0, 0] });
+        assert_eq!(flat_fraction(&pix, 24, 24, &[[30, 90, 200]]), 0.0);
+    }
+
+    #[test]
+    fn very_small_flat_images_keep_their_original_samples() {
+        let palette = [[30, 90, 200], [210, 40, 50]];
+        let pix = blocks(2, 2, |x, _| {
+            let [r, g, b] = palette[x];
+            [r, g, b, 255]
+        });
+        assert_eq!(flat_fraction(&pix, 2, 2, &palette), 1.0);
     }
 
     #[test]
