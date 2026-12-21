@@ -88,10 +88,11 @@ const MAX_CELL_PIXELS: f64 = 4_194_304.0;
 /// larger than its step meets three others at its corners.
 const MAX_TILING_SAMPLES: f64 = 4.0 * MAX_RASTER_PIXELS;
 
-/// Inks a tiling pattern's canvases hold at their full pixel limits. Each pixel holds a value
-/// per ink of the page, so a page with more inks is sampled at a lower resolution, keeping the
-/// canvases (and their sampling) at the memory and work of CMYK ones.
-const CANVAS_INKS: f64 = 4.0;
+/// Values per pixel an image read from a shading, or a tiling pattern's canvases, hold at their
+/// full pixel limits. A canvas holds a value per ink of the page and a shading one per component
+/// of its color space, so more of them are sampled at a lower resolution, keeping the memory and
+/// work at those of CMYK.
+pub(super) const CANVAS_INKS: f64 = 4.0;
 
 /// How [`read_page`] reads.
 #[derive(Clone, Debug)]
@@ -421,11 +422,6 @@ impl<'s, 'a> Reader<'s, 'a> {
         r
     }
 
-    /// Raster pixels per point for an image over `area`, within [`MAX_RASTER_PIXELS`].
-    fn raster_scale(&self, area: Rect) -> f64 {
-        limit_scale(self.shared.scale, area, MAX_RASTER_PIXELS)
-    }
-
     /// Closes the innermost frame of `kind`, and the frames opened inside it.
     fn close(&mut self, kind: FrameKind) {
         self.flush();
@@ -694,12 +690,13 @@ impl<'s, 'a> Reader<'s, 'a> {
         if !(area.width() > 0.0 && area.height() > 0.0) {
             return None;
         }
-        let scale = self.raster_scale(area);
         let simulation = self.shared.simulation.clone();
-        // The background is its own fill, under the image.
-        let raster = shade::rasterize_shading(sp, area, scale, false, simulation.as_ref())?;
         let cs = &sp.shading.color_space;
         let space = cs.ink_space(simulation.as_ref());
+        let inks = if matches!(space, InkSpace::All) { self.shared.inks.len() } else { space.len() };
+        let scale = shading_scale(self.shared.scale, area, cs.components().max(inks));
+        // The background is its own fill, under the image.
+        let raster = shade::rasterize_shading(sp, area, scale, false, simulation.as_ref())?;
         let (inks, channels) = self.space_inks(&space, cs)?;
         let samples: Vec<u8> = raster.values.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         let samples = channels.apply(samples, space.len())?;
@@ -1167,11 +1164,22 @@ fn dct_passthrough(stream: &Stream<'_>, width: u32, height: u32) -> Option<Arc<[
     ok.then(|| Arc::from(stream.raw_data().as_ref()))
 }
 
+/// The part of its pixel limit a raster with `values` values per pixel may use ([`CANVAS_INKS`]).
+fn ink_share(values: usize) -> f64 {
+    (CANVAS_INKS / values.max(1) as f64).min(1.0)
+}
+
+/// Pixels per point of the image a shading over `area` is read as, from `scale`, for `values`
+/// values per pixel.
+fn shading_scale(scale: f64, area: Rect, values: usize) -> f64 {
+    limit_scale(scale, area, MAX_RASTER_PIXELS * ink_share(values))
+}
+
 /// Pixels per point of the image a tiling pattern over `area` is read as, from `scale`, and of
 /// the drawing of its cell over `cell_box`, for `per_pixel` cells over each pixel and `inks`
 /// values per pixel.
 fn tiling_scales(scale: f64, area: Rect, cell_box: Rect, per_pixel: f64, inks: usize) -> (f64, f64) {
-    let ink_share = (CANVAS_INKS / inks.max(1) as f64).min(1.0);
+    let ink_share = ink_share(inks);
     let scale = limit_scale(scale, area, MAX_RASTER_PIXELS.min(MAX_TILING_SAMPLES / per_pixel) * ink_share);
     (scale, limit_scale(scale * CELL_OVERSAMPLE, cell_box, MAX_CELL_PIXELS * ink_share))
 }
@@ -1390,6 +1398,15 @@ fn closed(path: &BezPath) -> BezPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shading_with_many_inks_holds_no_more_values_than_a_cmyk_one() {
+        let area = Rect::new(0.0, 0.0, 10_000.0, 10_000.0);
+        let held = |values: usize| area.area() * shading_scale(4.0, area, values).powi(2) * values as f64;
+        assert!(held(255) <= held(4) * 1.001, "{} values against {}", held(255), held(4));
+        // a small area keeps the resolution asked for, whatever its inks
+        assert_eq!(shading_scale(4.0, Rect::new(0.0, 0.0, 10.0, 10.0), 255), 4.0);
+    }
 
     #[test]
     fn page_reader_uses_explicit_sweep_limits_for_even_odd_clips() {

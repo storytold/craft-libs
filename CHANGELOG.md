@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-prepress: memory for shadings with many inks
+
+- A function-based or mesh shading in a color space with more than four components is sampled at a lower resolution when
+  its image would otherwise hold more values than the largest CMYK one. A DeviceN color space can have 255 components,
+  and a page-size shading in one took many gigabytes.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
