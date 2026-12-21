@@ -1,4 +1,5 @@
-use super::inlines::parse_inlines;
+use super::footnotes::{self, Defs, Piece};
+use super::inlines::parse_inlines_with;
 use super::{Align, Arc, Cell, Document, FBlock, FTable, Fmt, HashMap, Kind, ListInfo, MAX_COLS, MAX_ROWS, Para, model};
 
 /// Nesting limit for block containers (quotes, list items) and inline links.
@@ -58,7 +59,7 @@ fn link_definition(line: &str) -> Option<(String, String)> {
     }
     let close = close?;
     let label = ref_label(t.get(1..close)?);
-    // `[^label]: ...` is a footnote definition, which this importer leaves as text.
+    // `[^label]: ...` is a footnote definition (`footnotes`).
     if label.starts_with('^') {
         return None;
     }
@@ -101,8 +102,7 @@ fn link_definition(line: &str) -> Option<(String, String)> {
 /// definition. A definition anywhere else stays in the document and reads as text, which is what
 /// it did before definitions were understood at all; deleting a line that was part of a
 /// paragraph would lose it silently.
-fn take_definitions(lines: &mut Vec<String>) -> Refs {
-    let mut refs = Refs::new();
+pub(super) fn take_definitions(lines: &mut Vec<String>, refs: &mut Refs) {
     let mut open: Option<(char, usize)> = None;
     // The start of the document begins a block.
     let mut starts_block = true;
@@ -135,21 +135,60 @@ fn take_definitions(lines: &mut Vec<String>) -> Refs {
         starts_block = is_blank(line) || atx_heading(t).is_some() || thematic_break(t);
         true
     });
-    refs
 }
 
 /// Parse Markdown text into the flow model.
 pub fn parse(text: &str) -> model::Flow {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut lines: Vec<String> = text.split('\n').map(|l| expand_tabs(l.trim_end_matches('\r'))).collect();
-    let refs = take_definitions(&mut lines);
     let budget = std::cell::Cell::new(super::MAX_TABLE_CELLS);
-    let mut blocks = parse_blocks(&lines, 0, 0, &refs, &budget);
+    let mut refs = Refs::new();
+    let mut blocks = match footnotes::split(&lines) {
+        None => {
+            take_definitions(&mut lines, &mut refs);
+            parse_blocks(&lines, 0, 0, &Defs::body(&refs, None), &budget)
+        }
+        Some(pieces) => parse_pieces(pieces, refs, &budget),
+    };
     // A leading "Title" from front matter isn't supported; a first-level heading stays a heading.
     if blocks.is_empty() {
         blocks.push(FBlock::Para(Para::default()));
     }
     model::Flow { blocks, meta: Default::default() }
+}
+
+/// Parse a document with footnotes: the text around the definitions, with each note at its
+/// references. A definition no reference took (they were all in code, or in another note) stays
+/// in its place as text.
+fn parse_pieces(mut pieces: Vec<Piece>, mut refs: Refs, budget: &std::cell::Cell<usize>) -> Vec<FBlock> {
+    for piece in &mut pieces {
+        match piece {
+            Piece::Text(lines) => take_definitions(lines, &mut refs),
+            Piece::Note { content, .. } => take_definitions(content, &mut refs),
+        }
+    }
+    let notes = footnotes::Notes::new(&pieces, &refs, budget);
+    let defs = Defs::body(&refs, Some(&notes));
+    let parsed: Vec<Vec<FBlock>> = pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(lines) => parse_blocks(lines, 0, 0, &defs, budget),
+            Piece::Note { .. } => Vec::new(),
+        })
+        .collect();
+    // All are closed before any is read as text, so one can't place another and the order of the
+    // definitions doesn't matter.
+    let unused: Vec<bool> = pieces.iter().map(|piece| matches!(piece, Piece::Note { label, .. } if notes.close_unused(label))).collect();
+    let mut out = Vec::new();
+    for ((piece, blocks), unused) in pieces.iter().zip(parsed).zip(unused) {
+        out.extend(blocks);
+        if let Piece::Note { source, .. } = piece
+            && unused
+        {
+            out.extend(parse_blocks(source, 0, 0, &defs, budget));
+        }
+    }
+    out
 }
 
 /// Leading tabs → spaces (tab stops of 4); the rest of the line is kept.
@@ -179,21 +218,21 @@ fn expand_tabs(l: &str) -> String {
     out
 }
 
-fn indent(l: &str) -> usize {
+pub(super) fn indent(l: &str) -> usize {
     l.len() - l.trim_start_matches(' ').len()
 }
 
-fn is_blank(l: &str) -> bool {
+pub(super) fn is_blank(l: &str) -> bool {
     l.trim().is_empty()
 }
 
 /// Strip up to `n` leading spaces.
-fn strip_indent(l: &str, n: usize) -> &str {
+pub(super) fn strip_indent(l: &str, n: usize) -> &str {
     let k = indent(l).min(n);
     l.get(k..).unwrap_or("")
 }
 
-fn atx_heading(t: &str) -> Option<(u8, &str)> {
+pub(super) fn atx_heading(t: &str) -> Option<(u8, &str)> {
     let n = t.chars().take_while(|c| *c == '#').count();
     if !(1..=6).contains(&n) {
         return None;
@@ -230,7 +269,7 @@ pub(super) fn thematic_break(t: &str) -> bool {
     n >= 3
 }
 
-fn fence(t: &str) -> Option<(char, usize)> {
+pub(super) fn fence(t: &str) -> Option<(char, usize)> {
     let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = t.chars().take_while(|x| *x == c).count();
     if n < 3 {
@@ -243,16 +282,16 @@ fn fence(t: &str) -> Option<(char, usize)> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Marker {
+pub(super) struct Marker {
     ordered: bool,
     /// Bullet char or ordered delimiter.
     ch: char,
     /// Bytes of the marker itself (after the indent).
-    len: usize,
+    pub(super) len: usize,
     start: u32,
 }
 
-fn list_marker(t: &str) -> Option<Marker> {
+pub(super) fn list_marker(t: &str) -> Option<Marker> {
     let first = t.chars().next()?;
     let (m, len) = if matches!(first, '-' | '+' | '*') {
         (Marker { ordered: false, ch: first, len: 1, start: 1 }, 1)
@@ -355,8 +394,13 @@ fn delimiter_row(l: &str, keep: usize) -> Option<(Vec<Option<Align>>, usize)> {
     Some((out, count))
 }
 
+/// Whether `head` and the line after it, `delimiters`, start a table.
+pub(super) fn table_starts(head: &str, delimiters: &str) -> bool {
+    head.contains('|') && delimiter_row(delimiters, 0).is_some_and(|(_, width)| split_row(head, 0).1 == width)
+}
+
 /// Does this line start a block that interrupts a paragraph?
-fn interrupts(l: &str) -> bool {
+pub(super) fn interrupts(l: &str) -> bool {
     if indent(l) >= 4 {
         return false;
     }
@@ -369,13 +413,13 @@ fn interrupts(l: &str) -> bool {
         || list_marker(t).is_some_and(|m| (!m.ordered || m.start == 1) && !is_blank(t.get(m.len..).unwrap_or("")))
 }
 
-fn flush_para(lines: &mut Vec<String>, out: &mut Vec<FBlock>, depth: usize, refs: &Refs) {
+fn flush_para(lines: &mut Vec<String>, out: &mut Vec<FBlock>, depth: usize, defs: &Defs) {
     if lines.is_empty() {
         return;
     }
     let text = join_lines(lines);
     lines.clear();
-    let inlines = parse_inlines(&text, &Fmt::default(), depth, refs);
+    let inlines = parse_inlines_with(&text, &Fmt::default(), depth, defs);
     if inlines.is_empty() {
         return;
     }
@@ -413,13 +457,13 @@ fn code_para(line: &str) -> FBlock {
 
 /// Parse block structure. `level` is the list nesting level for lists found here.
 /// `budget`: the table cells the document may still make ([`super::MAX_TABLE_CELLS`]).
-fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: &std::cell::Cell<usize>) -> Vec<FBlock> {
+pub(super) fn parse_blocks(lines: &[String], depth: usize, level: u8, defs: &Defs, budget: &std::cell::Cell<usize>) -> Vec<FBlock> {
     let mut out = Vec::new();
     let mut para: Vec<String> = Vec::new();
     let mut i = 0;
     while let Some(line) = lines.get(i) {
         if is_blank(line) {
-            flush_para(&mut para, &mut out, depth, refs);
+            flush_para(&mut para, &mut out, depth, defs);
             i += 1;
             continue;
         }
@@ -442,28 +486,28 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
                 let text = join_lines(&para);
                 para.clear();
                 let mut p = Para::new(Kind::Heading(lvl));
-                p.inlines = parse_inlines(&text, &Fmt::default(), depth, refs);
+                p.inlines = parse_inlines_with(&text, &Fmt::default(), depth, defs);
                 out.push(FBlock::Para(p));
                 i += 1;
                 continue;
             }
         }
         if let Some((n, body)) = atx_heading(t) {
-            flush_para(&mut para, &mut out, depth, refs);
+            flush_para(&mut para, &mut out, depth, defs);
             let mut p = Para::new(Kind::Heading(n));
-            p.inlines = parse_inlines(body, &Fmt::default(), depth, refs);
+            p.inlines = parse_inlines_with(body, &Fmt::default(), depth, defs);
             out.push(FBlock::Para(p));
             i += 1;
             continue;
         }
         if thematic_break(t) {
-            flush_para(&mut para, &mut out, depth, refs);
+            flush_para(&mut para, &mut out, depth, defs);
             out.push(FBlock::Para(Para::new(Kind::Rule)));
             i += 1;
             continue;
         }
         if let Some((fc, fl)) = fence(t) {
-            flush_para(&mut para, &mut out, depth, refs);
+            flush_para(&mut para, &mut out, depth, defs);
             i += 1;
             while let Some(l) = lines.get(i) {
                 i += 1;
@@ -476,7 +520,7 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
             continue;
         }
         if t.starts_with("<!--") {
-            flush_para(&mut para, &mut out, depth, refs);
+            flush_para(&mut para, &mut out, depth, defs);
             while let Some(l) = lines.get(i) {
                 i += 1;
                 if l.contains("-->") {
@@ -486,8 +530,8 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
             continue;
         }
         if t.starts_with('>') {
-            flush_para(&mut para, &mut out, depth, refs);
-            parse_quote(lines, &mut i, depth, level, refs, budget, &mut out);
+            flush_para(&mut para, &mut out, depth, defs);
+            parse_quote(lines, &mut i, depth, level, defs, budget, &mut out);
             continue;
         }
         if para.is_empty()
@@ -498,7 +542,7 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
             if head_width == width {
                 let mut table = FTable::default();
                 let cell = |s: &str, header: bool, a: Option<Align>| {
-                    let p = Para { align: a, inlines: parse_inlines(s, &Fmt::default(), depth, refs), ..Default::default() };
+                    let p = Para { align: a, inlines: parse_inlines_with(s, &Fmt::default(), depth, defs), ..Default::default() };
                     Cell { blocks: vec![FBlock::Para(p)], header, ..Default::default() }
                 };
                 // The document keeps no more columns or rows than this, nor cells past its budget,
@@ -539,14 +583,14 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
         if let Some(m) = list_marker(t)
             && (para.is_empty() || ((!m.ordered || m.start == 1) && !is_blank(t.get(m.len..).unwrap_or(""))))
         {
-            flush_para(&mut para, &mut out, depth, refs);
-            i = parse_list(lines, i, depth, level, &mut out, refs, budget);
+            flush_para(&mut para, &mut out, depth, defs);
+            i = parse_list(lines, i, depth, level, &mut out, defs, budget);
             continue;
         }
         para.push(line.clone());
         i += 1;
     }
-    flush_para(&mut para, &mut out, depth, refs);
+    flush_para(&mut para, &mut out, depth, defs);
     out
 }
 
@@ -568,7 +612,7 @@ fn parse_indented_code(lines: &[String], i: &mut usize, out: &mut Vec<FBlock>) {
     out.extend(code.into_iter().map(code_para));
 }
 
-fn parse_quote(lines: &[String], i: &mut usize, depth: usize, level: u8, refs: &Refs, budget: &std::cell::Cell<usize>, out: &mut Vec<FBlock>) {
+fn parse_quote(lines: &[String], i: &mut usize, depth: usize, level: u8, defs: &Defs, budget: &std::cell::Cell<usize>, out: &mut Vec<FBlock>) {
     let mut inner = Vec::new();
     while let Some(line) = lines.get(*i) {
         let trimmed = line.trim_start_matches([' ', '\t']);
@@ -588,7 +632,7 @@ fn parse_quote(lines: &[String], i: &mut usize, depth: usize, level: u8, refs: &
         out.push(FBlock::Para(p));
         return;
     }
-    for mut block in parse_blocks(&inner, depth + 1, level, refs, budget) {
+    for mut block in parse_blocks(&inner, depth + 1, level, defs, budget) {
         if let FBlock::Para(p) = &mut block
             && p.kind == Kind::Normal
         {
@@ -638,29 +682,37 @@ fn marker_space(ind: usize, marker_len: usize, after: &str) -> (usize, usize) {
     (cols, bytes)
 }
 
+/// The list item `line` starts: its marker, the indentation its text starts at, and the text on
+/// the line.
+pub(super) fn item_start(line: &str) -> Option<(Marker, usize, String)> {
+    let ind = indent(line);
+    if ind >= 4 {
+        return None;
+    }
+    let t = line.trim_start_matches([' ', '\t']);
+    let m = list_marker(t)?;
+    let after = t.get(m.len..).unwrap_or("");
+    if is_blank(after) {
+        return Some((m, ind + m.len + 1, String::new()));
+    }
+    let (spaces, skip) = if indent(after) > 4 {
+        (1, 1)
+    } else if after.starts_with([' ', '\t']) {
+        marker_space(ind, m.len, after)
+    } else {
+        (0, 0)
+    };
+    Some((m, ind + m.len + spaces, after.get(skip.min(after.len())..).unwrap_or("").to_string()))
+}
+
 /// Parse a list starting at `lines[i]`; returns the index after it.
-fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut Vec<FBlock>, refs: &Refs, budget: &std::cell::Cell<usize>) -> usize {
+fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut Vec<FBlock>, defs: &Defs, budget: &std::cell::Cell<usize>) -> usize {
     let Some(first) = lines.get(i).and_then(|l| list_marker(l.trim_start_matches([' ', '\t']))) else { return i + 1 };
     while let Some(line) = lines.get(i) {
-        let ind = indent(line);
-        if ind >= 4 {
-            break;
-        }
-        let t = line.trim_start_matches([' ', '\t']);
-        let Some(m) = list_marker(t) else { break };
+        let Some((m, content_indent, item0)) = item_start(line) else { break };
         if m.ordered != first.ordered || m.ch != first.ch {
             break;
         }
-        let after = t.get(m.len..).unwrap_or("");
-        let (spaces, skip) = if indent(after) > 4 {
-            (1, 1)
-        } else if after.starts_with([' ', '\t']) {
-            marker_space(ind, m.len, after)
-        } else {
-            (0, 0)
-        };
-        let content_indent = if is_blank(after) { ind + m.len + 1 } else { ind + m.len + spaces };
-        let item0 = if is_blank(after) { String::new() } else { after.get(skip.min(after.len())..).unwrap_or("").to_string() };
         let mut item: Vec<String> = vec![item0];
         i += 1;
         while let Some(l) = lines.get(i) {
@@ -686,7 +738,7 @@ fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut
             p.push_text(&item.join(" "), &Fmt::default());
             vec![FBlock::Para(p)]
         } else {
-            parse_blocks(&item, depth + 1, level.saturating_add(1).min(8), refs, budget)
+            parse_blocks(&item, depth + 1, level.saturating_add(1).min(8), defs, budget)
         };
         let mut placed = false;
         if inner.is_empty() {

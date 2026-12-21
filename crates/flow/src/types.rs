@@ -53,6 +53,7 @@ pub fn kept_link(target: &str) -> Option<Arc<str>> {
 /// What an importer leaves out to stay within a limit (review of #3873: no limit drops data
 /// without saying so).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Dropped {
     /// A font name over [`MAX_FONT_NAME`].
     Font,
@@ -66,6 +67,8 @@ pub enum Dropped {
     Spaces,
     /// Markdown table rows and columns past the table limits or the document's cell budget.
     TableCells,
+    /// Markdown pictures named by a file or web address, which the importer doesn't load.
+    Picture,
 }
 
 impl Dropped {
@@ -86,6 +89,7 @@ impl Dropped {
                 craft_wordmodel::table::MAX_ROWS,
                 MAX_TABLE_CELLS
             ),
+            Dropped::Picture => "import: Markdown pictures named by a file or web address are not loaded; their alternative text is kept".to_string(),
         }
     }
 
