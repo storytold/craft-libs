@@ -225,6 +225,25 @@ fn the_stacks_value_words_the_cell_cursors_place() {
     assert!(after != before && after.contains(&format!("{row:?}")), "the value follows the cursor: {before} -> {after}");
 }
 
+/// The collection's row lead must never take focus away from the cell that Enter will activate.
+#[trial]
+fn page_and_boundary_moves_keep_focus_on_the_cell_cursor_that_enter_activates() {
+    let mut rig = cursor_rig(false);
+    let at = Meter::beat();
+    rig.put(at, DRUMS);
+    let stack = rig.fixture.node_of(rig.stack.get().unwrap()).unwrap().node;
+    for (key, target) in [(Key::PageDown, KEYS), (Key::ArrowUp, DRUMS), (Key::PageUp, BASS), (Key::End, KEYS), (Key::Home, BASS)] {
+        let cursor = rig.press(key, Modifiers::NONE);
+        rig.fixture.settle();
+        assert_eq!(rig.fixture.tree().focused_key(), stack, "{key:?} keeps focus on the stack that speaks the cursor");
+        assert_eq!(cursor, (at, target), "{key:?} changes the track and preserves the time");
+        let value = rig.fixture.tree().value_of(stack).unwrap();
+        assert!(value.contains(&format!("{target:?}")), "{key:?} speaks the destination track: {value}");
+    }
+    rig.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(*rig.activated.borrow(), [(BASS, at)]);
+}
+
 /// Regression (L-208): the focused stack took Space as its rows' activation, so the app's Space (play) never ran
 /// from the playlist. Space reaches the app's command and leaves the cursor and the focus where they were.
 #[trial]

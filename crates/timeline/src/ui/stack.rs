@@ -892,6 +892,7 @@ pub struct MovePointer {
 pub struct TrackStackStyle {
     #[style(metrics)]
     metrics: Metrics,
+    sizes: TrackSizes,
 }
 
 /// The tracks of one pane. The video pane keeps its last track nearest the divider by anchoring its scroll at the end.
@@ -912,8 +913,9 @@ pub struct TrackStack<'a> {
     scroll: Option<Bind<'a, ScrollPos>>,
     /// The cell cursor: the time and the track the keyboard cursor stands at. It moves and paints only inside a
     /// `TimelineView` with divisions under `TimeKeys::Cells`, where the stack, holding focus, takes the arrows: Left
-    /// and Right step one cell (by bar with the coarser step, Ctrl or Option), Up and Down one row; Enter or Insert
-    /// reports `TrackEvent::activate_at` on the cursor's row, unless a panel command around the stack is bound to it.
+    /// and Right step one cell (by bar with the coarser step, Ctrl or Option), Up and Down one row. Page Up and
+    /// Page Down move a page of tracks, Home and End to the first and last. Enter or Insert reports
+    /// `TrackEvent::activate_at` on the cursor's row, unless a panel command around the stack is bound to it.
     #[prop]
     cursor: Option<Bind<'a, (Tick, TrackId)>>,
     /// What Alt+wheel over a row does, read this pass from the `TimelineView` around the stack (`alt_wheel`): under
@@ -1061,10 +1063,14 @@ impl<'a> TrackStack<'a> {
         let Some(divisions) = time_divisions(&cx.env).filter(|_| time_keys(&cx.env) == TimeKeys::Cells) else { return };
         let Some(Mixed::Same(start)) = cursor.reborrow().read(cx) else { return };
         let (mut at, mut row) = start;
-        // Alt with an arrow is the host's clip nudge, so the fine moves stay for it.
-        let arrow =
-            |mv: NavMove, mods: craft_behavior::MoveMods| matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) && !mods.fine;
-        while let Some((mv, mods)) = cx.intents().take_move_where(arrow) {
+        // A page or boundary move left to the collection would focus a row independent of the cursor that Enter
+        // activates. Alt with an arrow stays for the host's clip nudge.
+        let moves_cursor = |mv: NavMove, mods: craft_behavior::MoveMods| match mv {
+            NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down => !mods.fine,
+            NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End => true,
+            _ => false,
+        };
+        while let Some((mv, mods)) = cx.intents().take_move_where(moves_cursor) {
             // The coarser step is the platform's word step (Ctrl, Option on macOS), read from the move, not a key.
             let major = mods.by != Granularity::Unit || mods.lead;
             // The router gives Back and Forward in reading order, so Left and Right swap under right to left.
@@ -1074,7 +1080,24 @@ impl<'a> TrackStack<'a> {
                 (NavMove::Forward, false) => CellMove::Next,
                 (NavMove::Forward, true) => CellMove::NextMajor,
                 (NavMove::Up, _) => CellMove::Up,
-                _ => CellMove::Down,
+                (NavMove::Down, _) => CellMove::Down,
+                (NavMove::Start | NavMove::End, _) => {
+                    let end = if mv == NavMove::Start { rows.first() } else { rows.last() };
+                    row = end.copied().unwrap_or(row);
+                    continue;
+                }
+                (NavMove::PageUp | NavMove::PageDown, _) => {
+                    // As in a collection, count a page in first-row heights and keep one row of overlap.
+                    let Some((_, kind, own)) = self.tracks.iter().find(|(id, _, _)| Some(id) == rows.first()) else { continue };
+                    let height = cx.style.sizes.height(*kind, *own);
+                    let page = if height > 0.0 { ((cx.content_rect.height() / height) as usize).saturating_sub(1).max(1) } else { 1 };
+                    let target = rows.iter().position(|id| *id == row).map_or(0, |i| {
+                        if mv == NavMove::PageUp { i.saturating_sub(page) } else { i.saturating_add(page).min(rows.len().saturating_sub(1)) }
+                    });
+                    row = rows.get(target).copied().unwrap_or(row);
+                    continue;
+                }
+                _ => continue,
             };
             (at, row) = cell_cursor::step(at, row, step, &*divisions, &rows);
         }
@@ -1105,8 +1128,8 @@ impl Component for TrackStack<'_> {
     type Style = TrackStackStyle;
     type Output = CollectionResponse<TrackId, TrackEvent>;
 
-    fn style(_: &StyleCx<'_>, _: TrackStackStyleKey) -> TrackStackStyle {
-        TrackStackStyle { metrics: Metrics::new() }
+    fn style(cx: &StyleCx<'_>, _: TrackStackStyleKey) -> TrackStackStyle {
+        TrackStackStyle { metrics: Metrics::new(), sizes: TrackSizes::of(cx.tokens) }
     }
 
     /// While the cell cursor is live, Enter is the cursor's, not the rows' activation: a panel command around the
