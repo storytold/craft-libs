@@ -553,7 +553,7 @@ management between the shading's `/DeviceGray` space and the group's `/DeviceRGB
 Illustrator) brighten the opacity gradient significantly.
 
 This patch records `luma_group: true` on masks created by `Mask::new_from_shading`, maps them to
-`GroupRole::LumaMaskSource`, and writes `luma::color_space(no_device_cs)` (`/DeviceGray`, or
+`GroupRole::GradientOpacity`, and writes `luma::color_space(no_device_cs)` (`/DeviceGray`, or
 sGrey when `no_device_cs` is set) as the mask group's `/CS` so it matches the opacity shading.
 Explicit masks created via `Mask::new` keep their existing group color space role.
 

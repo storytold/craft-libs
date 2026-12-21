@@ -269,7 +269,12 @@ impl Installer for FakeStore {
         let mut users = Vec::new();
         let mut problems = Vec::new();
         for source in self.user_sources() {
-            let problem = |error: String| craft_font_store::SourceProblem { source: source.url.clone(), name: source.url.clone(), error };
+            let problem = |error: String| craft_font_store::SourceProblem {
+                source: source.url.clone(),
+                name: source.url.clone(),
+                error,
+                kind: craft_font_store::ProblemKind::Source,
+            };
             if !fetched.contains(&source.url) {
                 problems.push(problem("not downloaded yet".into()));
                 continue;

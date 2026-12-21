@@ -269,7 +269,11 @@ fn gradient_opacity_mask_renders_linear_ramp() {
     let raster = raster::render(&doc.pages()[0], &RenderCache::new(), &InterpreterSettings::default(), &options).unwrap();
     assert_eq!((raster.width, raster.height), (400, 100));
     let sample = |x: usize| raster.bytes()[(50 * 400 + x) * 4];
-    let (s10, s25, s50, s75, s90) = (sample(40), sample(100), sample(200), sample(300), sample(360));
-    assert!(s10 < s25 && s25 < s50 && s50 < s75 && s75 < s90, "not monotonic: {s10}, {s25}, {s50}, {s75}, {s90}");
-    assert!((120..=136).contains(&s50), "midpoint should be near 128, got {s50}");
+    let positions = [40usize, 100, 200, 300, 360];
+    let samples = positions.map(sample);
+    assert!(samples.windows(2).all(|w| w[0] < w[1]), "not monotonic: {samples:?}");
+    for (x, actual) in positions.into_iter().zip(samples) {
+        let expected = (255.0 * (x as f64 + 0.5) / 400.0).round();
+        assert!((f64::from(actual) - expected).abs() <= 4.0, "at x={x}: expected ~{expected}, got {actual}");
+    }
 }

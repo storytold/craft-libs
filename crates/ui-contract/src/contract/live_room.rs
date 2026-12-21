@@ -143,7 +143,7 @@ impl LiveRoom {
             return rect;
         }
         // The content shows in the env captured here: the view keys on the geometry it hands down, as if it read it.
-        crate::runtime::replay::note_app_values(&ctx, &crate::runtime::env::AppValues::read_types());
+        crate::runtime::replay::note_app_values(&ctx, &[crate::runtime::env::AppValues::whole_scope()]);
         let env = Env::of(ui);
         let style = Arc::clone(ui.style());
         memory::put(&ctx, key.with("env"), RoomEnv(env, style));

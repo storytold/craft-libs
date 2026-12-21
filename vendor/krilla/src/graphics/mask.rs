@@ -177,7 +177,7 @@ impl Cacheable for Mask {
         // Under RGB blending a non-luma mask source group is written like a content group, so
         // keeping the content role there leaves object deduplication as it was.
         let role = if self.luma_group {
-            GroupRole::LumaMaskSource
+            GroupRole::GradientOpacity
         } else {
             match sc.serialize_settings().group_color_space {
                 GroupColorSpace::Rgb => GroupRole::Content,

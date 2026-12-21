@@ -23,9 +23,9 @@ pub(crate) enum GroupRole {
     Content,
     /// The `/G` of a soft mask: has no parent, so it names its blending space.
     MaskSource,
-    /// The `/G` of a grayscale soft mask (for example a gradient's opacity shading): uses
-    /// DeviceGray, or sGrey when `no_device_cs` is set.
-    LumaMaskSource,
+    /// A luminosity mask containing a grayscale opacity shading: uses DeviceGray,
+    /// or sGrey when `no_device_cs` is set.
+    GradientOpacity,
 }
 
 #[derive(Debug, Hash, Eq, PartialEq)]
@@ -164,7 +164,7 @@ impl Cacheable for XObject {
             None
         } else {
             match (serialize_settings.group_color_space, self.0.role) {
-                (_, GroupRole::LumaMaskSource) => Some(sc.register_colorspace(
+                (_, GroupRole::GradientOpacity) => Some(sc.register_colorspace(
                     chunk_container,
                     luma::color_space(serialize_settings.no_device_cs).into(),
                 )),
@@ -224,8 +224,7 @@ impl Cacheable for XObject {
     }
 }
 
-/// Write the `/CS` of a transparency group: DeviceRGB, DeviceGray, DeviceCMYK, sRGB, sGrey or
-/// the CMYK profile.
+/// Write the `/CS` of a transparency group: a device or ICC color space.
 pub(crate) fn write_group_color_space(group: &mut Group<'_>, cs: MaybeDeviceColorSpace) {
     let pdf_cs = group.insert(Name(b"CS"));
 
