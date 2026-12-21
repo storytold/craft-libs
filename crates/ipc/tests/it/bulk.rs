@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use craft_ipc::bulk::{BulkClient, FrameFormat, FrameLayout, FrameRequest, FrameSource, FrameSpec, FrameTickets, RenderedFrame};
+use craft_ipc::bulk::{BulkClient, FrameFormat, FrameLayout, FrameRequest, FrameSource, FrameSpec, FrameTickets, LINK_ID_MAX, RenderedFrame};
 use craft_ipc::client::Client;
 use craft_ipc::server::{Activate, Activation, ControlSink, Frames, Server, ServerConfig};
 use craft_ipc::wire;
@@ -200,6 +200,24 @@ fn bulk_attach_must_be_first_and_the_ticket_must_exist() {
     assert!(control.frames_open("missing", FrameFormat::Rgba8Premul, 1.0).is_err());
     assert!(control.frames_open("a", FrameFormat::Rgba8Premul, 0.0).is_err());
     assert_eq!(rig.tickets.open_tickets(), 0);
+    rig.server.shutdown().unwrap();
+}
+
+#[test]
+fn one_connection_cannot_hold_tickets_without_end() {
+    let rig = boot(1);
+    let mut control = Client::connect(&rig.record).unwrap();
+    let mut open = |link_id: &str| control.frames_open(link_id, FrameFormat::Rgba8Premul, 1.0);
+    assert!(open(&"x".repeat(LINK_ID_MAX + 1)).is_err(), "a ticket keeps its link id, so a long one is refused");
+    for _ in 0..wire::MAX_TICKETS {
+        open("a").unwrap();
+    }
+    let refused = open("a");
+    assert!(matches!(refused, Err(LinkError::Busy(_))), "{refused:?}");
+    assert_eq!(rig.tickets.open_tickets(), wire::MAX_TICKETS, "the refused call leaves nothing behind");
+    // The limit is per connection: another peer still gets a ticket.
+    let mut other = Client::connect(&rig.record).unwrap();
+    other.frames_open("b", FrameFormat::Rgba8Premul, 1.0).unwrap();
     rig.server.shutdown().unwrap();
 }
 

@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ipc: a limit on frame tickets
+
+- One control connection holds at most `wire::MAX_TICKETS` (1,024) frame tickets, and `frames.open` refuses one more
+  with `busy`. A connected peer could open tickets, each with an app frame session behind it, without end.
+- `frames.open` refuses a `link_id` longer than `bulk::LINK_ID_MAX` (512) bytes.
+- `FrameTickets` calls `FrameSource::close` when it refuses the layout the source reported. The session the source had
+  opened was never closed.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
