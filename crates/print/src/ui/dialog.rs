@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value,
-    keyed,
+    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
+    Value, keyed,
 };
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
@@ -55,10 +55,6 @@ craft_ui::words! {
         preview: "printDialog.preview" = "Print preview image";
         printer_setup: "printDialog.printerSetup" = "Printer Setup";
         image_box: "printDialog.imageBox" = "Image box";
-        crop_left: "printDialog.cropLeft" = "Crop left edge";
-        crop_right: "printDialog.cropRight" = "Crop right edge";
-        crop_top: "printDialog.cropTop" = "Crop top edge";
-        crop_bottom: "printDialog.cropBottom" = "Crop bottom edge";
         sections: "printDialog.sections" = "Sections";
         preset: "printDialog.preset" = "Print Preset";
         custom: "printDialog.custom" = "[Custom]";
@@ -67,6 +63,15 @@ craft_ui::words! {
         previous: "printDialog.previous" = "Previous";
         next: "printDialog.next" = "Next";
         sheet_of: template "printDialog.sheetOf" = "{n} of {count}";
+    }
+}
+
+craft_ui::words! {
+    struct PrintCropWords {
+        crop_left: "printDialog.cropLeft" = "Crop left edge";
+        crop_right: "printDialog.cropRight" = "Crop right edge";
+        crop_top: "printDialog.cropTop" = "Crop top edge";
+        crop_bottom: "printDialog.cropBottom" = "Crop bottom edge";
     }
 }
 
@@ -240,6 +245,7 @@ pub struct PrintSheet {
     pub crop: Option<PrintCrop>,
     /// A host generation for the source of an active crop, independent of preview placement.
     crop_source: Option<u64>,
+    crop_epoch: u64,
     /// The borders drawn around the pages, in paper points.
     pub borders: Vec<egui::Rect>,
     /// The cut lines, in paper points.
@@ -279,6 +285,7 @@ impl PrintSheet {
             content,
             crop: None,
             crop_source: None,
+            crop_epoch: 0,
             borders: Vec::new(),
             cuts: Vec::new(),
             notes: Vec::new(),
@@ -292,7 +299,7 @@ impl PrintSheet {
         self
     }
 
-    /// Identifies the source image while a crop gesture is held. Change this value when replacing
+    /// Identifies the source image for crop gestures and accessibility actions. Change this value when replacing
     /// an image under a reused texture handle. Without it, crop gestures identify the picture by
     /// its texture ID and pixel size; updating pixels under that same handle cannot be detected.
     #[must_use]
@@ -703,6 +710,7 @@ struct CropIdentity {
 struct CropDrag {
     initial: Option<PrintCrop>,
     identity: Option<CropIdentity>,
+    epoch: u64,
     image: Option<Rect>,
     marker: Pos2,
     displaced: bool,
@@ -797,6 +805,17 @@ impl<'a> PrintPreview<'a> {
         PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, cropped: None }.label(label)
     }
 
+    // Keep the preview owner stable so it can retire the previous press. Scope just the
+    // addressed controls to their source, independently of viewport and crop feedback.
+    fn crop_edges(&self) -> [PartRef; 4] {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        if let Some(id) = self.sheet.crop_identity() {
+            (id.texture, id.size.x.to_bits(), id.size.y.to_bits(), id.source, self.sheet.crop_epoch).hash(&mut hash);
+        }
+        CROP_EDGES.map(|key| key.at(hash.finish()))
+    }
+
     /// The colour the pictures are multiplied by.
     fn tint(&self) -> Color32 {
         // design: allow[raw-colour/const](a white tint leaves the page picture's own colours unchanged)
@@ -808,12 +827,12 @@ impl<'a> PrintPreview<'a> {
     fn adjust_crop_access(&mut self, cx: &mut Cx<'_, Self>, crop: PrintCrop) -> bool {
         let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         let mut current = crop;
-        let available = CROP_EDGES.map(|key| cx.part_if_declared(key).is_some());
-        while let Some((target, action)) = cx
-            .intents()
-            .take_numeric_access_where(|target| CROP_EDGES.iter().enumerate().any(|(edge, key)| available[edge] && target == Some((*key).into())))
+        let edges = self.crop_edges();
+        let available = edges.map(|key| cx.part_if_declared(key).is_some());
+        while let Some((target, action)) =
+            cx.intents().take_numeric_access_where(|target| edges.iter().enumerate().any(|(edge, key)| available[edge] && target == Some(*key)))
         {
-            let Some(edge) = CROP_EDGES.iter().position(|key| target == Some((*key).into())) else { continue };
+            let Some(edge) = edges.iter().position(|key| target == Some(*key)) else { continue };
             let point = match action {
                 NumericAccess::SetValue(value) if value.is_finite() => {
                     let mut point = crop_point(current, edge);
@@ -912,7 +931,7 @@ impl Component for PrintPreview<'_> {
             let Some(handles) = crop_handles(place.rect(image), paper, crop, rect.intersect(cx.ui.clip_rect()), cx.style.handle) else { return };
             let markers = handles.points;
             let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(handles.half * 2.0)));
-            for (i, (key, at)) in CROP_EDGES.into_iter().zip(markers).enumerate() {
+            for (i, (key, at)) in self.crop_edges().into_iter().zip(markers).enumerate() {
                 if !handles.available[i] {
                     continue;
                 }
@@ -945,7 +964,9 @@ impl Component for PrintPreview<'_> {
         // Once its source disappears or changes, the acquired gesture is gone for good. A later
         // switch back to that source must not revive an old held press or its rollback rectangle.
         let identity = self.sheet.crop_identity();
-        if self.sheet.crop.is_none() || cx.press_slot::<CropDrag>().as_ref().is_some_and(|drag| drag.identity != identity) {
+        if self.sheet.crop.is_none()
+            || cx.press_slot::<CropDrag>().as_ref().is_some_and(|drag| drag.identity != identity || drag.epoch != self.sheet.crop_epoch)
+        {
             cx.press_slot::<CropDrag>().take();
         }
         let Some(place) = self.place(cx.rect) else {
@@ -964,7 +985,7 @@ impl Component for PrintPreview<'_> {
             }
             if self.cropped.is_none()
                 && cx.press_slot::<CropDrag>().is_none()
-                && let Some(edge) = cx.active_part().and_then(|part| CROP_EDGES.iter().position(|key| part.key == *key))
+                && let Some(edge) = cx.active_part().and_then(|part| self.crop_edges().iter().position(|key| part == *key))
                 && let Some((direction, mods)) = cx.intents().take_nudge()
             {
                 let step = if mods.shift { 10.0 } else { 1.0 };
@@ -976,9 +997,14 @@ impl Component for PrintPreview<'_> {
                 self.cropped = crop_to_pointer(crop, edge, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), point);
                 return;
             }
-            for (edge, key) in CROP_EDGES.into_iter().enumerate() {
+            for (edge, key) in self.crop_edges().into_iter().enumerate() {
                 let Some(result) = cx.part_if_declared(key) else { continue };
                 let phase = result.press.phase;
+                // Only a fresh press may acquire a gesture after a numeric edit. A stale
+                // drag or release has no press slot and must not erase the accepted edit.
+                if self.cropped.is_some() && !matches!(phase, PressPhase::Down { .. }) {
+                    continue;
+                }
                 let passed_slop = result.press.passed_slop();
                 match phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -994,6 +1020,7 @@ impl Component for PrintPreview<'_> {
                         let drag = CropDrag {
                             initial: Some(crop),
                             identity,
+                            epoch: self.sheet.crop_epoch,
                             image: Some(image),
                             marker,
                             displaced: handles.points[edge] != marker,
@@ -1077,8 +1104,9 @@ impl Component for PrintPreview<'_> {
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
         if self.sheet.crop.is_some() {
+            let words = cx.words::<PrintCropWords>();
             for (edge, (key, name)) in
-                CROP_EDGES.into_iter().zip([&words.crop_left, &words.crop_right, &words.crop_top, &words.crop_bottom]).enumerate()
+                self.crop_edges().into_iter().zip([&words.crop_left, &words.crop_right, &words.crop_top, &words.crop_bottom]).enumerate()
             {
                 if cx.part_if_declared(key).is_some()
                     && let Some(crop) = self.sheet.crop
@@ -1972,6 +2000,9 @@ pub struct PrintAnswer {
     pub settings: Settings,
     /// The sections' values.
     pub fields: DialogFields,
+    /// Latest undrained crop proposal when closing without held OK. A held dialog
+    /// keeps its live proposals available through [`HostedPrint::take_crops`].
+    pub pending_crop: Option<Rect>,
 }
 
 /// The preset rows the host listed, the one the settings started from and the built-in names.
@@ -2000,6 +2031,7 @@ pub struct HostedPrint {
     sheet: Option<PrintSheet>,
     moves: Vec<EditEvent<egui::Pos2>>,
     crops: Vec<Rect>,
+    crop_epoch: u64,
     refresh: bool,
     /// The panel's Properties… press, not taken yet.
     settings_clicked: bool,
@@ -2056,6 +2088,7 @@ impl HostedPrint {
             sheet: None,
             moves: Vec::new(),
             crops: Vec::new(),
+            crop_epoch: 0,
             refresh: true,
             settings_clicked: false,
             page: None,
@@ -2220,10 +2253,15 @@ impl HostedPrint {
 
     /// This pass's layout, from the app; `None` shows the dialog without a preview, and the message in its place.
     pub fn set_sheet(&mut self, sheet: impl Into<Option<PrintSheet>>) {
-        let sheet = sheet.into();
+        let mut sheet = sheet.into();
         let identity = |sheet: &Option<PrintSheet>| sheet.as_ref().filter(|sheet| sheet.crop.is_some()).and_then(PrintSheet::crop_identity);
         if identity(&self.sheet) != identity(&sheet) {
             self.crops.clear();
+            // Switching away and back before a draw must also invalidate the old press.
+            self.crop_epoch = self.crop_epoch.wrapping_add(1);
+        }
+        if let Some(sheet) = &mut sheet {
+            sheet.crop_epoch = self.crop_epoch;
         }
         self.sheet = sheet;
     }
@@ -2341,7 +2379,8 @@ impl HostedPrint {
 
     /// The answer of the dialog as it stands.
     fn answer(&self, finish: PrintFinish) -> PrintAnswer {
-        PrintAnswer { finish, settings: self.state.settings.clone(), fields: self.fields.clone() }
+        let pending_crop = self.crops.last().copied().filter(|_| !self.hold);
+        PrintAnswer { finish, settings: self.state.settings.clone(), fields: self.fields.clone(), pending_crop }
     }
 
     /// Whether the dialog's OK can answer now: a job can start, or in the editor the name can be saved.

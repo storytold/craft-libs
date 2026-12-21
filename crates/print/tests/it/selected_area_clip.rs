@@ -575,3 +575,76 @@ fn perpendicular_drag_does_not_arm_rollback_and_can_still_move_later() {
         assert_eq!(crop.get(), if turn { selected } else { changed });
     }
 }
+
+#[trial]
+fn replacing_a_source_rejects_old_access_targets_but_accepts_current_edits_during_a_stale_drag() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    for reuse_texture in [false, true] {
+        let CropFixture { fixture: mut f, crop, source, other_picture, .. } = rig_with(image, selected);
+        source.set(Some(1));
+        f.settle();
+        let old = f.by_label("Crop bottom edge").unwrap();
+        let left = f.by_label("Crop left edge").unwrap();
+        f.drag_hold_at(left.center(), vec2(12.0, 0.0)).settle();
+        assert_ne!(crop.get(), selected);
+        crop.set(selected);
+        if reuse_texture {
+            source.set(Some(2));
+        } else {
+            other_picture.set(true);
+        }
+        f.settle();
+        f.access(AccessActionKind::SetValue(0.55), &old).settle();
+        assert_eq!(crop.get(), selected, "the old request cannot target the new source");
+        let bottom = f.by_label("Crop bottom edge").unwrap();
+        f.access(AccessActionKind::SetValue(0.65), &bottom).settle();
+        f.release_at(left.center() + vec2(24.0, 0.0)).settle();
+        assert_eq!(crop.get(), Rect::from_min_max(selected.min, pos2(0.8, 0.65)));
+    }
+}
+
+#[trial]
+fn an_unheld_done_keeps_the_crop_from_its_last_pass() {
+    use super::{HostedPrint, PrintFinish};
+    use crate::ui::State;
+    use craft_ui::dialog::{DialogHost, DialogResult};
+    use craft_ui::patterns::form_dialogs::DialogFields;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    use std::cell::RefCell;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    host.borrow_mut().open(HostedPrint::new(State::default(), DialogFields::new(), Vec::new()));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let mut f = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        if let Some(dialog) = host.get_mut::<HostedPrint>() {
+            let paper = vec2(300.0, 400.0);
+            let texture = egui::load::SizedTexture::new(egui::TextureId::default(), vec2(20.0, 20.0));
+            dialog.set_sheet(
+                PrintSheet::new(paper, Rect::from_min_size(Pos2::ZERO, paper), texture, "Synthetic".into())
+                    .crop(PrintCrop::new(selected, vec2(0.01, 0.01)).unwrap()),
+            );
+        }
+        host.run(ui);
+    });
+    f.room(vec2(1200.0, 900.0)).settle();
+    // The host restores this sheet in the next pass, without drawing the intervening empty sheet.
+    let old = f.by_label("Crop bottom edge").unwrap();
+    host.borrow_mut().get_mut::<HostedPrint>().unwrap().set_sheet(None);
+    f.settle();
+    f.access(AccessActionKind::SetValue(0.55), &old).settle();
+    assert!(host.borrow_mut().get_mut::<HostedPrint>().unwrap().take_crops().is_empty());
+    let done = f.by_label("Done").unwrap();
+    f.press(&done);
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    f.frame(vec![
+        access_request_on(AccessActionKind::SetValue(0.65), &bottom),
+        egui::Event::PointerButton { pos: done.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ])
+    .settle();
+    let answer = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).unwrap();
+    assert_eq!(answer.finish, PrintFinish::Done);
+    assert_eq!(answer.pending_crop, Some(Rect::from_min_max(selected.min, pos2(0.8, 0.65))));
+}
