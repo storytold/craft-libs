@@ -20,6 +20,37 @@ pub const MAX_KEPT_ID: u32 = 1 << 30;
 const MAX_TREE_DEPTH: usize = 32;
 const MAX_SHAPES: usize = 20_000;
 
+/// What the SmartArt graphics of one presentation may still read. Frames can share their parts, and
+/// each frame reads them again and keeps its own shapes and copies.
+pub struct DiagramBudget {
+    /// Bytes of the parts read, relationships included.
+    pub bytes: usize,
+    /// Shapes of the drawings.
+    pub shapes: usize,
+}
+
+impl Default for DiagramBudget {
+    fn default() -> Self {
+        DiagramBudget { bytes: 256 << 20, shapes: 100_000 }
+    }
+}
+
+impl DiagramBudget {
+    /// Take `bytes` and `shapes`. Past either limit nothing is left, so no later graphic is read.
+    fn spend(imp: &mut Imp, bytes: usize, shapes: usize) -> Option<()> {
+        let left = &mut imp.diagrams;
+        if let (Some(b), Some(s)) = (left.bytes.checked_sub(bytes), left.shapes.checked_sub(shapes)) {
+            *left = DiagramBudget { bytes: b, shapes: s };
+            return Some(());
+        }
+        if left.bytes > 0 || left.shapes > 0 {
+            *left = DiagramBudget { bytes: 0, shapes: 0 };
+            imp.warn("the presentation has more SmartArt than can be read; the rest is kept without its drawing".into());
+        }
+        None
+    }
+}
+
 /// Shape id bookkeeping for one part.
 #[derive(Default)]
 pub struct IdCtx {
@@ -598,9 +629,14 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     }
     let rel_ids = gd.child(Local("relIds"))?;
     let dm = part.rels.by_id(rel_ids.attr_local("r:dm").unwrap_or(""))?;
+    let pkg = imp.pkg;
+    let size = |part: &str| pkg.get(part).map_or(0, <[u8]>::len).saturating_add(pkg.get(&craft_opc::rels_path(part)).map_or(0, <[u8]>::len));
+    DiagramBudget::spend(imp, size(&dm.target), 0)?;
     let data = imp.pkg.xml(&dm.target)?;
     let drawing_rel =
         data.root.find(Local("dataModelExt")).and_then(|x| x.attr_local("relId")).and_then(|id| part.rels.by_id(id)).map(|r| r.target.clone())?;
+    let kept = DIAGRAM_KEPT.iter().filter_map(|attr| diagram_kept(imp, part, rel_ids, attr)).map(<[u8]>::len).sum::<usize>();
+    DiagramBudget::spend(imp, size(&drawing_rel).saturating_add(kept), 0)?;
     let mut d = imp.pkg.xml(&drawing_rel)?;
     xmlx::resolve_mc(&mut d.root);
     let dpart = Part::new(imp.pkg, &drawing_rel, &d);
@@ -611,6 +647,7 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
         return None;
     }
     let children = smartart_text_rects(imp, &mut sub, tree, children, depth + 1);
+    DiagramBudget::spend(imp, 0, sub.count)?;
     let mut g = frame.clone();
     let x = frame.xfrm.unwrap_or_default();
     g.kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
@@ -735,6 +772,16 @@ fn text_area(geom: &Geom, w: f64, h: f64) -> crate::Rect {
     }
 }
 
+/// The relationship attributes of a SmartArt graphic's layout, quick style and colour parts.
+const DIAGRAM_KEPT: [&str; 3] = ["r:lo", "r:qs", "r:cs"];
+
+/// One of the parts a SmartArt graphic keeps to be written back, when it is not oversized.
+fn diagram_kept<'a>(imp: &Imp<'a>, part: &Part, rel_ids: &El, attr: &str) -> Option<&'a [u8]> {
+    let pkg = imp.pkg;
+    let rel = part.rels.by_id(rel_ids.attr_local(attr)?)?;
+    pkg.get(&rel.target).filter(|bytes| bytes.len() <= 4 << 20)
+}
+
 /// The outline of a SmartArt graphic (for the Text Pane), with its layout, quick style and colour
 /// parts kept to be written back.
 fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<crate::Diagram> {
@@ -742,12 +789,8 @@ fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<cr
     if nodes.is_empty() {
         return None;
     }
-    let raw = |attr: &str| -> Option<String> {
-        let rel = part.rels.by_id(rel_ids.attr_local(attr)?)?;
-        let bytes = imp.pkg.get(&rel.target)?;
-        (bytes.len() <= 4 << 20).then(|| String::from_utf8(bytes.to_vec()).ok()).flatten()
-    };
-    let layout_xml = raw("r:lo");
+    let [layout_xml, style_xml, colors_xml] =
+        DIAGRAM_KEPT.map(|attr| diagram_kept(imp, part, rel_ids, attr).and_then(|bytes| String::from_utf8(bytes.to_vec()).ok()));
     let (layout_id, cat) = layout_xml
         .as_deref()
         .and_then(|x| crate::package::parse(x.as_bytes()).ok())
@@ -779,8 +822,8 @@ fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<cr
         imported: true,
         layout_id: id,
         layout_xml,
-        style_xml: raw("r:qs"),
-        colors_xml: raw("r:cs"),
+        style_xml,
+        colors_xml,
     })
 }
 
@@ -867,4 +910,62 @@ fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
         c.fill = dml::fill_of(&mut Src(imp, part), pr);
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::{Package, parse};
+
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    /// How many of `frames` SmartArt frames that share one set of parts, whose drawing has 10 shapes, are read
+    /// as groups within `budget`, how many frames there are in all, and the warnings.
+    fn shared_diagram(frames: usize, budget: DiagramBudget) -> (usize, usize, Vec<String>) {
+        let a = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+        let dgm = r#"xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram""#;
+        let dsp = r#"xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram""#;
+        let mut out = craft_opc::PackageOut::default();
+        let mut part = |name: &str, xml: String| out.xml_part(name, "application/xml", xml.into_bytes());
+        part(
+            "ppt/data.xml",
+            format!(
+                r#"<dgm:dataModel {dgm} {a}><dgm:ptLst><dgm:pt modelId="0" type="doc"/><dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>One</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst><dgm:cxnLst><dgm:cxn modelId="2" srcId="0" destId="1" srcOrd="0" destOrd="0"/></dgm:cxnLst><dgm:extLst><a:ext uri="x"><dsp:dataModelExt {dsp} relId="rId3"/></a:ext></dgm:extLst></dgm:dataModel>"#
+            ),
+        );
+        part("ppt/layout.xml", format!(r#"<dgm:layoutDef {dgm} uniqueId="layout"/>"#));
+        part("ppt/drawing.xml", format!(r#"<dsp:drawing {dsp} {a}><dsp:spTree>{}</dsp:spTree></dsp:drawing>"#, "<dsp:sp/>".repeat(10)));
+        let mut rels = craft_opc::RelsOut::default();
+        for (kind, target) in [("diagramData", "data.xml"), ("diagramLayout", "layout.xml"), ("diagramDrawing", "drawing.xml")] {
+            rels.add_new(&format!("{REL}/{kind}"), target, false);
+        }
+        out.rels("ppt/slide.xml", &rels);
+        let pkg = Package::open(&out.finish().unwrap()).unwrap();
+        let frame = format!(
+            r#"<p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds {dgm} r:dm="rId1" r:lo="rId2"/></a:graphicData></a:graphic></p:graphicFrame>"#
+        );
+        let slide = format!(r#"<p:spTree xmlns:p="p" {a} xmlns:r="{REL}">{}</p:spTree>"#, frame.repeat(frames));
+        let doc = parse(slide.as_bytes()).unwrap();
+        let mut imp = Imp::new(&pkg, &crate::Plain, 1, 0);
+        imp.diagrams = budget;
+        let part = Part::new(&pkg, "ppt/slide.xml", &doc);
+        let shapes = sp_tree(&mut imp, &part, &mut IdCtx::default(), &doc.root, 0);
+        let read = shapes.iter().filter(|s| matches!(&s.kind, ShapeKind::Group { children, .. } if children.len() == 10) && s.diagram.is_some());
+        (read.count(), shapes.len(), imp.warnings)
+    }
+
+    /// Frames that share one SmartArt's parts each read and keep them again, so what they read is limited over the
+    /// presentation, in shapes and in bytes. The frames past it stay, with one warning.
+    #[test]
+    fn frames_that_share_a_diagram_read_it_within_one_budget() {
+        let full = DiagramBudget::default;
+        let (read, frames, warnings) = shared_diagram(20, full());
+        assert_eq!((read, frames), (20, 20), "{warnings:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for budget in [DiagramBudget { shapes: 55, ..full() }, DiagramBudget { bytes: 10_000, ..full() }] {
+            let (read, frames, warnings) = shared_diagram(20, budget);
+            assert!(read > 0 && read < 20, "{read}");
+            assert_eq!((frames, warnings.len()), (20, 1), "{warnings:?}");
+        }
+    }
 }
