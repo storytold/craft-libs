@@ -53,7 +53,7 @@ fn a_short_cap_keeps_the_grab_area_and_gains_travel() {
         fixture.motion(MotionMode::Off).settle();
         fixture.part_rect(id.get(), Slider::THUMB).expect("the fader handle")
     };
-    let short = SliderCapLook::ShortRidged { accent: false };
+    let short = SliderCapLook::ShortRidged;
     let normal = SliderCapLook::Ridged;
     assert_eq!(at(short, 0.0), at(normal, 0.0));
     assert!(at(short, 12.0).center().y < at(normal, 12.0).center().y);

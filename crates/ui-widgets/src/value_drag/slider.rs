@@ -241,10 +241,9 @@ pub enum SliderCapLook {
     AccentRidged,
     /// A low, three-ridge face for short mixing desks. The pointer target keeps
     /// the normal cap length wherever the track has room for it.
-    ShortRidged {
-        /// Pick out the primary fader in the bank.
-        accent: bool,
-    },
+    ShortRidged,
+    /// The short ridged cap picked out in the accent, for a primary fader in a bank.
+    AccentShortRidged,
 }
 
 /// The shape of a slider's thumb.
@@ -484,14 +483,17 @@ impl Component for Slider<'_> {
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
         let cap_look = cx.env::<SliderCapLook>();
-        let (thumb, grab) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && matches!(cap_look, SliderCapLook::ShortRidged { .. }) {
+        let (thumb, grab) = if key.thumb == SliderThumb::Cap
+            && shape == KnobShape::Tab
+            && matches!(cap_look, SliderCapLook::ShortRidged | SliderCapLook::AccentShortRidged)
+        {
             let inset = if key.axis == Axis::X { Vec2::new(thumb.x * 0.25, 0.0) } else { Vec2::new(0.0, thumb.y * 0.25) };
             (thumb - inset * 2.0, inset)
         } else {
             (thumb, Vec2::ZERO)
         };
         let (cap, grip) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && cap_look != SliderCapLook::Tab {
-            let (face, grip) = track::ridged_cap(cx, matches!(cap_look, SliderCapLook::AccentRidged | SliderCapLook::ShortRidged { accent: true }));
+            let (face, grip) = track::ridged_cap(cx, matches!(cap_look, SliderCapLook::AccentRidged | SliderCapLook::AccentShortRidged));
             (face, Some(grip))
         } else {
             let mut cap = knob.clone();
