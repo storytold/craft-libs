@@ -360,9 +360,12 @@ const FULL_TONE_PATCHES: f64 = 1.5;
 /// [`FULL_TONE_PATCHES`] with [`Alike::Seen`].
 fn merge_mixed(q: Quantized, w: usize, h: usize, keep: &[[u8; 3]], alike: Alike) -> Quantized {
     let k = q.palette.len();
+    if k < 2 || q.labels.len() != w * h {
+        return q;
+    }
     // A rare colour kept on purpose (see `rare_colours`) is distinct by choice: it merges with none.
     let kept: Vec<bool> = q.palette.iter().map(|c| keep.contains(c)).collect();
-    if k < 2 || q.labels.len() != w * h {
+    if kept.iter().filter(|&&keep| !keep).take(2).count() < 2 {
         return q;
     }
     // How many pixels each colour has, and how many neighbouring pairs each pair of colours.
@@ -442,7 +445,10 @@ fn merge_mixed(q: Quantized, w: usize, h: usize, keep: &[[u8; 3]], alike: Alike)
         }
         into[i] = to;
     }
-    let labels = q.labels.iter().map(|&l| into.get(l as usize).map_or(l, |&t| t as u16)).collect();
+    let mut labels = q.labels;
+    for l in &mut labels {
+        *l = into.get(*l as usize).map_or(*l, |&t| t as u16);
+    }
     compact(labels, color.iter().map(|c| [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8]).collect())
 }
 
@@ -498,6 +504,23 @@ mod tests {
         assert_eq!(colors(blocks([131; 3]), Alike::Seen), 1);
         assert_eq!(colors(blocks([134; 3]), Alike::Rgb), 1);
         assert_eq!(colors(blocks([134; 3]), Alike::Seen), 2);
+    }
+
+    #[test]
+    fn mixed_color_merges_reuse_the_label_buffer_and_keep_transparent_pixels() {
+        let palette = vec![[128; 3], [131; 3]];
+        let mut labels: Vec<u16> = (0..8 * 8).map(|i| ((i % 8 + i / 8) % 2) as u16).collect();
+        labels[0] = TRANSPARENT;
+        let protected = merge_mixed(Quantized { labels: labels.clone(), palette: palette.clone() }, 8, 8, &palette[..1], Alike::Rgb);
+        assert_eq!(protected.palette, palette);
+        assert_eq!(protected.labels, labels);
+
+        let buffer = labels.as_ptr();
+        let merged = merge_mixed(Quantized { labels, palette }, 8, 8, &[], Alike::Rgb);
+        assert!(std::ptr::eq(merged.labels.as_ptr(), buffer));
+        assert_eq!(merged.palette.len(), 1);
+        assert_eq!(merged.labels[0], TRANSPARENT);
+        assert!(merged.labels[1..].iter().all(|&label| label == 0));
     }
 
     #[test]
