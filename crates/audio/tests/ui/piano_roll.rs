@@ -66,6 +66,8 @@ struct Setup {
     /// The gutter's keys, when the roll shows one.
     gutter: Option<RangeInclusive<u8>>,
     fit_keyboard: bool,
+    uniform_cells: bool,
+    end: Option<Tick>,
     scale: Option<([bool; 12], u8)>,
     held: Vec<u8>,
     /// Whether a cursor and its anchor are bound.
@@ -171,7 +173,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
             let Host { view, top, cursor, anchor, .. } = &mut *host;
             let view = view.get_or_insert_with(|| TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
             let mut ran = Vec::new();
-            let mut shown = TimelineView::new("Time", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), BAR * 16)
+            let mut shown = TimelineView::new("Time", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), setup.end.unwrap_or(BAR * 16))
                 .divisions(Arc::clone(divisions))
                 .time_keys(TimeKeys::Cells)
                 .show(ui, |ui, _| {
@@ -179,6 +181,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                         let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
                             .automation_key("roll")
                             .fit_keyboard(setup.fit_keyboard)
+                            .uniform_cells(setup.uniform_cells)
                             .ghosts(&setup.ghosts[..])
                             .ghosts_pickable(setup.ghosts_pickable)
                             .selection(&selection[..])
@@ -296,6 +299,21 @@ fn one_gesture(edits: &[EditEvent<NoteEdit>], phase: GesturePhase) -> EditEvent<
     let end = edits.last().cloned().expect("the gesture reported");
     assert_eq!(end.phase(), Some(phase), "the gesture ends as {phase:?}: {edits:?}");
     end
+}
+
+#[trial]
+fn uniform_grid_reports_the_same_columns_including_a_partial_last_cell() {
+    let columns = |uniform_cells, end| {
+        let roll = Roll::new(Setup { uniform_cells, end: Some(end), ..Setup::default() });
+        let tree = roll.fixture.tree();
+        let node = tree.find_key("roll").into_iter().next().expect("the roll");
+        tree.grid_of(node).column_count.expect("the grid size")
+    };
+    let full = beats(31);
+    let partial = full + Tick(1);
+    assert_eq!(columns(true, full), columns(false, full));
+    assert_eq!(columns(true, partial), columns(false, partial));
+    assert!(columns(true, partial) > columns(true, full));
 }
 
 /// The lane can show pan while the note keeps its velocity shade. Its stem still identifies the channel.

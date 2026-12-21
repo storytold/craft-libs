@@ -521,6 +521,10 @@ pub struct PianoRoll<'a> {
     /// [`PianoRollOutput::release_keyboard`] is set.
     #[prop]
     fit_keyboard: bool,
+    /// The grid has equal snap cells starting at zero. Count columns directly even when
+    /// the view is far past the last note. Leave this off for changing cell lengths.
+    #[prop]
+    uniform_cells: bool,
     /// The keys of the scale, from C, shaded in the rows.
     #[prop]
     scale: Option<[bool; 12]>,
@@ -604,6 +608,7 @@ impl<'a> PianoRoll<'a> {
             cursor_mods: NO_ALT,
             key_height: f32::NAN,
             fit_keyboard: false,
+            uniform_cells: false,
             scale: None,
             scale_root: None,
             range: None,
@@ -1880,6 +1885,11 @@ impl Component for PianoRoll<'_> {
         // The grid's rows are its keys and its columns the cells the cell cursor steps over, from the start to the end of
         // the content: none without a timeline's divisions.
         let columns = time_axis(&cx.env).zip(time_divisions(&cx.env)).map_or(0, |(axis, divisions)| {
+            if self.uniform_cells {
+                let step = divisions.cell_at(Tick::ZERO).duration.0.max(1) as u64;
+                let cells = (axis.end.0.max(0) as u64).div_ceil(step);
+                return usize::try_from(cells).unwrap_or(usize::MAX);
+            }
             let (mut at, mut cells) = (Tick::ZERO, 0);
             while at < axis.end {
                 let cell = divisions.cell_at(at);
