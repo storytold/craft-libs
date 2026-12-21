@@ -92,8 +92,10 @@ process. A folder left to be removed once its driver stops, which then cannot be
   its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
   open, is read again once the job has stopped.
-  A final list that names no file, though Windows counted completed ones, does not cost those still
-  in the scan folder: they are read before the folder is removed, and `warning` says so.
+  A final list that names no file, or fewer files than Windows counted as completed, does not cost
+  those still in the scan folder: they are read before the folder is removed, each in its place
+  among the listed pages, and `warning` says so. A counted file the driver has removed is not there
+  to read, and a scan is given no warning for that alone.
   Pages kept after a stop, a lost job or such a list are the files Windows counted as completed,
   taken in the order they were created. Microsoft does not document that files complete in that
   order: a driver that finished a later file first could leave an unfinished page among those kept,
@@ -177,6 +179,11 @@ milestone and admission exception await maintainer confirmation. No exception to
   session is opened to infer what happened during a scan. A feeder's own duplex switch is read
   again when the job is prepared: the job is refused if it changed since the scanner was opened,
   and the scan reports its source as unconfirmed, as the switch can change again before the scan.
+- `SaneScanner::open` and `SaneScanner::prepare` start the driver to read and try the scanner's
+  settings, so they take the device's slot first, under the driver's own name and a device ID given
+  with `with_device_id`. They return `Busy` while a job of the device runs in this process, and
+  `CheckRequired` while a job that may still be running waits for its check. A rest after a failed
+  job does not refuse them.
 - A completed SANE page that is missing or cannot be read is the scan's failure, said once in
   `warning`. The pages the driver completed after it are still returned, and their names show the gap.
   A SANE driver that says the feeder is out of documents and then fails, with any exit status but 7,

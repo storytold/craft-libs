@@ -258,8 +258,9 @@ impl DriverChild {
             {
                 let dir = std::path::absolute(dir)?;
                 // A page path the system cannot open is refused here, before the driver is given it: the file names it
-                // makes (the folder, then `/page-000001.png`) must stay under PATH_MAX, 4096 bytes on Linux with the NUL.
-                if dir.as_os_str().len() + "/page-000001.png".len() >= 4096 {
+                // makes (the folder, then `/page-000001.png`, with `.part` while the page is written) must stay under
+                // PATH_MAX, 4096 bytes on Linux with the NUL.
+                if dir.as_os_str().len() + "/page-000001.png.part".len() >= 4096 {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "The scan folder's path is too long for the Linux scanner driver."));
                 }
                 let mut pattern = b"--batch=".to_vec();
@@ -622,6 +623,11 @@ pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Discovery and option inspection never feed paper. Drain both pipes while waiting for the driver.
 pub(super) fn query(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, ScanError> {
     query_command(command().args(args), cancelled, QUERY_TIMEOUT)
+}
+
+/// [`query`] of a device whose slot `lease` holds: a driver still stopping keeps the slot until it has ended.
+pub(super) fn query_holding(args: &[String], cancelled: &dyn Fn() -> bool, lease: &mut Option<Lease>) -> Result<String, ScanError> {
+    query_with_lease(command().args(args), cancelled, QUERY_TIMEOUT, lease)
 }
 
 pub(super) fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, ScanError> {
