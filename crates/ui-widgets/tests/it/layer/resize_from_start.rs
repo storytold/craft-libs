@@ -34,7 +34,7 @@ fn rig_with_minimum(minimum: Option<Rc<Cell<Vec2>>>, resize_from_start: bool) ->
                 .overlay(|overlay| {
                     let overlay = match overlay.place.clone() {
                         Place::Anchored { anchor, .. } => overlay
-                            .place(Place::anchored(anchor, Side::Below, Align::Center))
+                            .place(Place::anchored(anchor, Side::Below, if resize_from_start { Align::Center } else { Align::Start }))
                             .opening_size(Vec2::new(200.0, 160.0))
                             .resize_from_start(resize_from_start),
                         _ => overlay,
