@@ -619,6 +619,81 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     Ok(out)
 }
 
+// Reuse the FITS card parser when a PDS4 label describes the same image.
+// Check the stored representation before applying either display convention.
+#[cfg(all(feature = "pds4", not(all(target_arch = "wasm32", feature = "web-lean"))))]
+pub(crate) fn check_pds_image(
+    file: &[u8],
+    header: std::ops::Range<usize>,
+    lengths: &[u64],
+    bitpix: i64,
+    scaling: (f64, f64),
+    flags: &[f64],
+) -> Result<(), CodecError> {
+    let bad = || err("FITS header disagrees with the PDS4 array");
+    if !header.start.is_multiple_of(BLOCK) || !header.end.is_multiple_of(BLOCK) || header.len() > 1 << 20 || !file.len().is_multiple_of(BLOCK) {
+        return Err(bad());
+    }
+    let bytes = file.get(header.clone()).ok_or_else(bad)?;
+    let h = parse_header(bytes, 0)?;
+    let primary = header.start == 0;
+    if h.data_start != bytes.len()
+        || !bytes.starts_with(if primary { b"SIMPLE  = " } else { b"XTENSION= " })
+        || (primary && !h.logical("SIMPLE"))
+        || (!primary && h.string("XTENSION") != Some("IMAGE"))
+        || h.index.contains_key(if primary { "XTENSION" } else { "SIMPLE" })
+        || h.int("BITPIX") != Some(bitpix)
+        || axes(&h)? != lengths
+        || h.index.contains_key("ZIMAGE")
+        || h.index.contains_key("GROUPS")
+    {
+        return Err(bad());
+    }
+    let mut required = vec![if primary { "SIMPLE" } else { "XTENSION" }, "BITPIX", "NAXIS", "NAXIS1", "NAXIS2"];
+    if lengths.len() == 3 {
+        required.push("NAXIS3");
+    }
+    if !primary {
+        required.extend(["PCOUNT", "GCOUNT"]);
+    }
+    for (i, k) in required.iter().enumerate() {
+        if h.index.get(*k) != Some(&i) {
+            return Err(bad());
+        }
+    }
+    for (i, c) in h.cards.iter().enumerate() {
+        if c.key.starts_with("NAXIS") && !required.contains(&c.key.as_str()) {
+            return Err(bad());
+        }
+        if !c.hierarch
+            && (matches!(c.key.as_str(), "SIMPLE" | "XTENSION" | "BITPIX" | "BSCALE" | "BZERO" | "BLANK" | "PCOUNT" | "GCOUNT")
+                || c.key.starts_with("NAXIS"))
+            && (h.index.get(&c.key) != Some(&i) || c.value.is_none())
+        {
+            return Err(bad());
+        }
+    }
+    for (k, val, default) in [("BSCALE", scaling.0, 1.0), ("BZERO", scaling.1, 0.0)] {
+        let declared = if h.index.contains_key(k) { h.float(k).ok_or_else(bad)? } else { default };
+        if declared != val {
+            return Err(bad());
+        }
+    }
+    for (k, val) in [("PCOUNT", 0), ("GCOUNT", 1)] {
+        if (!primary || h.index.contains_key(k)) && h.int(k) != Some(val) {
+            return Err(bad());
+        }
+    }
+    if h.index.contains_key("BLANK") && (bitpix < 0 || !h.int("BLANK").is_some_and(|v| flags.contains(&(v as f64)))) {
+        return Err(bad());
+    }
+    let len = usize::try_from(data_len(&h, bitpix)?).map_err(|_| bad())?;
+    if header.end.checked_add(len).is_none_or(|end| end > file.len()) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,8 @@ workspace = true
 
 [features]
 corpus = []
+# Explicit reader for a detached XML label and caller-supplied files.
+pds4 = ["dep:craft-xml", "dep:md5", "fits"]
 # Every codec below is on by default; a build that never reads or writes a format can turn
 # `default-features` off and list the ones it needs. A format left out is still detected, and
 # reading or writing it returns `CodecError::Unsupported` naming the feature.
@@ -59,6 +61,8 @@ craft-color = { workspace = true }
 # The HLG OOTF and its inverse (`hlg::Ootf`), which the HLG decode and the AVIF HLG encode use.
 craft-color-transform = { workspace = true }
 craft-dds = { workspace = true }
+craft-xml = { workspace = true, optional = true }
+md5 = { workspace = true, optional = true }
 crc32fast = "1.5"
 thiserror = { workspace = true }
 bytemuck = { workspace = true }
