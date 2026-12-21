@@ -172,8 +172,10 @@ fn number_wheel_grid_lands_without_focus_and_preserves_explicit_offsets() {
         assert_eq!(turn(NumberWheelSteps::Grid, false, lines, Modifiers::NONE), result);
     }
     assert_eq!(turn(NumberWheelSteps::Grid, false, 1.0, Modifiers::ALT), 30.3);
-    assert_eq!(turn(NumberWheelSteps::Offset, false, 1.0, Modifiers::NONE), 31.25);
-    assert_eq!(turn(NumberWheelSteps::Grid, true, 1.0, Modifiers::NONE), 31.25);
+    // The default shown-unit offset rounds to the fine step (a tenth here).
+    let offset = turn(NumberWheelSteps::Offset, false, 1.0, Modifiers::NONE);
+    assert_eq!(offset, 31.3);
+    assert_eq!(turn(NumberWheelSteps::Grid, true, 1.0, Modifiers::NONE), offset);
 }
 
 /// A slider field passes `whole_steps` to its number field, a length one included.

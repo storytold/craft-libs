@@ -204,7 +204,7 @@ impl crate::runtime::env::EnvValue for NumberKeys {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum NumberWheelSteps {
-    /// Add the wheel step to the current value, retaining its fraction.
+    /// Add the wheel step to the current value using the field's existing offset precision.
     #[default]
     Offset,
     /// Land on the next multiple of the step in the wheel's direction, as the ordinary arrow key does.
