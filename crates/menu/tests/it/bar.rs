@@ -230,6 +230,30 @@ fn a_keep_open_row_runs_and_leaves_the_menu_open() {
     assert!(fixture.by_label("Copy").is_none(), "an ordinary row closes the menu");
 }
 
+/// The app answers a kept-open row by changing the menu under it (Show All Menu Items shows the hidden rows and goes
+/// away): the menu stays open with the new rows.
+#[trial]
+fn a_menu_stays_open_when_its_kept_open_row_changes_it() {
+    let edit = |rows: Vec<Node>| Tracked::new(MenuBar::new(vec![Menu::new("Edit", rows)]));
+    let bar = std::rc::Rc::new(std::cell::RefCell::new(edit(vec![
+        Item::new("edit.copy", "Copy").into(),
+        Item::new("edit.show_all", "Show All Menu Items").keep_open(true).into(),
+    ])));
+    let shown = std::rc::Rc::clone(&bar);
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&shown.borrow()).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let title = fixture.by_label("Edit").expect("Edit title");
+    fixture.click(&title).settle();
+    let show_all = fixture.by_label("Show All Menu Items").expect("the kept-open row");
+    fixture.click(&show_all).settle();
+    *bar.borrow_mut() = edit(vec![Item::new("edit.copy", "Copy").into(), Item::new("edit.fade", "Fade").into()]);
+    fixture.settle();
+    assert!(fixture.by_label("Fade").is_some(), "the menu stays open and shows the row that was hidden");
+    assert!(fixture.by_label("Show All Menu Items").is_none(), "the row that ran is gone");
+}
+
 /// A row's detail is a second line under its label, which makes the row taller, and its accessible description.
 #[trial]
 fn a_rows_detail_is_a_line_under_the_label_and_its_description() {
