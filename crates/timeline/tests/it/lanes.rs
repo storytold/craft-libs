@@ -623,6 +623,50 @@ fn a_lane_reports_the_time_and_level_under_the_pointer() {
     assert_eq!(hover_at(&mut fixture, pos2(time.center().x, time.bottom() + 20.0)), None, "off the lane it reports nothing");
 }
 
+/// A lane may stretch one clip past its source bounds and trim its neighbour normally.
+#[trial]
+fn selected_edges_stretch_past_the_source_and_commit_the_release_position() {
+    use craft_timeline::ui::{ClipLane, TimelineTool};
+    use craft_timeline::{ClipEdge, ClipEdit, ClipId, ClipInfo, TrackId, TrimKind};
+    for tool in [TimelineTool::Draw, TimelineTool::Selection] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let captured = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = |id, name, from, to| {
+                let range = TimeRange::from_bounds(seconds(from), seconds(to));
+                ClipInfo { id: ClipId(id), track: TrackId(1), range, source: Some(range), name, enabled: true, ..Default::default() }
+            };
+            let clips = [clip(1, "Stretch", 2.0, 4.0), clip(2, "Trim", 6.0, 8.0)];
+            let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+            TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+                let lane = ClipLane::new(&clips).tool(tool).stretch_edges(&|id| id == ClipId(1));
+                if let Some(EditEvent::Commit { after: ClipEdit::Trim { clip, edge, kind, delta, .. }, .. }) = lane.show(ui).edit {
+                    captured.borrow_mut().push((clip, edge, kind, delta));
+                }
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let body = fixture.by_label("Stretch").expect("the stretching clip").rect;
+        for (from, direction) in [(body.left_center() + vec2(2.0, 0.0), -1.0), (body.right_center() - vec2(2.0, 0.0), 1.0)] {
+            fixture.drag_hold_at(from, vec2(direction * 40.0, 0.0));
+            fixture.release_at(from + vec2(direction * 80.0, 0.0)).settle();
+        }
+        let other = fixture.by_label("Trim").expect("the ordinary clip").rect;
+        fixture.drag_at(other.left_center() + vec2(2.0, 0.0), vec2(40.0, 0.0)).settle();
+        let events = seen.borrow();
+        let [
+            (ClipId(1), ClipEdge::In, TrimKind::Stretch, left),
+            (ClipId(1), ClipEdge::Out, TrimKind::Stretch, right),
+            (ClipId(2), ClipEdge::In, TrimKind::Trim, trimmed),
+        ] = events.as_slice()
+        else {
+            panic!("expected two stretches and one trim with {tool:?}: {events:?}");
+        };
+        assert!(*left < -seconds(0.75) && *right > seconds(0.75), "both stretches include the last move: {events:?}");
+        assert!(*trimmed > Tick::ZERO);
+    }
+}
+
 /// A lane with a modifier tool takes the tool of the modifiers a press went down with and keeps it to the press's end:
 /// a body drag begun with Shift slips (Shift's tool) even after Shift is let go, and one begun without it moves. The
 /// cursor over a clip follows the held modifiers while no press runs.

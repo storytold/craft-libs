@@ -1132,6 +1132,11 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
+    /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
+    /// The lane keeps its body tool, gain and fade handles and value lines. The choice is latched
+    /// on press, and the final position on release is included in the stretch.
+    #[prop(must_use)]
+    stretch_edges: Option<&'a dyn Fn(ClipId) -> bool>,
     /// The snap targets for drags; `None` turns snapping off.
     #[prop(optional)]
     snap: Option<&'a SnapTargets>,
@@ -1288,6 +1293,7 @@ impl<'a> ClipLane<'a> {
             tool: TimelineTool::Selection,
             backdrop_cursor: None,
             no_modifier_trims: false,
+            stretch_edges: None,
             snap: None,
             locked: false,
             selection: &[],
@@ -1396,6 +1402,7 @@ impl<'a> ClipLane<'a> {
             lane,
             zones: look.zones,
             no_modifier_trims: self.no_modifier_trims,
+            stretch_edges: self.stretch_edges,
             tool: self.tool,
             snap: self.snap,
             tolerance: look.snap_reach,
@@ -2763,6 +2770,7 @@ struct Lane<'a> {
     lane: Rect,
     zones: EdgeZones,
     no_modifier_trims: bool,
+    stretch_edges: Option<&'a dyn Fn(ClipId) -> bool>,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
     tolerance: f32,
@@ -2994,6 +3002,11 @@ impl Lane<'_> {
         }
     }
 
+    /// The host can stretch a subset of the clips in a lane that otherwise trims normally.
+    fn trim_kind(&self, clip: ClipId, kind: TrimKind) -> TrimKind {
+        if kind == TrimKind::Trim && self.stretch_edges.is_some_and(|stretch| stretch(clip)) { TrimKind::Stretch } else { kind }
+    }
+
     /// What a press of the tool at `x` grabs (FilmCraft `timeline_hit.rs:283` `grab_at`): the edge and the trim
     /// [`edge_trim`] gives the tool there, else the body under the pointer.
     fn grab(&self, x: f32, mods: craft_keymap::Mods) -> Grab {
@@ -3006,7 +3019,7 @@ impl Lane<'_> {
         let trim = edge_trim(self.tool, mods.cmd, mods.shift, self.no_modifier_trims, hit.distance, partner.is_some(), &self.zones);
         match trim {
             Some(_) if !self.tool.trims_edge(hit.edge) => Grab::Body(hit.clip),
-            Some(kind) => Grab::Edge { clip: hit.clip, edge: hit.edge, kind, partner },
+            Some(kind) => Grab::Edge { clip: hit.clip, edge: hit.edge, kind: self.trim_kind(hit.clip, kind), partner },
             None => Grab::Body(hit.clip),
         }
     }
@@ -3030,7 +3043,7 @@ impl Lane<'_> {
             };
             let kind = edge_trim(tool, false, false, self.no_modifier_trims, hit.distance, partner.is_some(), &self.zones).unwrap_or(TrimKind::Trim);
             let rect = self.body(info).unwrap_or(self.lane);
-            return Some((ContextTarget::Edge { clip: hit.clip, edge: hit.edge, kind }, rect, pointer));
+            return Some((ContextTarget::Edge { clip: hit.clip, edge: hit.edge, kind: self.trim_kind(hit.clip, kind) }, rect, pointer));
         }
         if let Some(info) = self.clip_at(x).and_then(|clip| self.info(clip)) {
             return Some((ContextTarget::Clip(info.id), self.body(info)?, pointer));
