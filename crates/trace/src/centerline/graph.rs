@@ -80,6 +80,7 @@ fn build_nodes(g: &Grid, dist: &[f32], degree: &[u8], max_nodes: usize) -> Optio
     let dval = |i: usize| f64::from(dist.get(i).copied().unwrap_or(0.0)).sqrt();
     let mut node_of = vec![usize::MAX; g.on.len()];
     let mut graph = Graph::default();
+    let mut members = Vec::new();
     // Ends on their own; touching junction pixels together, deepest pixel first on ties.
     for i in g.interior() {
         let pixel_degree = *degree.get(i)?;
@@ -95,7 +96,8 @@ fn build_nodes(g: &Grid, dist: &[f32], degree: &[u8], max_nodes: usize) -> Optio
         }
         let id = graph.nodes.len();
         *node_of.get_mut(i)? = id;
-        let mut members = vec![i];
+        members.clear();
+        members.push(i);
         if pixel_degree > 2 {
             let mut cursor = 0;
             while let Some(&pixel) = members.get(cursor) {
@@ -108,7 +110,7 @@ fn build_nodes(g: &Grid, dist: &[f32], degree: &[u8], max_nodes: usize) -> Optio
                 }
             }
         }
-        let best = members.into_iter().max_by(|&a, &b| dval(a).total_cmp(&dval(b)).then(b.cmp(&a)))?;
+        let best = members.iter().copied().max_by(|&a, &b| dval(a).total_cmp(&dval(b)).then(b.cmp(&a)))?;
         graph.nodes.push(Node { pos: g.centre(best), r: (dval(best) - 0.5).max(0.5), junction: pixel_degree > 2 });
     }
     Some((node_of, graph))

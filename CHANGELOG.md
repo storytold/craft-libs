@@ -12,6 +12,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
   the shape.
 
+### craft-pathops: gap bridges between closed contours that touch elsewhere
+
+- `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
+  contours that touch somewhere else, when the space between them widens past the gap on both sides of the approach
+  before they touch. Two contours that touched anywhere got no bridge at all, so after a Shape Builder merge left an
+  outline touching its neighbors at one point, the pockets it closed off ran together into one region.
+- A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
+  bridge, nor does a channel that an open path already runs across.
+
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
 - On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each

@@ -215,6 +215,19 @@ impl crate::runtime::env::EnvValue for NumberKeys {
     }
 }
 
+/// How ordinary number fields in a host's scope land on a wheel step. The host sets it in
+/// `Overrides::values`; it affects the wheel alone, with typed precision and key steps unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum NumberWheelSteps {
+    /// Add the wheel step to the current value using the field's existing offset precision.
+    #[default]
+    Offset,
+    /// Land on the next multiple of the step in the wheel's direction, as the ordinary arrow key does.
+    /// Custom steppers and fields that explicitly keep offsets or exact stored precision retain their behavior.
+    Grid,
+}
+
 /// The placeholder of a mixed field.
 const BLANK: &str = "\u{2014}";
 
@@ -1554,6 +1567,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         next.is_some()
     }
 
+    /// A field's explicit whole-step mode wins. A host may otherwise opt ordinary fields into grid landing
+    /// without changing the precise offset policies or custom steppers already chosen by their callers.
+    fn wheel_steps_on_grid(&self, cx: &Cx<'_, Self>) -> bool {
+        self.whole_steps
+            || (cx.env.get::<NumberWheelSteps>() == NumberWheelSteps::Grid
+                && !self.step_keeps_decimals
+                && !self.round_trip_f32
+                && matches!(self.offset_precision, OffsetPrecision::Shown))
+    }
+
     fn wheel_move(&mut self, cx: &mut Cx<'_, Self>, rule: &Rule, fine_shows: bool, refused: bool) {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
@@ -1619,10 +1642,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     }
                     (next != from).then(|| self.store_landing(next)).and_then(|next| self.write_number(next)).map(V::of_number)
                 }
-                None if self.whole_steps => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
+                None if self.wheel_steps_on_grid(cx) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
                     .and_then(|turn| {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
-                        let scale = turn.scale.max(1.0);
+                        let scale = if self.whole_steps { turn.scale.max(1.0) } else { turn.scale };
                         let next = if whole_popup {
                             self.whole_popup_step(rule, from, notches, scale, false)?
                         } else {

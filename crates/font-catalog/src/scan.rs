@@ -34,7 +34,7 @@ pub struct LocalizedName {
     pub name: String,
 }
 
-/// The kind of outlines a face draws: the first of its outline tables found.
+/// The face's glyph representation, preferring the first of its outline tables found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Outlines {
@@ -46,12 +46,14 @@ pub enum Outlines {
     Cff2,
     /// `VARC` table (composite variable glyphs).
     Composite,
+    /// A face without outlines that provides color bitmap strikes for an app that supports them.
+    ColorBitmap,
 }
 
 impl Outlines {
     /// The outlines of a face that has the tables `has` reports, in the order of the outline
-    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. `None` when it has none: a face with none (outlines
-    /// in Apple's `hvgl` table, bitmaps only) draws nothing and is left out.
+    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. Returns `None` when it has none. Default catalog
+    /// discovery only includes faces with outlines in these tables.
     pub(crate) fn of(has: impl Fn(&[u8; 4]) -> bool) -> Option<Self> {
         [(b"glyf", Self::TrueType), (b"CFF ", Self::Cff), (b"CFF2", Self::Cff2), (b"VARC", Self::Composite)]
             .into_iter()
@@ -92,7 +94,7 @@ pub struct FaceInfo {
     pub variations: Vec<([u8; 4], f32)>,
     /// The face has variation axes.
     pub variable: bool,
-    /// The kind of outlines the face draws.
+    /// The kind of glyphs the face draws.
     pub outlines: Outlines,
     /// The OS/2 `fsType` embedding permissions (0 without an OS/2 table).
     pub fs_type: u16,
@@ -658,9 +660,28 @@ pub(crate) fn face_count(data: &[u8]) -> u32 {
 
 /// The faces of every font in `data`, at most `max_faces` font faces read.
 pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
+    data_faces_with_color_bitmaps(data, max_faces, path, source, false)
+}
+
+/// Read byte-backed faces for an app that explicitly supports color bitmap glyphs.
+pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source, color_bitmaps: bool) -> Vec<Face> {
+    use skrifa::bitmap::{BitmapFormat, BitmapStrikes};
+
     (0..face_count(data).min(max_faces))
         .filter_map(|i| Some((i, skrifa::FontRef::from_index(data, i).ok()?)))
-        .filter_map(|(i, f)| Some((i, Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some())?, f)))
+        .filter_map(|(i, f)| {
+            let kind = Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some()).or_else(|| {
+                if !color_bitmaps {
+                    return None;
+                }
+                [BitmapFormat::Sbix, BitmapFormat::Cbdt]
+                    .into_iter()
+                    .filter_map(|format| BitmapStrikes::with_format(&f, format))
+                    .find(|strikes| !strikes.is_empty())
+                    .map(|_| Outlines::ColorBitmap)
+            })?;
+            Some((i, kind, f))
+        })
         .flat_map(|(i, outlines, f)| font_faces(&f, outlines, i, path, source))
         .collect()
 }

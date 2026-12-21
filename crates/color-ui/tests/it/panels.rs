@@ -2680,6 +2680,8 @@ fn opt_in_reports_only_rejected_swatch_and_group_renames() {
         (true, &red, "Rose", false),
         (true, &basics, "Other", false),
         (true, &red, " Red ", false),
+        (true, &red, "Red", false),
+        (true, &basics, "Basics", false),
         (true, &red, "Coral", true),
         (true, &basics, "Favorites", true),
     ] {
@@ -2690,9 +2692,14 @@ fn opt_in_reports_only_rejected_swatch_and_group_renames() {
         let renames = Rc::new(RefCell::new(Vec::new()));
         let (held, seen_edits, seen_renames) = (Rc::clone(&state), Rc::clone(&edits), Rc::clone(&renames));
         let groups = groups.clone();
+        let translated = matches!(name, "Red" | "Basics");
+        let labels = std::collections::BTreeMap::from([(red.clone(), "Translated Red".into()), (basics.clone(), "Translated Basics".into())]);
         let mut fixture = Fixture::new(move |ui| {
             let mut current = held.borrow_mut();
             let mut panel = SwatchesPanel::new(&groups, Bind::bound(&mut *current), RED);
+            if translated {
+                panel = panel.labels(&labels);
+            }
             if opt_in {
                 panel = panel.report_invalid_renames(true);
             }
@@ -2704,7 +2711,12 @@ fn opt_in_reports_only_rejected_swatch_and_group_renames() {
             }));
         });
         fixture.room(Vec2::new(320.0, 400.0)).settle();
-        let label = if key == &red { "Red" } else { "Basics" };
+        let label = match (key == &red, translated) {
+            (true, false) => "Red",
+            (false, false) => "Basics",
+            (true, true) => "Translated Red",
+            (false, true) => "Translated Basics",
+        };
         let tree = fixture.tree();
         let row = tree
             .with_role(Role::TREE_ITEM)
