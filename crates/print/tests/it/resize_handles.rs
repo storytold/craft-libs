@@ -91,7 +91,7 @@ fn a_resize_keeps_its_initial_anchor_through_feedback_and_off_paper_release() {
     p.fixture.frame(vec![pointer::moved(from + off_paper)]);
     p.fixture.release_at(from + off_paper);
     let final_proposal = *p.proposals.borrow().last().expect("release reports the last displacement");
-    assert!(final_proposal.finished);
+    assert!(final_proposal.finished && !final_proposal.cancelled);
     assert_eq!(final_proposal.image, IMAGE);
     assert!((final_proposal.delta - off_paper / scale).length() < 0.1);
     assert_eq!(p.moves.get(), 0, "a resize never also moves the whole image");
@@ -113,4 +113,68 @@ fn a_focused_corner_supports_proportional_keyboard_steps() {
     p.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     let step = *p.proposals.borrow().last().unwrap();
     assert!(step.delta.x > 0.0 && step.delta.y > 0.0, "the selected corner moves back toward the anchor");
+}
+
+#[trial]
+fn resize_labels_do_not_extend_the_public_dialog_word_set() {
+    use craft_print::ui::PrintDialogWords;
+    use craft_ui::runtime::env::WordSet as _;
+    // Downstream exhaustive patterns must keep compiling, including the words! generation field.
+    let PrintDialogWords {
+        title: _,
+        title_document: _,
+        print: _,
+        done: _,
+        preview: _,
+        printer_setup: _,
+        image_box,
+        sections: _,
+        preset: _,
+        custom: _,
+        preset_name: _,
+        save_preset: _,
+        previous: _,
+        next: _,
+        sheet_of: _,
+        __words: _,
+    } = PrintDialogWords::english();
+    assert_eq!(image_box.as_str(), "Image box");
+}
+
+#[trial]
+fn page_down_scrolls_the_dialog_while_a_corner_is_focused() {
+    let mut p = preview(true, IMAGE);
+    p.fixture.room(vec2(1400.0, 320.0)).settle();
+    let name = "Resize from top left";
+    let corner = p.fixture.by_label(name).unwrap();
+    p.fixture.click(&corner).settle();
+    assert!(p.fixture.focused().is_some());
+    let before = p.fixture.by_label(name).unwrap().center().y;
+    p.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    let after = p.fixture.by_label(name).unwrap().center().y;
+    assert!(after < before, "Page Down should scroll the preview: {before} -> {after}");
+    assert!(p.proposals.borrow().is_empty());
+}
+
+#[trial]
+fn escape_ends_a_resize_and_restores_the_starting_box() {
+    let mut p = preview(true, IMAGE);
+    let from = p.fixture.by_label("Resize from bottom right").unwrap().center();
+    p.fixture.drag_hold_at(from, vec2(50.0, 20.0));
+    assert!(!p.proposals.borrow().last().unwrap().finished);
+    p.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let cancelled = *p.proposals.borrow().last().unwrap();
+    assert!(cancelled.finished && cancelled.cancelled);
+    assert_eq!(cancelled.image, IMAGE);
+    assert_eq!(cancelled.delta, egui::Vec2::ZERO);
+    assert_eq!(p.proposals.borrow().iter().filter(|proposal| proposal.finished).count(), 1);
+}
+
+#[trial]
+fn a_small_image_keeps_a_movable_centre_between_the_handles() {
+    let mut p = preview(true, Rect::from_min_size(IMAGE.min, vec2(18.0, 18.0)));
+    let from = p.fixture.by_label("Image box").unwrap().center();
+    p.fixture.drag_at(from, vec2(32.0, 20.0)).settle();
+    assert!(p.moves.get() > 0);
+    assert!(p.proposals.borrow().is_empty());
 }

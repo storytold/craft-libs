@@ -56,10 +56,6 @@ craft_ui::words! {
         preview: "printDialog.preview" = "Print preview image";
         printer_setup: "printDialog.printerSetup" = "Printer Setup";
         image_box: "printDialog.imageBox" = "Image box";
-        resize_top_left: "printDialog.resizeTopLeft" = "Resize from top left";
-        resize_top_right: "printDialog.resizeTopRight" = "Resize from top right";
-        resize_bottom_right: "printDialog.resizeBottomRight" = "Resize from bottom right";
-        resize_bottom_left: "printDialog.resizeBottomLeft" = "Resize from bottom left";
         sections: "printDialog.sections" = "Sections";
         preset: "printDialog.preset" = "Print Preset";
         custom: "printDialog.custom" = "[Custom]";
@@ -68,6 +64,15 @@ craft_ui::words! {
         previous: "printDialog.previous" = "Previous";
         next: "printDialog.next" = "Next";
         sheet_of: template "printDialog.sheetOf" = "{n} of {count}";
+    }
+}
+
+craft_ui::words! {
+    struct PrintResizeWords {
+        resize_top_left: "printDialog.resizeTopLeft" = "Resize from top left";
+        resize_top_right: "printDialog.resizeTopRight" = "Resize from top right";
+        resize_bottom_right: "printDialog.resizeBottomRight" = "Resize from bottom right";
+        resize_bottom_left: "printDialog.resizeBottomLeft" = "Resize from bottom left";
     }
 }
 
@@ -613,8 +618,11 @@ impl Component for PrintPreview<'_> {
         let part = cx.part(IMAGE, frame).sense(Sense::DRAG).pointer_only("the Position and Size rows place the image");
         part.cursor(CursorIcon::Move);
         if self.sheet.resize_image && frame.is_finite() && frame.is_positive() {
+            // Keep the full hit target but shift it outwards on small previews so the centre still moves the image.
+            let target = Vec2::splat(cx.style.handle_hit);
+            let centres = frame.expand2((target * 0.5 - frame.size() * 0.25).max(Vec2::ZERO));
             for corner in PrintCorner::ALL {
-                let hit = Rect::from_center_size(corner.point(frame), Vec2::splat(cx.style.handle_hit));
+                let hit = Rect::from_center_size(corner.point(centres), target);
                 cx.part(corner.key(), hit)
                     .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
@@ -676,6 +684,7 @@ impl Component for PrintPreview<'_> {
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
         if self.sheet.resize_image {
+            let words = cx.words::<PrintResizeWords>();
             for (corner, name) in PrintCorner::ALL.into_iter().zip([
                 words.resize_top_left.clone(),
                 words.resize_top_right.clone(),

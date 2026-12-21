@@ -69,8 +69,11 @@ pub struct PrintResize {
     pub corner: PrintCorner,
     /// Displacement in paper points, with X increasing right and Y increasing down.
     pub delta: Vec2,
-    /// The pointer was released, or the proposal is a discrete keyboard or accessibility step.
+    /// The gesture ended, or the proposal is a discrete keyboard or accessibility step.
     pub finished: bool,
+    /// The drag was interrupted. Restore the starting image box and discard the gesture.
+    /// A cancelled proposal is always finished and has zero displacement.
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +107,7 @@ pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image:
         if let Some(drag) = drag {
             if drag.place != place || matches!(phase, PressPhase::Cancel { .. } | PressPhase::Idle | PressPhase::Hover) {
                 cx.memory::<ResizeMemory>().drag = None;
+                return Some(PrintResize { image: drag.image, corner, delta: Vec2::ZERO, finished: true, cancelled: true });
             } else if let PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } =
                 phase
                 && start.button == PointerButton::Primary
@@ -119,7 +123,7 @@ pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image:
                 if !finished {
                     cx.memory::<ResizeMemory>().drag = Some(Drag { last: delta, ..drag });
                 }
-                return Some(PrintResize { image: drag.image, corner, delta, finished });
+                return Some(PrintResize { image: drag.image, corner, delta, finished, cancelled: false });
             }
         }
     }
@@ -134,16 +138,14 @@ pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image:
     }
     let focused = cx.active_part()?;
     let corner = PrintCorner::ALL.into_iter().find(|corner| focused.key == corner.key())?;
-    let (direction, _) = cx.intents().take_move()?;
-    let step = match direction {
-        NavMove::Forward | NavMove::Up => 1.0,
-        NavMove::Back | NavMove::Down => -1.0,
-        _ => return None,
-    };
+    // Page and boundary keys belong to the surrounding scroll owner.
+    let (direction, _) =
+        cx.intents().take_move_where(|direction, _| matches!(direction, NavMove::Forward | NavMove::Up | NavMove::Back | NavMove::Down))?;
+    let step = if matches!(direction, NavMove::Forward | NavMove::Up) { 1.0 } else { -1.0 };
     Some(resize_step(image, corner, step))
 }
 
 fn resize_step(image: Rect, corner: PrintCorner, points: f32) -> PrintResize {
     let delta = (corner.point(image) - corner.anchor(image)).normalized() * points;
-    PrintResize { image, corner, delta, finished: true }
+    PrintResize { image, corner, delta, finished: true, cancelled: false }
 }
