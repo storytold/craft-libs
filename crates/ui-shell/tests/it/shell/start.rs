@@ -1138,6 +1138,47 @@ fn desktop_home_recent_cards_give_the_picture_and_caption_room() {
     assert_eq!(*log.borrow(), vec![StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))]);
 }
 
+/// A Home page asked to stand on the start page surface fills its room with `surface.page`, not the canvas surround, so
+/// an app can change its pasteboard grey and keep its start page's.
+#[trial]
+fn a_home_page_on_the_start_page_fills_its_room_with_the_page_surface() {
+    use craft_theme::ThemeId;
+    use craft_ui::testing::Frames;
+    use egui::{Color32, Shape, vec2};
+
+    let backdrop = |on_page: bool| {
+        let mut frames = Frames::new();
+        // A theme whose start page grey differs from its canvas grey.
+        frames.root(RootEnv::default().theme(ThemeId::parse("craft.vectorcraft-modern").expect("a valid id")).mode(craft_theme::Mode::Light));
+        frames.screen(vec2(1100.0, 700.0));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let (mut canvas, mut page) = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            let colors = &Env::of(ui).tokens.color.surface;
+            canvas = Color32::from(craft_theme::Srgba::from(colors.canvas));
+            page = Color32::from(craft_theme::Srgba::from(colors.page));
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]);
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
+        });
+        let mut paint = frames.take_paint().expect("the frame drew Home");
+        paint.textures_delta.clear();
+        let fill = paint
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.rect.width() > 1000.0 && rect.rect.height() > 600.0 && rect.fill.a() != 0 => Some(rect.fill),
+                _ => None,
+            })
+            .expect("a fill across the page's room");
+        (fill, canvas, page)
+    };
+    let (surround, canvas, page) = backdrop(false);
+    assert_ne!(canvas, page, "the theme's start page and canvas greys differ");
+    assert_eq!(surround, canvas, "by default Home stands on the canvas surround");
+    assert_eq!(backdrop(true).0, page, "asked to, Home stands on the start page surface");
+}
+
 /// The Home surround can have the same colour as ordinary separators. The title and drop card still need visible ink.
 #[trial]
 fn the_home_title_and_drop_card_keep_their_outlines_visible() {

@@ -431,6 +431,11 @@ pub struct StartScreen<'a> {
     /// the picture. By default a card shows the whole name.
     #[prop(flag)]
     recent_type_badges: bool,
+    /// The page stands on the start page surface (`surface.page`) in every layout, with the theme's pattern over it,
+    /// not on the canvas surround: for an app whose start page keeps its own grey when its pasteboard grey changes. By
+    /// default only a [`StartLayout::Column`] page stands on the page surface.
+    #[prop(flag)]
+    on_start_page: bool,
     /// PdfCraft's section look: the Recent, Pinned Folders and Templates headings in the heading strength and quiet,
     /// a ghost Pin Folder button, and a Clear button among Recent's controls that reports
     /// [`StartAction::ClearRecent`]. By default the sections keep their plain titles and buttons and Recent has no
@@ -539,6 +544,7 @@ impl<'a> StartScreen<'a> {
             recent_rows: RecentRows::default(),
             recent_icon: None,
             recent_type_badges: false,
+            on_start_page: false,
             heading_sections: false,
             pinned_first: false,
             sections: Vec::new(),
@@ -795,6 +801,7 @@ impl StartScreen<'_> {
             recent_rows,
             recent_icon,
             recent_type_badges,
+            on_start_page,
             heading_sections,
             pinned_first,
             sections,
@@ -830,11 +837,16 @@ impl StartScreen<'_> {
         let sort = RefCell::new(sort);
 
         let room = ui.available_rect_before_wrap();
-        // The page's surround is square; a Column page stands on the page surface.
+        // The page's surround is square; a Column page stands on the page surface, and so does any page `on_start_page`
+        // asks for, under the surround's pattern.
         if layout == StartLayout::Column {
             ui.painter().rect_filled(room, CornerRadius::ZERO, rgba_color(env.tokens.color.surface.page));
         } else {
-            paint_surround(ui.painter(), CheckerArea::Rect(room, CornerRadius::ZERO), &SurroundLook::of(&env.tokens).shown(env.canvas_pattern));
+            let mut look = SurroundLook::of(&env.tokens);
+            if on_start_page {
+                look.fill = rgba_color(env.tokens.color.surface.page);
+            }
+            paint_surround(ui.painter(), CheckerArea::Rect(room, CornerRadius::ZERO), &look.shown(env.canvas_pattern));
         }
 
         let rail_stack = || Stack::new().gap(Gap::Tight).pad(Pad::Regular).label(words.start_links.clone());
