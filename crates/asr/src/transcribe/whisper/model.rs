@@ -283,6 +283,13 @@ impl Model {
         Self::load_on(cfg, weights, Device::Cpu)
     }
 
+    /// A model whose weights are all zero.
+    #[cfg(test)]
+    pub(crate) fn zeros(cfg: Config) -> Result<Self> {
+        let vb = VarBuilder::zeros(DType::F32, &Device::Cpu);
+        Ok(Self { encoder: Encoder::new(&cfg, vb.clone())?, decoder: Decoder::new(&cfg, vb)?, cfg, device: Device::Cpu })
+    }
+
     pub fn load_on(cfg: Config, weights: Vec<u8>, device: Device) -> Result<Self> {
         let vb = VarBuilder::from_buffered_safetensors(weights, DType::F32, &device)?;
         let vb = vb.pp("model");

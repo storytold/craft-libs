@@ -60,6 +60,10 @@ const LANGUAGE_CODES: &[&str] = &[
 /// `no_speech_threshold`.)
 const NO_SPEECH_THRESHOLD: f64 = 0.6;
 
+/// Whisper's multilingual vocabularies have at least this many tokens; the English-only models
+/// (`whisper-small.en`) have one fewer. Their tokenizers name the language tokens all the same.
+const MULTILINGUAL_VOCABULARY: usize = 51_865;
+
 /// A loaded Whisper model.
 pub struct WhisperEngine {
     model: Model,
@@ -101,7 +105,8 @@ impl WhisperEngine {
     /// Load any Whisper model from a folder the user chose: `config.json`, `tokenizer.json` and
     /// `model.safetensors` as Hugging Face publishes them (`openai/whisper-large-v3-turbo`, a
     /// fine-tuned model). It runs on the GPU when the app builds `candle-nn` with its `metal`
-    /// feature and the Mac has one, else on the CPU.
+    /// feature and the Mac has one, else on the CPU. A model that the GPU then can't hold is an error:
+    /// it is not tried again on the CPU, which shares the Mac's memory.
     ///
     /// There is no manifest to check such a folder against, so nothing here vouches for what the
     /// model writes. The files are still untrusted input: their sizes are bounded and
@@ -146,15 +151,12 @@ impl WhisperEngine {
     }
 
     /// Transcribe up to 30 seconds of 16 kHz mono audio. `language` is a Whisper language token
-    /// (`"en"`, `"es"`); `None` detects it from the audio.
+    /// (`"en"`, `"es"`); `None` detects it from the audio. An English-only model refuses any other
+    /// language than `"en"`.
     pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> Result<String, AsrError> {
         let pcm = window(audio);
         let features = self.encode(&pcm)?;
-        let language = match language.map(str::trim).filter(|tag| !tag.is_empty()) {
-            Some(tag) => self.language_token(tag)?,
-            None => self.detect_language(&features)?,
-        };
-        let prompt = [self.sot, language, self.transcribe, self.no_ts];
+        let prompt = self.prompt(&features, language)?;
         let mut ids: Vec<u32> = Vec::new();
         // The prompt and every decoded token take a position in the decoder's table.
         let max = self.model.cfg.max_target_positions.saturating_sub(prompt.len()).min(224);
@@ -192,6 +194,23 @@ impl WhisperEngine {
             }
         }
         Ok(self.tokenizer.decode(&ids).trim().to_string())
+    }
+
+    /// The tokens that ask for plain text in `language`, or in the one the audio is in.
+    fn prompt(&mut self, features: &Tensor, language: Option<&str>) -> Result<Vec<u32>, AsrError> {
+        let tag = language.map(str::trim).filter(|tag| !tag.is_empty());
+        if self.vocab_size() < MULTILINGUAL_VOCABULARY {
+            // These models were trained without a language or a task in the prompt.
+            return match tag {
+                None | Some("en") => Ok(vec![self.sot, self.no_ts]),
+                Some(tag) => Err(AsrError::provider(format!("this Whisper model knows only English, not `{tag}`"))),
+            };
+        }
+        let language = match tag {
+            Some(tag) => self.language_token(tag)?,
+            None => self.detect_language(features)?,
+        };
+        Ok(vec![self.sot, language, self.transcribe, self.no_ts])
     }
 
     /// Whisper's silence test: the no-speech probability from the distribution the start token
@@ -671,6 +690,44 @@ mod tests {
         let mut config = tiny_config();
         config.suppress_tokens = vec![u32::MAX];
         assert!(validate_config(&config).is_err(), "a suppressed token outside the vocabulary was accepted");
+    }
+
+    #[test]
+    fn an_english_only_model_is_not_asked_for_a_language_or_a_task() {
+        let engine = |vocab_size| {
+            let cfg = Config {
+                d_model: 2,
+                encoder_layers: 1,
+                encoder_attention_heads: 1,
+                decoder_layers: 1,
+                decoder_attention_heads: 1,
+                vocab_size,
+                ..tiny_config()
+            };
+            // The published English-only tokenizers name the language and task tokens too.
+            let names =
+                ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|ru|>", "<|translate|>", "<|transcribe|>", "<|notimestamps|>", "<|0.00|>"];
+            let added: Vec<_> = (0u32..).zip(names).map(|(id, content)| serde_json::json!({"id": id, "content": content})).collect();
+            let tokenizer = serde_json::json!({"model": {"vocab": {}}, "added_tokens": added}).to_string();
+            WhisperEngine {
+                model: Model::zeros(cfg).expect("model"),
+                tokenizer: Tokenizer::from_json(&tokenizer).expect("tokenizer"),
+                eot: 0,
+                sot: 1,
+                transcribe: 5,
+                no_ts: 6,
+                no_speech: Vec::new(),
+                suppress: Vec::new(),
+                timestamp_begin: 7,
+                languages: vec![("en".into(), 2), ("ru".into(), 3)],
+            }
+        };
+        let features = Tensor::zeros((1, 4, 2), DType::F32, &Device::Cpu).expect("features");
+        let mut english = engine(51_864);
+        assert_eq!(english.prompt(&features, None), Ok(vec![1, 6]));
+        assert_eq!(english.prompt(&features, Some("en")), Ok(vec![1, 6]));
+        assert!(english.prompt(&features, Some("ru")).is_err(), "it would write English nonsense");
+        assert_eq!(engine(51_865).prompt(&features, Some("ru")), Ok(vec![1, 3, 5, 6]));
     }
 
     #[test]
