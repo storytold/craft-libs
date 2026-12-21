@@ -1398,6 +1398,7 @@ Breaking (migrate as shown):
   may still be running waits for its check, as a settings change does on Windows. A rest alone does not refuse them.
   `SaneScanner::open_with_device_id` opens under a physical device ID, so opening is also refused beside another
   route's job on that device.
+  A scan folder's marker is removed last, so a folder whose removal stops part-way still says whose it was.
   A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions, and the pages' own
   density then says what the scan's resolution was. A source, colour or sides setting the driver reads back as
   inactive is reported as unconfirmed. A page is returned

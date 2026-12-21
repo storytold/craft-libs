@@ -29,7 +29,7 @@ impl Drop for SharedFolder {
     fn drop(&mut self) {
         if let Some(folder) = self.0.take() {
             let path = folder.path().to_path_buf();
-            if let Err(error) = folder.close() {
+            if let Err(error) = super::transfer::close_folder(folder) {
                 UNREMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, error));
             }
         }

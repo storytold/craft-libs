@@ -1157,6 +1157,10 @@ const UNREAD: &str = "A page the scanner completed could not be read before the 
 /// (`unnamed`) is one of them only for a job that completed: every file in its folder is then a finished one. After a
 /// stop or a failure the folder may hold a file the driver had not finished, which would take the place of an
 /// unnamed entry whose own file is gone, so those entries are given no place.
+///
+/// That a completed job leaves only finished files is what completing means here, but Windows documents no promise
+/// of it. So a file taken for an unnamed entry is never returned as a confirmed page: like every file kept on the
+/// count alone, it makes the scan say [`COUNTED`], which tells the caller to check that each page is whole.
 fn recoverable(listed: u32, reported: u32, unnamed: u32, completed: bool) -> u32 {
     let total = listed.max(reported);
     if completed { total } else { total.saturating_sub(unnamed) }
@@ -3910,6 +3914,12 @@ mod tests {
         assert_eq!(kept(false), ["page-2.png"], "an unfinished file took the place of an entry the list could not name");
         // A job that completed left no unfinished file: the entry's place goes to the file still in its folder.
         assert_eq!(kept(true), ["page-2.png", "page-3.png"]);
+        // That file is kept on the count alone, which the scan says: nothing named it.
+        let mut scan = feeder_scan();
+        let error = read_files([Err("the entry is unavailable".into()), Ok(root.join("page-2.png"))], &root, &mut scan).expect_err("an entry failed");
+        scan.keep_unlisted(&root, recoverable(2, 2, 1, true), &error, &["page-2.png".into()]);
+        let warning = scan.finish().expect("both files are kept").warning;
+        assert!(warning.is_some_and(|w| w.contains(COUNTED)), "a file taken for an entry the list could not name was returned as confirmed");
     }
 
     #[test]

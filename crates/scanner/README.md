@@ -12,7 +12,8 @@ only after the group is ready. Neither program ships with this crate. `SaneJob::
 independently enforced storage quota. Choose a directory in which no other user can rename or replace
 the scan folder: its pages are read by path, and only that each is a whole PNG file is checked of what
 is found there. The crate's limits apply to returned data: `scanimage` can
-write past them between checks. The crate removes the folder when the scan ends, and the warning or
+write past them between checks. The crate removes the folder when the scan ends, its marker last, so
+a removal that stops part-way leaves a folder that still says whose it was, and the warning or
 error names it if that fails. A driver still stopping then keeps its folder until no process of its
 group is left; the warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
 first, remains under the chosen directory and may contain document files. The driver runs in its own
@@ -102,7 +103,10 @@ process. A folder left to be removed once its driver stops, which then cannot be
   Windows has not confirmed it by then. A page that no read has given by the time the scan
   returns is not in it: `warning` says so, and its file goes with the scan folder when the job ends.
   A file the final list cannot name is looked for in the scan folder only when the job completed:
-  after a stop or a failure, a file the driver had not finished could be taken for it.
+  after a stop or a failure, a file the driver had not finished could be taken for it. Windows
+  documents no promise that a completed job's folder holds only finished files, so a page taken
+  this way is not a confirmed one: `warning` says the pages rest on Windows' count, and to check
+  that each is whole.
   A final list that names no file, or fewer files than Windows counted as completed, does not cost
   those still in the scan folder: they are read before the folder is removed, each in its place
   among the listed pages, and `warning` says so. A counted file the driver has removed is not there

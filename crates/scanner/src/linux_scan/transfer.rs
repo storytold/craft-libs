@@ -772,11 +772,35 @@ pub fn scan_folder_in_use(folder: &Path) -> bool {
     (owner != std::process::id() && owner_runs()) || exists(rustix::process::test_kill_process_group(group))
 }
 
+/// Remove a scan folder, its marker last. A removal that stops part-way, at a file that cannot be deleted or when
+/// the process ends, then leaves a folder that still says whose it was, so [`scan_folder_in_use`] can say it is free
+/// once those processes have ended: a folder without its marker counts as in use for good.
+pub(super) fn close_folder(folder: tempfile::TempDir) -> io::Result<()> {
+    let emptied = fs::read_dir(folder.path()).and_then(|entries| {
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name() == std::ffi::OsStr::new(GROUP_FILE) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() { fs::remove_dir_all(entry.path())? } else { fs::remove_file(entry.path())? }
+        }
+        Ok(())
+    });
+    match emptied {
+        Ok(()) => folder.close(),
+        Err(error) => {
+            // What is left stays, marker included.
+            let _ = folder.keep();
+            Err(error)
+        }
+    }
+}
+
 /// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
 /// may contain scanned documents.
 fn remove_folder(folder: tempfile::TempDir) -> Option<String> {
     let name = folder.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    folder.close().err().map(|error| {
+    close_folder(folder).err().map(|error| {
         format!("Could not remove the scan folder {name} ({error}). Delete it from the temporary directory, or the one the app chose: it may contain scanned documents.")
     })
 }
@@ -1481,6 +1505,41 @@ mod tests {
         assert!(scan_folder_in_use(folder.path()), "a folder another user's hidden scan uses counted as free");
         name(ended);
         assert!(!scan_folder_in_use(folder.path()), "a folder stayed in use after another user's hidden scan ended");
+    }
+
+    #[test]
+    fn a_scan_folder_whose_removal_stops_part_way_keeps_its_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        // A memory file system lists a folder in the order its entries were made, or the reverse, so with the marker
+        // made first and then last, one of the two removals meets it before the page that cannot be deleted.
+        let memory = Path::new("/dev/shm");
+        let parent = if memory.is_dir() { memory.to_path_buf() } else { std::env::temp_dir() };
+        for marker_first in [true, false] {
+            let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(&parent).unwrap();
+            let path = folder.path().to_path_buf();
+            let mark = || fs::write(path.join(GROUP_FILE), "1 1 0 x").unwrap();
+            if marker_first {
+                mark();
+            }
+            // A page in a directory that takes no change cannot be deleted.
+            let locked = path.join("locked");
+            fs::create_dir(&locked).unwrap();
+            fs::write(locked.join(page_name(1)), WHOLE_PNG).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+            if !marker_first {
+                mark();
+            }
+            let removed = close_folder(folder);
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+            if removed.is_ok() {
+                // Whoever may delete from any directory, as root may, has nothing left to check.
+                let _ = craft_testkit::skip::skip("this user can delete from a directory it may not write", craft_testkit::skip::REQUIRED_VAR);
+                return;
+            }
+            let marked = path.join(GROUP_FILE).exists();
+            fs::remove_dir_all(&path).unwrap();
+            assert!(marked, "a folder left with a page in it no longer says whose it was (marker made first: {marker_first})");
+        }
     }
 
     #[test]
