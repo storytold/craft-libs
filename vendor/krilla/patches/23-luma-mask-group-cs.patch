@@ -1,5 +1,5 @@
 diff --git a/src/graphics/mask.rs b/src/graphics/mask.rs
-index b526db9b86..f5909647c5 100644
+index b526db9b86..fe9fa413e4 100644
 --- a/src/graphics/mask.rs
 +++ b/src/graphics/mask.rs
 @@ -36,6 +36,8 @@ pub struct Mask {
@@ -67,7 +67,7 @@ index b526db9b86..f5909647c5 100644
              });
  
 diff --git a/src/graphics/xobject.rs b/src/graphics/xobject.rs
-index a8c9568770..27ebd7d34c 100644
+index a8c9568770..a48262e860 100644
 --- a/src/graphics/xobject.rs
 +++ b/src/graphics/xobject.rs
 @@ -8,7 +8,7 @@ use crate::chunk_container::ChunkContainer;
@@ -91,8 +91,8 @@ index a8c9568770..27ebd7d34c 100644
      Content,
      /// The `/G` of a soft mask: has no parent, so it names its blending space.
      MaskSource,
-+    /// The `/G` of a grayscale soft mask (for example a gradient's opacity shading): uses
-+    /// DeviceGray, or sGrey when `no_device_cs` is set.
++    /// A luminosity mask containing a grayscale opacity shading: uses DeviceGray,
++    /// or sGrey when `no_device_cs` is set.
 +    GradientOpacity,
  }
  
@@ -108,13 +108,12 @@ index a8c9568770..27ebd7d34c 100644
                  (GroupColorSpace::Rgb, _) => Some(sc.register_colorspace(
                      chunk_container,
                      rgb::color_space(serialize_settings.no_device_cs).into(),
-@@ -217,15 +224,16 @@ impl Cacheable for XObject {
+@@ -217,15 +224,15 @@ impl Cacheable for XObject {
      }
  }
  
 -/// Write the `/CS` of a transparency group: DeviceRGB, DeviceCMYK, sRGB or the CMYK profile.
-+/// Write the `/CS` of a transparency group: DeviceRGB, DeviceGray, DeviceCMYK, sRGB, sGrey or
-+/// the CMYK profile.
++/// Write the `/CS` of a transparency group: a device or ICC color space.
  pub(crate) fn write_group_color_space(group: &mut Group<'_>, cs: MaybeDeviceColorSpace) {
      let pdf_cs = group.insert(Name(b"CS"));
  
