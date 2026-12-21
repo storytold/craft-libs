@@ -16,6 +16,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   never minimize, so keys keep the paths they had, such as the group menu's Minimize row
   (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
   `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
+- craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
+  `Frames::latched` does.
 
 ### craft-pathops: a point inside a thin curved wall
 

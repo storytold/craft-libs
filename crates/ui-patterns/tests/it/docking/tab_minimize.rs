@@ -4,11 +4,12 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, SplitSize, Workspace};
+use craft_keymap::Mods;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -133,15 +134,36 @@ fn a_click_on_the_tab_that_slid_under_a_closed_one_does_not_minimize() {
     }
 }
 
-/// Only a plain double click minimizes: a Shift or Alt double click on a tab picked just before leaves the group open.
+/// Only a plain double click minimizes: a Shift or Alt double click, held or latched by the app (a tablet's express
+/// key), on a tab picked just before leaves the group open.
 #[trial]
 fn a_shift_double_click_on_a_tab_does_not_minimize() {
-    for (held, name) in [(Modifiers::SHIFT, "Shift"), (Modifiers::ALT, "Alt")] {
+    for (held, latched, name) in
+        [(Modifiers::SHIFT, Mods::NONE, "held Shift"), (Modifiers::ALT, Mods::NONE, "held Alt"), (Modifiers::NONE, Mods::SHIFT, "latched Shift")]
+    {
         let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
         let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
         fixture.advance(1.0).click_at(five);
-        fixture.hold(held).click_at(five).click_at(five).idle(3);
-        fixture.hold(Modifiers::NONE);
+        fixture.hold(held).latched(latched).click_at(five).click_at(five).idle(3);
+        fixture.hold(Modifiers::NONE).latched(Mods::NONE);
         assert!(!state(&workspace, 5).1, "the {name} double click leaves the group open");
     }
+}
+
+/// A right click on a tab behind shows it and opens its menu; a quick click on it after the menu closes is no double
+/// click: the group stays open.
+#[trial]
+fn a_click_after_a_right_click_on_a_tab_does_not_minimize() {
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(five)]);
+    fixture.frame(vec![pointer::secondary(five, true)]);
+    fixture.frame(vec![pointer::secondary(five, false)]);
+    fixture.idle(2);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert!(state(&workspace, 5).2, "the right click shows Panel 5");
+    assert!(fixture.by_label("Float").is_none(), "Escape closes the menu");
+    fixture.click_at(five).idle(3);
+    assert!(!state(&workspace, 5).1, "the click after the right click leaves the group open");
 }

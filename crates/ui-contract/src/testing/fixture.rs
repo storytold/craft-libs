@@ -746,6 +746,13 @@ impl Fixture {
         self
     }
 
+    /// The modifiers the app holds down for the user in every following frame, as a tablet's express key does: every
+    /// press carries them, while egui's held keys do not.
+    pub fn latched(&mut self, mods: craft_keymap::Mods) -> &mut Self {
+        self.frames.latched(mods);
+        self
+    }
+
     /// The primary button going down or up at `pos`, with the modifiers [`Fixture::hold`] keeps.
     fn primary(&self, pos: Pos2, pressed: bool) -> egui::Event {
         injected::button(pos, egui::PointerButton::Primary, pressed, self.frames.held())
