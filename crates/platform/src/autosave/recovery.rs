@@ -381,8 +381,16 @@ impl RecoveryStore {
     /// Callers must handle failure before treating the recovered
     /// document as owning this snapshot or marking it autosaved.
     // pc: crates/format/src/autosave.rs:367 adopt
-    pub fn adopt(&self, id: u64, entry: &RecoveryEntry) -> std::io::Result<()> {
+    pub fn try_adopt(&self, id: u64, entry: &RecoveryEntry) -> std::io::Result<()> {
         self.adopt_with(id, entry, craft_atomic::atomic_write)
+    }
+
+    /// Tries to adopt `entry` for document `id`, like [`Self::try_adopt`], but drops the
+    /// result: it does not confirm that the document owns the copy. When adoption fails,
+    /// the document keeps autosaving under a key of this run and `entry` stays where it is.
+    #[deprecated(note = "use try_adopt, which reports whether the document owns the copy")]
+    pub fn adopt(&self, id: u64, entry: &RecoveryEntry) {
+        let _ = self.try_adopt(id, entry);
     }
 
     fn adopt_with(&self, id: u64, entry: &RecoveryEntry, write_sidecar: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {

@@ -166,7 +166,7 @@ fn leftovers_skip_live_instances() {
     assert_eq!(std::fs::read(&found[0].path).unwrap(), b"first");
 
     // Recovering adopts the key: the next autosave replaces the copy in place.
-    second.adopt(7, &found[0]).unwrap();
+    second.try_adopt(7, &found[0]).unwrap();
     assert_eq!(second.key(7), key);
     second.write(7, &meta("a.psd", 4), b"third").unwrap();
     assert!(second.leftovers().is_empty(), "adopted copies now belong to the live run");
@@ -194,17 +194,17 @@ fn an_adoption_retry_requires_a_live_owned_copy() {
     drop(first);
     let store = RecoveryStore::open(&dir).unwrap();
     let entry = store.leftovers().pop().unwrap();
-    store.adopt(7, &entry).unwrap();
-    store.adopt(7, &entry).unwrap();
+    store.try_adopt(7, &entry).unwrap();
+    store.try_adopt(7, &entry).unwrap();
 
     let mut updated = meta("a.psd", 2);
     updated.extension = "pdf".into();
     store.write(7, &updated, b"updated").unwrap();
     std::fs::remove_file(&entry.path).unwrap();
-    store.adopt(7, &entry).unwrap();
+    store.try_adopt(7, &entry).unwrap();
 
     store.remove(&entry).unwrap();
-    assert!(store.adopt(7, &entry).is_err(), "deleted snapshot must not be reported as adopted");
+    assert!(store.try_adopt(7, &entry).is_err(), "deleted snapshot must not be reported as adopted");
 }
 
 // Adopting or removing one leftover must not visit unrelated owners.
@@ -224,7 +224,7 @@ fn revalidating_a_selected_copy_does_not_probe_unrelated_owners() {
         std::fs::write(dir.join("unrelated.json"), sidecar("unrelated", Some(marker))).unwrap();
 
         if adopt {
-            store.adopt(1, &entry).unwrap();
+            store.try_adopt(1, &entry).unwrap();
         } else {
             store.remove(&entry).unwrap();
         }
@@ -243,13 +243,13 @@ fn an_adoption_retry_rejects_a_copy_without_its_owner() {
     drop(first);
     let store = RecoveryStore::open(&dir).unwrap();
     let entry = store.leftovers().pop().unwrap();
-    store.adopt(7, &entry).unwrap();
+    store.try_adopt(7, &entry).unwrap();
 
     let side = dir.join(format!("{}.json", entry.key));
     std::fs::write(&side, sidecar("a.psd", None)).unwrap();
-    assert!(store.adopt(7, &entry).is_err());
+    assert!(store.try_adopt(7, &entry).is_err());
     std::fs::remove_file(side).unwrap();
-    assert!(store.adopt(7, &entry).is_err());
+    assert!(store.try_adopt(7, &entry).is_err());
     assert_eq!(std::fs::read(&entry.path).unwrap(), b"first");
 }
 
@@ -359,8 +359,8 @@ fn a_stale_adopter_cannot_discard_another_instances_copy() {
 
     assert_eq!(first_entry.key, second_entry.key);
 
-    first.adopt(7, &first_entry).unwrap();
-    let rejected = second.adopt(9, &second_entry);
+    first.try_adopt(7, &first_entry).unwrap();
+    let rejected = second.try_adopt(9, &second_entry);
 
     println!("OWNERSHIP | original={} | first={} | second={}", key, first.key(7), second.key(9),);
 
@@ -403,7 +403,7 @@ fn an_adopted_copy_is_not_offered_to_another_instance() {
     let second = RecoveryStore::open(&dir).unwrap();
 
     let entry = listed(&first, &key).unwrap();
-    first.adopt(7, &entry).unwrap();
+    first.try_adopt(7, &entry).unwrap();
 
     // Ownership must take effect at adoption, not only after
     // the recovered document's next successful autosave.
@@ -435,7 +435,7 @@ fn a_stale_recovery_entry_cannot_remove_a_live_copy() {
     let first_entry = listed(&first, &key).unwrap();
     let stale_entry = listed(&second, &key).unwrap();
 
-    first.adopt(7, &first_entry).unwrap();
+    first.try_adopt(7, &first_entry).unwrap();
 
     first.write(7, &meta("poster.psd", 2), b"new unsaved changes").unwrap();
 
@@ -478,13 +478,13 @@ fn concurrent_adopters_cannot_share_a_recovery_key() {
 
     let a = std::thread::spawn(move || {
         first_barrier.wait();
-        let result = first.adopt(7, &first_entry);
+        let result = first.try_adopt(7, &first_entry);
         (first, result)
     });
 
     let b = std::thread::spawn(move || {
         barrier.wait();
-        let result = second.adopt(7, &second_entry);
+        let result = second.try_adopt(7, &second_entry);
         (second, result)
     });
 
@@ -517,7 +517,7 @@ fn concurrent_adopters_cannot_share_a_recovery_key() {
 
     let entry = listed(&loser, &key).unwrap();
 
-    loser.adopt(9, &entry).unwrap();
+    loser.try_adopt(9, &entry).unwrap();
 
     assert_eq!(loser.key(9), key);
     assert_eq!(std::fs::read(&entry.path).unwrap(), b"winner's unsaved changes",);
@@ -541,7 +541,7 @@ fn failed_adoption_preserves_the_original_recovery_copy() {
     let entry = listed(&store, key).unwrap();
     let own_key = store.key(7);
 
-    let result = store.adopt(7, &entry);
+    let result = store.try_adopt(7, &entry);
 
     println!("FAILED_ADOPTION | result={result:?}");
 
@@ -574,7 +574,7 @@ fn failed_discard_retains_adopted_key_until_retry_succeeds() {
     std::fs::write(dir.join(format!("{key}.json")), sidecar("recovered.psd", None).as_bytes()).unwrap();
 
     let entry = listed(&store, key).unwrap();
-    store.adopt(7, &entry).unwrap();
+    store.try_adopt(7, &entry).unwrap();
 
     assert_eq!(store.key(7), key.to_owned());
 
@@ -615,7 +615,7 @@ fn recovery_ownership_survives_and_releases_across_processes() {
 
         let entry = entries.into_iter().find(|entry| entry.meta.name == "child.psd").expect("child process sees its abandoned copy");
 
-        store.adopt(9, &entry).unwrap();
+        store.try_adopt(9, &entry).unwrap();
 
         assert_eq!(std::fs::read(&entry.path).unwrap(), b"child recovery",);
 
@@ -645,7 +645,7 @@ fn recovery_ownership_survives_and_releases_across_processes() {
     let parent = RecoveryStore::open(&dir).unwrap();
     let entry = listed(&parent, &parent_key).unwrap();
 
-    parent.adopt(7, &entry).unwrap();
+    parent.try_adopt(7, &entry).unwrap();
 
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "autosave_tests::recovery_ownership_survives_and_releases_across_processes", "--nocapture"])
@@ -670,7 +670,7 @@ fn recovery_ownership_survives_and_releases_across_processes() {
 
     assert!(listed(&parent, &parent_key).is_none());
 
-    parent.adopt(8, &recovered).unwrap();
+    parent.try_adopt(8, &recovered).unwrap();
 
     assert_eq!(parent.key(8), child_key);
 }
@@ -702,7 +702,7 @@ fn adoption_does_not_make_a_valid_sidecar_unreadable() {
     assert_eq!(entry.meta.name, name);
 
     let own_key = store.key(7);
-    let result = store.adopt(7, &entry);
+    let result = store.try_adopt(7, &entry);
 
     println!("SIDECAR_LIMIT | result={result:?}");
 
