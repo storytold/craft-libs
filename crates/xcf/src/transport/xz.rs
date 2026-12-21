@@ -1,145 +1,190 @@
+//! Structural checks after decoding. The decoder verifies CRCs, Block Checks
+//! and LZMA coding. Field references are to the .xz format, version 1.2.1.
 use super::{Result, State, invalid};
 
-fn take<'a>(input: &mut &'a [u8], size: usize) -> Result<&'a [u8]> {
-    let (head, tail) = input.split_at_checked(size).ok_or_else(|| invalid("truncated XZ envelope"))?;
-    *input = tail;
-    Ok(head)
+fn take<'a>(data: &mut &'a [u8], size: usize) -> Result<&'a [u8]> {
+    let (field, rest) = data.split_at_checked(size).ok_or_else(|| invalid("truncated XZ field"))?;
+    *data = rest;
+    Ok(field)
 }
 
-fn byte(input: &mut &[u8]) -> Result<u8> {
-    let Some(&[byte]) = take(input, 1)?.as_array() else { return Err(invalid("truncated XZ byte")) };
-    Ok(byte)
+fn byte(data: &mut &[u8]) -> Result<u8> {
+    let (&value, rest) = data.split_first().ok_or_else(|| invalid("truncated XZ byte"))?;
+    *data = rest;
+    Ok(value)
 }
 
-fn vli(input: &mut &[u8]) -> Result<u64> {
-    let mut value = 0;
+// Section 1.2 requires a minimal representation with at most 63 bits.
+fn vli(data: &mut &[u8]) -> Result<u64> {
+    let mut n = 0;
     for shift in (0..63).step_by(7) {
-        let encoded = byte(input)?;
-        value |= u64::from(encoded & 127) << shift;
-        if encoded < 128 {
-            if shift != 0 && encoded == 0 {
-                return Err(invalid("noncanonical XZ variable-length integer"));
-            }
-            return Ok(value);
+        let b = byte(data)?;
+        if shift != 0 && b == 0 {
+            return Err(invalid("noncanonical XZ integer"));
+        }
+        n |= u64::from(b & 127) << shift;
+        if b < 128 {
+            return Ok(n);
         }
     }
-    Err(invalid("XZ variable-length integer is too long"))
+    Err(invalid("oversized XZ integer"))
 }
 
-fn pair(hash: &mut blake3::Hasher, unpadded: u64, uncompressed: u64) {
-    hash.update(&unpadded.to_le_bytes());
-    hash.update(&uncompressed.to_le_bytes());
-}
-
-/// Read the already-decoded block's LZMA2 chunk framing. Each decoded chunk
-/// produced its declared output length. XZ's BCJ and Delta filters preserve that length.
-fn block_record(input: &mut &[u8], header_size: usize, check_size: usize, ctl: &State<'_>) -> Result<(u64, u64)> {
-    let header = take(input, header_size)?;
-    let flags = header.get(1).ok_or_else(|| invalid("truncated XZ Block Header"))?;
-    let mut sizes = header.get(2..header_size.saturating_sub(4)).ok_or_else(|| invalid("truncated XZ Block Header"))?;
-    let declared_compressed = (flags & 0x40 != 0).then(|| vli(&mut sizes)).transpose()?;
-    let declared_uncompressed = (flags & 0x80 != 0).then(|| vli(&mut sizes)).transpose()?;
-    for _ in 0..=(flags & 0x03) {
-        vli(&mut sizes)?; // Filter ID.
-        let size = usize::try_from(vli(&mut sizes)?).map_err(|_| invalid("XZ Filter Properties size overflows"))?;
-        take(&mut sizes, size)?;
+fn padding(data: &mut &[u8], size: usize) -> Result<()> {
+    if take(data, (4 - size % 4) % 4)?.iter().any(|&b| b != 0) {
+        return Err(invalid("nonzero XZ padding"));
     }
-    let start = input.len();
-    let mut uncompressed = 0u64;
+    Ok(())
+}
+
+// Only the last filter changes length, so the sum of LZMA2 chunk
+// lengths is also the uncompressed size after undoing BCJ and Delta.
+fn filters(header: &mut &[u8], last: u8) -> Result<()> {
+    for position in 0..=last {
+        let id = vli(header)?;
+        let len = usize::try_from(vli(header)?).map_err(|_| invalid("oversized XZ properties"))?;
+        let properties = take(header, len)?;
+        let valid = match (position == last, id, properties) {
+            (true, 0x21, [0..=40]) | (false, 3, [_]) | (false, 4..=11, []) => true,
+            (false, 4..=11, [low, _, _, _]) => {
+                // All BCJ alignments in section 5.3.2 divide 256.
+                let alignment = match id {
+                    4 => 1,
+                    6 => 16,
+                    8 | 11 => 2,
+                    _ => 4,
+                };
+                low % alignment == 0
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid("invalid XZ filter chain or properties"));
+        }
+    }
+    if header.iter().any(|&b| b != 0) {
+        return Err(invalid("nonzero XZ header padding"));
+    }
+    Ok(())
+}
+
+fn chunk_len(data: &mut &[u8]) -> Result<usize> {
+    Ok(usize::from(u16::from_be_bytes([byte(data)?, byte(data)?])) + 1)
+}
+
+// Read packet framing only. The decoder already validated reset transitions,
+// range coding and the LZMA properties byte inside compressed packets.
+fn lzma2(data: &mut &[u8], ctl: &State<'_>) -> Result<u64> {
+    let mut size = 0u64;
     loop {
         ctl.check()?;
-        let control = byte(input)?;
-        let (encoded, decoded) = match control {
-            0 => break,
+        let control = byte(data)?;
+        let (packed, plain) = match control {
+            0 => return Ok(size),
             1 | 2 => {
-                let Some(&length) = take(input, 2)?.as_array() else { return Err(invalid("truncated XZ LZMA2 chunk")) };
-                let size = usize::from(u16::from_be_bytes(length)) + 1;
-                (size, size)
+                let n = chunk_len(data)?;
+                (n, n)
             }
-            0x80..=0xff => {
-                let Some(&[high, low, packed_high, packed_low]) = take(input, 4)?.as_array() else { return Err(invalid("truncated XZ LZMA2 chunk")) };
-                let decoded = ((usize::from(control & 31) << 16) | usize::from(u16::from_be_bytes([high, low]))) + 1;
-                if control >= 0xc0 {
-                    take(input, 1)?; // New LZMA properties.
+            128..=255 => {
+                let plain = (usize::from(control & 31) << 16) + chunk_len(data)?;
+                let packed = chunk_len(data)?;
+                if control & 64 != 0 {
+                    byte(data)?;
                 }
-                (usize::from(u16::from_be_bytes([packed_high, packed_low])) + 1, decoded)
+                (packed, plain)
             }
-            _ => return Err(invalid("invalid XZ LZMA2 chunk control")),
+            _ => return Err(invalid("reserved LZMA2 control")),
         };
-        take(input, encoded)?;
-        uncompressed = uncompressed.checked_add(decoded as u64).ok_or_else(|| invalid("XZ block output size overflow"))?;
+        take(data, packed)?;
+        size = size.checked_add(plain as u64).ok_or_else(|| invalid("XZ block size overflow"))?;
     }
-    let data_size = start - input.len();
-    if declared_compressed.is_some_and(|declared| declared != data_size as u64) {
-        return Err(invalid("XZ Block Header compressed size does not match its data"));
-    }
-    if declared_uncompressed.is_some_and(|declared| declared != uncompressed) {
-        return Err(invalid("XZ Block Header uncompressed size does not match its data"));
-    }
-    let padding = (4 - data_size % 4) % 4;
-    take(input, padding + check_size)?;
-    Ok((header_size as u64 + data_size as u64 + check_size as u64, uncompressed))
 }
 
-/// Verify the Index against every decoded Block and the footer's Backward Size.
-/// XzReader already checks the stream magic, checksums and record count. Using
-/// the size-pair hash described in XZ §4.3 keeps this pass allocation-free and
-/// retains support for the blocking decoder's full filter chains.
+fn block(data: &mut &[u8], check: usize, ctl: &State<'_>) -> Result<(u64, u64)> {
+    let units = byte(data)?;
+    if units == 0 {
+        return Err(invalid("expected XZ block"));
+    }
+    let header_size = (usize::from(units) + 1) * 4;
+    let mut header = take(data, header_size - 5)?;
+    take(data, 4)?; // Header CRC
+    let flags = byte(&mut header)?;
+    if flags & 0x3c != 0 {
+        return Err(invalid("reserved XZ block flags"));
+    }
+    let packed = (flags & 64 != 0).then(|| vli(&mut header)).transpose()?;
+    let plain = (flags & 128 != 0).then(|| vli(&mut header)).transpose()?;
+    filters(&mut header, flags & 3)?;
+
+    let start = data.len();
+    let size = lzma2(data, ctl)?;
+    let compressed = start - data.len();
+    if packed.is_some_and(|n| n != compressed as u64) || plain.is_some_and(|n| n != size) {
+        return Err(invalid("XZ block size mismatch"));
+    }
+    padding(data, compressed)?;
+    take(data, check)?;
+    // All three lengths are disjoint portions of the original slice.
+    Ok(((header_size + compressed + check) as u64, size))
+}
+
 pub(super) fn validate_envelope(mut bytes: &[u8], inflated: usize, ctl: &State<'_>) -> Result<()> {
-    if !bytes.len().is_multiple_of(4) {
-        return Err(invalid("XZ stream padding must be a multiple of four bytes"));
-    }
-    let mut total_output = 0u64;
-    while !bytes.is_empty() {
+    let mut remaining = inflated as u64;
+    loop {
         ctl.check()?;
-        let header = take(&mut bytes, 12)?;
-        let check_size = match header.get(7) {
-            Some(0) => 0,
-            Some(1) => 4,
-            Some(4) => 8,
-            Some(10) => 32,
-            _ => return Err(invalid("unsupported XZ Check type")),
+        if take(&mut bytes, 6)? != b"\xfd7zXZ\0" {
+            return Err(invalid("invalid XZ stream magic"));
+        }
+        let flags = take(&mut bytes, 2)?;
+        let check = match flags {
+            [0, 0] => 0,
+            [0, 1] => 4,
+            [0, 4] => 8,
+            [0, 10] => 32,
+            _ => return Err(invalid("invalid XZ stream flags")),
         };
-        let mut actual = blake3::Hasher::new();
-        let mut blocks = 0u64;
-        while let Some(&size) = bytes.first().filter(|&&size| size != 0) {
-            let (unpadded, output) = block_record(&mut bytes, (usize::from(size) + 1) * 4, check_size, ctl)?;
-            pair(&mut actual, unpadded, output);
-            total_output = total_output.checked_add(output).ok_or_else(|| invalid("XZ stream output size overflow"))?;
-            blocks = blocks.checked_add(1).ok_or_else(|| invalid("XZ block count overflow"))?;
+        take(&mut bytes, 4)?; // Stream Header CRC
+
+        // Locate the Index independently of its records. Replay the bounded
+        // Block region alongside it for exact, ordered comparisons in O(1) space.
+        let mut start = bytes;
+        while bytes.first() != Some(&0) {
+            block(&mut bytes, check, ctl)?;
         }
+        let block_len = start.len() - bytes.len();
+        let mut blocks = take(&mut start, block_len)?;
         let index_start = bytes.len();
-        if byte(&mut bytes)? != 0 || vli(&mut bytes)? != blocks {
-            return Err(invalid("XZ Index record count does not match the decoded blocks"));
-        }
-        let mut indexed = blake3::Hasher::new();
-        for _ in 0..blocks {
-            ctl.check()?;
-            pair(&mut indexed, vli(&mut bytes)?, vli(&mut bytes)?);
-        }
-        if indexed.finalize() != actual.finalize() {
-            return Err(invalid("XZ Index sizes do not match the decoded blocks"));
-        }
-        let index_padding = (4 - (index_start - bytes.len()) % 4) % 4;
-        if take(&mut bytes, index_padding)?.iter().any(|&byte| byte != 0) {
-            return Err(invalid("nonzero XZ Index padding"));
-        }
-        take(&mut bytes, 4)?; // Index CRC32, already checked by XzReader.
-        let index_size = index_start - bytes.len();
-        let footer = take(&mut bytes, 12)?;
-        let Some(&backward_size) = footer.get(4..8).and_then(<[u8]>::as_array) else { return Err(invalid("truncated XZ footer")) };
-        if (u64::from(u32::from_le_bytes(backward_size)) + 1) * 4 != index_size as u64 {
-            return Err(invalid("XZ stream Index does not match the footer Backward Size"));
-        }
-        while bytes.first() == Some(&0) {
-            ctl.check()?;
-            if take(&mut bytes, 4)? != [0; 4] {
-                return Err(invalid("invalid XZ stream padding"));
+        byte(&mut bytes)?;
+        let count = vli(&mut bytes)?;
+        for _ in 0..count {
+            let record = (vli(&mut bytes)?, vli(&mut bytes)?);
+            if record != block(&mut blocks, check, ctl)? {
+                return Err(invalid("XZ index record mismatch"));
             }
+            remaining = remaining.checked_sub(record.1).ok_or_else(|| invalid("XZ inflated size mismatch"))?;
+        }
+        if !blocks.is_empty() {
+            return Err(invalid("missing XZ index records"));
+        }
+        let index_len = index_start - bytes.len();
+        padding(&mut bytes, index_len)?;
+        take(&mut bytes, 4)?; // Index CRC
+        let backward = (index_start - bytes.len()) / 4 - 1;
+        take(&mut bytes, 4)?; // Footer CRC
+        let stored = u32::try_from(backward).map_err(|_| invalid("oversized XZ index"))?;
+        if take(&mut bytes, 4)? != stored.to_le_bytes() || take(&mut bytes, 2)? != flags || take(&mut bytes, 2)? != b"YZ" {
+            return Err(invalid("invalid XZ footer or backward size"));
+        }
+        while bytes.starts_with(&[0; 4]) {
+            ctl.check()?;
+            take(&mut bytes, 4)?;
+        }
+        if bytes.is_empty() {
+            break;
         }
     }
-    if total_output != inflated as u64 {
-        return Err(invalid("XZ Index uncompressed size does not match the decoded stream"));
+    if remaining != 0 {
+        return Err(invalid("XZ inflated size mismatch"));
     }
     Ok(())
 }

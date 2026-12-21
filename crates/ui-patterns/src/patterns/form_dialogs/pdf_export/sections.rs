@@ -56,7 +56,7 @@ pub struct PasswordSwitches {
 pub(super) struct SectionPresses {
     /// Custom… beside the flattener preset.
     pub custom: bool,
-    /// Save Summary… under the Summary.
+    /// Save Summary… at the top of the Summary.
     pub save_summary: bool,
 }
 
@@ -372,6 +372,11 @@ impl Sections<'_> {
         let standard = words.choice("standard", work.standard.id(), work.standard.label());
         let compatibility = words.choice("compatibility", work.compatibility.id(), work.compatibility.label());
         let encryption = work.encryption().map_or_else(|| words.no_encryption.clone(), |e| Label::from(e.label()));
+        // Above the lists: the host can change its warnings while the button is held down, and their height and the
+        // scroll bar they bring must not move it.
+        if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
+            self.pressed.save_summary = true;
+        }
         group(ui, "summary", &words.options, |ui| {
             value_row(ui, "standard", &words.standard, &standard);
             value_row(ui, "compatibility", &words.compatibility, &compatibility);
@@ -397,9 +402,6 @@ impl Sections<'_> {
                 }
             });
         });
-        if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
-            self.pressed.save_summary = true;
-        }
     }
 }
 

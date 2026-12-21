@@ -1044,40 +1044,69 @@ fn nonincreasing_tile_offsets_are_rejected() {
     assert!(read_all(&file.out).is_err());
 }
 
-// Original XCF v0 fixture from the public specification sections "Header",
-// "PROP_COMPRESSION", "The hierarchy structure", "Levels" and "Uncompressed tile data".
 #[test]
-fn a_raw_tile_can_precede_its_table_without_reading_table_bytes() {
-    let rgb = [23, 99, 191, 253, 31, 71];
-    for stored in [rgb.as_slice(), &rgb[..3]] {
-        let mut bytes = b"gimp xcf file\0".to_vec();
-        for field in [2_u32, 1, 0, 17, 1] {
-            bytes.extend(field.to_be_bytes());
-        }
-        bytes.push(0);
-        for _ in 0..4 {
-            bytes.extend(0_u32.to_be_bytes());
-        }
+fn raw_tile_before_level_table_is_bounded_by_the_table() {
+    const WIDTH: u32 = 3;
+    const HEIGHT: u32 = 2;
+    const SAMPLES: [u8; 6] = [0, 29, 113, 177, 219, 255];
 
-        let hierarchy = bytes.len();
-        let level = u32::try_from(hierarchy + 20 + stored.len()).unwrap();
-        for field in [2_u32, 1, 3, level, 0] {
-            bytes.extend(field.to_be_bytes());
-        }
-        let tile = u32::try_from(bytes.len()).unwrap();
-        bytes.extend(stored);
-        for field in [2_u32, 1, tile, 0] {
-            bytes.extend(field.to_be_bytes());
-        }
-
-        let xcf = Xcf::parse(&bytes).unwrap();
-        let decoded = xcf.hierarchy(hierarchy, 3, false, &mut 24, GO);
-        if stored.len() == rgb.len() {
-            assert_eq!(decoded.unwrap().data, rgb.map(|sample| f32::from(sample) / 255.0));
-        } else {
-            assert!(decoded.is_err(), "level metadata cannot supply missing samples");
+    fn append_words(bytes: &mut Vec<u8>, values: &[u32]) {
+        for value in values {
+            bytes.extend_from_slice(&value.to_be_bytes());
         }
     }
+
+    fn patch_pointer(bytes: &mut [u8], slot: usize, target: usize) {
+        bytes[slot..slot + 4].copy_from_slice(&u32::try_from(target).unwrap().to_be_bytes());
+    }
+
+    fn fixture(raw_samples: &[u8]) -> (Vec<u8>, usize) {
+        let mut bytes = b"gimp xcf file\0".to_vec();
+        append_words(&mut bytes, &[WIDTH, HEIGHT, 1]); // Grayscale canvas.
+        append_words(&mut bytes, &[17, 1]); // Compression property, one-byte payload.
+        bytes.push(0); // Raw tile data.
+        append_words(&mut bytes, &[0, 0]); // End of image properties.
+        let layer_pointer = bytes.len();
+        append_words(&mut bytes, &[0, 0, 0]); // Layer slot and both list terminators.
+
+        let layer_start = bytes.len();
+        patch_pointer(&mut bytes, layer_pointer, layer_start);
+        append_words(&mut bytes, &[WIDTH, HEIGHT, 2, 2]); // Gray layer and name length.
+        bytes.extend_from_slice(b"G\0");
+        append_words(&mut bytes, &[0, 0]); // End of layer properties.
+        let hierarchy_pointer = bytes.len();
+        append_words(&mut bytes, &[0, 0]); // Hierarchy slot and null mask.
+
+        let hierarchy = bytes.len();
+        patch_pointer(&mut bytes, hierarchy_pointer, hierarchy);
+        append_words(&mut bytes, &[WIDTH, HEIGHT, 1]); // One byte per pixel.
+        let level_pointer = bytes.len();
+        append_words(&mut bytes, &[0, 0]); // Active level slot and list terminator.
+
+        let tile = u32::try_from(bytes.len()).unwrap();
+        bytes.extend_from_slice(raw_samples);
+        let level = bytes.len();
+        patch_pointer(&mut bytes, level_pointer, level);
+        append_words(&mut bytes, &[WIDTH, HEIGHT, tile, 0]);
+
+        (bytes, hierarchy)
+    }
+
+    let (bytes, hierarchy) = fixture(&SAMPLES);
+    let xcf = Xcf::parse(&bytes).unwrap();
+    let mut byte_budget = 1024;
+    let pixels = xcf.hierarchy(hierarchy, 1, false, &mut byte_budget, &|| true).unwrap();
+    assert_eq!(pixels.data.len(), SAMPLES.len());
+    for (actual, expected) in pixels.data.iter().zip(SAMPLES) {
+        assert!((actual - f32::from(expected) / 255.0).abs() <= f32::EPSILON);
+    }
+
+    // Rebuild the metadata offsets with the shorter payload. The level table
+    // still parses, but its first byte cannot supply the missing sample.
+    let (bytes, hierarchy) = fixture(&SAMPLES[..SAMPLES.len() - 1]);
+    let xcf = Xcf::parse(&bytes).unwrap();
+    let mut byte_budget = 1024;
+    assert!(xcf.hierarchy(hierarchy, 1, false, &mut byte_budget, &|| true).is_err());
 }
 
 #[test]

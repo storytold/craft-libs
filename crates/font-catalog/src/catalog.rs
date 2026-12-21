@@ -1594,6 +1594,7 @@ impl Catalog {
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
             named_files: HashSet::new(),
+            explicitly_named_files: HashSet::new(),
             named_dirs: HashSet::new(),
             named_roots: Vec::new(),
             entries: 0,
@@ -1635,7 +1636,7 @@ impl Catalog {
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
-        for (path, key, source, by_name, first) in walked {
+        for (path, key, source, first) in walked {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             // Only regular files: opening a FIFO named like a font blocks until something writes to it.
             if !meta.is_file() {
@@ -1653,7 +1654,7 @@ impl Catalog {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
                     c.faces
                 }
-                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
+                None if walk.explicitly_named_files.contains(&key) || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
                     let mut faces = scan::file_faces(&path, MAX_SCAN_READ, source);
                     stamp.record_parse(&path, &mut faces);
                     faces
@@ -1718,15 +1719,17 @@ struct Walk {
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
     named_files: HashSet<PathBuf>,
+    /// Files named directly by a lister, whose names need not end in a font extension.
+    explicitly_named_files: HashSet<PathBuf>,
     /// The keys of the folders listed as part of a folder a lister or the font service named.
     named_dirs: HashSet<PathBuf>,
     /// The keys of the folders a lister or the font service named.
     named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with its key, where it was found, whether a lister named it and whether it is in one of the `first`
+    /// Each file with its key, where it was found and whether it is in one of the `first`
     /// folders.
-    files: Vec<(PathBuf, PathBuf, Source, bool, bool)>,
+    files: Vec<(PathBuf, PathBuf, Source, bool)>,
 }
 
 impl Walk {
@@ -1793,8 +1796,11 @@ impl Walk {
         if by_name || named {
             self.named_files.insert(key.clone());
         }
+        if by_name {
+            self.explicitly_named_files.insert(key.clone());
+        }
         if self.seen_files.insert(key.clone()) {
-            self.files.push((path, key, source, by_name, first));
+            self.files.push((path, key, source, first));
         }
     }
 

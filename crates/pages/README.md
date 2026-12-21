@@ -9,7 +9,7 @@ geometry and the widgets around pages.
 | `layout` | | Page rectangles (single, two-up with a cover, as many as fit; continuous or one row), fit width/page/height, Hide White Space, view defaults |
 | `setup` | | Paper sizes, orientation, margins and Word's presets, the page setup a dialog edits |
 | `range` | | "1-3, 5" page ranges and Acrobat's From/To/Subset ranges |
-| `print_range` | | Ordered print pages with labels, repeated and open-ended ranges, odd/even pages and reverse order |
+| `print_range` | | Ordered print pages with labels, repeated and open-ended ranges, odd/even pages and reverse order; `select_pages_with` adds named page groups (sections), `+n` positions, names without case and each page once, and `format_range` writes pages back as a range |
 | `imposition` | | Page positions for folded booklets and single-sided cut-and-stack jobs, including blank cells |
 | `numbering` | | Page labels in a number style with a section start and prefix |
 | `ui` | `ui` | On craft-ui: `PageView`, `PageThumbnails`, `PagesAccess`, `PageSetupDialog` and `PageLayoutMenus`, `MarginHandles`, `HeaderFooterZones`, `PageRangeField`, `TextSelectionLayer`, `PagePreview`, `TextFrameMarks`, `ColumnBar`, `ReadingView`, `PageList`, `SyncedViews`, `PageGrids`, and `ui::table` (`EdgePicker`, `TableProperties`, `TableSizePicker`, `CellSelectionOverlay`) |

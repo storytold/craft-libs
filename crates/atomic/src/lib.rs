@@ -44,6 +44,12 @@
 //! passes a bound, refuses the save and leaves the original as it was. Saving through a symbolic
 //! link keeps the link and replaces the file it names, so the attributes kept are that file's.
 //!
+//! ### Other Writers of the Same File
+//! Two processes that check and replace one file can interleave: both check, then both rename,
+//! and the second rename replaces the first writer's file without its check having seen it.
+//! [`atomic_write_checked_locked`] holds a [`WriteLock`] on the destination from the first check
+//! through the rename, so writers that use it with the same lock folder run one after the other.
+//!
 //! ### Platform Characteristics
 //! - **Windows**: Antivirus scanners, search indexers, and backup utilities briefly hold files
 //!   open with sharing violations. The rename is retried with exponential backoff (`RenameRetry`).
@@ -421,6 +427,24 @@ pub fn atomic_write_checked(
     {
         replace_with_options(&RealFs, RenameRetry::platform(), path, WriteOptions::default(), write_fn, Some(&check))
     }
+}
+
+/// [`atomic_write_checked`] while holding the [`WriteLock`] on `path`, from before the first
+/// `check` through the rename. Another writer that uses this function (or holds the lock) with the
+/// same `locks_dir` waits until this one has renamed, so its `check` sees the file this one wrote.
+/// See [`WriteLock`] for what the lock does not cover.
+///
+/// When the lock cannot be taken (`locks_dir` cannot be created or written, or the system has no
+/// file locks), the write goes ahead unlocked, as [`atomic_write_checked`]. A caller that would
+/// rather fail holds [`WriteLock::hold`] itself around [`atomic_write_checked`].
+pub fn atomic_write_checked_locked(
+    locks_dir: &Path,
+    path: &Path,
+    write_fn: impl FnOnce(&mut File) -> io::Result<()>,
+    check: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let _lock = WriteLock::hold(locks_dir, path).ok();
+    atomic_write_checked(path, write_fn, check)
 }
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
@@ -1972,7 +1996,10 @@ fn is_cross_device(e: &io::Error) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
 mod anchored;
+mod lock;
 mod portal;
+
+pub use lock::WriteLock;
 
 #[cfg(test)]
 mod tests;
