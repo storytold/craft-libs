@@ -1151,3 +1151,58 @@ fn a_face_with_no_surface_pointer_and_a_long_tail_costs_no_more_each_time_a_chai
     assert_eq!(o.faces.len(), SHELLS);
     assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
 }
+
+/// `text` with `shells` shells in all, every one naming the one face of the data: the face and what
+/// hangs on it are visited once for each.
+fn with_shells_sharing_the_face(text: &str, shells: usize) -> String {
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let text = text.replace("shell $-1 -1 $-1 $-1 $-1 $3", &format!("shell $-1 -1 $-1 ${records} $-1 $3"));
+    let mut extra = String::new();
+    for k in 0..shells - 1 {
+        let next = if k + 2 < shells { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("shell $-1 -1 $-1 {next} $-1 $3 $-1 $1 #\n"));
+    }
+    text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"))
+}
+
+/// A face bounded by one circle (radius 20 at 50, 50) whose curve record is `curve`.
+fn circle_with_curve(curve: String) -> String {
+    let edge = E { a: [70.0, 50.0], b: [70.0, 50.0], curve: Curve::Raw(curve), flip: false, against: false };
+    sat(&[vec![edge]], None)
+}
+
+#[test]
+fn an_ellipses_numbers_are_read_from_the_head_of_its_record() {
+    // The ellipse's ten numbers are found with a few words ahead of them, and not once a thousand
+    // words come first: the record is read at its head only (the coedge reads it at each visit).
+    let at =
+        |pad: usize| text_outline(&circle_with_curve(format!("ellipse-curve $-1 -1 $-1{} 50 50 0 0 0 1 20 0 0 1 I I", " w".repeat(pad)))).unwrap();
+    assert!(clean(&at(4)), "{:?}", at(4));
+    assert!(at(1_000).approximated, "the circle is left out of the outline, as one that cannot be read");
+}
+
+#[test]
+fn an_ellipse_with_a_long_tail_costs_no_more_each_time_a_coedge_reaches_it() {
+    // Many shells share the face, so its one coedge reads the ellipse record once per shell. The record
+    // has a million numbers after the ten it uses.
+    const SHELLS: usize = 3_000;
+    let tail = " 0".repeat(1_000_000);
+    let text = circle_with_curve(format!("ellipse-curve $-1 -1 $-1 50 50 0 0 0 1 20 0 0 1{tail} I I"));
+    let o = text_outline(&with_shells_sharing_the_face(&text, SHELLS)).expect("the outline of the shared face");
+    assert_eq!(o.faces.len(), SHELLS);
+    assert!(clean(&o), "{:?}", (o.approximated, o.broken, o.ambiguous));
+}
+
+#[test]
+fn a_transform_with_a_long_run_of_numbers_costs_no_more_for_each_body_that_names_it() {
+    // Many bodies name one transform record whose run of numbers is a million long: reading it whole
+    // for each body is billions of steps.
+    const BODIES: usize = 3_000;
+    let tail = " 0".repeat(1_000_000);
+    let text = sat(&[square(0.0, 10.0)], Some(&format!("1 0 0 0 1 0 0 0 1 0 0 0 1{tail}")));
+    let extra = "body $-1 -1 $-1 $1 $-1 $5 #\n".repeat(BODIES - 1);
+    let text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the bodies");
+    assert_eq!(o.faces.len(), BODIES);
+}

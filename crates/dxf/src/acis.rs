@@ -110,14 +110,9 @@ impl Rec {
     }
 
     /// The numbers among the record's first [`RECORD_HEAD`] values, in order: what a record of a few
-    /// numbers (a point) holds, read at a cost that does not depend on its tail.
+    /// numbers (a point, an ellipse) holds, read at a cost that does not depend on its tail.
     fn head_nums(&self) -> Vec<f64> {
         self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect()
-    }
-
-    /// The numbers, in order.
-    fn nums(&self) -> Vec<f64> {
-        self.toks.iter().filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect()
     }
 }
 
@@ -587,7 +582,8 @@ impl Xf {
 
     /// A `transform` record's: nine matrix numbers row by row, the translation, the scale.
     fn read(r: &Rec) -> Option<Xf> {
-        let n: Vec<f64> = r.toks.iter().map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
+        // The first numbers of the run only: a body's transform is read for every body that names it.
+        let n: Vec<f64> = r.toks.iter().take(RECORD_HEAD).map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
         if n.iter().any(|v| !v.is_finite()) {
             return None;
         }
@@ -839,7 +835,9 @@ fn edge_path(m: &Model, edge: &Rec, reversed: bool, placed: &mut Placed, approxi
 /// when the edge starts and ends at one vertex. It runs counter-clockwise about its normal,
 /// clockwise when `back`.
 fn ellipse(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Option<BezPath> {
-    let n = c.nums();
+    // The first ten numbers are all it uses; read at the record's head, since a curve shared by many
+    // coedges is read at each of them.
+    let n = c.head_nums();
     let (center, normal, major, ratio) = (p3(&n, 0)?, p3(&n, 3)?, p3(&n, 6)?, *n.get(9)?);
     if n.iter().take(10).any(|v| !v.is_finite()) {
         return None;
