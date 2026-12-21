@@ -31,7 +31,7 @@ use craft_ui::choice::{Switch, SwitchLook};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, ToggleColumn, WordSetCx as _, put_toggle_names,
+    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::display::Text;
@@ -1900,7 +1900,10 @@ impl TrackRow<'_> {
                 tipped: self.switch(key).is_some(),
             })
             .collect();
-        put_toggle_names(cx.ui.ctx(), item, toggles);
+        // The name owns the first line. A switch node centred on the whole column would
+        // send a pointer click to that name instead of the switch on the second line.
+        let band = (self.name_above == Some(true)).then(|| self.button_line(self.row(), line));
+        RowToggle::record(cx.ui.ctx(), item, toggles, band);
         for ((at, (key, look)), hint) in SWITCHES.iter().enumerate().zip(hints) {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let cell = if labelled && Some(at) <= target_at { cell } else { self.button_line(cell, line) };

@@ -259,13 +259,16 @@ fn a_row_below_two_lines_keeps_its_name_and_mute_only() {
         let title = rig.name(name).rect;
         let more = rig.in_row(MORE_LABEL, row).unwrap_or_else(|| panic!("{name} shows its More button")).rect;
         let arm = rig.in_row(ARM_LABEL, row).unwrap_or_else(|| panic!("{name} shows its Arm button")).rect;
-        assert!(rig.in_row(MUTE_LABEL, row).is_some(), "{name} shows Mute");
+        let mute = rig.in_row(MUTE_LABEL, row).unwrap_or_else(|| panic!("{name} shows Mute")).rect;
+        assert!(mute.top() + SLACK >= title.bottom(), "{name} Mute target {mute:?} overlaps its name {title:?}");
         assert!(title.bottom() <= more.top().min(arm.top()) + SLACK, "{name}'s name {title:?} stands above its buttons {more:?} {arm:?}");
         let (more, arm, mute) = (rig.cell(track, &more_column), rig.cell(track, &arm_column), rig.cell(track, &stack::MUTE));
         assert!(more.right() <= arm.left() + SLACK && arm.right() <= mute.left() + SLACK, "{name}: the buttons, then Mute last");
     }
     assert!(rig.cell(DRUMS, &stack::LOCK).right() <= rig.cell(DRUMS, &more_column).left() + SLACK, "the lock stands before the buttons");
     let second_line = |cell: Rect| Rect::from_x_y_ranges(cell.x_range(), cell.center().y..=cell.bottom());
+    let lock = rig.in_row("Toggle Track Lock", rig.row(DRUMS)).expect("the locked row exposes its switch");
+    assert!(second_line(rig.cell(DRUMS, &stack::LOCK)).expand(SLACK).contains_rect(lock.rect), "the lock target stays on the second line");
     assert!(rig.paints_in(second_line(rig.cell(DRUMS, &stack::LOCK))), "the locked row shows its lock");
     assert!(!rig.paints_in(second_line(rig.cell(BASS, &stack::LOCK))), "an open lock does not show");
 

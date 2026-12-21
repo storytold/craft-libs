@@ -23,9 +23,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         (cells, clip, enabled): (&[(ColumnKey, Rect)], Rect, bool),
         env: &crate::runtime::env::EnvView<'_>,
     ) {
+        let mut toggles = None;
         for (column, toggle) in self.header.toggle_columns() {
             let Some((_, rect)) = cells.iter().find(|(held, _)| *held == column) else { continue };
-            let Some(cell) = self.header.toggle_cell(ctx, item, &column, env) else { continue };
+            let recorded = toggles.get_or_insert_with(|| super::header::recorded_toggle_names(ctx, item)).as_ref();
+            let Some(cell) = self.header.toggle_cell(recorded, item, &column, env) else { continue };
             let role = match (toggle.exclusive, cell.check_box) {
                 (true, _) => Role::RADIO_BUTTON,
                 (false, true) => Role::CHECK_BOX,
@@ -48,7 +50,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 owner: id,
                 component: "",
                 node: &node,
-                rect: *rect,
+                rect: recorded.and_then(|row| row.band).map_or(*rect, |band| rect.intersect(band)),
                 clip,
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,

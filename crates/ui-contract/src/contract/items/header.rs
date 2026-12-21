@@ -115,17 +115,28 @@ pub struct RowToggle {
 
 /// The toggle cells of one row this pass, by column.
 #[derive(Clone, Default)]
-struct ToggleNames(std::sync::Arc<[RowToggle]>);
+pub(super) struct ToggleNames {
+    names: std::sync::Arc<[RowToggle]>,
+    pub(super) band: Option<Rect>,
+}
+
+impl RowToggle {
+    /// Records the row's toggle cells. A row that shares its columns between lines gives
+    /// the band occupied by the switches, in the same coordinates as its cells.
+    pub fn record(ctx: &Context, item: Id, names: Vec<Self>, band: Option<Rect>) {
+        crate::runtime::egui::memory::put(ctx, sub(item, "toggle_names"), ToggleNames { names: names.into(), band });
+    }
+}
 
 /// Records the toggle cells of the row `item`, for the collection's cell nodes of the same pass. A row that has none
 /// records an empty list.
 #[doc(hidden)]
 pub fn put_toggle_names(ctx: &Context, item: Id, names: Vec<RowToggle>) {
-    crate::runtime::egui::memory::put(ctx, sub(item, "toggle_names"), ToggleNames(names.into()));
+    RowToggle::record(ctx, item, names, None);
 }
 
-fn recorded_toggle_names(ctx: &Context, item: Id) -> Option<std::sync::Arc<[RowToggle]>> {
-    crate::runtime::egui::memory::peek_clone::<ToggleNames>(ctx, sub(item, "toggle_names")).map(|ToggleNames(names)| names)
+pub(super) fn recorded_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
+    crate::runtime::egui::memory::peek_clone::<ToggleNames>(ctx, sub(item, "toggle_names"))
 }
 
 /// The id the widest cell of the `Content` column `key` of the collection `id` is recorded under.
@@ -425,10 +436,15 @@ impl Header {
     /// the row's node. Its name is the one the row's cell gave, else the column's header text, else its icon's name,
     /// resolved in `env`. `None` when the row recorded its toggle cells and has none in this column: the collection
     /// reports no node there.
-    pub(super) fn toggle_cell(&self, ctx: &Context, item: Id, key: &ColumnKey, env: &crate::runtime::env::EnvView<'_>) -> Option<RowToggle> {
-        let recorded = recorded_toggle_names(ctx, item);
-        let mut cell = match &recorded {
-            Some(cells) => cells.iter().find(|cell| cell.column == *key).cloned()?,
+    pub(super) fn toggle_cell(
+        &self,
+        recorded: Option<&ToggleNames>,
+        item: Id,
+        key: &ColumnKey,
+        env: &crate::runtime::env::EnvView<'_>,
+    ) -> Option<RowToggle> {
+        let mut cell = match recorded {
+            Some(cells) => cells.names.iter().find(|cell| cell.column == *key).cloned()?,
             None => RowToggle { column: key.clone(), name: String::new(), mixed: false, check_box: false, cell: item, key: None, tipped: false },
         };
         if !cell.name.is_empty() {
