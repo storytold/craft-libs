@@ -52,8 +52,8 @@ pub enum Outlines {
 
 impl Outlines {
     /// The outlines of a face that has the tables `has` reports, in the order of the outline
-    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. `None` when it has none: a face with none (outlines
-    /// in Apple's `hvgl` table, bitmaps only) draws nothing and is left out.
+    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. Returns `None` when it has none. Default catalog
+    /// discovery only includes faces with outlines in these tables.
     pub(crate) fn of(has: impl Fn(&[u8; 4]) -> bool) -> Option<Self> {
         [(b"glyf", Self::TrueType), (b"CFF ", Self::Cff), (b"CFF2", Self::Cff2), (b"VARC", Self::Composite)]
             .into_iter()
