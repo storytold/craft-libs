@@ -1363,35 +1363,70 @@ fn walk_piece(piece: PathSeg, other: Bank<'_>, search: &ChannelSearch<'_>, left:
             ChannelStep::Open => return Ok(Some(true)),
             ChannelStep::Touch => return Ok(Some(false)),
             ChannelStep::Split => {
-                pending.push(piece.subsegment(0.5..1.0));
-                pending.push(piece.subsegment(0.0..0.5));
+                let right = piece.subsegment(0.5..1.0);
+                let left_half = piece.subsegment(0.0..0.5);
+                if right == piece || left_half == piece {
+                    return Err(TooManyPieces);
+                }
+                pending.push(right);
+                pending.push(left_half);
             }
         }
     }
     Ok(None)
 }
 
+#[cfg(test)]
+#[test]
+fn narrow_channel_split_stops_when_the_midpoint_rounds_to_an_endpoint() {
+    let x = (1_u64 << 50) as f64;
+    let piece = PathSeg::Line(kurbo::Line::new((x, 0.0), (x + 0.25, 0.0)));
+    let search = ChannelSearch { tracks: &[], grid: None, limits: (3.0, 1e-6) };
+    for (height, expected) in [(2.997, None), (2.999, Some(true))] {
+        let bank = SubPath::polyline(
+            &[
+                Point::new(x - 1.0, height),
+                Point::new(x, height),
+                Point::new(x, 10.0),
+                Point::new(x + 0.25, 10.0),
+                Point::new(x + 0.25, height),
+                Point::new(x + 1.0, height),
+            ],
+            false,
+        );
+        let track = Track::new(&bank).expect("the bank has segments");
+        let boxes = sorted_boxes(&track);
+        assert_eq!(walk_piece(piece, (&track, &boxes), &search, &mut 100), Ok(expected));
+    }
+}
+
 /// Checks a piece for widening and closure. The midpoint distance plus the radius bounds
-/// distance throughout. A straight segment also covers a whole straight piece when it is near
-/// both ends ([`line_covers_piece`]). Once the radius is at most one eighth of `max_gap`, the
-/// distances at the piece's ends and midpoint classify the width without further subdivision:
-/// open when any of them is past `max_gap`. Contacts and open paths across the piece close the
-/// channel.
+/// distance throughout. The chords and their deviations bound the distance to the opposite
+/// segment ([`chord_covers_piece`]). A sample beyond `max_gap` witnesses a widening. Pieces
+/// whose samples are narrow but whose bound allows a widening are subdivided. Contacts and
+/// open paths across the piece close the channel.
 fn channel_step(
     piece: PathSeg,
     other_bank @ (b, boxes): Bank<'_>,
     search: &ChannelSearch<'_>,
     left: &mut usize,
 ) -> Result<ChannelStep, TooManyPieces> {
+    use kurbo::ParamCurveNearest;
+
     let (max_gap, eps) = search.limits;
     let bounds = piece.bounding_box();
     let mid = piece.eval(0.5);
+    let local_mid = match piece {
+        PathSeg::Line(line) if mid == line.p0 || mid == line.p1 => Some((line.p0, Point::ORIGIN + (line.p1 - line.p0) * 0.5)),
+        _ => None,
+    };
     let radius = (mid.x - bounds.x0).max(bounds.x1 - mid.x).hypot((mid.y - bounds.y0).max(bounds.y1 - mid.y));
     let window = bounds.inflate(max_gap, max_gap);
     let touch_window = bounds.inflate(eps, eps);
     let mut near = f64::INFINITY;
     let mut ends = [f64::INFINITY; 2];
-    let mut covered_by_line = false;
+    let mut covered_by_chord = false;
+    let mut covered_halves = [false; 2];
     let mut touch = false;
     for &(k, bounds) in boxes_in_window(boxes, window) {
         gap_work(left, 1)?;
@@ -1399,14 +1434,40 @@ fn channel_step(
             continue;
         }
         let other = b.segs[k];
-        near = near.min(point_distance(other, mid));
-        ends = [ends[0].min(point_distance(other, piece.start())), ends[1].min(point_distance(other, piece.end()))];
-        covered_by_line |= line_covers_piece(piece, other, search.limits);
+        let measured = if let Some((origin, midpoint)) = local_mid {
+            let shifted = kurbo::Affine::translate(-origin.to_vec2()) * other;
+            let distance = point_distance(shifted, midpoint);
+            if matches!(shifted, PathSeg::Line(_)) && distance <= max_gap {
+                covered_halves[0] |= point_distance(other, piece.start()) <= max_gap;
+                covered_halves[1] |= point_distance(other, piece.end()) <= max_gap;
+            } else if distance <= max_gap {
+                let ends = [(Point::ORIGIN, midpoint), (midpoint, Point::ORIGIN + (piece.end() - origin))];
+                for (covered, (a, b)) in covered_halves.iter_mut().zip(ends) {
+                    let nearest = shifted.eval(shifted.nearest(a.midpoint(b), 1e-9).t);
+                    *covered |= nearest.distance(a).max(nearest.distance(b)) <= max_gap;
+                }
+            }
+            distance
+        } else {
+            point_distance(other, mid)
+        };
+        near = near.min(measured);
+        let from = other.nearest(piece.start(), 1e-9);
+        let to = other.nearest(piece.end(), 1e-9);
+        let distances = [from.distance_sq.sqrt(), to.distance_sq.sqrt()];
+        ends = [ends[0].min(distances[0]), ends[1].min(distances[1])];
+        if !covered_by_chord && distances.into_iter().all(|distance| distance <= max_gap) {
+            covered_by_chord = chord_covers_piece(piece, other, max_gap);
+            if !covered_by_chord {
+                let nearby = other.subsegment(from.t.min(to.t)..from.t.max(to.t));
+                covered_by_chord = chord_covers_piece(piece, nearby, max_gap);
+            }
+        }
         if !touch && boxes_meet(touch_window, bounds) {
             touch = segments_touch(piece, other, eps, left)?;
         }
     }
-    let narrow = covered_by_line || near + radius <= max_gap;
+    let narrow = covered_by_chord || covered_halves.into_iter().all(|covered| covered) || near + radius <= max_gap;
     let small = radius <= max_gap / 8.0;
     if !narrow && !small && near <= max_gap {
         return Ok(ChannelStep::Split);
@@ -1417,7 +1478,8 @@ fn channel_step(
         (true, true, _) => ChannelStep::Touch,
         (true, false, _) => ChannelStep::Split,
         (false, _, true) => ChannelStep::Open,
-        (false, _, false) => ChannelStep::Narrow,
+        (false, _, false) if narrow => ChannelStep::Narrow,
+        (false, _, false) => ChannelStep::Split,
     })
 }
 
@@ -1558,36 +1620,26 @@ fn point_distance(s: PathSeg, p: Point) -> f64 {
     s.nearest(p, 1e-9).distance_sq.sqrt()
 }
 
-/// Checks whether the entire piece lies within `max_gap` of `other` when both are straight
-/// ([`straight`]): the distance from a point moving along one line to another line is greatest at
-/// an end.
-/// A curve counts with `2 * eps` added for its distance from its chord.
-fn line_covers_piece(piece: PathSeg, other: PathSeg, (max_gap, eps): (f64, f64)) -> bool {
-    let margin = if matches!((piece, other), (PathSeg::Line(_), PathSeg::Line(_))) { 0.0 } else { 2.0 * eps };
-    let (Some(piece), Some(other)) = (straight(piece, eps), straight(other, eps)) else { return false };
+/// The distance between chords is greatest at an end of the walked chord. Adding both
+/// deviations bounds the distance from every point on the piece to the opposite segment.
+fn chord_covers_piece(piece: PathSeg, other: PathSeg, max_gap: f64) -> bool {
+    let (piece, piece_deviation) = chord_deviation(piece);
+    let (other, other_deviation) = chord_deviation(other);
+    let margin = piece_deviation + other_deviation;
     let other = PathSeg::Line(other);
     point_distance(other, piece.p0) + margin <= max_gap && point_distance(other, piece.p1) + margin <= max_gap
 }
 
-/// The chord of `s` when `s` lies within `eps` of it: a line, or a curve whose control points lie
-/// within `eps` of the chord and between its ends.
-fn straight(s: PathSeg, eps: f64) -> Option<kurbo::Line> {
+/// Control-point distances bound the curve's distance from its chord. The curve's continuous
+/// projection covers the chord, so the same bound holds from the chord to the curve.
+fn chord_deviation(s: PathSeg) -> (kurbo::Line, f64) {
     let (chord, inner) = match s {
-        PathSeg::Line(line) => return Some(line),
+        PathSeg::Line(line) => return (line, 0.0),
         PathSeg::Quad(q) => (kurbo::Line::new(q.p0, q.p2), [q.p1, q.p1]),
         PathSeg::Cubic(c) => (kurbo::Line::new(c.p0, c.p3), [c.p1, c.p2]),
     };
-    let axis = chord.p1 - chord.p0;
-    let len = axis.hypot();
-    if len <= eps || !len.is_finite() {
-        return None;
-    }
-    let on_chord = |p: Point| {
-        let v = p - chord.p0;
-        let along = v.dot(axis) / len;
-        (v.cross(axis) / len).abs() <= eps && (-eps..=len + eps).contains(&along)
-    };
-    inner.into_iter().all(on_chord).then_some(chord)
+    let [a, b] = inner.map(|p| point_distance(PathSeg::Line(chord), p));
+    (chord, a.max(b))
 }
 
 /// Does an open subpath pass within `eps` of both ends of `gap`, along a way less than

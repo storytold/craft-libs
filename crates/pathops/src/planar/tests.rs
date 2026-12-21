@@ -1146,19 +1146,21 @@ fn a_channel_can_open_along_either_bank_in_both_input_orders() {
     assert!(matches_bridge(reversed[0]), "{reversed:?}");
 }
 
-/// The inset's collinear cubic runs just inside the gap threshold for 1,000,000 pt.
+/// The inset's cubics run just inside the gap threshold for 1,000,000 pt.
 #[test]
-fn a_long_channel_next_to_a_collinear_cubic_stays_within_the_work_limit() {
-    let mut path = kurbo::BezPath::new();
-    path.move_to((0.0, 2.99));
-    path.curve_to((1e6 / 3.0, 2.99), (2e6 / 3.0, 2.99), (1e6, 2.99));
-    path.line_to((1e6, 100.0));
-    path.line_to((100.0, 100.0));
-    path.close_path();
+fn a_long_channel_next_to_a_cubic_stays_within_the_work_limit() {
     let square = rect(0.0, 0.0, 1e6 + 100.0, 1e6 + 100.0, 0);
-    let inset = Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1);
-    let gaps = try_find_gaps(&[square.clone(), inset], 3.0);
-    assert!(gaps.is_ok(), "{gaps:?}");
+    for (height, rise) in [(2.999_999_9, 0.0), (2.999, 0.0005), (2.999, 0.0012)] {
+        let mut path = kurbo::BezPath::new();
+        path.move_to((0.0, height));
+        path.curve_to((1e6 / 3.0, height + rise), (2e6 / 3.0, height + rise), (1e6, height));
+        path.line_to((1e6, 100.0));
+        path.line_to((100.0, 100.0));
+        path.close_path();
+        let inset = Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1);
+        let gaps = try_find_gaps(&[square.clone(), inset], 3.0);
+        assert!(gaps.is_ok(), "height {height}, rise {rise}: {gaps:?}");
+    }
     let straight = poly(&[(0.0, 3.0), (1e6, 3.0), (1e6, 100.0), (100.0, 100.0)], true);
     let gaps = try_find_gaps(&[square, Shape::new(PathData::single(straight), FillRule::NonZero, 1)], 3.0);
     assert!(gaps.is_ok(), "a straight edge exactly the gap away: {gaps:?}");
@@ -1278,6 +1280,24 @@ fn a_rejected_curve_approach_leaves_an_interior_gap() {
     assert_eq!(gaps.len(), 1, "{gaps:?}");
     let [on_square, on_curve] = gaps[0];
     assert!(on_square.distance(Point::new(310.0, 0.0)) < 1e-3 && on_curve.distance(Point::new(310.0, 1.0)) < 1e-3, "{gaps:?}");
+}
+
+#[test]
+fn short_cubic_widening_opens_the_channel() {
+    let mut path = kurbo::BezPath::new();
+    path.move_to((20.0, 0.0));
+    path.line_to((25.0, 2.989));
+    path.curve_to((25.0 + 0.1 / 3.0, 2.989 + 0.08 / 3.0), (25.0 + 0.2 / 3.0, 2.989), (25.1, 2.989));
+    path.line_to((30.0, 1.0));
+    path.line_to((50.0, 10.0));
+    path.line_to((50.0, 40.0));
+    path.line_to((20.0, 40.0));
+    path.close_path();
+    let s = [rect(0.0, 0.0, 100.0, 100.0, 0), Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let [on_square, on_curve] = gaps[0];
+    assert!(on_square.distance(Point::new(30.0, 0.0)) < 1e-3 && on_curve.distance(Point::new(30.0, 1.0)) < 1e-3, "{gaps:?}");
 }
 
 /// A closed path touches the top of a square at (100, 0) and comes within 1 pt of its left side
