@@ -119,6 +119,8 @@ pub enum DialSize {
     Small,
     /// A side of `size.icon.md`: the 18 and 20 point mix and send knobs.
     Icon,
+    /// One standard control height, for dials stacked in a channel strip.
+    Control,
 }
 
 /// How far a [`DialDrag::Relative`] drag goes to take a dial (and a pan knob) over its whole range. An app sets it once
@@ -537,6 +539,7 @@ impl Component for AngleDial<'_> {
         let side = match cx.env::<DialSize>() {
             DialSize::Panel => cx.tokens.size.icon.lg + 2.0 * cx.tokens.space.pad.control,
             DialSize::Small => cx.tokens.size.icon.md + 2.0 * cx.tokens.space.pad.control,
+            DialSize::Control => standard,
             DialSize::Icon => cx.tokens.size.icon.md,
             _ => standard * SIDE_IN_CONTROLS,
         };

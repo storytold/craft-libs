@@ -9,6 +9,7 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
     Props, Remember as _, Role, Styled as _, Tooltip, Validity,
 };
+use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
@@ -41,6 +42,8 @@ pub struct SliderStyle {
     mark_text: TextLook,
     /// The track and the part of it from the start edge to the thumb.
     track: TrackLook,
+    /// The hairline around a recessed fader groove, outside the groove's measured span.
+    rail_edge: Option<(StyleColor, f32)>,
     /// The room marks keep.
     space: MarkSpace,
     /// The thumb: the theme's knob.
@@ -483,10 +486,13 @@ impl Component for Slider<'_> {
         };
         let mut track = cx.track();
         // A studio fader reads against a recessed rail. Its ridged cap alone marks the value.
-        if grip.is_some() && cx.contrast() == craft_theme::Contrast::Standard {
+        let rail_edge = if grip.is_some() && cx.contrast() == craft_theme::Contrast::Standard {
             track.unfilled = Stateful::new(cx.color(cx.tokens.color.surface.sunken));
             track.filled = track.unfilled.clone();
-        }
+            Some((cx.color(cx.tokens.color.line.border), cx.tokens.stroke.thin))
+        } else {
+            None
+        };
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new()
@@ -495,6 +501,7 @@ impl Component for Slider<'_> {
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
             track,
+            rail_edge,
             space: MarkSpace::new(cx),
             knob,
             shape,
@@ -879,6 +886,10 @@ impl Component for Slider<'_> {
                 }
             };
             let fill = value.and(span).map(|(from, to)| Fill { color: filled, from, to });
+            if let Some((ink, width)) = style.rail_edge {
+                let groove = track::groove_rect(&style.track, along.span(), self.axis);
+                draw.fill(&PaintShape::Rect(groove.expand(width), style.track.radius), ink);
+            }
             track::paint(&draw, &style.track, along, unfilled, fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
