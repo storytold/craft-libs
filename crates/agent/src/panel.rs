@@ -594,6 +594,18 @@ impl AgentPanelState {
         }
     }
 
+    /// The bridge of the agent thread started last, taken out, for an app whose tools wait for its
+    /// window themselves (they post work to the UI thread and wait for its answer): it answers the
+    /// bridge from a thread of its own with [`Bridge::serve_wait`], as [`serve`](Self::serve) on the UI
+    /// thread would wait for itself. Once it is taken, `serve` answers no calls; each new agent thread
+    /// (the first request, a new one after the last ended) brings a new bridge to take. After the
+    /// agent thread it served is gone, the serving thread's `serve_wait` answers `None` once the MCP
+    /// connections of its last turn have closed too: at once when the program closed them, else when
+    /// they time out idle (up to 15 minutes). Until then it answers `Some(0)` at each timeout.
+    pub fn take_bridge(&mut self) -> Option<Bridge> {
+        self.bridge.take()
+    }
+
     /// The cards tool results asked the app to show ([`Shown::App`]), taken out.
     pub fn take_cards(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.cards)
@@ -1067,6 +1079,33 @@ mod tests {
         fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> crate::ToolResult {
             crate::ToolResult::error("no tools here")
         }
+    }
+
+    #[test]
+    fn a_taken_bridge_answers_elsewhere_until_its_agent_thread_is_gone() {
+        let mut s = state();
+        let ctx = egui::Context::default();
+        assert!(s.take_bridge().is_none(), "no agent thread yet");
+        s.start(&ctx);
+        let bridge = s.take_bridge().expect("the started agent thread's bridge");
+        assert!(s.take_bridge().is_none(), "taken once");
+        let server = std::thread::spawn(move || {
+            struct Nothing;
+            impl AgentTools for Nothing {
+                fn tools(&mut self) -> Vec<Value> {
+                    Vec::new()
+                }
+                fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> crate::ToolResult {
+                    crate::ToolResult::text("")
+                }
+            }
+            let mut tools = Nothing;
+            let roots = Roots::default();
+            while bridge.serve_wait(&mut tools, &roots, std::time::Duration::from_millis(20)).is_some() {}
+        });
+        // The panel goes, with its agent thread: the serving thread learns it and ends.
+        drop(s);
+        server.join().expect("the serving thread ended");
     }
 
     #[test]

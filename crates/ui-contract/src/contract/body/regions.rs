@@ -552,6 +552,9 @@ impl<'b> BodyHooks<'b> {
             // resulting body line too, including the horizontal bar, so it cannot overlap an across footer.
             let measured_view = real && scroll_of(props).is_some() && (!body_room.is_finite() || self.header_view_capped);
             let bottom = if measured_view { line_bottom } else { top + body_room };
+            // Measuring uses the offered room; the real scroll viewport ends at the allocated body band.
+            let bottom =
+                if real && scroll_of(props).is_some() && inner.max.y.is_finite() { bottom.min((inner.max.y - across_h).max(top)) } else { bottom };
             (bottom, line_bottom)
         } else {
             // A fill-width body is offered the room the parent gives this pass, never the height its content took last
