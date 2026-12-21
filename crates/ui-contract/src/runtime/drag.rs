@@ -646,25 +646,28 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>);
+type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool, bool)>, Option<u64>);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
-/// the payloads of the running one, the state of any deferred delivery, and the frame of the last end while
+/// the payloads of the running one, the state of any deferred delivery, whether a target in another window holds the
+/// pointer ([`held_elsewhere`], which turns this window's whole-window targets off), and the frame of the last end while
 /// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does.
 pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
-    board(ctx, |board| {
+    let (started, payloads, ended) = board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
             (
                 Arc::as_ptr(&session.payload) as *const () as usize,
-                session.also.iter().map(|also| Arc::as_ptr(also) as *const () as usize).collect(),
+                session.also.iter().map(|also| Arc::as_ptr(also) as *const () as usize).collect::<Vec<_>>(),
                 session.released,
                 session.dropped == Some(frame),
             )
         });
         (board.started, payloads, ended)
-    })
+    });
+    let payloads = payloads.map(|(payload, also, released, dropped)| (payload, also, released, dropped, held_elsewhere(ctx)));
+    (started, payloads, ended)
 }
 
 /// The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and
