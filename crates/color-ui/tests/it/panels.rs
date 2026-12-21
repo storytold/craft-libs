@@ -3035,10 +3035,13 @@ fn the_color_guide_draws_the_hosts_colors_and_reports_its_own() {
         fixture.click(other).settle();
         let reported = chosen.take();
         assert!(!reported.is_empty() && reported.iter().all(|cell| cell.color.to_hex() == own), "{table}: {own} is chosen: {reported:?}");
+        if table == "Variations" {
+            let held = state.borrow();
+            let picked = held.1.cells();
+            assert_eq!(picked.len(), 1, "the click picked one variation: {picked:?}");
+            assert_eq!(picked[0].color.to_hex(), own, "the picked variation keeps its guide color");
+        }
     }
-    let picked = state.borrow().1.clone();
-    assert!(!picked.cells().is_empty(), "the click picked a variation");
-    assert!(picked.cells().iter().all(|cell| cell.color.to_rgba() != DRAWN.to_rgba()), "the picked cells keep the guide's colors: {picked:?}");
 }
 
 /// The Color Guide's variation end labels sit at the two sides of the grid: Shades at its left edge and Tints at its
