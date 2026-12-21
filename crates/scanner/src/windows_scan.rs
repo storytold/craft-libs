@@ -1006,9 +1006,17 @@ fn read_each(paths: Vec<std::path::PathBuf>, root: &Path, scan: &mut WindowsScan
     first
 }
 
+/// Read the file at `path`, at most `limit` bytes. It is opened as itself: a link put in its place since its path
+/// was checked is refused, not followed, so a scan folder another program can write into cannot hand the scan a
+/// file from elsewhere.
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ScanError> {
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    read_limited(file.metadata().ok().map(|m| m.len()), file, limit)
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("Windows returned a scan outside its job folder.".into());
+    }
+    read_limited(Some(meta.len()), file, limit)
 }
 
 fn read_limited(length: Option<u64>, file: impl Read, limit: u64) -> Result<Vec<u8>, ScanError> {
@@ -1410,6 +1418,7 @@ const FILE_SHARE_WRITE: u32 = 0x0002;
 const FILE_SHARE_DELETE: u32 = 0x0004;
 /// Needed to open a directory.
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// A handle on each scan folder of this process that the scan still uses, opened without letting another process
 /// delete the folder: Windows closes it when this process ends, however it ends, so [`scan_folder_in_use`] can tell
@@ -3649,6 +3658,23 @@ mod tests {
         empty.nothing_delivered(0);
         empty.keep_unreturned(&root, 0);
         assert_eq!(empty.finish().err().map(|e| e.kind()), Some(ErrorKind::FeederEmpty));
+    }
+
+    #[test]
+    fn a_link_put_in_a_scan_files_place_is_refused_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::write(elsewhere.path().join("other.txt"), [9]).unwrap();
+        fs::write(root.join("page-1.png"), [1]).unwrap();
+        assert_eq!(read_bounded(&root.join("page-1.png"), 16).ok(), Some(vec![1]));
+        // Another program swaps the file, whose path was checked, for a link to a file elsewhere.
+        fs::remove_file(root.join("page-1.png")).unwrap();
+        if std::os::windows::fs::symlink_file(elsewhere.path().join("other.txt"), root.join("page-1.png")).is_err() {
+            eprintln!("skipped: this user may not make symbolic links");
+            return;
+        }
+        assert!(read_bounded(&root.join("page-1.png"), 16).is_err(), "a link was followed out of the scan folder");
     }
 
     #[test]

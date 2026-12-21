@@ -40,6 +40,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   same link and host. Only an exact configured eSCL endpoint can join an installed scanner, and it does
   not bring other advertised addresses with it. Discovery excludes loopback routes. Browsing never
   contacts a scan service. Multicast discovery requires both route lookup and interface binding.
+  The services and hosts it remembers are counted for each link, so records heard on one network
+  cannot keep another network's scanners out.
   On Android the host must declare `android.permission.CHANGE_WIFI_MULTICAST_STATE` and hold a
   [Wi-Fi MulticastLock](https://developer.android.com/reference/android/net/wifi/WifiManager.MulticastLock)
   for the entire browse, releasing it afterward. Otherwise Wi-Fi can silently discard replies.
@@ -68,6 +70,8 @@ process. A folder left to be removed once its driver stops, which then cannot be
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
   `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
   with an independently enforced storage quota. Keep it available until the driver stops.
+  Choose a directory other users cannot write into: a scan file is opened as itself, and a link
+  put in its place is refused, but nothing else is checked of a file another program wrote there.
   The crate checks the spool during transfer and at completion. Its limits apply to returned
   data. [Windows writes directly to the folder](https://learn.microsoft.com/en-us/uwp/api/windows.devices.scanners.imagescanner.scanfilestofolderasync)
   and can exceed those limits between checks or keep writing after cancellation. Applications
@@ -183,9 +187,13 @@ milestone and admission exception await maintainer confirmation. No exception to
   settings, so they take the device's slot first, under the driver's own name and a device ID given
   with `with_device_id`. They return `Busy` while a job of the device runs in this process, and
   `CheckRequired` while a job that may still be running waits for its check. A rest after a failed
-  job does not refuse them.
+  job does not refuse them. `SaneScanner::open` knows only the driver's own name: when another
+  route reaches the same device, open with `SaneScanner::open_with_device_id`, which holds the
+  device ID from its first probe.
 - A completed SANE page that is missing or cannot be read is the scan's failure, said once in
   `warning`. The pages the driver completed after it are still returned, and their names show the gap.
+  A page is returned only when its chunks make a whole PNG file, checksums included; the image
+  itself is not decoded.
   A SANE driver that says the feeder is out of documents and then fails, with any exit status but 7,
   has failed: with no page that is the scan's error, and an automatic scan does not go on to the glass.
 - Two discovered routes with different links or different pinned IPs have separate endpoint

@@ -202,10 +202,53 @@ fn read_page(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ScanError> {
     if data.len() as u64 > limit {
         return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
     }
-    if !data.starts_with(b"\x89PNG\r\n\x1a\n") || !data.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") {
+    if !png_whole(&data) {
         return Err("The Linux scanner driver returned an incomplete page.".into());
     }
     Ok(Some(data))
+}
+
+/// The checksum a PNG chunk ends with, over its type and data: CRC-32 as the PNG specification gives it.
+fn png_crc(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut n = 0;
+        while n < 256 {
+            let mut c = n as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                c = if c & 1 == 1 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                bit += 1;
+            }
+            table[n] = c;
+            n += 1;
+        }
+        table
+    };
+    !bytes.iter().fold(!0, |crc, &byte| TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8))
+}
+
+/// Whether `png` is a whole PNG file as far as its chunks say: the signature, then chunks that each end where the next
+/// begins and carry their checksum, the header first, image data among them, and the end chunk last with nothing
+/// after it. The image data is not decoded.
+fn png_whole(png: &[u8]) -> bool {
+    let Some(mut rest) = png.strip_prefix(b"\x89PNG\r\n\x1a\n") else { return false };
+    let (mut first, mut image) = (true, false);
+    loop {
+        let Some(length) = rest.first_chunk::<4>().map(|length| u32::from_be_bytes(*length) as usize) else { return false };
+        // Checked: where an address has 32 bits, a length near its limit would overflow these sums.
+        let Some(chunk) = length.checked_add(12).and_then(|whole| rest.get(..whole)) else { return false };
+        let (body, crc) = chunk[4..].split_at(length + 4);
+        let kind = &body[..4];
+        if *crc != png_crc(body).to_be_bytes() || first != (kind == b"IHDR") {
+            return false;
+        }
+        (first, image) = (false, image || kind == b"IDAT");
+        rest = &rest[chunk.len()..];
+        if kind == b"IEND" {
+            return image && rest.is_empty();
+        }
+    }
 }
 
 /// Why a scan stopped when a page that arrived could not be read. The page shows the feeder was not empty before
@@ -807,6 +850,30 @@ fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: boo
 mod tests {
     use super::*;
 
+    /// The smallest whole PNG file: one grey pixel.
+    const WHOLE_PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\xda\x63\x60\x00\x00\x00\x02\x00\x01\xe5\x27\xde\xfc\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+    #[test]
+    fn a_page_is_taken_only_when_its_chunks_make_a_whole_png_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let page = folder.path().join(page_name(1));
+        let taken = |bytes: &[u8]| {
+            fs::write(&page, bytes).unwrap();
+            read_page(&page, PAGE_BYTES).is_ok_and(|read| read.is_some())
+        };
+        assert!(taken(WHOLE_PNG));
+        // The signature and the end chunk alone, as a file with no image has them.
+        assert!(!taken(b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82"));
+        // One byte of the image data changed: its chunk's checksum no longer answers.
+        let mut damaged = WHOLE_PNG.to_vec();
+        let last_of_image = damaged.len() - 12 - 4 - 1;
+        damaged[last_of_image] ^= 1;
+        assert!(!taken(&damaged));
+        // Cut short, and with bytes after its end chunk.
+        assert!(!taken(&WHOLE_PNG[..WHOLE_PNG.len() - 1]));
+        assert!(!taken(&[WHOLE_PNG, &[0]].concat()));
+    }
+
     /// A job's command for a test that expects scanimage to run once.
     fn once(cmd: std::process::Command) -> impl FnMut() -> std::process::Command {
         let mut cmd = Some(cmd);
@@ -986,7 +1053,7 @@ mod tests {
             device: format!("cancel-hardware-{}", line!()),
         };
         let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"]);
+        cmd.args(["-c", r"printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png"]);
         let ready = std::sync::atomic::AtomicBool::new(false);
         let seen = std::cell::Cell::new(false);
         let scan = job
@@ -1085,7 +1152,7 @@ mod tests {
             let script = format!(
                 r#"echo "$1" >> "$RUN_LOG"
                 if [ "$1" = --source=ADF ] && [ {feeder_status} != 0 ]; then echo 'scanimage: sane_start: the feeder stopped' >&2; exit {feeder_status}; fi
-                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+                printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
                 echo 'Scanned page 1. (scanner status = 0)' >&2"#
             );
             let job = SaneJob {
@@ -1130,7 +1197,7 @@ mod tests {
                 echo 'Scanned page 1. (scanner status = 7)' >&2
                 exit 7
             fi
-            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
             echo 'Scanned page 1. (scanner status = 0)' >&2"#;
         let job = SaneJob {
             args: vec!["--source=ADF".into()],
@@ -1160,7 +1227,7 @@ mod tests {
         cmd.args([
             "-c",
             r#"
-            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
             echo 'Scanned page 1. (scanner status = 0)' >&2
             (until [ ! -e /proc/$$ ] || grep -q ") Z " /proc/$$/stat 2>/dev/null; do sleep 0.01; done
              echo 'Scanning page 2' >&2; exec sleep 8) &
@@ -1325,7 +1392,7 @@ mod tests {
         // The driver records the directories it was given, then delivers its page.
         cmd.env_remove("SANE_CONFIG_DIR").env("SEEN", &seen).args([
             "-c",
-            r#"printf '%s' "$SANE_CONFIG_DIR" > "$SEEN"; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#,
+            r#"printf '%s' "$SANE_CONFIG_DIR" > "$SEEN"; printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png"#,
         ]);
         job.acquire_with(once(cmd), || false, |_| {}).expect("the scan");
         let dirs = fs::read_to_string(&seen).unwrap();
@@ -1494,7 +1561,7 @@ mod tests {
                 device: device.clone(),
             };
             let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.args(["-c", r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"]);
+            cmd.args(["-c", r"printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png"]);
             let scan = job.acquire_with(once(cmd), || false, |_| {}).expect("the scan");
             assert!(scan.warning.is_some(), "{hardware:?}: the note is missing");
             let next = guard::lease(&device);
@@ -1550,7 +1617,7 @@ mod tests {
             cmd.env("IGNORES", if ignores { "1" } else { "" }).args([
                 "-c",
                 r#"[ -z "$IGNORES" ] || trap '' INT
-                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+                printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
                 echo 'Scanned page 1. (scanner status = 0)' >&2
                 echo 'Scanning page 2' >&2
                 exec sleep 30"#,
@@ -1596,7 +1663,7 @@ mod tests {
         // The feeder's one page arrives, the driver says the feeder is out of documents, and then it fails.
         cmd.args([
             "-c",
-            r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            r"printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
             echo 'Scanned page 1. (scanner status = 0)' >&2
             echo 'scanimage: sane_start: Document feeder out of documents' >&2
             exit 1",
@@ -1639,7 +1706,7 @@ mod tests {
             r#"
             i=1
             while [ $i -le 512 ]; do
-                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > "$(printf 'page-%06d.png' $i)"
+                printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > "$(printf 'page-%06d.png' $i)"
                 echo "Scanned page $i. (scanner status = 0)" >&2
                 i=$((i + 1))
             done
@@ -1699,7 +1766,7 @@ mod tests {
         cmd.env("HELPER_PID", &helper_pid).args([
             "-c",
             r#"
-            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
             echo 'Scanned page 1. (scanner status = 0)' >&2
             sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"
             printf 'Scanning page 2' >&2
@@ -1754,7 +1821,7 @@ mod tests {
     fn a_cancel_while_the_pages_are_collected_keeps_them_but_is_not_a_clean_scan() {
         let spool = tempfile::tempdir().unwrap();
         for page in 1..=3 {
-            fs::write(spool.path().join(page_name(page)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap();
+            fs::write(spool.path().join(page_name(page)), WHOLE_PNG).unwrap();
         }
         let scan = || SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder, check: None };
         // The driver finished cleanly with two pages counted, and supervision saw no cancel; the caller cancels
@@ -1784,13 +1851,7 @@ mod tests {
     fn cleanup_publications_survive_a_cancelled_collection() {
         let spool = tempfile::tempdir().unwrap();
         let mut count = 0;
-        after_cleanup(
-            || fs::write(spool.path().join(page_name(1)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap(),
-            spool.path(),
-            &mut count,
-            PAGE_LIMIT,
-            &|_| {},
-        );
+        after_cleanup(|| fs::write(spool.path().join(page_name(1)), WHOLE_PNG).unwrap(), spool.path(), &mut count, PAGE_LIMIT, &|_| {});
         let mut scan = SaneScan {
             files: vec![],
             dpi: 300.,
@@ -1811,7 +1872,7 @@ mod tests {
         // during supervision, after the driver exited, so the check now answers no.
         let spool = tempfile::tempdir().unwrap();
         for page in 1..=2 {
-            fs::write(spool.path().join(page_name(page)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap();
+            fs::write(spool.path().join(page_name(page)), WHOLE_PNG).unwrap();
         }
         let mut result = SaneScan {
             files: Vec::new(),
@@ -1829,7 +1890,7 @@ mod tests {
 
     #[test]
     fn a_completed_page_that_cannot_be_read_does_not_cost_the_pages_completed_after_it() {
-        const PAGE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82";
+        const PAGE: &[u8] = WHOLE_PNG;
         let scan = || SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder, check: None };
         let names = |result: &SaneScan| result.files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
         // Five pages completed: the second was cut short and the fourth is gone.
@@ -1930,7 +1991,7 @@ mod tests {
             "-c",
             r#"
             echo 'Scanning page 1' >&2
-            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
             exec sleep 30
         "#,
         ]);
@@ -1968,7 +2029,7 @@ mod tests {
             "-c",
             r#"
             echo 'Scanning page 1' >&2
-            printf '\211PNG\r\n\032\n' > page-000001.png.part
+            printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374' > page-000001.png.part
             echo 'Scanned page 1. (scanner status = 5)' >&2
             sleep 0.3
             echo 'Scanning page 2' >&2
@@ -2004,7 +2065,7 @@ mod tests {
         let cwd_file = marks.path().join("cwd");
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.env("CWD_FILE", &cwd_file)
-            .args(["-c", r#"pwd -P > "$CWD_FILE"; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#]);
+            .args(["-c", r#"pwd -P > "$CWD_FILE"; printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png"#]);
         let job = SaneJob {
             args: vec![],
             glass: None,
@@ -2033,7 +2094,7 @@ mod tests {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args([
             "-c",
-            r#"mkdir kept && touch kept/file && chmod 500 kept; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#,
+            r#"mkdir kept && touch kept/file && chmod 500 kept; printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png"#,
         ]);
         let job = SaneJob {
             args: vec![],
@@ -2073,7 +2134,7 @@ mod tests {
                 echo 'scanimage: sane_start: Document feeder out of documents' >&2
                 exit 7
             fi
-            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#;
+            printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png"#;
         let job = SaneJob {
             args: vec!["--source=ADF".into()],
             glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),

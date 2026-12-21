@@ -204,6 +204,27 @@ fn a_first_txt_value_that_is_not_text_still_hides_a_later_occurrence_of_its_key(
 }
 
 #[test]
+fn records_that_fill_one_links_room_leave_room_for_a_scanner_on_another_link() {
+    let mut c = Catalog::default();
+    let hear = |c: &mut Catalog, link: u32, packet: Vec<u8>| {
+        for record in dns::records(&packet).unwrap() {
+            c.update(link, record, Instant::now());
+        }
+    };
+    // More services and hosts than one link is remembered for, all heard on link 1.
+    for n in 0..=MOST_HOSTS.0 {
+        hear(&mut c, 1, answer(SERVICES[0], PTR, &wire_name(&format!("Flood {n}.{}", SERVICES[0]))));
+        hear(&mut c, 1, answer(&format!("flood-{n}.local"), A, &[192, 168, 1, 9]));
+    }
+    assert!(c.services.len() <= MOST_SERVICES.0 && c.hosts.len() <= MOST_HOSTS.0, "one link was remembered past its room");
+    let desk = format!("Desk.{}", SERVICES[0]);
+    hear(&mut c, 2, answer(SERVICES[0], PTR, &wire_name(&desk)));
+    hear(&mut c, 2, answer("desk.local", A, &[192, 168, 2, 9]));
+    assert!(c.services.contains_key(&(2, desk.to_ascii_lowercase())), "another link's records kept the scanner's service out");
+    assert!(c.hosts.contains_key(&(2, "desk.local".to_owned())), "another link's records kept the scanner's host out");
+}
+
+#[test]
 fn identical_uuids_cannot_join_routes_from_other_hosts_or_links() {
     let mut c = Catalog::default();
     for (link, name, host, last) in [(1, "East", "desk.local", 1), (2, "West", "desk.local", 2), (1, "South", "other.local", 3)] {

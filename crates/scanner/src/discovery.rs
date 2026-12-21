@@ -19,6 +19,10 @@ const MOST_PER_FAMILY: usize = 16;
 /// The most addresses kept for one host on one link, those being withdrawn included: both families' quotas, which
 /// never needs more room than withdrawn addresses can give back.
 const MOST_ADDRESSES: usize = 2 * MOST_PER_FAMILY;
+/// The most services, and the most hosts, remembered from one link and from all links. The count for one link keeps
+/// a sender on one network from using up the room that scanners on another need; the count for all bounds memory.
+const MOST_SERVICES: (usize, usize) = (256, 1024);
+const MOST_HOSTS: (usize, usize) = (512, 2048);
 const SERVICES: [&str; 4] = ["_uscan._tcp.local", "_uscans._tcp.local", "_ipp._tcp.local", "_ipps._tcp.local"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -211,6 +215,11 @@ impl Destination {
     }
 }
 
+/// Whether a new entry heard on `link` fits in `known`: under the most for one link and the most for all (`most`).
+fn room<V>(known: &BTreeMap<(u32, String), V>, link: u32, most: (usize, usize)) -> bool {
+    known.len() < most.1 && known.keys().filter(|(heard, _)| *heard == link).count() < most.0
+}
+
 fn on_link(routes: &[Subnet], link: u32, ip: IpAddr) -> bool {
     let IpAddr::V4(address) = ip else { return false };
     usable(&ip) && unique_subnet(routes, link, address)
@@ -305,7 +314,7 @@ impl Catalog {
                     }
                     return false;
                 }
-                if self.services.len() < 256 || self.services.contains_key(&key) {
+                if self.services.contains_key(&key) || room(&self.services, link, MOST_SERVICES) {
                     let service = self.services.entry(key).or_default();
                     service.withdrawing[0] = false;
                     service.ptr_until = Some(until);
@@ -322,7 +331,7 @@ impl Catalog {
                 }
                 let key = (link, owner);
                 // A goodbye withdraws only an address already known; for an unknown host it must not take a slot.
-                if (expired || self.hosts.len() >= 512) && !self.hosts.contains_key(&key) {
+                if (expired || !room(&self.hosts, link, MOST_HOSTS)) && !self.hosts.contains_key(&key) {
                     return false;
                 }
                 let ips = self.hosts.entry(key).or_default();
@@ -364,7 +373,7 @@ impl Catalog {
                     return false;
                 }
                 let key = (link, owner);
-                if (expired || self.services.len() >= 256) && !self.services.contains_key(&key) {
+                if (expired || !room(&self.services, link, MOST_SERVICES)) && !self.services.contains_key(&key) {
                     return false;
                 }
                 let service = self.services.entry(key).or_default();
