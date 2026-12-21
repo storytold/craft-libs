@@ -9,7 +9,9 @@ during cancellation by waiting on a private pipe. It receives no scanner data. T
 only after the group is ready. Neither program ships with this crate. `SaneJob::acquire` has
 `scanimage` write its pages to a unique folder under the process temporary directory;
 `SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
-independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
+independently enforced storage quota. Choose a directory in which no other user can rename or replace
+the scan folder: its pages are read by path, and only that each is a whole PNG file is checked of what
+is found there. The crate's limits apply to returned data: `scanimage` can
 write past them between checks. The crate removes the folder when the scan ends, and the warning or
 error names it if that fails. A driver still stopping then keeps its folder until no process of its
 group is left; the warning or error says so. A `craft-scan-` folder left that way, or by a process that ended
@@ -96,7 +98,9 @@ process. A folder left to be removed once its driver stops, which then cannot be
   its place among the listed pages; `warning` then says so, and the stop is not taken as cleared.
   It keeps that place when the list could be read only in part, too.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
-  open, is read again once the job has stopped.
+  open, is read again once the job has stopped, or three seconds after the stop was asked for when
+  Windows has not confirmed it by then. That is the last read: a page that still cannot be read is
+  not returned, `warning` says so, and its file goes with the scan folder when the job ends.
   A final list that names no file, or fewer files than Windows counted as completed, does not cost
   those still in the scan folder: they are read before the folder is removed, each in its place
   among the listed pages, and `warning` says so. A counted file the driver has removed is not there

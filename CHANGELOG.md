@@ -1421,7 +1421,9 @@ Breaking (migrate as shown):
   bytes saved while the driver was still writing it are not returned, also when a later entry of the list cannot
   be read; such a page whose file is still there and cannot be read again is tried once more, then keeps its saved
   bytes and fails the list; a file the final list names that cannot be read no longer costs the other completed
-  files still in the scan folder; and a settings change is refused
+  files still in the scan folder, and one that is gone leaves its place to no file the driver had not finished; a
+  completed page that still cannot be read when a stopped scan returns is said in the warning; and a settings
+  change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass

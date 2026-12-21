@@ -349,7 +349,9 @@ impl SaneJob {
     /// enforce a disk quota. The folder is removed when the scan ends, and the warning or
     /// error names it if that fails; a driver still stopping keeps it until it stops, and
     /// the warning or error says so. One left that way, or by a process that ended first,
-    /// may contain document files, and the app deletes it.
+    /// may contain document files, and the app deletes it. Choose a directory in which no
+    /// other user can rename or replace the scan folder: its pages are read by path, and
+    /// only that each is a whole PNG file is checked of what is found there.
     pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
         self.acquire_with_in(spool_root, command, cancelled, report)
     }
