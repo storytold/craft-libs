@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml: waterfall charts with many totals
+
+- `Chart::waterfall_bars` and `value_range` take time in proportion to the points and totals together. Each point
+  searched the whole list of totals, so a crafted chart with 100,000 of each took seconds every time.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
