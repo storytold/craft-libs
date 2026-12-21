@@ -511,9 +511,11 @@ impl SaneJob {
                 if exited.is_none()
                     && let Some(status) = driver.exited()?
                 {
-                    // A signal ended the driver and no stop here sent it: the driver did not end the scanner's job
-                    // itself, so the device waits for its check. It is noted now, as the wait for the pipe may fail.
-                    if std::os::unix::process::ExitStatusExt::signal(&status).is_some() && stopping.is_none() {
+                    // A signal ended the driver, and it is not the interrupt a stop here sent: the driver did not
+                    // end the scanner's job itself, so the device waits for its check. It is noted now, as the wait
+                    // for the pipe may fail.
+                    let interrupt = nix::sys::signal::Signal::SIGINT as i32;
+                    if std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|signal| stopping.is_none() || signal != interrupt) {
                         driver.ended_by_signal();
                     }
                     exited = Some((status, now));
@@ -815,7 +817,7 @@ fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: boo
         scan.warn(ScanError::cancelled().message().to_owned());
     }
     if !hardware.dpi.is_empty() {
-        let one = (hardware.dpi.as_slice() == ["--resolution"])
+        let one = (hardware.dpi.len() == 1)
             .then(|| {
                 let mut pages = scan.files.iter().map(|(_, page)| png_dpi(page));
                 let (first, y) = pages.next()??;
@@ -1517,6 +1519,10 @@ mod tests {
         // Unchanged: as chosen, and nothing said.
         let same = confirmed(scanned(Some(11811)), &hardware, 300, false);
         assert!(same.dpi == 300.0 && same.warning.is_none(), "{} {:?}", same.dpi, same.warning);
+        // A driver with an option for one axis only: the pages show both axes, as they do for the one option.
+        let one_axis = Hardware { dpi: vec!["--x-resolution"], ..Hardware::default() };
+        let other = confirmed(scanned(Some(23622)), &one_axis, 300, false);
+        assert!((other.dpi - 600.0).abs() < 1.0 && other.warning.is_some(), "{} {:?}", other.dpi, other.warning);
     }
 
     #[test]
@@ -1679,6 +1685,49 @@ mod tests {
         assert_eq!(scan.files.len(), 1);
         let refused = guard::lease(&device).err().expect("the device waits for its check");
         assert!(scan.check_before_retry().is_some(), "the scan names no check though a signal ended its driver while it ran");
+        assert_eq!(refused.check_before_retry(), scan.check_before_retry(), "the device's next job is not held for that check");
+    }
+
+    #[test]
+    fn a_driver_another_signal_ended_after_a_stop_was_asked_leaves_a_check_that_the_scanner_is_idle() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let device = format!("sane-test-{}", line!());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // One page arrives and the next begins. Asked to stop, the driver does not end the job: a kill ends it,
+        // long before this scan's own kill would.
+        cmd.args([
+            "-c",
+            r#"trap 'kill -9 $$' INT
+                printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\000\000\000\000\072\176\233\125\000\000\000\012\111\104\101\124\170\332\143\140\000\000\000\002\000\001\345\047\336\374\000\000\000\000\111\105\116\104\256\102\140\202' > page-000001.png
+                echo 'Scanned page 1. (scanner status = 0)' >&2
+                echo 'Scanning page 2' >&2
+                while :; do sleep 0.05; done"#,
+        ]);
+        let stop = AtomicBool::new(false);
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            )
+            .expect("the completed page is kept");
+        assert_eq!(scan.files.len(), 1);
+        let refused = guard::lease(&device).err().expect("the device waits for its check");
+        assert!(scan.check_before_retry().is_some(), "the scan names no check though a kill ended its driver after the stop");
         assert_eq!(refused.check_before_retry(), scan.check_before_retry(), "the device's next job is not held for that check");
     }
 

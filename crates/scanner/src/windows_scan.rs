@@ -1046,6 +1046,9 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
     let mut result: Result<(), ScanError> = Ok(());
     // A saved page the list named could not be read again, so its bytes are still those saved at the stop.
     let mut unread = false;
+    // The saved pages whose file could not be read again, each with where it is kept and why: they are tried once
+    // more after the list, with the room the other pages left.
+    let mut again = Vec::new();
     let mut seen_names = std::collections::HashSet::new();
     for path in paths {
         let read = (|| -> Result<(), ScanError> {
@@ -1068,8 +1071,8 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
                         remaining = room - fresh.len() as u64;
                         scan.files.push((name, fresh));
                     }
-                    Err(_) => {
-                        unread = true;
+                    Err(error) => {
+                        again.push((scan.files.len(), path, error));
                         scan.files.push((name, data));
                     }
                 }
@@ -1089,6 +1092,24 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
             Ok(())
         })();
         result = result.and(read);
+    }
+    for (index, path, error) in again {
+        let Some((_, data)) = scan.files.get_mut(index) else { continue };
+        let room = remaining + data.len() as u64;
+        match read_bounded(&path, room.min(MOST_FILE_BYTES)) {
+            Ok(fresh) => {
+                remaining = room - fresh.len() as u64;
+                *data = fresh;
+            }
+            Err(_) => {
+                unread = true;
+                // Only a file the driver removed leaves the saved bytes as all there is. One still there that could
+                // not be read is the list's failure: the saved bytes stay, and the list clears no stop.
+                if fs::symlink_metadata(&path).is_ok() {
+                    result = result.and(Err(error));
+                }
+            }
+        }
     }
     if result.is_err() {
         // A partially readable list keeps everything already safe. The files it reached were each read in full within
@@ -2039,22 +2060,14 @@ impl OpenDevice {
                     scan.keep_unreturned(&root, transferred);
                 }
                 if count > 0 {
-                    // Whether Windows could not give an entry of the list: its file may still be complete in the spool.
-                    let unlisted = std::cell::Cell::new(false);
-                    let paths = (0..count.min(MOST_FILES as u32)).map(|i| {
-                        ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| {
-                            unlisted.set(true);
-                            describe(&e)
-                        })
-                    });
+                    let paths = (0..count.min(MOST_FILES as u32))
+                        .map(|i| ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| describe(&e)));
                     if let Err(error) = read_files(paths, &root, &mut scan) {
-                        if unlisted.get() {
-                            // Windows' count of the list and the count it reported during the scan: a job can end
-                            // before the first report, and a list can leave out a file the driver removed.
-                            scan.keep_unlisted(&root, count.max(files.load(Ordering::Acquire)), &error);
-                        } else {
-                            scan.listing_failed(&error);
-                        }
+                        // Windows could not give an entry of the list, or a file it named could not be read: another
+                        // completed file may still be whole in the spool, so those are read before the spool goes.
+                        // Windows' count of the list and the count it reported during the scan: a job can end
+                        // before the first report, and a list can leave out a file the driver removed.
+                        scan.keep_unlisted(&root, count.max(files.load(Ordering::Acquire)), &error);
                     } else if scan.keep_unreturned(&root, files.load(Ordering::Acquire)) {
                         // A list read in full is not the last word either on the files Windows counted as completed
                         // and left in the spool: it named fewer, and they are kept with a warning.
@@ -3680,6 +3693,26 @@ mod tests {
         // The list's order for the files it reached, each once. The list named the front page, so its file is complete
         // and was read again: those bytes are kept though a later entry failed.
         assert_eq!(scan.files, [("front.png".to_owned(), vec![9]), ("back.png".to_owned(), vec![2])]);
+    }
+
+    #[test]
+    fn a_saved_page_whose_file_is_there_but_cannot_be_read_fails_the_list_and_keeps_its_bytes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let front = root.join("front.png");
+        fs::write(&front, [9]).unwrap();
+        let mut scan = WindowsScan { files: vec![("front.png".into(), vec![1])], counted: true, ..feeder_scan() };
+        // Another program holds the file and shares it with no one.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&front).unwrap();
+        assert!(read_files([Ok(front.clone())], &root, &mut scan).is_err(), "a list whose page could not be read again was taken as read in full");
+        assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
+        drop(held);
+        // A file the driver removed is another matter: the saved bytes are all there is, and the list stands.
+        fs::remove_file(&front).unwrap();
+        read_files([Ok(front)], &root, &mut scan).unwrap();
+        assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
+        assert!(scan.counted, "a page the list could not confirm no longer rests on the count");
     }
 
     #[test]

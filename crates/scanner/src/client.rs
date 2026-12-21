@@ -224,14 +224,16 @@ fn connect_before<T>(
         // Before this address connects, the next one is screened within half the time left, so only an alternative
         // that qualifies shares the connection time, and checking it never takes the half this address keeps.
         let checked = now();
-        let half = checked.checked_add(end.saturating_duration_since(checked) / 2).unwrap_or(end).min(verify_by);
+        let share = end.saturating_duration_since(checked) / 2;
+        let half = checked.checked_add(share).unwrap_or(end).min(verify_by);
         let alternative = screen(&mut next, half)?;
         // Verification consumes the original deadline. TCP and TLS start their
         // remaining budget at the same instant after that check.
         let start = now();
         let mut budget = cap_connect_at(timeout, Some(end), start)?;
         if alternative.is_some() {
-            budget.after = ureq::unversioned::transport::time::Duration::Exact((*budget.after / 2).max(LEAST_CONNECT));
+            // The share was set before the alternative's check, so the time that check took is not taken from it.
+            budget.after = ureq::unversioned::transport::time::Duration::Exact((*budget.after).min(share).max(LEAST_CONNECT));
         }
         match connect(current, start, budget) {
             Err(e @ ureq::Error::Timeout(_)) => last = e,
@@ -1816,6 +1818,11 @@ fn read_status(xml: &str, job: Option<&JobLocation>, feeder: bool) -> State {
                 Some("Completed") => state.completed = true,
                 Some("Processing" | "Pending") => state.processing = true,
                 Some("Aborted") if state.problem.is_some() => {}
+                // A cancelled job is still a cancelled one, and the feeder's fault is still said.
+                Some("Canceled") if state.problem.is_some() => {
+                    let fault = state.problem.take().map(|problem| problem.message().to_owned()).unwrap_or_default();
+                    state.problem = Some(ScanError::new(ErrorKind::Cancelled, format!("{fault} The scanner reported that the job was Canceled.")));
+                }
                 Some(s @ ("Canceled" | "Aborted")) => {
                     let kind = if s == "Canceled" { ErrorKind::Cancelled } else { ErrorKind::Other };
                     state.problem = Some(ScanError::new(kind, format!("The scanner reported that the job was {s}.")));
@@ -1986,6 +1993,35 @@ mod transfer_tests {
         let (first, budget) = given.expect("an address was tried");
         assert_eq!(first, peers[0]);
         assert!(budget >= (end - start) / 2, "the verified address kept only {budget:?} after its alternative's check");
+    }
+
+    #[test]
+    fn a_slow_check_of_an_alternative_that_qualifies_leaves_the_first_address_its_half() {
+        let peers: [std::net::SocketAddr; 2] = ["192.168.1.8:443".parse().unwrap(), "192.168.1.9:443".parse().unwrap()];
+        let start = Instant::now();
+        let end = start + Duration::from_secs(1);
+        let clock = std::cell::Cell::new(start);
+        let mut given = None;
+        let _ = connect_before(
+            &peers,
+            NextTimeout::default(),
+            end,
+            || clock.get(),
+            |peer, by| {
+                // The second address's check takes most of the time it may, then passes.
+                if peer == peers[1] {
+                    clock.set(clock.get() + by.saturating_duration_since(clock.get()) * 4 / 5);
+                }
+                true
+            },
+            |peer, _, timeout| {
+                given.get_or_insert((peer, *timeout.after));
+                Ok(())
+            },
+        );
+        let (first, budget) = given.expect("an address was tried");
+        assert_eq!(first, peers[0]);
+        assert!(budget >= (end - start) / 2, "the first address kept only {budget:?} after its alternative's check");
     }
 
     #[test]
@@ -2800,6 +2836,9 @@ mod transfer_tests {
         let xml = "<ScannerStatus><AdfState>ScannerAdfJam</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Aborted</JobState></JobInfo></ScannerStatus>";
         assert_eq!(read_status(xml, Some(&job), true).problem.unwrap().kind(), ErrorKind::PaperJam);
         assert!(read_status(xml, Some(&job), false).problem.unwrap().message().contains("Aborted"));
+        let cancelled = read_status(&xml.replace("Aborted", "Canceled"), Some(&job), true).problem.unwrap();
+        assert_eq!(cancelled.kind(), ErrorKind::Cancelled);
+        assert!(cancelled.message().contains("ScannerAdfJam"), "a cancelled job lost the feeder's fault: {cancelled}");
     }
 
     #[test]

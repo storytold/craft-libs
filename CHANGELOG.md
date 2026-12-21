@@ -1398,7 +1398,9 @@ Breaking (migrate as shown):
   may still be running waits for its check, as a settings change does on Windows. A rest alone does not refuse them.
   `SaneScanner::open_with_device_id` opens under a physical device ID, so opening is also refused beside another
   route's job on that device.
-  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions. A page is returned
+  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions, and the pages' own
+  density then says what the scan's resolution was. A source, colour or sides setting the driver reads back as
+  inactive is reported as unconfirmed. A page is returned
   only when its chunks make a whole PNG file, checksums included; the image itself is not decoded.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
   scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
@@ -1417,11 +1419,14 @@ Breaking (migrate as shown):
   kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
   says so in its warning; a page saved before a stop that the final list names is read again from its file, so
   bytes saved while the driver was still writing it are not returned, also when a later entry of the list cannot
-  be read; and a settings change is refused
+  be read; such a page whose file is still there and cannot be read again is tried once more, then keeps its saved
+  bytes and fails the list; a file the final list names that cannot be read no longer costs the other completed
+  files still in the scan folder; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
-  the route check, and checking an alternative leaves a verified address at least half of it; a cancel the scanner
+  the route check, and checking an alternative, also one that passes, leaves a verified address at least half of
+  it; a job the scanner reports cancelled keeps a feeder fault reported with it in its reason; a cancel the scanner
   reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
   has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
   nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
@@ -1433,8 +1438,8 @@ Breaking (migrate as shown):
   network's scanners out; a scanner whose host name has a backslash in it, or is as long as DNS allows, is
   listed; and an eSCL scanner known to count pages whose count is larger than the documents received, with no PDF
   inspector to count their pages, returns its PDFs with a `warning` that the scan could not be confirmed complete.
-- A Linux scanner driver that a signal ends while it scans, with no stop asked for, leaves the device waiting for
-  its check (`check_before_retry`), as a driver killed here does.
+- A Linux scanner driver that a signal ends while it scans, with no stop asked for or by another signal than the
+  interrupt a stop sent, leaves the device waiting for its check (`check_before_retry`), as a driver killed here does.
 
 ## v0.1.0 — 2026-10-12
 
