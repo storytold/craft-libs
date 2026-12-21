@@ -498,6 +498,8 @@ pub struct ParamDialog<'a> {
     /// A muted line at the footer's start edge, left of the buttons (a file size estimate, say).
     #[prop(into)]
     footer_note: Option<Label>,
+    /// Draws footer content after the Preview box and note. In a side layout the content is below the buttons.
+    #[prop(boxed = "FnMut(&mut Ui) + 'a")]
     footer_extra: Option<FooterExtraFn<'a>>,
     /// A section under the rows that only reads the values (a monitor note).
     #[prop(func = "Fn(&mut Ui, &DialogFields)")]
@@ -633,12 +635,6 @@ impl<'a> ParamDialog<'a> {
     /// has no setter for (`Dialog::overlay`, say). It runs after the settings `ParamDialog` makes itself.
     pub fn shaped(mut self, shape: impl FnOnce(Dialog<'a>) -> Dialog<'a> + 'a) -> Self {
         self.shaped = Some(Shaped(Box::new(shape)));
-        self
-    }
-
-    /// Draws footer content after the Preview box and note. In a side layout the content is below the buttons.
-    pub fn footer_extra(mut self, extra: impl FnMut(&mut Ui) + 'a) -> Self {
-        self.footer_extra = Some(Box::new(extra));
         self
     }
 
