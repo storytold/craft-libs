@@ -600,7 +600,50 @@ impl TagKind {
                     struct_elem.kind_2(StructRole2::Em, sc.pdf2_ns.ssn_ref);
                 }
             }
+            Self::Custom(tag) => {
+                // The role was checked when the tag was created.
+                let Some(role) = tag.role().target_role() else {
+                    struct_elem.kind(StructRole::P);
+                    return;
+                };
+                sc.global_objects.custom_roles.entry(tag.name().to_string()).or_insert(role);
+                write_kind_custom(sc, struct_elem, Name(tag.name().as_bytes()));
+            }
         };
+    }
+
+    /// The PDF 2.0 structure type this kind stands for when it is the role of a
+    /// custom type. `None` for kinds that have no such type.
+    pub(crate) fn target_role(&self) -> Option<StructRole2> {
+        Some(match self {
+            Self::Part(_) | Self::Terms(_) => StructRole2::Part,
+            Self::Section(_) => StructRole2::Sect,
+            Self::Div(_) => StructRole2::Div,
+            Self::Caption(_) => StructRole2::Caption,
+            Self::P(_) | Self::Title(_) => StructRole2::P,
+            Self::Hn(tag) => StructRole2::Heading(tag.level()),
+            Self::L(_) => StructRole2::L,
+            Self::LI(_) => StructRole2::LI,
+            Self::Lbl(_) => StructRole2::Lbl,
+            Self::LBody(_) => StructRole2::LBody,
+            Self::Table(_) => StructRole2::Table,
+            Self::TR(_) => StructRole2::TR,
+            Self::TH(_) => StructRole2::TH,
+            Self::TD(_) => StructRole2::TD,
+            Self::THead(_) => StructRole2::THead,
+            Self::TBody(_) => StructRole2::TBody,
+            Self::TFoot(_) => StructRole2::TFoot,
+            Self::Span(_) | Self::Datetime(_) => StructRole2::Span,
+            Self::Link(_) => StructRole2::Link,
+            Self::Annot(_) => StructRole2::Annot,
+            Self::Figure(_) => StructRole2::Figure,
+            Self::Formula(_) => StructRole2::Formula,
+            Self::Form(_) => StructRole2::Form,
+            Self::NonStruct(_) => StructRole2::NonStruct,
+            Self::Strong(_) => StructRole2::Strong,
+            Self::Em(_) => StructRole2::Em,
+            _ => return None,
+        })
     }
 
     pub(crate) fn minimum_version(&self) -> PdfVersion {
@@ -647,15 +690,22 @@ impl TagKind {
             Self::Title(_) => PdfVersion::Pdf14,
             Self::Strong(_) => PdfVersion::Pdf14,
             Self::Em(_) => PdfVersion::Pdf14,
+            Self::Custom(tag) => tag.role().minimum_version(),
         }
     }
 
     pub(crate) fn should_have_alt(&self) -> bool {
-        matches!(self, TagKind::Figure(_) | TagKind::Formula(_))
+        match self {
+            Self::Custom(tag) => tag.role().should_have_alt(),
+            _ => matches!(self, TagKind::Figure(_) | TagKind::Formula(_)),
+        }
     }
 
     pub(crate) fn can_have_title(&self) -> bool {
-        matches!(self, Self::Hn(_))
+        match self {
+            Self::Custom(tag) => tag.role().can_have_title(),
+            _ => matches!(self, Self::Hn(_)),
+        }
     }
 }
 

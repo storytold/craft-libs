@@ -193,10 +193,12 @@ pub struct SliderTrack {
     pub travel: Rect,
     /// The thumb's centre on the track; `None` while the value is mixed.
     pub at: Option<Pos2>,
-    /// The end of the travel the value grows from, where a fill starts: the left end of a horizontal track, the right
-    /// end in right-to-left flow, and the bottom end of a vertical track in either flow.
+    /// Where the fill starts. For [`SliderFill::Start`](super::SliderFill::Start), the end of the travel the value grows
+    /// from: the left end of a horizontal track, the right end in right-to-left flow, and the bottom end of a vertical
+    /// track in either flow. For [`SliderFill::From`](super::SliderFill::From), the point of its value on the travel.
     pub start: Pos2,
-    /// Whether the slider fills its track from [`start`](Self::start) to the thumb (its `fill` setting).
+    /// Whether the slider fills its track from [`start`](Self::start) to the thumb: its `fill` setting is not
+    /// [`SliderFill::None`](super::SliderFill::None).
     pub fill: bool,
     /// The control's state.
     pub state: SkinState,

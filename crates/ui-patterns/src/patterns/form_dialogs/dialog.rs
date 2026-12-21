@@ -20,7 +20,8 @@ use crate::contract::{
 };
 
 use crate::dialog::{
-    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id,
+    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk,
+    StackDialog, dialog_id,
 };
 
 use crate::display::{Shade, Text};
@@ -514,6 +515,14 @@ pub struct ParamDialog<'a> {
     /// The colours the colour rows show in place of their values in this pass, by row key.
     #[prop(vis = "pub(crate)")]
     preview_colors: Vec<(String, Srgba)>,
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None`, the default, draws each row's own color, or its previewed color while a preview
+    /// lasts. Display only: the values, the color requests and the accessible values keep the rows' own colors
+    /// ([`ParamRows::drawn_colors`]).
+    /// A custom row draws it only for the colors it passes to
+    /// [`CustomContext::drawn_color`](super::CustomContext::drawn_color).
+    #[prop(optional)]
+    drawn_colors: Option<DrawnColors>,
     /// OK files the values in `held` and the dialog stays open; a refusal shows until the values change.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<DialogFields>>,
@@ -619,6 +628,7 @@ impl<'a> ParamDialog<'a> {
             values_opened: None,
             centre: None,
             preview_colors: Vec::new(),
+            drawn_colors: None,
             held: None,
             host_notes: Vec::new(),
             host_note_keys: Vec::new(),
@@ -773,6 +783,7 @@ impl<'a> ParamDialog<'a> {
             values_opened,
             centre,
             preview_colors,
+            drawn_colors,
             held,
             host_notes,
             host_note_keys,
@@ -893,6 +904,7 @@ impl<'a> ParamDialog<'a> {
             place: shared_rows,
             patterns: patterns.as_ref(),
             preview_colors: &preview_colors,
+            drawn_colors: drawn_colors.as_ref(),
             field_refusals: &field_refusals,
             sliders: layout.sliders(),
             // A tabbed document dialog (Document Properties) is an aligned form: no colons, one caption column, the
@@ -1413,6 +1425,8 @@ struct DialogRows<'p> {
     place: SharedRows,
     patterns: Option<&'p PresetSource<'p, String>>,
     preview_colors: &'p [(String, Srgba)],
+    /// The color the color rows draw in place of theirs ([`ParamDialog::drawn_colors`]).
+    drawn_colors: Option<&'p DrawnColors>,
     field_refusals: &'p [(String, Label)],
     sliders: SliderFieldLayout,
     /// The label scheme the layout sets for the rows.
@@ -1441,6 +1455,9 @@ impl DialogRows<'_> {
             .after_slider(AfterSlider::FocusNumber)
             .radios(self.radios)
             .read_only(self.read_only || read_only);
+        if let Some(drawn) = self.drawn_colors {
+            rows = rows.drawn_colors(drawn);
+        }
         if let Some(source) = self.patterns {
             rows = rows.patterns(source);
         }
@@ -1669,6 +1686,9 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
+    /// host gives one.
+    drawn_colors: Option<Option<DrawnColors>>,
     /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
     /// host takes it.
     range_alert: Option<(Label, RangeAlert, Env)>,
@@ -1826,6 +1846,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drawn_colors: None,
             range_alert: None,
             previews,
             preview_on: true,
@@ -2431,6 +2452,9 @@ impl StackDialog for HostedParamDialog {
             .answers(answers)
             .preview_colors(self.requests.previewed_colors().to_vec())
             .field_refusals(self.field_refusals.clone());
+        if let Some(drawn) = &self.drawn_colors {
+            dialog = dialog.drawn_colors(drawn.clone());
+        }
         // A refusal the host keeps holds OK off with its reason whatever the values are.
         if let Some((reason, _)) = self.held.refusal().filter(|_| self.held.refusal_blocks()) {
             dialog = dialog.ok_enabled(false).ok_reason(reason.clone());
@@ -2657,5 +2681,10 @@ impl StackDialog for HostedParamDialog {
     /// Shows a child picker's live colour in the colour row `key`, as [`HostedParamDialog::preview_color`] does.
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
         self.requests.preview_color(key, color);
+    }
+
+    /// Draws the color rows in the host's color from the next pass on ([`ParamDialog::drawn_colors`]).
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = Some(drawn);
     }
 }

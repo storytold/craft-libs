@@ -156,6 +156,10 @@ pub struct AngleDial<'a> {
     /// into the range modulo its span. By default only a range of exactly one turn wraps.
     #[prop]
     wrap: Option<bool>,
+    /// For a one-turn range, wrap out-of-range values for display and interaction, retaining the original binding
+    /// for host change detection and edit history.
+    #[prop]
+    normalize_display: bool,
     /// What a drag does: `Point` points the needle at the pointer; `Relative` leaves the value on a press and moves it
     /// by the drag's travel.
     #[prop]
@@ -194,11 +198,21 @@ impl<'a> AngleDial<'a> {
             step: DEFAULT_STEP,
             orientation: AngleOrientation::default(),
             wrap: None,
+            normalize_display: false,
             drag: DialDrag::default(),
             shift_snap: true,
             sweep: None,
             value_text: None,
         }
+    }
+
+    fn display_value(&self, value: f64) -> f64 {
+        if !self.normalize_display {
+            return value;
+        }
+        let (min, max) = self.bounds();
+        let span = max - min;
+        if (span - TURN).abs() <= TURN_TOLERANCE && !(min..=max).contains(&value) { wrap_value(value, min, span) } else { value }
     }
 
     fn bounds(&self) -> (f64, f64) {
@@ -246,9 +260,10 @@ impl<'a> AngleDial<'a> {
         share.clamp(0.0, 1.0)
     }
 
-    /// The needle's screen direction at `value`: along the sweep from 12 o'clock when the dial has one, else at the
-    /// angle in the dial's orientation.
+    /// The needle's screen direction at `value`, as the dial shows it: along the sweep from 12 o'clock when the dial
+    /// has one, else at the angle in the dial's orientation.
     fn direction(&self, value: f64) -> Vec2 {
+        let value = self.display_value(value);
         match self.sweep {
             Some(sweep) => AngleOrientation::Clockwise.direction((2.0 * self.share(value) - 1.0) * sweep),
             None => self.orientation.direction(value),
@@ -372,7 +387,7 @@ impl Component for AngleDial<'_> {
                 let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
                 let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
                 let surface = SurfaceLook::new(face).radius(radius).border(edge, cx.tokens.stroke.thin);
-                (surface, cx.accent_fill(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
+                (surface, cx.accent_indicator(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
             }
         };
         // A skin that paints dials draws the face itself, so the dial draws none under it.
@@ -421,7 +436,7 @@ impl Component for AngleDial<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let pointing = self.pointing(cx.rect, cx.style.dead_zone);
         let press = cx.part(FACE).press;
-        let shown = cx.value().copied();
+        let shown = cx.value().map(|value| self.display_value(*value));
         let at = |pos: Pos2| pointing.at(pos, shown, self.shift_snap && press.mods.shift).map(|value| self.snap(value, self.step_size()));
         if self.drag == DialDrag::Relative {
             if let PressPhase::DragStart { .. } = press.phase {
@@ -471,7 +486,7 @@ impl Component for AngleDial<'_> {
             }
         }
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
-        let mut now = cx.value().copied();
+        let mut now = cx.value().map(|value| self.display_value(*value));
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         while let Some((mv, mods)) = cx.intents().take_move() {
             if let Some(next) = self.key(now, mv, mods, rtl).filter(|_| !running) {
@@ -501,13 +516,13 @@ impl Component for AngleDial<'_> {
             return Some(cx.env.resolve(text).as_str().to_owned());
         }
         let decimals = decimals_for_step(self.step_size());
-        Some(cx.env.units().text(UnitKind::Degrees, *value, decimals..=decimals))
+        Some(cx.env.units().text(UnitKind::Degrees, self.display_value(*value), decimals..=decimals))
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (min, max) = self.bounds();
         let numeric = match cx.value() {
-            Some(value) => Numeric::new(*value, min..=max),
+            Some(value) => Numeric::new(self.display_value(*value), min..=max),
             None => Numeric::empty(min..=max),
         };
         access.numeric(numeric.step(self.step_size()).wraps(self.wraps()));
@@ -516,7 +531,7 @@ impl Component for AngleDial<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
         if let Some(painter) = ControlSkin::in_paint(ui).filter(|painter| painter.dial()) {
-            let share = cx.value().map(|value| self.share(*value) as f32);
+            let share = cx.value().map(|value| self.share(self.display_value(*value)) as f32);
             let face = DialFace {
                 rect: cx.rect,
                 center,

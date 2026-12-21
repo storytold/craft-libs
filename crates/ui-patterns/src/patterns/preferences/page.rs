@@ -21,6 +21,7 @@ use crate::list::{List, ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
 use crate::popover::PopupList;
+use crate::primitives::IconSpec;
 use crate::runtime::access::announce_focus_entry;
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
@@ -29,7 +30,7 @@ use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::text::TextField;
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal, Selection};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -270,6 +271,8 @@ impl<'a> PreferencesPage<'a> {
 struct PageEntry {
     id: String,
     title: Label,
+    /// Drawn before the title.
+    icon: Option<IconId>,
     dimmed: bool,
 }
 
@@ -320,7 +323,10 @@ fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected:
     let listed = search::list_pages(&pages, matcher);
     let list = listed
         .iter()
-        .map(|l| PageEntry { id: pages[l.index].id.to_owned(), title: Label::from(pages[l.index].title.to_owned()), dimmed: l.dimmed })
+        .map(|l| {
+            let page = &pages[l.index];
+            PageEntry { id: page.id.to_owned(), title: Label::from(page.title.to_owned()), icon: page.icon.clone(), dimmed: l.dimmed }
+        })
         .collect();
     let shown = search::shown_position(&listed, &pages, selected).map(|at| shown_page(matcher, &listed[at], &pages[listed[at].index]));
     let suggestions = order
@@ -455,6 +461,10 @@ fn show_body<H: PreferencesModel + ?Sized>(
         |key| {
             let entry = snap.list.iter().find(|entry| entry.id == *key);
             let row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            let row = match entry.and_then(|entry| entry.icon.clone()) {
+                Some(icon) => row.icon(IconSpec::svg(icon)),
+                None => row,
+            };
             if entry.is_some_and(|entry| entry.dimmed) { row.ink(RowInk::Dimmed) } else { row }
         },
         |ui| show_page(ui, host, page, snap.searching, look, out),

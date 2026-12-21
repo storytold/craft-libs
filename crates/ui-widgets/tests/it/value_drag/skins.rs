@@ -7,7 +7,9 @@ use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::style::UiTokens;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, ControlSkin, DialDrag, DialFace, SkinCx, SkinPainter, Slider, SliderHandle, SliderThumb, SliderTrack};
+use craft_ui::value_drag::{
+    AngleDial, ControlSkin, DialDrag, DialFace, SkinCx, SkinPainter, Slider, SliderFill, SliderHandle, SliderThumb, SliderTrack,
+};
 use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -631,8 +633,8 @@ fn a_painted_track_starts_its_fill_at_the_flow_s_start_across_and_at_the_bottom_
 }
 
 #[trial]
-fn a_painted_track_is_told_whether_its_slider_fills() {
-    let fills = |fill: bool| {
+fn a_painted_track_is_told_whether_its_slider_fills_and_from_where() {
+    let track = |fill: SliderFill| {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let mut fixture = Fixture::new(move |ui| {
             let mut value = -12.0;
@@ -645,15 +647,29 @@ fn a_painted_track_is_told_whether_its_slider_fills() {
         });
         fixture.root_value(ControlSkin::painted(Looks { seen: Arc::clone(&seen) }));
         fixture.settle();
-        seen.lock().expect("the looks").tracks.last().expect("the painter painted the track").fill
+        *seen.lock().expect("the looks").tracks.last().expect("the painter painted the track")
     };
-    assert!(fills(true), "a filling slider tells its painter so");
-    assert!(!fills(false), "a slider without a fill tells its painter so");
+    let (start, none, from) = (track(SliderFill::Start), track(SliderFill::None), track(SliderFill::From(0.0)));
+    assert!(start.fill && from.fill, "a filling slider tells its painter so");
+    assert!(!none.fill, "a slider without a fill tells its painter so");
+    assert!(
+        from.start.y < start.start.y && from.travel.y_range().contains(from.start.y),
+        "a fill from 0 dB starts at 0 dB on the travel, above the bottom: {:?} then {:?} in {:?}",
+        start.start,
+        from.start,
+        from.travel
+    );
 }
 
 /// A console fader at -12 that fills its track or not.
 fn console_fader(ui: &mut Ui, data: &mut StoryData, fill: bool) -> StoryOutput {
-    Slider::new(data.bind("value", -12.0), -60.0..=12.0).axis(Axis::Y).thumb(SliderThumb::Cap).fill(fill).label("Volume").show(ui).into()
+    Slider::new(data.bind("value", -12.0), -60.0..=12.0)
+        .axis(Axis::Y)
+        .thumb(SliderThumb::Cap)
+        .fill(if fill { SliderFill::Start } else { SliderFill::None })
+        .label("Volume")
+        .show(ui)
+        .into()
 }
 
 /// The rects in `shapes` filled with `color`.

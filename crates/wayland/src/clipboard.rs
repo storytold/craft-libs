@@ -61,10 +61,10 @@ const READ_CHUNK: usize = 64 * 1024;
 const IDLE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
 /// Poll interval while transfers or syncs are active.
 const ACTIVE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
-/// Total deadline for one external clipboard read.
+/// Total deadline for reading the owner mark in [`WaylandClipboard::owns`].
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle stall deadline when a peer stops sending on an offer pipe.
-const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+pub const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Deadline for serving one outgoing `wl_data_source.send` pipe.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bounded wait for the `wl_display.sync` echo after `set_selection`.
@@ -218,12 +218,14 @@ impl WaylandClipboard {
         recv_bounded(&reply_rx, COMMAND_WAIT).map_err(|e| e.to_string())
     }
 
-    /// Reads the bytes of `mime` from the current clipboard selection, up to `limit` bytes.
-    pub fn read(&self, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ReadError> {
+    /// Reads the bytes of `mime` from the current clipboard selection, up to `limit` bytes, giving up at `end` (a
+    /// transfer unfinished then is [`ReadError::Failed`]). A caller that reads several types gives each the same
+    /// `end`, so a stalled owner costs the whole read once.
+    pub fn read(&self, mime: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_and_wake(Command::Read { mime: mime.to_owned(), limit, reply: reply_tx })
+        self.send_and_wake(Command::Read { mime: mime.to_owned(), limit, end, reply: reply_tx })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
-        match recv_bounded(&reply_rx, COMMAND_WAIT + READ_TIMEOUT) {
+        match recv_bounded(&reply_rx, end.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
             Err(reason) => Err(ReadError::Failed(reason)),
         }
@@ -333,7 +335,7 @@ fn cleanup_parts<D>(mut parts: StartupParts<D>) {
 
 enum Command {
     Formats(Sender<Vec<String>>),
-    Read { mime: String, limit: u64, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
+    Read { mime: String, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
     Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
     Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
     Stop,
@@ -665,9 +667,9 @@ fn handle_commands(
                 let owned = check_owns(queue, state, display, &owner_mime, &owner_token, stop);
                 let _ = reply.send(owned);
             }
-            Command::Read { mime, limit, reply } => {
+            Command::Read { mime, limit, end, reply } => {
                 drain_events(queue, state);
-                let res = read_offer(queue, state, display, &mime, limit, stop);
+                let res = read_offer(queue, state, display, &mime, limit, end, stop);
                 let _ = reply.send(res);
             }
             Command::Write { offer, deadline, reply } => {
@@ -700,7 +702,7 @@ fn check_owns(
     if !sel.mimes.iter().any(|m| m == owner_mime) {
         return Some(false);
     }
-    match read_offer(queue, state, display, owner_mime, owner_token.len() as u64, stop) {
+    match read_offer(queue, state, display, owner_mime, owner_token.len() as u64, Instant::now() + READ_TIMEOUT, stop) {
         Ok(Some(bytes)) => Some(bytes == owner_token),
         Err(ReadError::TooLarge) => Some(false),
         _ => None,
@@ -770,6 +772,7 @@ fn read_offer(
     display: &WlDisplay,
     mime: &str,
     limit: u64,
+    end: Instant,
     stop: &AtomicBool,
 ) -> Result<Option<Vec<u8>>, ReadError> {
     let Some(seat_id) = state.active_seat_key() else {
@@ -784,6 +787,9 @@ fn read_offer(
     let Some(offer) = state.current_offer_for(mime) else {
         return Ok(None);
     };
+    if Instant::now() >= end {
+        return Err(ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()));
+    }
     let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| ReadError::Failed(e.to_string()))?;
     let read_flags = fcntl_getfl(&read_fd).map_err(|e| ReadError::Failed(e.to_string()))?;
     fcntl_setfl(&read_fd, read_flags | OFlags::NONBLOCK).map_err(|e| ReadError::Failed(e.to_string()))?;
@@ -791,26 +797,56 @@ fn read_offer(
     drop(write_fd);
     let _ = queue.flush();
 
-    let total_deadline = Instant::now() + READ_TIMEOUT;
-    let mut stall_deadline = Instant::now() + READ_STALL_TIMEOUT;
-    let mut out = Vec::new();
-    let mut buf = [0u8; READ_CHUNK];
-    loop {
+    let bytes = read_until_end(read_fd.as_fd(), limit, end, READ_STALL_TIMEOUT, || {
         if stop.load(Ordering::SeqCst) {
             return Err(ReadError::Failed("Wayland clipboard worker stopped".to_owned()));
-        }
-        let now = Instant::now();
-        if now >= total_deadline || now >= stall_deadline {
-            return Err(ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()));
-        }
-        match read_pipe_available(read_fd.as_fd(), &mut out, &mut buf, limit)? {
-            PipeRead::Done => return Ok(Some(out)),
-            PipeRead::Progress => stall_deadline = Instant::now() + READ_STALL_TIMEOUT,
-            PipeRead::WouldBlock => {}
         }
         if !pump_wayland_and_outgoing(queue, state, display, Some(read_fd.as_fd())) {
             return Err(ReadError::Failed("Wayland display connection closed".to_owned()));
         }
+        Ok(())
+    })?;
+    bytes.map(Some).ok_or_else(|| ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()))
+}
+
+/// The bytes `pipe`'s writer sends until it closes the pipe, at most `limit` of them; `Ok(None)` when the writer sends
+/// nothing for `stall` or has not closed the pipe by `end`. The clipboard's own reads use [`READ_STALL_TIMEOUT`].
+/// `pipe` is made non-blocking.
+pub fn read_pipe(pipe: impl AsFd, limit: u64, end: Instant, stall: Duration) -> Result<Option<Vec<u8>>, ReadError> {
+    let fd = pipe.as_fd();
+    let flags = fcntl_getfl(fd).map_err(|e| ReadError::Failed(e.to_string()))?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(|e| ReadError::Failed(e.to_string()))?;
+    read_until_end(fd, limit, end, stall, || {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        match poll(&mut fds, Some(&ACTIVE_POLL)) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(e) => Err(ReadError::Failed(format!("pipe poll failed: {e}"))),
+        }
+    })
+}
+
+/// [`read_pipe`]'s loop over the non-blocking `fd`, with `wait` run between reads until `fd` may have more to read.
+fn read_until_end(
+    fd: std::os::fd::BorrowedFd<'_>,
+    limit: u64,
+    end: Instant,
+    stall: Duration,
+    mut wait: impl FnMut() -> Result<(), ReadError>,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    let mut stall_deadline = Instant::now() + stall;
+    let mut out = Vec::new();
+    let mut buf = [0u8; READ_CHUNK];
+    loop {
+        let now = Instant::now();
+        if now >= end || now >= stall_deadline {
+            return Ok(None);
+        }
+        match read_pipe_available(fd, &mut out, &mut buf, limit)? {
+            PipeRead::Done => return Ok(Some(out)),
+            PipeRead::Progress => stall_deadline = Instant::now() + stall,
+            PipeRead::WouldBlock => {}
+        }
+        wait()?;
     }
 }
 
@@ -1806,10 +1842,10 @@ mod tests {
 
         let clip = WaylandClipboard::start("test-wl-clip", Arc::clone(&window)).unwrap().unwrap();
         assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8", "text/html"]);
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"from compositor".to_vec()));
-        assert_eq!(clip.read("text/html", 1024).unwrap(), Some(b"<b>from compositor</b>".to_vec()));
-        assert_eq!(clip.read("text/rtf", 1024).unwrap(), None);
-        assert_eq!(clip.read("text/plain;charset=utf-8", 4), Err(ReadError::TooLarge));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"from compositor".to_vec()));
+        assert_eq!(clip.read("text/html", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"<b>from compositor</b>".to_vec()));
+        assert_eq!(clip.read("text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
+        assert_eq!(clip.read("text/plain;charset=utf-8", 4, Instant::now() + READ_TIMEOUT), Err(ReadError::TooLarge));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
 
         // Write a multi-MIME offer including a >64 KiB payload to exercise non-blocking pipe writes.
@@ -1822,7 +1858,7 @@ mod tests {
         .unwrap();
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"other").unwrap(), Some(false));
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"hello wayland".to_vec()));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"hello wayland".to_vec()));
 
         // Wait briefly for the server's pipe-reader thread to finish draining all offered MIMEs.
         for _ in 0..100 {
@@ -1846,7 +1882,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"external again".to_vec()));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"external again".to_vec()));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
 
         // Clear selection sends set_selection(None).
@@ -1902,8 +1938,8 @@ mod tests {
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(mime.to_owned(), foreign.clone())]);
         let replaced = destroyed.recv_timeout(COMMAND_WAIT);
         let formats = clip.formats().unwrap();
-        let token = clip.read(marker, 5);
-        let selected = clip.read(mime, 1024);
+        let token = clip.read(marker, 5, Instant::now() + READ_TIMEOUT);
+        let selected = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         let owns = clip.owns(marker, b"token");
         drop(clip);
         stop.store(true, Ordering::SeqCst);
@@ -1936,18 +1972,18 @@ mod tests {
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), b"external".to_vec()), (marker.to_owned(), b"theirs".to_vec())]);
         let replaced = destroyed.recv_timeout(COMMAND_WAIT);
-        let focused = clip.read(mime, 1024);
+        let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
-        let mut unfocused = clip.read(mime, 1024);
+        let mut unfocused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         for _ in 0..100 {
             if unfocused != focused {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
-            unfocused = clip.read(mime, 1024);
+            unfocused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         }
-        let token = clip.read(marker, 1024);
+        let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
         let owns = clip.owns(marker, b"token");
         let formats = clip.formats();
         drop(clip);
@@ -1993,13 +2029,13 @@ mod tests {
                 let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
-                let mut read = clip.read(mime, 1024);
+                let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 for _ in 0..100 {
                     if read != Ok(Some(Vec::new())) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
-                    read = clip.read(mime, 1024);
+                    read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
                 unfocused.push((echoed, read, clip.owns(marker, b"token")));
             }
@@ -2031,7 +2067,7 @@ mod tests {
             *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
             let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
-            let focused = (clip.read(mime, 1024), clip.owns(marker, b"token"));
+            let focused = (clip.read(mime, 1024, Instant::now() + READ_TIMEOUT), clip.owns(marker, b"token"));
             let mut unfocused = Vec::new();
             for refocus in [false, true] {
                 let mut offered_again = false;
@@ -2042,15 +2078,15 @@ mod tests {
                 }
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // The read stops returning the other program's bytes once the client has the leave.
-                let mut read = clip.read(mime, 1024);
+                let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 for _ in 0..100 {
                     if read != Ok(Some(external.clone())) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
-                    read = clip.read(mime, 1024);
+                    read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
-                unfocused.push((refocus, offered_again, read, clip.read(marker, 1024), clip.owns(marker, b"token")));
+                unfocused.push((refocus, offered_again, read, clip.read(marker, 1024, Instant::now() + READ_TIMEOUT), clip.owns(marker, b"token")));
             }
             drop(clip);
             stop.store(true, Ordering::SeqCst);
@@ -2112,18 +2148,18 @@ mod tests {
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
         let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
-        let focused = clip.read(mime, 1024);
+        let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
-        let mut read = clip.read(mime, 1024);
+        let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         for _ in 0..100 {
             if read != Ok(Some(external.clone())) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
-            read = clip.read(mime, 1024);
+            read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         }
-        let token = clip.read(marker, 1024);
+        let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
         let owns = clip.owns(marker, b"token");
         drop(clip);
         stop.store(true, Ordering::SeqCst);
@@ -2177,13 +2213,13 @@ mod tests {
                 let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
-                let mut read = clip.read(mime, 1024);
+                let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 for _ in 0..100 {
                     if read != Ok(Some(Vec::new())) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
-                    read = clip.read(mime, 1024);
+                    read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
                 let formats = clip.formats().map(|formats| formats.len());
                 outcomes.push((order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats));
@@ -2235,7 +2271,7 @@ mod tests {
         let window = Arc::new(TestWindow::connect(client_end));
 
         let clip = WaylandClipboard::start("test-big-read", window).unwrap().unwrap();
-        assert_eq!(clip.read("text/plain;charset=utf-8", 512 * 1024).unwrap(), Some(big_payload));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 512 * 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(big_payload));
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
@@ -2308,7 +2344,7 @@ mod tests {
 
         let clip = WaylandClipboard::start("test-leave-offer", window).unwrap().unwrap();
         assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"]);
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"still valid".to_vec()));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"still valid".to_vec()));
 
         shared.send_leave.store(true, Ordering::SeqCst);
         let mut saw_empty = false;
@@ -2320,7 +2356,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(saw_empty, "expected formats to become empty after wl_keyboard.leave");
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), None);
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
 
         shared.send_enter.store(true, Ordering::SeqCst);
         let mut restored = false;
@@ -2332,7 +2368,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(restored, "expected offer to be preserved across wl_keyboard.enter without a new selection");
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"still valid".to_vec()));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"still valid".to_vec()));
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
@@ -2355,7 +2391,11 @@ mod tests {
             ])
             .unwrap();
             assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true), "selection {order:?} the enter");
-            assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat1-own".to_vec()), "selection {order:?} the enter");
+            assert_eq!(
+                clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
+                Some(b"seat1-own".to_vec()),
+                "selection {order:?} the enter"
+            );
 
             *shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
@@ -2368,8 +2408,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(switched, "selection {order:?} the enter: expected active seat switch to expose seat 2's external offer");
-            assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat2-external".to_vec()), "selection {order:?} the enter");
-            assert_eq!(clip.read("text/html", 1024).unwrap(), None, "selection {order:?} the enter");
+            assert_eq!(
+                clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
+                Some(b"seat2-external".to_vec()),
+                "selection {order:?} the enter"
+            );
+            assert_eq!(clip.read("text/html", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None, "selection {order:?} the enter");
             assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false), "selection {order:?} the enter");
 
             stop.store(true, Ordering::SeqCst);

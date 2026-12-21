@@ -1,6 +1,6 @@
 //! `ConsoleSkin`: a mixing console's look, painted in code. The knob is a shaded disc with a ring and a pointer
 //! inside an arc lit from its centre to the value; the fader is a narrow dark slot with a tall lit cap whose groove
-//! marks the value, the slot lit from the bottom to the value when the slider fills its track.
+//! marks the value, the slot lit from the fill's start to the value when the slider fills its track.
 
 use super::{DialFace, SkinCx, SkinPainter, SliderHandle, SliderTrack};
 use crate::style::UiTokens;
@@ -69,7 +69,7 @@ pub struct ConsolePalette {
     pub pointer: Color32,
     /// The arc's unlit part.
     pub arc: Color32,
-    /// The arc's lit part, from its centre to the value, and a filling fader's slot from the bottom to the value.
+    /// The arc's lit part, from its centre to the value, and a filling fader's slot from the fill's start to the value.
     pub arc_lit: Color32,
     /// The fader's slot.
     pub slot: Color32,
@@ -89,8 +89,8 @@ pub struct ConsolePalette {
 impl ConsolePalette {
     /// The palette from the theme's colours: the knob takes `surface.sunken`, dark in a dark theme and light in a
     /// light one, so its pointer in `text.normal` and its ring in `text.muted` read on it; the arc and the slot are
-    /// `line.frame`, near black in a dark theme and a mid grey in a light one; the lit arc is `status.good.fg`;
-    /// shadows are `surface.shadow` and lights `edge.light`. A disabled knob or cap is drawn flat in `state.disabled_fill`
+    /// `line.frame`, near black in a dark theme and a mid grey in a light one; the lit arc is `status.good.text`;
+    /// shadows are `surface.shadow` and lights `bevel.light`. A disabled knob or cap is drawn flat in `state.disabled_fill`
     /// with its edge in `text.disabled`, as a disabled built-in face is.
     pub fn from_theme(colors: &ColorTokens) -> Self {
         let c = crate::style::rgba_color;
@@ -100,10 +100,10 @@ impl ConsolePalette {
             ring: c(colors.text.muted),
             pointer: c(colors.text.normal),
             arc: c(colors.line.frame),
-            arc_lit: c(colors.status.good.fg),
+            arc_lit: c(colors.status.good.text),
             slot: c(colors.line.frame),
             shadow: c(colors.surface.shadow).to_opaque(),
-            light: c(colors.edge.light).to_opaque(),
+            light: c(colors.bevel.light).to_opaque(),
             cap: [grey(34), grey(236), grey(104), grey(214), grey(150), grey(30)],
             disabled_fill: c(colors.state.disabled_fill),
             disabled_edge: c(colors.text.disabled),

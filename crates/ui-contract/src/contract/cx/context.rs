@@ -12,7 +12,7 @@ use crate::runtime::focus::{self};
 use crate::runtime::keys::Intents;
 use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
 use crate::style::{Ink, StateSet};
-use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, PartKey, PartRef, PressCancel, PressState, Sense};
+use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
 use craft_keymap::Chord;
 use egui::{Context, Id, Rect, Response};
 use std::any::Any;
@@ -302,6 +302,27 @@ impl<C: Component> Cx<'_, C> {
         self.core.roving_member = true;
     }
 
+    /// Makes this component's stop the owner of one row group, as a collection row owns the children it shows: the
+    /// stops of the children `paint` shows through `PaintUi` join it, so Tab passes over them, Escape in one that
+    /// does not claim Escape returns focus to this stop (the key route's `leave_row`), and
+    /// [`enter_row_children`](Self::enter_row_children) moves focus in. Called from `update` in every pass the
+    /// children show; a pass without the call has no such group.
+    pub fn host_row_children(&mut self) {
+        let group = self.row_children_group();
+        focus::register_row_groups(&self.core.ctx, self.core.id, self.core.flow.is_rtl(), vec![group]);
+        self.core.paint.borrow_mut().row_group = Some(group);
+    }
+
+    /// Moves focus to the first stop of the row children, as the last pass registered them; `false` when they had none.
+    pub fn enter_row_children(&mut self) -> bool {
+        let group = self.row_children_group();
+        focus::row_has_stops(&self.core.ctx, group) && focus::enter_row(&self.core.ctx, group)
+    }
+
+    fn row_children_group(&self) -> Id {
+        crate::runtime::memory::sub(self.core.id, "row_children")
+    }
+
     /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that
     /// decides in `update` from what it shows (a canvas whose document changed). Called from `update`: the stops
     /// register after it, in the same pass. A request the props made wins.
@@ -492,8 +513,15 @@ pub struct Cx<'a, C: Component> {
     /// The edit events of this pass, in order; `applied` of them have reached the binding.
     pub(crate) events: Vec<EditEvent<ValueOf<C>>>,
     pub(crate) applied: usize,
-    /// What the binding's check says about the shown value.
+    /// The binding's check of the shown value or the refusal of a one-shot change.
     pub(crate) validity: Validity<ValueOf<C>>,
+    /// The value under the last refused `Set` of this pass: the one the last `Set`, `Commit` or `Cancel` left, else the one
+    /// shown. None once a later `Set`, or a `Commit` that changed the value, landed.
+    pub(crate) refused_set: Option<Mixed<ValueOf<C>>>,
+    /// The value the last applied `Set`, `Commit` or `Cancel` of this pass left, whatever was proposed since.
+    pub(crate) settled: Option<Mixed<ValueOf<C>>>,
+    /// The shown value and mixed flag before the first edit queued since the last apply step.
+    pub(crate) shown_before_edits: Option<(Option<Arc<ValueOf<C>>>, bool)>,
 }
 
 impl<'a, C: Component> Deref for Cx<'a, C> {
