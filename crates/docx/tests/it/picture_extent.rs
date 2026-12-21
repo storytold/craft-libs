@@ -1,0 +1,71 @@
+//! A picture states its size twice: the frame's (`wp:extent`) and its own
+//! (`pic:spPr/a:xfrm/a:ext`). A file where they differ keeps both through a save; the picture's
+//! own was rewritten to the frame's.
+
+use std::io::{Read, Write};
+
+use craft_wordmodel::{Block, InlineObject};
+
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// A package with one inline picture: its frame is `frame` EMUs, its own extent `own`.
+fn docx(frame: (u32, u32), own: (u32, u32)) -> Vec<u8> {
+    let root = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/image" Target="media/image1.png"/></Relationships>"#
+    );
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="{REL}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="{}" cy="{}"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:sectPr/></w:body></w:document>"#,
+        frame.0, frame.1, own.0, own.1
+    );
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 90, 200, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("_rels/.rels", root.into_bytes()),
+        ("word/document.xml", document.into_bytes()),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
+        ("word/media/image1.png", png),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The saved picture's (frame extent, own extent), EMUs.
+fn extents(bytes: &[u8]) -> ((u32, u32), (u32, u32)) {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+    let pair = |open: &str| {
+        let tag = xml.split(open).nth(1).unwrap_or_else(|| panic!("no {open} in {xml}"));
+        let n = |name: &str| tag.split(&format!(r#"{name}=""#)).nth(1).and_then(|v| v.split('"').next()).and_then(|v| v.parse().ok()).expect(name);
+        (n("cx"), n("cy"))
+    };
+    (pair("<wp:extent "), pair("<a:ext "))
+}
+
+#[test]
+fn a_pictures_own_extent_that_differs_from_its_frames_survives_two_saves() {
+    let (frame, own) = ((1_270_000, 1_270_000), (1_270_000, 635_000));
+    let once = craft_docx::write(&craft_docx::read(&docx(frame, own)).unwrap()).unwrap();
+    assert_eq!(extents(&once), (frame, own));
+    let twice = craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap();
+    assert_eq!(extents(&twice), (frame, own));
+}
+
+#[test]
+fn a_resized_picture_is_saved_with_its_new_size_in_both_places() {
+    let mut d = craft_docx::read(&docx((1_270_000, 1_270_000), (1_270_000, 635_000))).unwrap();
+    let Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("no paragraph") };
+    let picture = p.objects.iter_mut().find(|o| matches!(o, InlineObject::Image { .. })).expect("the picture");
+    picture.set_size(50.0, 50.0);
+    let (frame, own) = extents(&craft_docx::write(&d).unwrap());
+    assert_eq!(frame, own);
+    assert_ne!(frame, (1_270_000, 1_270_000));
+}
