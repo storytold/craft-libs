@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use craft_docpath::{PathKind, Refused, classify, is_local, resolve};
+use craft_docpath::{PathKind, Refused, classify, is_local, read_file_url, resolve};
 
 fn check(kind: PathKind, cases: &[&str]) {
     for raw in cases {
@@ -139,4 +139,13 @@ fn a_non_unicode_document_path_keeps_the_namespace_rules() {
     // A `..` that climbs out of a name holding a `\` on Unix does not leave the share unnoticed.
     let climb = Path::new(OsStr::from_bytes(b"//server/share/a\\b/../../\xff/a.doc"));
     assert_eq!(resolve("x.png", Some(climb)), Err(Refused::Invalid));
+}
+
+#[test]
+fn file_url_preserves_network_and_verbatim_paths() {
+    assert_eq!(read_file_url("file://host/share/Some%20File").unwrap(), r"\\host\share\Some File");
+    assert_eq!(read_file_url("file:////%3F/C:/x.").unwrap(), r"\\?\C:\x.");
+    assert_eq!(read_file_url("file:////%3F/UNC/host/share/x.").unwrap(), r"\\?\UNC\host\share\x.");
+    assert_eq!(read_file_url("file:///%3F/images/a.png").unwrap(), "/?/images/a.png");
+    assert_eq!(read_file_url("file:///tmp/%E9"), Err(Refused::Invalid));
 }

@@ -356,10 +356,26 @@ fn has_scheme(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// Decode a file URL into a stored path without opening or resolving the file.
+///
+/// Remote authorities become UNC hosts. Verbatim Windows paths retain their prefix.
+/// Percent escapes must be UTF-8. Call a resolver separately to enforce access policy.
+pub fn read_file_url(url: &str) -> Result<String, Refused> {
+    let (scheme, rest) = url.split_once(':').ok_or(Refused::Url)?;
+    if !scheme.eq_ignore_ascii_case("file") {
+        return Err(Refused::Url);
+    }
+    decode_file_url_path(rest, true)
+}
+
 /// The path of a `file:` URL (the part after `file:`).
 fn file_url_path(rest: &str) -> Result<String, Refused> {
+    decode_file_url_path(rest, false)
+}
+
+fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Refused> {
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let decoded = percent_decode(rest);
+    let decoded = percent_decode(rest, preserve_network)?;
     if decoded.is_empty() || decoded.chars().any(is_bad_char) {
         return Err(Refused::Invalid);
     }
@@ -379,7 +395,13 @@ fn file_url_path(rest: &str) -> Result<String, Refused> {
                 return Ok(format!("{l}:{path}"));
             }
             if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
-                return Err(Refused::Network);
+                if !preserve_network {
+                    return Err(Refused::Network);
+                }
+                if path.trim_matches(is_sep).is_empty() {
+                    return Err(Refused::Invalid);
+                }
+                return Ok(format!("\\\\{host}{}", path.replace('/', "\\")));
             }
             if path.is_empty() {
                 return Err(Refused::Invalid);
@@ -388,6 +410,9 @@ fn file_url_path(rest: &str) -> Result<String, Refused> {
         }
         _ => decoded.as_str(),
     };
+    if preserve_network && let Some(body) = path.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)) {
+        return Ok(format!("\\\\{}", body.trim_start_matches(is_sep).replace('/', "\\")));
+    }
     // `/C:/x` and `/C|/x` name the drive path `C:/x`.
     let mut chars = path.chars();
     if let (Some(s), Some(l), Some(':' | '|')) = (chars.next(), chars.next(), chars.next())
@@ -401,8 +426,8 @@ fn file_url_path(rest: &str) -> Result<String, Refused> {
 }
 
 /// Percent-decode a `file:` URL path. A run of escapes that is not UTF-8 is read as Windows-1252,
-/// which older Windows software used in file URLs; it maps 0x2F and 0x5C to `/` and `\` as UTF-8 does.
-fn percent_decode(s: &str) -> String {
+/// in legacy URLs when strict UTF-8 is disabled.
+fn percent_decode(s: &str, strict_utf8: bool) -> Result<String, Refused> {
     let hex = |c: Option<&u8>| c.and_then(|&c| (c as char).to_digit(16)).and_then(|d| u8::try_from(d).ok());
     let mut out = String::with_capacity(s.len());
     let mut run: Vec<u8> = Vec::new();
@@ -416,6 +441,7 @@ fn percent_decode(s: &str) -> String {
         }
         match std::str::from_utf8(&run) {
             Ok(text) => out.push_str(text),
+            Err(_) if strict_utf8 => return Err(Refused::Invalid),
             Err(_) => out.extend(run.iter().map(|&b| windows_1252(b))),
         }
         run.clear();
@@ -424,7 +450,7 @@ fn percent_decode(s: &str) -> String {
         out.push(c);
         rest = chars.as_str();
     }
-    out
+    Ok(out)
 }
 
 /// Bytes 0x81, 0x8D, 0x8F, 0x90 and 0x9D are unassigned and map to C1 controls, which are refused.
