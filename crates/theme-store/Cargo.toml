@@ -1,6 +1,6 @@
 [package]
 name = "craft-theme-store"
-description = "The Craft suite's theme files, machine-local theme library and shared suite selection, with a lock/revision protocol for concurrent apps. egui only behind the `ui` feature (the appearance page)."
+description = "The Craft suite's theme files, machine-local theme library and shared suite selection, with a lock/revision protocol for concurrent apps. No egui."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,18 +14,12 @@ autotests = false
 harness = false
 
 [features]
-suite = ["screen-testing", "craft-ui/suite"]
 default = []
-# `craft_theme_store::ui`: the Preferences appearance page and its theme chips.
-ui = ["dep:craft-behavior", "dep:craft-ui", "dep:egui"]
-# The stories and the integration binary of the appearance page.
-screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
 craft-theme = { workspace = true }
-craft-behavior = { workspace = true, optional = true }
-craft-ui = { workspace = true, optional = true }
-egui = { workspace = true, optional = true }
+craft-tracked = { workspace = true }
+craft-ui-macros = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -33,7 +27,15 @@ serde_json = { workspace = true }
 craft-atomic = { workspace = true }
 dirs = "7"
 
+# The suite in the page's localStorage, and the `storage` listener that follows other tabs.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+craft-settings = { workspace = true }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["EventTarget", "StorageEvent", "Window"] }
+
 [dev-dependencies]
+# The browser backend's trials run over `craft_settings::testing::MemoryItems`.
+craft-settings = { workspace = true, features = ["testing"] }
 craft-ui = { workspace = true, features = ["suite"] }
 tempfile = "3"
 

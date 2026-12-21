@@ -1,13 +1,13 @@
 //! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, a secondary
-//! click or Shift+F10 reports its context request, a mixed well shows the mark it is given, and a ring well's band ends
-//! at the outline round its open middle.
+//! click or Shift+F10 reports its context request, a mixed well shows the mark it is given, a ring well's band ends at
+//! the outline round its open middle, and the corner marks stay inside the well, apart from each other.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
 use craft_theme::{Contrast, ControlSize, Mode, Srgba};
-use craft_ui::choice::{RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
+use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
 use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::{MixedMark, StrokeWidth};
@@ -175,6 +175,62 @@ fn a_mixed_swatch_shows_the_mark_it_is_given() {
     assert_eq!(question_marks(&shapes, well("Question")), 1, "the question mark is inside the mixed well that asks for it");
     assert_eq!(question_marks(&shapes, well("Dash")), 0, "a mixed well keeps the dash by default");
     assert_eq!(question_marks(&shapes, well("Solid")), 0, "a well with a colour shows no mark");
+}
+
+/// The colours of the question marks the frame draws with their centres inside `well`.
+fn question_mark_colors(shapes: &[Shape], well: egui::Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "?" && well.contains(egui::Rect::from_min_size(text.pos, text.galley.size()).center()) => {
+                text.galley.job.sections.first().map(|section| section.format.color)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fills of the rects drawn inside `well` (to a point of slack) that cover its centre: the well's own face.
+fn well_fills(shapes: &[Shape], well: egui::Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.rect.contains(well.center()) && well.expand(1.0).contains_rect(rect.rect) => Some(rect.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #21480 (PhotoCraft): a mixed swatch given `QuestionOnWhite` draws a black question mark on a white well whatever the
+/// theme (the themed `Question` is a muted mark on the sunken well, neither of them in a dark theme), with at least the
+/// 3:1 a control needs, and still reads "Mixed"; a swatch with a colour of its own keeps its colour and shows no mark.
+#[trial]
+fn a_question_on_white_is_a_black_mark_on_a_white_well_in_every_theme() {
+    let (white, black) = (egui::Color32::from(Srgba::WHITE), egui::Color32::from(Srgba::BLACK));
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut fixture = Fixture::new(|ui| {
+            Row::new().show(ui, |ui, _| {
+                Swatch::new("On white", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::QuestionOnWhite).show(ui);
+                Swatch::new("Solid", Srgba::rgb(0.2, 0.4, 0.8)).mixed_mark(MixedMark::QuestionOnWhite).show(ui);
+            });
+        });
+        fixture.theme(mode, Contrast::Standard);
+        fixture.room(vec2(300.0, 100.0));
+        fixture.settle();
+        let shapes = flat(fixture.frame_shapes());
+        let on_white = fixture.by_label("On white").expect("the black-on-white well");
+        let well = on_white.rect;
+        assert_eq!(fixture.tree().value_of(on_white.node), Some("Mixed"), "{mode:?}: the well still reads Mixed");
+        let marks = question_mark_colors(&shapes, well);
+        assert_eq!(marks, vec![black], "{mode:?}: one question mark, in black, inside the well");
+        let fills = well_fills(&shapes, well);
+        assert!(fills.contains(&white), "{mode:?}: the well under the mark is white: {fills:?}");
+        let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(marks[0]), craft_theme::Rgba::from(white));
+        assert!(ratio >= 3.0, "{mode:?}: the mark has 3:1 on its well: {ratio}");
+        let solid = fixture.by_label("Solid").expect("the solid well").rect;
+        assert!(question_mark_colors(&shapes, solid).is_empty(), "{mode:?}: a well with a colour shows no mark");
+        assert!(!well_fills(&shapes, solid).contains(&white), "{mode:?}: and keeps its own colour");
+    }
 }
 
 /// A focused round member swatch draws its ring as a circle round its well, a square one round its rect: the component's
@@ -511,6 +567,191 @@ fn a_ring_well_of_two_pixels_has_no_open_middle() {
             }),
             "{ring:?}: the band color is painted"
         );
+    }
+}
+
+/// The name of a well in a failure message, and the swatch that shows it.
+type MarkedWell = (&'static str, fn() -> Swatch);
+
+/// The wells the corner marks are checked on: a control-high well and a table's cell in each shape, and a dot.
+const MARKED_WELLS: [MarkedWell; 7] = [
+    ("square well", || black_well(SwatchShape::Square)),
+    ("square cell", || black_well(SwatchShape::Square).cell()),
+    ("round well", || black_well(SwatchShape::Round)),
+    ("round cell", || black_well(SwatchShape::Round).cell()),
+    ("hexagon well", || black_well(SwatchShape::Hexagon)),
+    ("hexagon cell", || black_well(SwatchShape::Hexagon).cell()),
+    ("dot", || black_well(SwatchShape::Square).dot()),
+];
+
+/// A black well, on which the contrasting ink of the kind and inverted marks is white.
+fn black_well(shape: SwatchShape) -> Swatch {
+    Swatch::new("Marked", Srgba::BLACK).shape(shape)
+}
+
+/// The pixels along a side of the square frame `marked` paints, and the pixels along a point.
+const MARKED_SIDE: usize = 160;
+const MARKED_SCALE: f32 = 2.0;
+
+/// The rect of the swatch of `show` with `marks`, and the pixels its frame paints.
+fn marked(show: fn() -> Swatch, marks: CellMarks, direction: Direction) -> (Rect, Vec<[f32; 4]>) {
+    let mut fixture = Fixture::new(move |ui| {
+        craft_ui::testing::show_as_only_item(ui, show().marks(marks));
+    });
+    fixture.pixels_per_point(MARKED_SCALE).direction(direction).room(vec2(80.0, 80.0)).settle();
+    let rect = fixture.by_label("Marked").expect("the swatch").rect;
+    let shapes = fixture.frame_shapes();
+    (rect, pixels(fixture.ctx(), shapes, MARKED_SCALE, MARKED_SIDE))
+}
+
+/// Whether the two colors differ clearly, more than the faint edge of an antialiased shape.
+fn differs(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.25)
+}
+
+/// Every combination of the source, inverted, global and spot marks. The source color is white, the ink of the others
+/// on a black well.
+fn mark_combinations() -> Vec<CellMarks> {
+    let mut out = Vec::new();
+    for kind in [CellMarks::default(), CellMarks::default().global(true), CellMarks::default().spot(true)] {
+        for inverted in [false, true] {
+            let marks = kind.inverted(inverted);
+            out.extend([marks, marks.source(Srgba::WHITE)]);
+        }
+    }
+    out
+}
+
+/// No mark of a round, hexagon or bar well or of a dot paints outside the well's outline, alone or with the others,
+/// in either direction: the panel round the well stays as an unmarked swatch leaves it.
+#[trial]
+fn the_marks_of_a_shaped_well_stay_inside_its_outline() {
+    let dot = tokens(Mode::Dark, Contrast::Standard).size.icon.sm;
+    let mut spilled = Vec::new();
+    let bar: MarkedWell = ("bar", || black_well(SwatchShape::Bar));
+    for (name, show) in MARKED_WELLS.into_iter().chain([bar]).filter(|(name, _)| !name.starts_with("square")) {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let (cell, plain) = marked(show, CellMarks::default(), direction);
+            let well = if name == "dot" { Rect::from_center_size(cell.center(), vec2(dot, dot)) } else { cell };
+            // How far `at` lies outside the outline of the well, in points.
+            let outside = |at: egui::Pos2| {
+                let from = (at - well.center()).abs();
+                if name.starts_with("hexagon") {
+                    let slant = vec2(well.height() / 4.0, well.width() / 2.0).normalized();
+                    (from.x - well.width() / 2.0).max(slant.dot(from - vec2(0.0, well.height() / 2.0)))
+                } else if name == "bar" {
+                    (from - well.size() / 2.0).max_elem()
+                } else {
+                    from.length() - well.width() / 2.0
+                }
+            };
+            let single = [CellMarks::default().locked(true), CellMarks::default().transparent(true), CellMarks::default().web_safe(true)];
+            for marks in mark_combinations().into_iter().chain(single) {
+                let (_, image) = marked(show, marks, direction);
+                let count = (0..MARKED_SIDE * MARKED_SIDE)
+                    .filter(|&n| differs(image[n], plain[n]))
+                    .filter(|&n| outside((vec2((n % MARKED_SIDE) as f32 + 0.5, (n / MARKED_SIDE) as f32 + 0.5) / MARKED_SCALE).to_pos2()) > 0.5)
+                    .count();
+                if count > 0 {
+                    spilled.push(format!("{name} {direction:?} {marks:?}: {count} pixels"));
+                }
+            }
+        }
+    }
+    assert!(spilled.is_empty(), "marks painted outside the well:\n{}", spilled.join("\n"));
+}
+
+/// Each combination of the source, inverted, global and spot marks looks different from every other on every well,
+/// small cells included, when all of them share one ink.
+#[trial]
+fn every_combination_of_corner_marks_looks_different() {
+    let mut same = Vec::new();
+    for (name, show) in MARKED_WELLS {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let shown: Vec<_> = mark_combinations().into_iter().map(|marks| (marks, marked(show, marks, direction).1)).collect();
+            for (n, (first, a)) in shown.iter().enumerate() {
+                for (second, b) in &shown[n + 1..] {
+                    let count = a.iter().zip(b).filter(|(a, b)| differs(**a, **b)).count();
+                    // The smallest difference is the dot of a spot mark, about one point across.
+                    if count < 3 {
+                        same.push(format!("{name} {direction:?}: {first:?} and {second:?} differ in {count} pixels"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(same.is_empty(), "marks that cannot be told apart:\n{}", same.join("\n"));
+}
+
+/// The kind, source and inverted marks of a square well each keep their own corner: one at a time they sit at the
+/// well's end corners, and beside a source mark the kind moves to the bottom start corner.
+#[trial]
+fn the_kind_mark_moves_to_the_free_corner_beside_a_source_mark() {
+    for (name, show) in MARKED_WELLS.into_iter().filter(|(name, _)| name.starts_with("square")) {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            // The bounds of what `marks` change on the well, its x measured from the start edge.
+            let bounds = |marks: CellMarks, base: CellMarks| {
+                let (well, plain) = marked(show, base, direction);
+                let (_, image) = marked(show, marks, direction);
+                (0..MARKED_SIDE * MARKED_SIDE)
+                    .filter(|&n| differs(image[n], plain[n]))
+                    .map(|n| {
+                        let at = (vec2((n % MARKED_SIDE) as f32 + 0.5, (n / MARKED_SIDE) as f32 + 0.5) / MARKED_SCALE).to_pos2();
+                        let x = if direction == Direction::Rtl { well.right() - at.x } else { at.x - well.left() };
+                        vec2(x / well.width(), (at.y - well.top()) / well.height()).to_pos2()
+                    })
+                    .fold(Rect::NOTHING, |bounds, at| bounds.union(Rect::from_pos(at)))
+            };
+            let plain = CellMarks::default();
+            let source = plain.source(Srgba::WHITE);
+            for kind in [plain.global(true), plain.spot(true)] {
+                let alone = bounds(kind, plain);
+                assert!(alone.min.x > 0.6 && alone.min.y > 0.6, "{name} {direction:?}: the kind alone is at the bottom end corner: {alone:?}");
+                let beside = bounds(kind.source(Srgba::WHITE), plain.source(Srgba::WHITE));
+                assert!(beside.min.x < 0.2 && beside.max.y > 0.8, "{name} {direction:?}: beside a source it is at the start: {beside:?}");
+                // The locked square leaves the bottom half to the kind and source marks.
+                let pair = kind.source(Srgba::WHITE);
+                let locked = bounds(pair.locked(true), pair);
+                assert!(
+                    locked.min.x < 0.1 && locked.min.y < 0.1 && locked.max.y < 0.55,
+                    "{name} {direction:?}: the locked mark is clear of the kind: {locked:?}"
+                );
+            }
+            let alone = bounds(source, plain);
+            assert!(alone.max.x > 0.9 && alone.max.y > 0.9, "{name} {direction:?}: the source is at the bottom end corner: {alone:?}");
+            let inverted = bounds(plain.inverted(true), plain);
+            assert!(inverted.max.x > 0.9 && inverted.min.y < 0.1, "{name} {direction:?}: the inverted mark is at the top end corner: {inverted:?}");
+        }
+    }
+}
+
+/// The description a host gives a swatch is read before the words of its marks.
+#[trial]
+fn a_marked_swatch_keeps_its_hosts_description() {
+    let cases = [
+        ("Kind", None, CellMarks::default().global(true), "Global"),
+        ("Empty", Some(""), CellMarks::default().global(true), "Global"),
+        ("Global", Some("Used by 3 objects"), CellMarks::default().global(true), "Used by 3 objects. Global"),
+        ("Sentence", Some("Used by 3 objects."), CellMarks::default().spot(true), "Used by 3 objects. Spot"),
+        ("Inverted", Some("Used by 3 objects"), CellMarks::default().inverted(true), "Used by 3 objects. Inverted"),
+        ("Both", Some("Used by 3 objects"), CellMarks::default().spot(true).inverted(true), "Used by 3 objects. Spot, Inverted"),
+        ("Plain", Some("Used by 3 objects"), CellMarks::default(), "Used by 3 objects"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            for (name, host, marks, _) in cases {
+                let swatch = Swatch::new(name, Srgba::BLACK).marks(marks);
+                match host {
+                    Some(host) => swatch.description(host).show(ui),
+                    None => swatch.show(ui),
+                };
+            }
+        });
+    });
+    fixture.room(vec2(400.0, 100.0)).settle();
+    for (name, _, _, read) in cases {
+        let node = fixture.by_label(name).expect("the swatch").node;
+        assert_eq!(fixture.tree().description_of(node), Some(read), "{name}");
     }
 }
 

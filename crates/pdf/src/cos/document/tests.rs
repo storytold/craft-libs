@@ -1876,25 +1876,42 @@ fn streams_without_length_share_one_endstream_search() {
 
 #[test]
 fn editor_cache_counts_deeply_nested_strings() {
-    let mut nested = Object::String(crate::cos::PdfString::literal(vec![b'x'; 1 << 20]));
-    for _ in 0..8 {
-        nested = Object::Array(vec![nested]);
-    }
-    let mut source = Document::new_empty();
-    let objects: Vec<_> = (0..48).map(|_| Object::Ref(source.add(nested.clone()))).collect();
-    source.update_dict(source.root().unwrap(), |d| d.set(b"Extension".to_vec(), Object::Array(objects))).unwrap();
-    let bytes = Arc::new(crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap());
-    let doc = Document::open(bytes).unwrap();
-    let held = held_bytes(&nested, &doc.data, 0);
-    assert!((1 << 20..(1 << 20) + 4096).contains(&held), "the string and a little tree: {held}");
+    const STRING_BYTES: usize = 1 << 20;
+    const DEPTH: usize = 8;
+    const STRINGS: usize = 48;
+
+    // The parser sees distinct indirect objects. Reuse their identical PDF body in the xref fixture
+    // instead of cloning and escaping a MiB of already-safe ASCII for every object during setup.
+    let nested = format!("{}({}){}", "[".repeat(DEPTH), "x".repeat(STRING_BYTES), "]".repeat(DEPTH));
+    let refs: String = (3..STRINGS + 3).map(|num| format!("{num} 0 R ")).collect();
+    let root = format!("<< /Type /Catalog /Pages 2 0 R /Extension [{refs}] >>");
+    let mut bodies = vec![nested.as_str(); STRINGS + 2];
+    bodies[0] = &root;
+    bodies[1] = "<< /Type /Pages /Count 0 /Kids [] >>";
+    let doc = Document::open(Arc::new(build(&bodies, "/Root 1 0 R"))).unwrap();
     let root = doc.get(doc.root().unwrap());
-    for reference in root.as_dict().unwrap().get(b"Extension").unwrap().as_array().unwrap() {
+    let references = root.as_dict().unwrap().get(b"Extension").unwrap().as_array().unwrap();
+    assert_eq!(references.len(), STRINGS);
+    for (index, reference) in references.iter().enumerate() {
         let Object::Ref(reference) = reference else { panic!("indirect object") };
-        drop(doc.get(*reference));
+        assert_eq!(reference.num as usize, index + 3);
+        let parsed = doc.get(*reference);
+        let mut leaf = &*parsed;
+        for _ in 0..DEPTH {
+            let Some([child]) = leaf.as_array().map(Vec::as_slice) else { panic!("one nested array item") };
+            leaf = child;
+        }
+        let Object::String(string) = leaf else { panic!("literal string") };
+        assert_eq!(string.bytes.len(), STRING_BYTES);
+        if index == 0 {
+            let held = held_bytes(&parsed, &doc.data, 0);
+            assert!((STRING_BYTES..STRING_BYTES + 4096).contains(&held), "the string and a little tree: {held}");
+        }
+        drop(parsed);
         let cache = doc.cache.lock().unwrap();
         let owned = cache.values().fold(0usize, |n, o| n.saturating_add(held_bytes(o, &doc.data, 0)));
         let strings = cache.values().filter(|o| o.as_array().is_some()).count();
-        assert!(strings << 20 <= Document::EDITOR_CACHE_BYTES + (1 << 20), "{strings} MiB strings cached, {owned} bytes counted");
+        assert!(strings * STRING_BYTES <= Document::EDITOR_CACHE_BYTES + STRING_BYTES, "{strings} MiB strings cached, {owned} bytes counted");
     }
 }
 
@@ -2867,6 +2884,45 @@ fn a_spaced_key_is_listed_once_as_a_repair_of_its_object() {
     assert_eq!(lines, ["object 3 0 was repaired: a dictionary key written with spaces was read as one key"], "{lines:?}");
     assert_eq!(doc.clone().repaired_objects(), lines, "clones share the list");
     assert!(doc.unreadable_objects().is_empty());
+}
+
+/// A structure element whose `/K` array holds an `R` that lost its object number reads with the
+/// rest of its kids, is listed as repaired, and a full save keeps the element and its kids instead
+/// of writing `null` where the parent tree points at it.
+#[test]
+fn an_array_with_a_stray_keyword_keeps_its_object_through_a_full_save() {
+    let file = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            "<< /S /Link /P 6 0 R /K [ 5 0 R 0 R << /Obj 7 0 R /Pg 4 0 R /Type /OBJR >> ] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [7 0 R] /StructParents 0 >>",
+            "<< /S /Span /P 3 0 R >>",
+            "<< /Type /StructTreeRoot /K [3 0 R] /ParentTree << /Nums [1 3 0 R] >> /ParentTreeNextKey 2 >>",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /StructParent 1 >>",
+        ],
+        "/Root 1 0 R",
+    );
+    let doc = Document::open(Arc::new(file)).unwrap();
+    let kids = |d: &Document| d.get(ObjRef::new(3, 0)).as_dict().and_then(|e| e.get(b"K").cloned());
+    let Some(Object::Array(k)) = kids(&doc) else { panic!("the element did not read: {:?}", doc.unreadable_objects()) };
+    assert_eq!(k.len(), 3, "{k:?}");
+    assert_eq!(k[0], Object::Ref(ObjRef::new(5, 0)));
+    assert!(k[2].as_dict().is_some_and(|d| d.name(b"Type") == Some(&b"OBJR"[..])), "{k:?}");
+    assert!(doc.unreadable_objects().is_empty(), "{:?}", doc.unreadable_objects());
+    assert_eq!(doc.repaired_objects(), ["object 3 0 was repaired: a keyword in an array that is no object was left out"]);
+    let saved = Document::open(Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap())).unwrap();
+    let tree = saved.get(saved.root().unwrap());
+    let root = tree.as_dict().and_then(|c| c.reference(b"StructTreeRoot")).map(|r| saved.get(r)).unwrap();
+    let nums = root.as_dict().and_then(|r| r.get(b"ParentTree")).and_then(|p| p.as_dict()).and_then(|p| p.get(b"Nums")).cloned();
+    let Some(Object::Array(nums)) = nums else { panic!("no /Nums") };
+    let Some(Object::Ref(link)) = nums.get(1).cloned() else { panic!("the parent tree lost the element: {nums:?}") };
+    let element = saved.get(link);
+    let element = element.as_dict().unwrap();
+    assert_eq!(element.name(b"S"), Some(&b"Link"[..]));
+    let Some(Object::Array(k)) = element.get(b"K") else { panic!("{element:?}") };
+    assert_eq!(k.len(), 3, "{k:?}");
+    assert!(saved.repaired_objects().is_empty(), "what was saved needs no repair: {:?}", saved.repaired_objects());
 }
 
 /// A scan of a fresh document lists the repaired object as a read does, and once.
