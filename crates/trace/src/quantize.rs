@@ -102,7 +102,7 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
         Mode::Color | Mode::Logo => {
             // 15-bit colour histogram with per-bin sums (exact bin means), fitted to the image's
             // range per channel so that close tones (a dark, low-contrast photo) stay apart.
-            let hk = HistKey::new(img);
+            let hk = if params.palette == Palette::FullTone { HistKey::full_tone(img, params.color_detail / 100.0) } else { HistKey::new(img) };
             let pixels = img.rgba.as_chunks::<4>().0;
             // The pixels that choose the colors: the opaque ones, except the semi-transparent ones
             // along the cut edge (see `choosing_pixels`).
