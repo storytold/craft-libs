@@ -118,6 +118,15 @@ clears a radio item; `None` leaves the kind as it is. The built-in items and the
 are left alone. Both run on the app's bar, before the layout. The bar is held in a `Tracked<MenuBar>`; both write it only when an item changes, so
 its revision (the key of the in-window bar's kept labels and of `sync_with`) moves only then.
 
+An app whose state is costly to work out for every item can leave it out of the model and give the in-window menus a
+function that is asked as rows are drawn: `MenuBarUi::new(&bar).state(&|command| item_state(app, command))`, and
+`context::rows_with_state(ui, &nodes, &state)` for a context menu. The state combines with the item as `apply_state`
+combines it (radio stays radio, a mixed item keeps its dash, a title replaces the label), and the built-in items and the
+open documents are not asked. Only the drawn rows of an open menu are asked, in every pass while it is open, so they
+follow the app's state; with no menu open nothing is asked. The rows of a closed submenu are not asked, so a submenu
+row is greyed by the model alone: one whose rows the function disables still opens, and shows them greyed. The native
+macOS menu asks no such function; it shows the model's state, which `apply_state` sets.
+
 ## Keyboard Shortcuts dialog
 
 `craft_menu::shortcuts` holds the Keyboard Shortcuts dialog: a table of the command catalog with
@@ -207,7 +216,7 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   shows after the label, "文件(F)", before a trailing ellipsis ("開く(O)…"); in any other script
   it is hidden ("Файл" stays as written) and still opens or runs the entry.
 - **Items:** a command the runtime's gate forbids, or whose state is disabled, is greyed and never
-  fires. A submenu whose items are all disabled is greyed. The shortcut column shows the command's
+  fires. A submenu whose items are all disabled in the model is greyed. The shortcut column shows the command's
   chord, else the item's own shortcut, in the shell's names (⌘ glyphs on a Mac). `.target(..)`
   chooses the platform that names the keys of a web build.
 - **Tint and tooltip:** an item's tint shades its row, and its tooltip is the row's tooltip.
@@ -216,7 +225,8 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   `text` as the row's tooltip and its accessible description, and the row stays a keyboard stop so the reason can be read.
   An enabled row ignores it, and the native macOS menu does too.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
-  shows model rows as command rows.
+  shows model rows as command rows; `context::rows_with_state(ui, &nodes, &state)` asks each drawn row's state of
+  `state`, as `MenuBarUi::state` does.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add
   `Builtin::Quit` (`craft_quit::QUIT_MENU_ID`). The bar runs it itself as a close request of the
   root window through the runtime, so the app's close decision runs, and fires nothing; the same
