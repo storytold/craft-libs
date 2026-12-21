@@ -516,10 +516,12 @@ pub struct ParamDialog<'a> {
     /// The colours the colour rows show in place of their values in this pass, by row key.
     #[prop(vis = "pub(crate)")]
     preview_colors: Vec<(String, Srgba)>,
-    /// The color each colour row draws in place of its own, for a host that previews how a color comes out (its
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
     /// nearest printable one); `None`, the default, draws each row's own color, or its previewed color while a preview
     /// lasts. Display only: the values, the color requests and the accessible values keep the rows' own colors
     /// ([`ParamRows::drawn_colors`]).
+    /// A custom row draws it only for the colors it passes to
+    /// [`CustomContext::drawn_color`](super::CustomContext::drawn_color).
     #[prop(optional)]
     drawn_colors: Option<DrawnColors>,
     /// OK files the values in `held` and the dialog stays open; a refusal shows until the values change.
@@ -1438,7 +1440,7 @@ struct DialogRows<'p> {
     place: SharedRows,
     patterns: Option<&'p PresetSource<'p, String>>,
     preview_colors: &'p [(String, Srgba)],
-    /// The color colour rows draw in place of theirs ([`ParamDialog::drawn_colors`]).
+    /// The color the color rows draw in place of theirs ([`ParamDialog::drawn_colors`]).
     drawn_colors: Option<&'p DrawnColors>,
     field_refusals: &'p [(String, Label)],
     sliders: SliderFieldLayout,
@@ -2696,7 +2698,7 @@ impl StackDialog for HostedParamDialog {
         self.requests.preview_color(key, color);
     }
 
-    /// Draws the colour rows in the host's color from the next pass on ([`ParamDialog::drawn_colors`]).
+    /// Draws the color rows in the host's color from the next pass on ([`ParamDialog::drawn_colors`]).
     fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
         self.drawn_colors = Some(drawn);
     }

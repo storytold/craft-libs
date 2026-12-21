@@ -265,7 +265,7 @@ pub struct PropertiesDialog<'a> {
     /// Where the shared rows go: above the tab strip, or under the shown tab's rows.
     #[prop]
     shared_rows: SharedRows,
-    /// The color each colour row draws in place of its own, for a host that previews how a color comes out (its
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
     /// nearest printable one); `None`, the default, draws each row's own color. Display only, as
     /// [`ParamDialog::drawn_colors`] says.
     #[prop(optional)]
@@ -792,7 +792,7 @@ impl StackDialog for HostedPropertiesDialog {
         self.requests.take_actions().into_iter().map(Value::String).collect()
     }
 
-    /// Draws the colour rows in the host's color from the next pass on ([`PropertiesDialog::drawn_colors`]).
+    /// Draws the color rows in the host's color from the next pass on ([`PropertiesDialog::drawn_colors`]).
     fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
         self.drawn_colors = Some(drawn);
     }

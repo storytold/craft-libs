@@ -377,10 +377,10 @@ fn paints(shapes: &[egui::Shape], color: egui::Color32) -> bool {
     })
 }
 
-// The host's drawn color reaches a properties dialog's colour rows, both as a form (Preview check box) and as a
+// The host's drawn color reaches a properties dialog's color rows, both as a form (Preview check box) and as a
 // tabbed parameter dialog, and leaves the values alone.
 #[trial]
-fn a_properties_colour_row_draws_the_hosts_drawn_color() {
+fn a_properties_color_row_draws_the_hosts_drawn_color() {
     let (blue, yellow) = (craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
     let inverted: craft_ui::dialog::DrawnColors =
         std::sync::Arc::new(|c: craft_theme::Srgba| craft_theme::Srgba::new(1.0 - c.r, 1.0 - c.g, 1.0 - c.b, 1.0));

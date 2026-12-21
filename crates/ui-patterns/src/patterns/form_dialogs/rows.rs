@@ -274,9 +274,10 @@ impl<'a> ParamRows<'a> {
         self
     }
 
-    /// The color each colour row draws in place of its color or its previewed color, for a host that previews how a
+    /// The color each color row draws in place of its color or its previewed color, for a host that previews how a
     /// color comes out (its nearest printable one). The row keeps its opacity. Display only: the values, the color
-    /// requests and the accessible values keep the rows' own colors.
+    /// requests and the accessible values keep the rows' own colors, or the previewed color while a preview shows.
+    /// A custom row draws it only for the colors it passes to [`CustomContext::drawn_color`].
     pub fn drawn_colors(mut self, drawn: &'a DrawnColors) -> Self {
         self.drawn_colors = Some(drawn);
         self
@@ -515,7 +516,7 @@ struct Pass<'p> {
     canvas: Option<Id>,
     /// The colours shown in colour rows in place of their values (`ParamRows::preview_colors`).
     previews: &'p [(String, Srgba)],
-    /// The color colour rows draw in place of theirs (`ParamRows::drawn_colors`).
+    /// The color the color rows draw in place of theirs (`ParamRows::drawn_colors`).
     drawn: Option<&'p DrawnColors>,
     /// The values the host refuses, by row key (`ParamRows::field_refusals`).
     refusals: &'p [(String, Label)],
@@ -2227,7 +2228,7 @@ impl<'p> Pass<'p> {
 
     fn custom(&mut self, ui: &mut Ui, line: &Line<'_>) {
         let ParamKind::Custom(row) = &line.param.kind else { return };
-        let mut context = CustomContext::new(line.name.clone(), self.canvas, self.ended_prev, self.prefix.clone());
+        let mut context = CustomContext::new(line.name.clone(), self.canvas, self.ended_prev, self.prefix.clone(), self.drawn.cloned());
         let before = self.work.clone();
         // In a document dialog a group under a heading of the same name shows no caption of its own, as a radio row's.
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
