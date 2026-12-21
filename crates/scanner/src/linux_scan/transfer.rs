@@ -1512,8 +1512,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         // A memory file system lists a folder in the order its entries were made, or the reverse, so with the marker
         // made first and then last, one of the two removals meets it before the page that cannot be deleted.
+        // Where there is none this test can write into, the temporary directory stands in.
         let memory = Path::new("/dev/shm");
-        let parent = if memory.is_dir() { memory.to_path_buf() } else { std::env::temp_dir() };
+        let parent = Some(memory).filter(|dir| tempfile::Builder::new().tempdir_in(dir).is_ok()).map_or_else(std::env::temp_dir, Path::to_path_buf);
         for marker_first in [true, false] {
             let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(&parent).unwrap();
             let path = folder.path().to_path_buf();
@@ -1529,13 +1530,12 @@ mod tests {
             if !marker_first {
                 mark();
             }
-            let removed = close_folder(folder);
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-            if removed.is_ok() {
-                // Whoever may delete from any directory, as root may, has nothing left to check.
+            if close_folder(folder).is_ok() {
+                // Whoever may delete from any directory, as root may, has nothing left to check, or to restore.
                 let _ = craft_testkit::skip::skip("this user can delete from a directory it may not write", craft_testkit::skip::REQUIRED_VAR);
                 return;
             }
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
             let marked = path.join(GROUP_FILE).exists();
             fs::remove_dir_all(&path).unwrap();
             assert!(marked, "a folder left with a page in it no longer says whose it was (marker made first: {marker_first})");
