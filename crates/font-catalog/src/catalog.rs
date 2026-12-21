@@ -547,8 +547,9 @@ type FamilyLoad = Arc<OnceLock<Arc<[LoadedFace]>>>;
 /// The installed fonts: the platform's font folders, the files its font service knows, the font
 /// store and the app's own folders, plus faces added from files or bytes.
 ///
-/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`]);
-/// lookups wait for it. Lookups read an immutable snapshot, so they never wait for a rescan.
+/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`];
+/// on this thread where threads are unsupported); lookups wait for it. Lookups read an immutable
+/// snapshot, so they never wait for a rescan.
 /// Each family's files load once ([`Catalog::load_family`]): other threads asking for the same
 /// family wait for that load, other families load at the same time.
 pub struct Catalog {
@@ -557,7 +558,8 @@ pub struct Catalog {
     config: RwLock<Config>,
     index: RwLock<Arc<Index>>,
     ready: OnceLock<()>,
-    /// The first scan was started on a background thread.
+    /// The first scan was started by [`Catalog::scan_in_background`] (on a background thread, or on
+    /// this thread where threads are unsupported).
     scanning: AtomicBool,
     scan: Mutex<ScanState>,
     /// The faces the last scan found, by path: what an added face is indexed with, read without waiting for a
@@ -937,6 +939,10 @@ impl Catalog {
     /// on this thread instead, so the catalog becomes ready: there are no font folders there, so
     /// that scan finds only the added faces. When a thread could not be started for another
     /// reason, the next call tries again (or the first lookup scans).
+    ///
+    /// A scan that panics on this thread (no threads) unwinds into the caller instead of ending a
+    /// scan thread. The catalog is left as after a failed scan thread: not scanning, the
+    /// `notify_scan_failure` waiters run, and the next call or lookup scans again.
     pub fn scan_in_background(self: &Arc<Self>) {
         drop(self.start_background_scan());
     }

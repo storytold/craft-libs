@@ -76,8 +76,9 @@ impl Default for AppFonts {
 }
 
 /// Start the global catalog for a desktop or web app: [`configure`], the first scan on a
-/// background thread, and the font store poll. It doesn't wait for the scan. Call it once, before
-/// the first window and before anything else uses [`Catalog::global`] or [`on_activated`].
+/// background thread, and the font store poll. It doesn't wait for the scan, except on a target
+/// without threads (wasm32), where the scan runs on this thread before it returns. Call it once,
+/// before the first window and before anything else uses [`Catalog::global`] or [`on_activated`].
 pub fn start(fonts: AppFonts) -> &'static Arc<Catalog> {
     let poll = fonts.store_poll;
     let catalog = configure(fonts);
