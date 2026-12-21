@@ -1,6 +1,6 @@
 //! Documents written and read back, in both formats; damaged files.
 
-use craft_timeline::time::{FrameRate, Tick};
+use craft_timeline::{FrameRate, Tick};
 
 use crate::model::{CItem, CKind, CMarker, Composition, Document, Gain};
 use crate::testdoc::{IDENTITY, pcm_ramp, picture_and_sound, sound_only};
@@ -173,6 +173,9 @@ fn damaged_documents_never_panic() {
         let read = |b: &[u8]| {
             let mut report = Report::default();
             let _ = if is_aaf { aaf::read(b, &mut report) } else { omf::read(b, &mut report) };
+            if is_aaf {
+                let _ = aaf::turnover::read(b, None);
+            }
         };
         for cut in (0..bytes.len()).step_by(97) {
             read(&bytes[..cut]);
