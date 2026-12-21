@@ -9,7 +9,7 @@ use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
 use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft_ui::runtime::overlay::{OpenFilter, any_open};
-use craft_ui::shell::{AppShell, ScreenMode, Slot};
+use craft_ui::shell::{AppShell, ScreenMode, Slot, chrome_state};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
 use egui::{Event, Pos2, Rect, Sense, ViewportId, pos2, vec2};
@@ -192,4 +192,22 @@ fn a_drag_that_started_in_the_dock_keeps_it_until_release() {
     assert_eq!(window.after(0.0), ["panels"], "the held button keeps the dock");
     window.frame(vec![release(CANVAS)]);
     assert!(window.after(0.0).is_empty(), "after release the dock hides");
+}
+
+/// With the panels hidden and the tools kept (Shift+Tab), a slot stays on screen whatever the edge reveal does, so a
+/// list opened in it stays open when the pointer that revealed its edge goes to the canvas.
+#[trial]
+fn an_open_list_of_a_slot_that_stays_outlives_the_reveal_of_its_edge() {
+    let mut window = Window::new(false);
+    window.mode = ScreenMode::Standard;
+    assert_eq!(window.after(0.0), ["panels"], "Standard shows the slot");
+    request_chrome_toggle(&window.frames.ctx, ViewportId::ROOT, ChromeToggle::PanelsKeepTools);
+    assert_eq!(window.after(0.0), ["panels"], "hiding the panels keeps the slot");
+    let edge = window.end_strip();
+    window.frame(vec![moved(edge)]);
+    assert_eq!(chrome_state(&window.frames.ctx, ViewportId::ROOT).revealed, Some(RevealEdge::End), "the pointer reveals the edge");
+    window.open_list();
+    window.frame(vec![moved(CANVAS)]);
+    assert_eq!(window.after(1.0), ["panels"], "the slot stays");
+    assert!(window.list_open(), "and so does its list");
 }
