@@ -1,5 +1,7 @@
 //! `CanvasSize`: the Canvas Size dialog.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::{CanvasExtension, Kit, LinkedSize, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
 use crate::choice::{Checkbox, Swatch};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -315,6 +317,7 @@ type Build = dyn for<'b> Fn(Bind<'b, CanvasSizeValues>) -> CanvasSize<'b> + Send
 
 /// A hosted Canvas Size: the `DialogHost` owns the values, and `build` makes the dialog over them each pass. The app
 /// opens it with the values of its document and takes the [`CanvasSizeResult`] from the host.
+/// A picker host must return the opaque request key unchanged with the confirmed colour.
 ///
 /// ```ignore
 /// host.open(HostedCanvasSize::new(CanvasSizeValues::new(document_size), |values| CanvasSize::new(values)));
@@ -329,6 +332,7 @@ pub struct HostedCanvasSize {
     build: Box<Build>,
     /// Whether OK files its answer for the host instead of closing ([`held_ok`](HostedCanvasSize::held_ok)).
     hold: bool,
+    pending_color_reply: Option<String>,
     /// The OK the host holds back until it answers `answer_ok`.
     held: HeldAnswer<CanvasSizeValues>,
     #[cfg(feature = "testing")]
@@ -347,6 +351,7 @@ impl HostedCanvasSize {
             values,
             build: Box::new(build),
             hold: false,
+            pending_color_reply: None,
             held: HeldAnswer::new(),
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
@@ -455,11 +460,19 @@ impl StackDialog for HostedCanvasSize {
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
-        self.values.take_color_request()
+        static NEXT_REPLY: AtomicU64 = AtomicU64::new(1);
+        let mut request = self.values.take_color_request()?;
+        // DialogId identifies the form, not its opening. The reply key belongs to this request.
+        request.key = format!("extension:{}", NEXT_REPLY.fetch_add(1, Ordering::Relaxed));
+        self.pending_color_reply = Some(request.key.clone());
+        Some(request)
     }
 
     fn answer_color(&mut self, key: &str, color: Srgba) {
-        self.values.answer_color(key, color);
+        if self.pending_color_reply.as_deref() == Some(key) {
+            self.pending_color_reply = None;
+            self.values.answer_color("extension", color);
+        }
     }
 
     fn id(&self) -> DialogId {

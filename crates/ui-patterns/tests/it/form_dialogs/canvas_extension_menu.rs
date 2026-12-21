@@ -273,3 +273,31 @@ fn canvas_size_automation_accepts_custom_rgb_independently_of_the_menu_swatch() 
         assert_eq!(extension(&host), orange);
     }
 }
+
+#[trial]
+fn a_late_picker_reply_does_not_change_a_reopened_canvas_size() {
+    let (mut fixture, host) = open(true);
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    let (id, old) = host.borrow_mut().take_color_request().expect("the first opening requested a picker");
+    assert!(host.borrow_mut().cancel_by_id(fixture.ctx(), id));
+    assert!(matches!(host.borrow_mut().take::<HostedCanvasSize>(), Some(DialogResult::Cancel)));
+    #[allow(clippy::redundant_closure, reason = "the builder is generic over the binding lifetime")]
+    host.borrow_mut().open(HostedCanvasSize::new(CanvasSizeValues::new(PixelSize::new(800, 600)), |values| CanvasSize::new(values)));
+    fixture.idle(6);
+
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    let (replacement, current) = host.borrow_mut().take_color_request().expect("the replacement also requested a picker");
+    assert_eq!(id, replacement, "the public dialog ID is the same on reopen");
+    host.borrow_mut().answer_color(id, &old.key, Srgba::rgb(1.0, 0.25, 0.0));
+    fixture.idle(3);
+    assert_eq!(extension(&host), json!("background"), "only a reply for this opening may change its extension");
+
+    let chosen = Srgba::rgb(0.25, 0.5, 0.75);
+    host.borrow_mut().answer_color(replacement, &current.key, chosen);
+    fixture.idle(3);
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), replacement));
+    let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed replacement") };
+    assert_eq!(result.extension, CanvasExtension::Other([chosen.r, chosen.g, chosen.b]));
+}
