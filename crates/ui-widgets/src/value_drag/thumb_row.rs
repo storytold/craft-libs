@@ -676,11 +676,14 @@ impl<const N: usize> RowRules<'_, N> {
         }
     }
 
-    /// Translate between a wrapping row's stored coordinates and its accessible numerical coordinates.
+    /// Translate between a wrapping thumb's stored coordinates and its accessible numerical coordinates.
     fn access_number(&self, i: usize, number: f64, offset: f64) -> f64 {
-        match self.wrap {
-            Some(period) if offset.is_finite() && offset != 0.0 => self.wrapped(&self.scale_of(i), number + offset.rem_euclid(period)),
-            _ => number,
+        let scale = self.scale_of(i);
+        let period = scale.span();
+        if self.wrap.is_some() && period.is_finite() && period > 0.0 && offset.is_finite() && offset != 0.0 {
+            wrap_value(number + offset.rem_euclid(period), scale.min, period)
+        } else {
+            number
         }
     }
 
