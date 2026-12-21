@@ -294,9 +294,9 @@ impl Rows {
         (span.max > span.min).then_some(span)
     }
 
-    /// How many rows `height` points show.
+    /// Rows in the viewport, including the fraction needed to bring the last key flush with the bottom.
     fn visible(&self, height: f32) -> f32 {
-        (height / self.height).floor().max(1.0)
+        (height / self.height).max(1.0)
     }
 
     /// `top_key` held so the rows fill the view: the top at most the highest key, and the lowest key no higher than
