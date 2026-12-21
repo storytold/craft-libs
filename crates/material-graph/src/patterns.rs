@@ -40,6 +40,11 @@ const MAX_DEPTH: u32 = 64;
 const MAX_WRAPS: i64 = 16;
 /// The most repeats of a pattern a framed canvas draws on each side (a guard, not measured).
 const MAX_REPEATS: i64 = 4096;
+/// The most samples one pattern may take of the repeats that overlap on a framed canvas (a guard, not measured): 256
+/// layers of itself over 4096 x 4096 pixels.
+const MAX_LAYERED_SAMPLES: f64 = 4_294_967_296.0;
+/// The most repeats sampled between two looks at the cancel flag.
+const SAMPLES_PER_CANCEL_CHECK: usize = 1 << 16;
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -478,7 +483,7 @@ impl<'a> Walk<'a> {
                         variation,
                         image_index,
                         [luminance[0] * k, luminance[1] * k, luminance[2] * k, luminance[3]],
-                    );
+                    )?;
                 }
                 for (q, (slot, (dx, dy))) in
                     ["q0", "q1", "q2", "q3"].iter().zip([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).enumerate()
@@ -497,14 +502,24 @@ impl<'a> Walk<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, node: &Node, cell: Cell, off: [f32; 2], size: [f32; 2], rot: f32, variation: f32, image_index: f32, brightness: [f32; 4]) {
+    fn draw(
+        &mut self,
+        node: &Node,
+        cell: Cell,
+        off: [f32; 2],
+        size: [f32; 2],
+        rot: f32,
+        variation: f32,
+        image_index: f32,
+        brightness: [f32; 4],
+    ) -> Result<(), String> {
         let pattern = node.nums.get("pattern").copied().unwrap_or(0.0).round() as i32;
         // an index past the inputs takes the last one (measured: an index expression of 2 to 5 over two inputs draws the second;
         // fabric_lace's 2 + floor(2.99 v) over three inputs drew nothing in ours, mean 114 off)
         let image_index = image_index.max(0.0).min(self.images.len().saturating_sub(1) as f32);
         // an image pattern: byte 1 is an index into the node's inputs, the image fills the pattern's box
         let image = if node.nums.get("image").copied().unwrap_or(0.0) > 0.5 {
-            let Some(t) = self.images.get(image_index as usize).copied() else { return };
+            let Some(t) = self.images.get(image_index as usize).copied() else { return Ok(()) };
             Some(t)
         } else {
             None
@@ -517,11 +532,11 @@ impl<'a> Walk<'a> {
         let [cw, ch] = self.ctx.size.map(|v| v as i64);
         let rad = (hw * hw + hh * hh).sqrt();
         if rad <= 0.0 || !rad.is_finite() || !cx.is_finite() || !cy.is_finite() || hw == 0.0 || hh == 0.0 {
-            return;
+            return Ok(());
         }
         let (sn, cs) = math::sin_cos(-rot * std::f32::consts::TAU);
         if !sn.is_finite() || !cs.is_finite() {
-            return;
+            return Ok(());
         }
         // Bin the rotated rectangle, with a pixel of slack for the floating-point edge test.
         // A square built from the diagonal is much larger for long, thin stamps.
@@ -618,6 +633,22 @@ impl<'a> Walk<'a> {
             let (kx, ky) = (copies(cx, rad_x, self.tile[0], rx0, rw, px_), copies(cy, rad_y, self.tile[1], ry0, rh, py_));
             // an instance is often far smaller than the canvas: only the rows and columns its copies can reach
             let (columns, rows) = (pixels_near(cx, rad_x, kx.clone(), px_, rx0, rw, cw), pixels_near(cy, rad_y, ky.clone(), py_, ry0, rh, ch));
+            // The repeats that reach one position: a repeat box much smaller than the pattern stacks thousands on each pixel.
+            let near = |c: f32, rad: f32, copies: &std::ops::RangeInclusive<i64>, period: f32, at: f32| {
+                let margin = rad * 1e-3 + 1e-3;
+                let first = (((c - rad - margin - at) / period).floor() as i64).saturating_sub(1);
+                let last = (((c + rad + margin - at) / period).ceil() as i64).saturating_add(1);
+                first.max(*copies.start())..=last.min(*copies.end())
+            };
+            let layers = |rad: f32, copies: &std::ops::RangeInclusive<i64>, period: f32| {
+                let all = (copies.end() - copies.start() + 1).max(0) as f64;
+                all.min(2.0 * f64::from(rad) / f64::from(period) + 1.0)
+            };
+            let pixels = |ranges: &[(i64, i64)]| ranges.iter().map(|r| r.1 - r.0 + 1).sum::<i64>() as f64;
+            let samples = pixels(&columns) * pixels(&rows) * layers(rad_x, &kx, px_) * layers(rad_y, &ky, py_);
+            if samples > MAX_LAYERED_SAMPLES {
+                return Err("a pattern repeats over itself too many times: its repeat box is far smaller than the pattern".into());
+            }
             if let Target::Raster(raster) = &mut self.target {
                 let repeats = [*kx.start(), *ky.start(), *kx.end(), *ky.end()];
                 for &(y0, y1) in &rows {
@@ -625,19 +656,28 @@ impl<'a> Walk<'a> {
                         collect(raster, [x0, y0, x1, y1], repeats);
                     }
                 }
-                return;
+                return Ok(());
             }
-            let Target::Cpu(canvas) = &mut self.target else { return };
+            let Target::Cpu(canvas) = &mut self.target else { return Ok(()) };
+            let mut unchecked = 0;
             for y in rows.iter().flat_map(|r| r.0..=r.1) {
                 if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
-                    return;
+                    return Ok(());
                 }
                 let v = (y as f32 + 0.5) / ch as f32;
                 let py = if rh > 0.0 { ry0 + v * rh } else { v };
                 for x in columns.iter().flat_map(|r| r.0..=r.1) {
                     let u = (x as f32 + 0.5) / cw as f32;
                     let px = if rw > 0.0 { rx0 + u * rw } else { u };
-                    for j in ky.clone() {
+                    let (kx, ky) = (near(cx, rad_x, &kx, px_, px), near(cy, rad_y, &ky, py_, py));
+                    for j in ky {
+                        unchecked += (kx.end() - kx.start() + 1).max(0) as usize;
+                        if unchecked >= SAMPLES_PER_CANCEL_CHECK {
+                            unchecked = 0;
+                            if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+                                return Ok(());
+                            }
+                        }
                         for i in kx.clone() {
                             let Some(a) = sample(px + i as f32 * px_, py + j as f32 * py_) else { continue };
                             canvas.draw((y * cw + x) as usize, a, brightness, keep_larger, color);
@@ -645,7 +685,7 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
-            return;
+            return Ok(());
         }
         let mut x0 = ((cx - rad_x) * cw as f32).floor() as i64;
         let mut x1 = ((cx + rad_x) * cw as f32).ceil() as i64;
@@ -662,12 +702,12 @@ impl<'a> Walk<'a> {
         }
         if let Target::Raster(raster) = &mut self.target {
             collect(raster, [x0, y0, x1, y1], [0; 4]);
-            return;
+            return Ok(());
         }
-        let Target::Cpu(canvas) = &mut self.target else { return };
+        let Target::Cpu(canvas) = &mut self.target else { return Ok(()) };
         for y in y0..=y1 {
             if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
-                return;
+                return Ok(());
             }
             for x in x0..=x1 {
                 let Some(a) = sample((x as f32 + 0.5) / cw as f32, (y as f32 + 0.5) / ch as f32) else { continue };
@@ -675,6 +715,7 @@ impl<'a> Walk<'a> {
                 canvas.draw(i, a, brightness, keep_larger, color);
             }
         }
+        Ok(())
     }
 }
 
@@ -1034,10 +1075,14 @@ mod tests {
     use super::*;
 
     fn run_framed(body: &str, size: usize, frame: Frame) -> Tex {
+        try_framed(body, size, frame).unwrap()
+    }
+
+    fn try_framed(body: &str, size: usize, frame: Frame) -> Result<Tex, String> {
         let text = format!("size {size}\nsubgraph p\nmeta kind \"patterns\"\n{body}end\nnode 1 color r=0 g=0 b=0\noutput o 1\n");
         let g = Graph::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         let ctx = Context { lib: &g.subgraphs, size: [size, size], graph_inputs: &BTreeMap::new(), seed: 0, graph: None };
-        render(g.subgraphs.get("p").unwrap(), &ctx, 0, &[], None, frame).unwrap()
+        render(g.subgraphs.get("p").unwrap(), &ctx, 0, &[], None, frame)
     }
 
     fn run(body: &str, size: usize) -> Tex {
@@ -1171,6 +1216,18 @@ mod tests {
             Frame { repeat: [0.0, 0.5, 0.0, 0.0], ..Frame::default() },
         );
         assert_eq!(lit(&t), 2 * 4 * 4);
+    }
+
+    #[test]
+    fn repeats_closer_than_the_pattern_is_wide_stack_up_to_a_limit() {
+        let body = "node 1 pp_quadrant pattern=0 draws=1 luminance=0.015625\nnode 2 pp_out in=@1\n";
+        let stacked = |apart: f32| try_framed(body, 32, Frame { repeat: [0.0, apart, 0.0, apart], ..Frame::default() });
+        // a square one wide that repeats every quarter lies four deep per axis everywhere
+        let t = stacked(0.25).unwrap();
+        assert!(t.px.iter().all(|p| (p[0] - 16.0 * 0.015625).abs() < 1e-6), "{:?}", t.px[0]);
+        // thousands deep per axis is a mistake or an attack, and would take hours
+        let refused = stacked(1e-6).map(|t| t.w);
+        assert!(refused.as_ref().is_err_and(|e| e.contains("repeat box")), "{refused:?}");
     }
 
     #[test]
