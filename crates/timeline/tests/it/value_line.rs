@@ -515,6 +515,24 @@ fn carried(event: &EditEvent<ValueLineEdit>) -> Vec<ValueLineEdit> {
     }
 }
 
+/// A host can still read the drag of a bend handle after it passes the edge of the line's band.
+#[trial]
+fn a_bend_drag_reports_travel_beyond_the_lane() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+    fixture.settle();
+    let handle = fixture.by_label(BEND_NAME).unwrap().rect.center();
+    let by = vec2(0.0, -80.0);
+    fixture.drag_at(handle, by);
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::Bend { position, travel, .. }) => {
+            assert!((position - 1.0).abs() < 0.001, "the normalized level stops at the lane");
+            assert!((travel - by.y).abs() < 0.01, "the pointer continued past it: {travel}");
+        }
+        other => panic!("a drag on the handle commits a bend: {other:?}"),
+    }
+}
+
 /// A bend handle's drag is one gesture of the bend alone: every edit it carries is the bend of its segment, never a key
 /// or the level, and an upward drag commits a higher bend. Escape ends a second drag with the bend where it was. A line
 /// without bends shows no handle.

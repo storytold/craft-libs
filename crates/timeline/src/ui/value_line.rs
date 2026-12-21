@@ -75,6 +75,9 @@ pub enum ValueLineEdit {
         segment: usize,
         /// The bend handle's new position, 0 to 1.
         position: f32,
+        /// Pointer travel since the press in points, positive down and not limited to the lane.
+        /// A host can use this for a segment whose endpoints are at the same level.
+        travel: f32,
     },
     /// A stroke of the [`Draw`](ValueTool::Draw) or [`Line`](ValueTool::Line) tool: each `Update` carries the whole
     /// stroke so far, and a click with no drag is a one-point stroke.
@@ -833,7 +836,7 @@ impl<'a> ValueLine<'a> {
             }
             if let PressPhase::DragStart { start, .. } = press.phase {
                 let grab = Grab::Bend { segment: bend.segment, position: bend.position, y: start.origin.y };
-                let rest = ValueLineEdit::Bend { segment: bend.segment, position: bend.position };
+                let rest = ValueLineEdit::Bend { segment: bend.segment, position: bend.position, travel: 0.0 };
                 events.edit = Some(self.begin(cx, grab, rest.clone(), rest, label()));
             } else if let Some(edit) =
                 self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Bend { segment, .. } if segment == bend.segment))
@@ -1062,7 +1065,7 @@ impl<'a> ValueLine<'a> {
             }
             Grab::Bend { segment, position, y } => {
                 let moved = (y - pos.y) / self.band.height();
-                ValueLineEdit::Bend { segment, position: (position + moved).clamp(0.0, 1.0) }
+                ValueLineEdit::Bend { segment, position: (position + moved).clamp(0.0, 1.0), travel: pos.y - y }
             }
             Grab::Stroke { straight } => {
                 let point = self.point_at(axis, pos);
