@@ -856,6 +856,15 @@ impl Outcome for PrintPreviewOutput {
 /// What the dialog keeps between passes for the values the host does not bind.
 type HoverHelp = (String, egui::Id, Label);
 
+fn report_printer_help(collector: Option<&RefCell<Option<HoverHelp>>>, hovered: Option<(egui::Id, Label)>, focused: Option<(egui::Id, Label)>) {
+    if let Some(collector) = collector {
+        let mut current = collector.borrow_mut();
+        if hovered.is_some() || current.is_none() {
+            *current = hovered.or(focused).map(|(target, text)| (String::new(), target, text));
+        }
+    }
+}
+
 /// The current pass's help collector and the sentence allocated for its Description area.
 struct DescriptionPass<'a> {
     help: Option<&'a RefCell<Option<HoverHelp>>>,
@@ -1298,16 +1307,21 @@ impl<'a> PrintDialog<'a> {
                 }
             }
             let mut own = form.memory::<Own>().clone();
-            // A previous source is useful only while the current pointer still targets it and its row
+            // A previous source is useful only while it is hovered or focused and its row
             // is visible today; leaving the controls clears immediately without another pass.
             let shown_help = own
                 .help
                 .as_ref()
                 .filter(|(key, target, _)| {
                     descriptions
-                        && craft_ui::runtime::pointer::hovers(ui.ctx(), *target)
+                        && (craft_ui::runtime::pointer::hovers(ui.ctx(), *target)
+                            || (key.is_empty() && craft_ui::runtime::focus::is_focused(ui.ctx(), *target)))
                         && (key.is_empty()
-                            || sections.iter().flat_map(|section| &section.params).any(|param| param.key == *key && param.visible(values)))
+                            || sections
+                                .iter()
+                                .flat_map(|section| &section.params)
+                                .chain(header)
+                                .any(|param| param.key == *key && param.visible(values)))
                 })
                 .map(|(_, _, text)| text.clone());
             let accepted = {
@@ -1335,9 +1349,7 @@ impl<'a> PrintDialog<'a> {
                                 None => panel,
                             }
                             .show(ui);
-                            if let (Some(help), Some((target, text))) = (help, panel.hovered_help) {
-                                *help.borrow_mut() = Some((String::new(), target, text));
-                            }
+                            report_printer_help(help, panel.hovered_help, panel.focused_help);
                             refresh |= panel.refresh;
                             settings_clicked |= panel.settings_clicked;
                             turned = panel.turned.or(turned);
@@ -1442,9 +1454,7 @@ impl<'a> PrintDialog<'a> {
                                                     None => panel,
                                                 }
                                                 .show(ui);
-                                                if let (Some(help), Some((target, text))) = (help, panel.hovered_help) {
-                                                    *help.borrow_mut() = Some((String::new(), target, text));
-                                                }
+                                                report_printer_help(help, panel.hovered_help, panel.focused_help);
                                                 refresh |= panel.refresh;
                                                 settings_clicked |= panel.settings_clicked;
                                                 turned = panel.turned.or(turned);
@@ -1507,14 +1517,16 @@ impl<'a> PrintDialog<'a> {
                                         .busy(busy)
                                         .joined(true)
                                         .show(ui);
-                                    if let (Some(help), Some((target, text))) = (help, panel.hovered_help) {
-                                        *help.borrow_mut() = Some((String::new(), target, text));
-                                    }
+                                    report_printer_help(help, panel.hovered_help, panel.focused_help);
                                     refresh |= panel.refresh;
                                     setup |= panel.settings_clicked;
                                     if !header.is_empty() {
                                         let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);
-                                        form.requests().absorb(&mut rows.show(ui));
+                                        let mut rows = if help.is_some() { rows.report_hover_help() } else { rows }.show(ui);
+                                        if let (Some(help), Some(current)) = (help, rows.hovered_help.take()) {
+                                            *help.borrow_mut() = Some(current);
+                                        }
+                                        form.requests().absorb(&mut rows);
                                     }
                                 });
                                 let current = read(&mut section_bind).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());

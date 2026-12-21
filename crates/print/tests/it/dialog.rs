@@ -1022,6 +1022,11 @@ fn print_hover_description_is_opt_in_and_tracks_later_rows_then_clears() {
     let description = fixture.by_label("Description").expect("description subsection");
     let scale = fixture.by_label("Scale").expect("scale field");
     assert!(description.rect.top() > scale.rect.bottom(), "description follows color controls");
+    // Keep this a hover-only trial: the dialog opens with Copies focused, which now supplies
+    // its own keyboard help after the pointer leaves. Focus an unrelated control without help.
+    let unrelated = fixture.by_label("Show extra").expect("unrelated focus target");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &unrelated).settle();
+    assert_eq!(fixture.tree().focused_key(), unrelated.node);
     for (label, sentence) in
         [("Copies", "Set how many copies of the document to print."), ("Scale", HOVER_SCALE), ("Registration target", HOVER_MARK)]
     {
@@ -1417,4 +1422,59 @@ fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
             );
         }
     }
+}
+#[trial]
+fn print_description_falls_back_to_keyboard_focused_printer_controls() {
+    let mut fixture = description_rig(true);
+    fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]);
+    let mut seen = [false; 3];
+    for _ in 0..30 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let tree = fixture.tree();
+        let help = match tree.name_of(tree.focused_key()) {
+            Some("Copies") => Some((0, "Set how many copies of the document to print.")),
+            Some("Collate") => Some((1, "Keep the pages of each copy together.")),
+            Some("Two-sided") => Some((2, "Choose whether and how the sheet is printed on both sides.")),
+            _ => None,
+        };
+        if let Some((at, text)) = help {
+            assert!(description_paints(&fixture, text), "the focused printer control supplies help without a hovered control");
+            seen[at] = true;
+        }
+        if seen.into_iter().all(|seen| seen) {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 3], "Tab reaches Copies, Collate and Two-sided");
+    let collate = fixture.by_label("Collate").expect("Collate control");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &collate).settle();
+    assert_eq!(fixture.tree().focused_key(), collate.node);
+    let copies = fixture.by_label("Copies").expect("Copies input");
+    fixture.frame(vec![pointer::moved(copies.center())]);
+    assert!(description_paints(&fixture, "Set how many copies of the document to print."), "hover takes precedence over keyboard focus");
+    fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]).settle();
+    assert!(description_paints(&fixture, "Keep the pages of each copy together."), "leaving hover resumes help for the actual focused control");
+}
+
+#[trial]
+fn print_description_reports_a_sections_header_row() {
+    let hint = "Explain the custom Print header control.";
+    let header = [Param::number("headerRange", "Header control", 5.0, 1.0, 0).tooltip(hint)];
+    let sections = [PrintSection::new("Layout", vec![Param::new("example", "Example", ParamKind::bool(false))]).description()];
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = [Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+            .layout(PrintLayout::Sections)
+            .header(&header)
+            .sections(&sections)
+            .show(ui);
+    });
+    fixture.room(vec2(1600.0, 1400.0)).settle();
+    let control = fixture.by_label("Header control").expect("the real header row");
+    fixture.frame(vec![pointer::moved(control.center())]);
+    assert!(description_paints(&fixture, hint), "header hover contributes to the description");
+    fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]);
+    assert!(!description_paints(&fixture, hint), "moving away clears the header's help");
 }

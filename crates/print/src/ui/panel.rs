@@ -62,10 +62,22 @@ fn explained<T: craft_ui::contract::Props>(control: T, descriptions: bool, help:
     if descriptions { control.tooltip(help.clone()) } else { control }
 }
 
-fn note_help<T: Outcome>(shown: &T, descriptions: bool, text: &Label, help: &RefCell<Option<(Id, Label)>>) {
+#[derive(Default)]
+struct ControlHelp {
+    hovered: Option<(Id, Label)>,
+    focused: Option<(Id, Label)>,
+}
+
+fn note_help<T: Outcome>(shown: &T, descriptions: bool, text: &Label, help: &RefCell<ControlHelp>) {
     let response = shown.response();
-    if descriptions && response.contains_pointer() && !craft_ui::runtime::measure::active(&response.ctx) {
-        *help.borrow_mut() = Some((response.id, text.clone()));
+    if !descriptions || craft_ui::runtime::measure::active(&response.ctx) {
+        return;
+    }
+    if response.contains_pointer() {
+        help.borrow_mut().hovered = Some((response.id, text.clone()));
+    }
+    if craft_ui::runtime::focus::is_focused(&response.ctx, response.id) {
+        help.borrow_mut().focused = Some((response.id, text.clone()));
     }
 }
 
@@ -110,6 +122,7 @@ pub struct PrintPanelOutput {
     pub turned: Option<bool>,
     /// The hovered control and its help, only when descriptions are enabled.
     pub hovered_help: Option<(Id, Label)>,
+    pub(super) focused_help: Option<(Id, Label)>,
 }
 
 impl Outcome for PrintPanelOutput {
@@ -206,7 +219,7 @@ fn page_rows(
     settings_clicked: &mut bool,
     turned: &mut Option<bool>,
     descriptions: bool,
-    help: &RefCell<Option<(Id, Label)>>,
+    help: &RefCell<ControlHelp>,
 ) {
     let (page, page_error) = page;
     Field::new(words.print_settings.clone()).id_salt("driver").show(ui, |ui, _| {
@@ -303,7 +316,7 @@ impl<'a> PrintPanel<'a> {
             Entry::new(Some(Duplex::ShortEdge), words.short_edge.clone()),
         ];
         let mut held = Held::new(settings);
-        let help = RefCell::new(None);
+        let help = RefCell::new(ControlHelp::default());
         let mut refresh = false;
         let mut printer_chosen = None;
         let mut settings_clicked = false;
@@ -518,7 +531,8 @@ impl<'a> PrintPanel<'a> {
                 held.write(cx, &before, now, words.title.as_str());
             }
         });
-        PrintPanelOutput { response: shown.output, refresh, printer_chosen, settings_clicked, turned, hovered_help: help.into_inner() }
+        let ControlHelp { hovered, focused } = help.into_inner();
+        PrintPanelOutput { response: shown.output, refresh, printer_chosen, settings_clicked, turned, hovered_help: hovered, focused_help: focused }
     }
 }
 
