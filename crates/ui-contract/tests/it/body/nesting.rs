@@ -12,8 +12,21 @@ use std::cell::Cell;
 /// real runs both stay within it.
 #[trial]
 fn sixteen_nested_containers_show_on_a_512_kib_stack() {
+    show_sixteen_deep_on(512);
+}
+
+/// In an unoptimized build the containers take about a tenth more stack on Windows than on Linux, so the 440 KiB they
+/// show in here leave Windows its 512 KiB.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[trial]
+fn sixteen_nested_containers_show_on_a_440_kib_stack_on_linux() {
+    show_sixteen_deep_on(440);
+}
+
+/// Shows sixteen nested containers for two frames on a thread with a stack of `kib` KiB.
+fn show_sixteen_deep_on(kib: usize) {
     let reached = std::thread::Builder::new()
-        .stack_size(512 * 1024)
+        .stack_size(kib * 1024)
         .spawn(|| {
             let reached = Cell::new(0);
             let mut frames = Frames::new();

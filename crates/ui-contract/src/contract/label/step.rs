@@ -61,12 +61,15 @@ pub(crate) struct LabelIn<'a> {
     pub trailing: Vec2,
 }
 
-/// The label the scope records, with its link state and any detail and help text for the control's description.
+/// The label fact the scope records: the name's text, its link state, and the detail, the info mark's text and the help
+/// line (resolved) as the control's description. The mark takes no Tab stop, so this is how the keyboard reaches what it
+/// explains.
 fn field_label(env: &Env, input: &LabelIn<'_>, id: Id, rect: Rect) -> FieldLabel {
     let mut label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status);
     label.is_link = input.side.press == super::props::LabelPress::Link;
-    let described: Vec<String> =
-        [input.side.detail.as_ref(), input.help].into_iter().flatten().map(|text| env.view().resolve(text).as_str().to_owned()).collect();
+    let resolved = |text| env.view().resolve(text).as_str().to_owned();
+    let info = input.side.info.as_ref().map(|info| crate::contract::tooltip::resolve_spec(&env.view(), info.spec(), input.enabled));
+    let described: Vec<String> = input.side.detail.as_ref().map(resolved).into_iter().chain(info).chain(input.help.map(resolved)).collect();
     if described.is_empty() { label } else { label.detail(described.join(". ")) }
 }
 
@@ -258,8 +261,15 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let content = input.trailing.x > 0.0;
     let facts = LeafFacts { control_min: input.control_min, in_column: input.in_column, claims: input.claims };
     if input.side.shows_no_leaf(content) {
-        let control = hidden_control(&ctx, env, input, flow, gap);
-        return Decided { placed: Placed { label: Rect::NOTHING, control, trailing: Rect::NOTHING, caption: 0.0 }, leaf: None, facts };
+        let (control, column) = hidden_control(&ctx, env, input, flow, gap);
+        let placed = Placed {
+            label: Rect::NOTHING,
+            control,
+            trailing: Rect::NOTHING,
+            caption: 0.0,
+            column: column.map(|column| (crate::layout::LABELS, column)),
+        };
+        return Decided { placed, leaf: None, facts };
     }
     let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
