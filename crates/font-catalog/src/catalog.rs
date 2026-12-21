@@ -113,7 +113,8 @@ pub struct Limits {
     pub max_file_bytes: u64,
     /// The most faces read from one file (a collection).
     pub max_faces_per_file: u32,
-    /// The most added faces the catalog holds in all, excluding static fonts.
+    /// The most added faces the catalog holds in all, excluding static fonts and scoped faces; also the most faces one
+    /// scope holds ([`Catalog::add_scoped_bytes`]).
     pub max_added_faces: usize,
 }
 
@@ -131,6 +132,10 @@ pub enum Match {
     /// The family, in the style nearest to the one asked for.
     NearestStyle,
 }
+
+/// A set of added faces that only the scope's [`CatalogView`] sees: one document's fonts ([`Catalog::new_scope`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScopeId(u64);
 
 /// A face's data: the whole file (or a suitcase font's resource) and the face's index in it.
 #[derive(Clone, Debug)]
@@ -172,6 +177,8 @@ struct Index {
     by_family: HashMap<String, Vec<usize>>,
     aliases: HashMap<String, Vec<Alias>>,
     postscript: HashMap<String, usize>,
+    /// The faces of each WWS family by its normalized name, in face order, each with its normalized WWS style.
+    wws: HashMap<String, Vec<(usize, String)>>,
     /// The faces left out of `faces` for having a listed face's family, style, PostScript name
     /// and variations (another file's version of it), by the listed face.
     versions: HashMap<usize, Vec<FaceInfo>>,
@@ -224,6 +231,7 @@ impl Index {
         let mut by_family: HashMap<String, Vec<usize>> = HashMap::new();
         let mut aliases: HashMap<String, Vec<Alias>> = HashMap::new();
         let mut postscript: HashMap<String, usize> = HashMap::new();
+        let mut wws: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         let mut families: Vec<String> = Vec::new();
         for (i, f) in faces.iter().enumerate() {
             let entry = by_family.entry(f.info.family.to_ascii_lowercase()).or_default();
@@ -249,6 +257,9 @@ impl Index {
             for k in &f.keys.postscript {
                 postscript.entry(k.clone()).or_insert(i);
             }
+            if let Some((family, style)) = &f.keys.wws {
+                wws.entry(family.clone()).or_default().push((i, style.clone()));
+            }
         }
         // Narrow to wide, light to heavy, upright first. The sort is stable, so of two faces alike
         // the added one stays first and wins a tie in `pick_style`.
@@ -264,9 +275,69 @@ impl Index {
         let listed: Arc<[String]> = families.iter().filter(|f| !is_private_family(f) && shown.contains(&f.to_ascii_lowercase())).cloned().collect();
         let infos: Arc<[FaceInfo]> = faces.iter().map(|f| f.info.clone()).collect();
         let mut index =
-            Self { faces, infos, families: families.into(), listed, by_family, aliases, postscript, versions, signatures: HashMap::new() };
+            Self { faces, infos, families: families.into(), listed, by_family, aliases, postscript, wws, versions, signatures: HashMap::new() };
         index.signatures = index.family_signatures();
         index
+    }
+
+    /// The index a scope's view reads: the scope's faces first, then the catalog's added and scanned faces that none of
+    /// them supersedes. A scoped face supersedes a face with its PostScript name, or with its family and style when
+    /// either has no PostScript name.
+    fn build_scoped(own: &[Face], added: &[Face], scanned: &[Face]) -> Self {
+        let postscript = |f: &Face| f.info.postscript_name.as_deref().map(norm);
+        let family_style = |f: &Face| (f.info.family.to_ascii_lowercase(), norm(&f.info.style));
+        let names: HashSet<String> = own.iter().filter_map(postscript).collect();
+        // Each scoped face's family and style, with whether one of that family and style has no PostScript name.
+        let mut styles: HashMap<(String, String), bool> = HashMap::new();
+        for f in own {
+            *styles.entry(family_style(f)).or_default() |= f.info.postscript_name.is_none();
+        }
+        let kept = |f: &&Face| {
+            let f: &Face = f;
+            let unnamed = styles.get(&family_style(f)).map(|none| *none || f.info.postscript_name.is_none());
+            !postscript(f).is_some_and(|n| names.contains(&n)) && unnamed != Some(true)
+        };
+        let first: Vec<Face> = own.iter().chain(added.iter().filter(kept)).cloned().collect();
+        let rest: Vec<Face> = scanned.iter().filter(kept).cloned().collect();
+        Self::build(&first, &rest)
+    }
+
+    /// The name of the family `name` names ([`Catalog::family`]).
+    fn family_name(&self, name: &str) -> Option<String> {
+        let i = *self.family_of(name)?.first()?;
+        self.face(i).map(|f| f.info.family.clone())
+    }
+
+    /// The faces of the family `family` names ([`Catalog::styles`]).
+    fn styles_of(&self, family: &str) -> Vec<FaceInfo> {
+        self.family_of(family).unwrap_or_default().iter().filter_map(|i| self.face(*i)).map(|f| f.info.clone()).collect()
+    }
+
+    /// Every version of `face` ([`Catalog::versions`]).
+    fn versions_of(&self, face: &FaceInfo) -> Vec<FaceInfo> {
+        let same = |f: &FaceInfo| {
+            f.path == face.path && f.blob == face.blob && f.index == face.index && f.style == face.style && f.variations == face.variations
+        };
+        for i in self.by_family.get(&face.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default() {
+            let Some(listed) = self.face(*i) else { continue };
+            let others = self.versions.get(i).into_iter().flatten();
+            if same(&listed.info) || others.clone().any(same) {
+                return std::iter::once(&listed.info).chain(others).cloned().collect();
+            }
+        }
+        Vec::new()
+    }
+
+    /// [`Catalog::resolve`]'s rules over this index's faces.
+    fn resolve_face(&self, name: &str, style: &str) -> Option<(FaceInfo, Match)> {
+        let (i, matched) = self.resolve(name, style)?;
+        Some((self.face(i)?.info.clone(), matched))
+    }
+
+    /// [`Catalog::by_postscript_name`]'s rules over this index's faces.
+    fn postscript_face(&self, name: &str) -> Option<FaceInfo> {
+        let i = self.postscript.get(&norm(name)).copied().or_else(|| self.postscript_suffixed(name))?;
+        self.face(i).map(|f| f.info.clone())
     }
 
     fn family_signatures(&self) -> HashMap<String, u64> {
@@ -298,13 +369,7 @@ impl Index {
     }
 
     fn file_stamp(&self, face: &FaceInfo) -> Option<u64> {
-        let expected = face.indexed_stamp.for_fallback()?;
-        self.faces
-            .iter()
-            .map(|f| &f.info)
-            .chain(self.versions.values().flatten())
-            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected))
-            .then_some(expected)
+        indexed_stamp(self.faces.iter().map(|f| &f.info).chain(self.versions.values().flatten()), face)
     }
 
     /// The family `name` names: a family name ignoring ASCII case, else any family name of a face
@@ -321,7 +386,63 @@ impl Index {
         self.by_family.get(&self.face(i)?.info.family.to_ascii_lowercase()).map(Vec::as_slice)
     }
 
+    /// The face for `name` in `style`: the name rules ([`Index::resolve_by_name`]), then, for a name they find nothing
+    /// for, a WWS family, then a name with a format suffix.
     fn resolve(&self, name: &str, style: &str) -> Option<(usize, Match)> {
+        self.resolve_by_name(name, style).or_else(|| self.resolve_wws(name, style)).or_else(|| self.resolve_suffixed(name, style))
+    }
+
+    /// A WWS family (name ID 21) with its WWS style: the face of that WWS style, else the nearest of the WWS family's
+    /// faces.
+    fn resolve_wws(&self, name: &str, style: &str) -> Option<(usize, Match)> {
+        let faces = self.wws.get(&norm(name))?;
+        let ns = style_key(style);
+        if let Some((i, _)) = faces.iter().find(|(_, s)| *s == ns) {
+            return Some((*i, Match::Exact));
+        }
+        let faces: Vec<usize> = faces.iter().map(|(i, _)| *i).collect();
+        self.pick_style(&faces, style).map(|(i, _)| (i, Match::NearestStyle))
+    }
+
+    /// A name with a format suffix (`F (OTF)`): a family's faces of that technology, else the whole family; a name of
+    /// some other kind, resolved without the suffix, then its family's face of that technology in its style. A face of
+    /// another technology is never [`Match::Exact`].
+    fn resolve_suffixed(&self, name: &str, style: &str) -> Option<(usize, Match)> {
+        let (base, suffix) = scan::split_format_suffix(name)?;
+        if let Some(faces) = self.family_of(base) {
+            let same = of_technology(faces.iter().filter_map(|i| Some((*i, &self.face(*i)?.info))), suffix);
+            if same.is_empty() {
+                return self.pick_style(faces, style).map(|(i, _)| (i, Match::NearestStyle));
+            }
+            return self.pick_style(&same, style);
+        }
+        let (i, matched) = self.resolve_by_name(base, style).or_else(|| self.resolve_wws(base, style))?;
+        let (j, picked) = self.with_technology(i, suffix);
+        Some((j, if picked == Match::Exact { matched } else { Match::NearestStyle }))
+    }
+
+    /// Face `i`, or when it isn't of the technology `suffix` names, its family's face of that technology in its style
+    /// (else the nearest), and how that matched; face `i` as [`Match::NearestStyle`] when the family has none.
+    fn with_technology(&self, i: usize, suffix: &str) -> (usize, Match) {
+        let Some(face) = self.face(i) else { return (i, Match::NearestStyle) };
+        if scan::has_technology(&face.info, suffix) {
+            return (i, Match::Exact);
+        }
+        let family = self.by_family.get(&face.info.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
+        let same = of_technology(family.iter().filter_map(|j| Some((*j, &self.face(*j)?.info))), suffix);
+        self.pick_style(&same, &face.info.style).unwrap_or((i, Match::NearestStyle))
+    }
+
+    /// The face a PostScript name with a format suffix names: the face of the name without it, or its family's face
+    /// of that technology ([`Index::with_technology`]).
+    fn postscript_suffixed(&self, name: &str) -> Option<usize> {
+        let (base, suffix) = scan::split_format_suffix(name)?;
+        let i = *self.postscript.get(&norm(base))?;
+        Some(self.with_technology(i, suffix).0)
+    }
+
+    /// The face for `name` in `style` by a family, legacy family, full or PostScript name.
+    fn resolve_by_name(&self, name: &str, style: &str) -> Option<(usize, Match)> {
         if let Some(faces) = self.family_of(name) {
             return self.pick_style(faces, style);
         }
@@ -369,6 +490,17 @@ impl Index {
             })
             .map(|(i, _)| (*i, Match::NearestStyle))
     }
+}
+
+/// The stamp of the file `face` was read from, when `infos` hold it as read from that file.
+fn indexed_stamp<'a>(infos: impl IntoIterator<Item = &'a FaceInfo>, face: &FaceInfo) -> Option<u64> {
+    let expected = face.indexed_stamp.for_fallback()?;
+    infos.into_iter().any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected)).then_some(expected)
+}
+
+/// The faces of `cands` of the technology a format suffix names ([`scan::has_technology`]).
+fn of_technology<'a>(cands: impl IntoIterator<Item = (usize, &'a FaceInfo)>, suffix: &str) -> Vec<usize> {
+    cands.into_iter().filter(|(_, f)| scan::has_technology(f, suffix)).map(|(i, _)| i).collect()
 }
 
 /// How many changes of the family set the history keeps ([`Catalog::changes_since`]).
@@ -516,6 +648,46 @@ struct Added {
     pending: Vec<(u64, Source)>,
     /// The [`Limits`] each file added with [`Catalog::add_file`] was admitted under, by path and source.
     files: HashMap<(PathBuf, Source), AddedFile>,
+    /// The faces added to each scope ([`Catalog::add_scoped_bytes`]). A removed scope keeps its entry, with no faces,
+    /// so its view's generation never goes back.
+    scopes: HashMap<ScopeId, Scoped>,
+    /// Counts every scope's changes, so a scope's stamp only grows.
+    scope_changes: u64,
+}
+
+impl Added {
+    /// Records a change of `scope`'s faces: a new stamp, and a view index to build again.
+    fn changed(&mut self, scope: ScopeId) -> &mut Scoped {
+        self.scope_changes += 1;
+        let stamp = self.scope_changes;
+        let scoped = self.scopes.entry(scope).or_default();
+        scoped.stamp = stamp;
+        scoped.view = None;
+        scoped
+    }
+
+    /// Drops the bytes no added face, scoped or not, and no unread static font uses.
+    fn drop_unused_blobs(&mut self) {
+        let used: HashSet<u64> = self
+            .faces
+            .iter()
+            .chain(self.scopes.values().flat_map(|s| &s.faces))
+            .filter_map(|f| f.info.blob)
+            .chain(self.pending.iter().map(|(b, _)| *b))
+            .collect();
+        self.blobs.retain(|b, _| used.contains(b));
+    }
+}
+
+/// A scope's faces and the index its view reads.
+#[derive(Default)]
+struct Scoped {
+    faces: Vec<Face>,
+    /// [`Added::scope_changes`] at the scope's last change ([`CatalogView::generation`]).
+    stamp: u64,
+    /// The global index the view's index was built over, and the view's index; built on the first lookup after a
+    /// change of either.
+    view: Option<(Arc<Index>, Arc<Index>)>,
 }
 
 /// The limits a file added with [`Catalog::add_file`] was admitted under, which a scan that reads it again keeps.
@@ -809,6 +981,64 @@ pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
         stamp.record_parse(path, &mut faces);
     }
     faces.into_iter().map(|face| face.info).collect()
+}
+
+/// The faces of a font file's `bytes` as [`Catalog::add_bytes`] admits them.
+fn bytes_faces(bytes: &[u8], source: Source, limits: &Limits) -> Result<Vec<Face>, FontFileError> {
+    let size = bytes.len() as u64;
+    if size > limits.max_file_bytes {
+        return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
+    }
+    let faces = scan::data_faces(bytes, limits.max_faces_per_file, None, source);
+    if faces.is_empty() {
+        return Err(FontFileError::NotAFont);
+    }
+    Ok(faces)
+}
+
+/// The faces of the font file at `path` as [`Catalog::add_file`] admits them, stamped.
+fn file_faces_within(path: &Path, source: Source, limits: &Limits) -> Result<Vec<Face>, FontFileError> {
+    // Stamped before it is read: a file saved again meanwhile changes its stamp after this, so a scan reads it again.
+    let meta = std::fs::metadata(path)?;
+    // A FIFO or a device isn't a font, and opening a FIFO waits for a writer.
+    if !meta.is_file() {
+        return Err(FontFileError::NotAFont);
+    }
+    let stamp = FileStamp::of(&meta);
+    let size = stamp.len;
+    if size > limits.max_file_bytes {
+        return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
+    }
+    let mut faces = scan::file_faces(path, limits.max_file_bytes, source);
+    // The file can grow between the check above and the read.
+    if let Some(size) = read_size(&faces).filter(|s| *s > limits.max_file_bytes) {
+        return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
+    }
+    keep_fonts(&mut faces, limits.max_faces_per_file as usize);
+    if faces.is_empty() {
+        return Err(FontFileError::NotAFont);
+    }
+    stamp.record_parse(path, &mut faces);
+    Ok(faces)
+}
+
+/// Whether `scope` has room for `more` faces within [`Limits::max_added_faces`].
+fn check_scope_room(added: &Added, scope: ScopeId, more: usize, limits: &Limits) -> Result<(), FontFileError> {
+    let held = added.scopes.get(&scope).map_or(0, |s| s.faces.len());
+    if held + more > limits.max_added_faces {
+        return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
+    }
+    Ok(())
+}
+
+/// Adds `faces` to `scope`, marked as the scope's. Returns them.
+fn push_scoped(added: &mut Added, scope: ScopeId, mut faces: Vec<Face>) -> Vec<FaceInfo> {
+    for f in &mut faces {
+        f.info.scope = Some(scope);
+    }
+    let infos = faces.iter().map(|f| f.info.clone()).collect();
+    added.changed(scope).faces.extend(faces);
+    infos
 }
 
 impl Catalog {
@@ -1127,7 +1357,8 @@ impl Catalog {
         self.id
     }
 
-    /// Counts the catalog's changes: each scan, and each face added or removed. After the first scan, it first reads
+    /// Counts the catalog's changes: each scan, and each face added or removed without a scope (scoped changes count in
+    /// [`CatalogView::generation`] only, so other documents don't lay out again). After the first scan, it first reads
     /// the static fonts added since ([`Catalog::add_static`]), so a change check sees them.
     pub fn generation(&self) -> u64 {
         if self.is_ready() {
@@ -1259,15 +1490,12 @@ impl Catalog {
     /// The family `name` names: its own name ignoring ASCII case, or any other of its names
     /// (another language, a legacy name) ignoring case and everything but letters and digits.
     pub fn family(&self, name: &str) -> Option<String> {
-        let index = self.snapshot();
-        let i = *index.family_of(name)?.first()?;
-        index.face(i).map(|f| f.info.family.clone())
+        self.snapshot().family_name(name)
     }
 
     /// The faces of the family `name` names ([`Catalog::family`]).
     pub fn styles(&self, family: &str) -> Vec<FaceInfo> {
-        let index = self.snapshot();
-        index.family_of(family).unwrap_or_default().iter().filter_map(|i| index.face(*i)).map(|f| f.info.clone()).collect()
+        self.snapshot().styles_of(family)
     }
 
     /// Every cataloged version of `face`: the faces with its family, style, PostScript name and
@@ -1275,18 +1503,7 @@ impl Catalog {
     /// comes first, then the others: added faces, then installed files by path. Empty when `face`
     /// is no longer cataloged.
     pub fn versions(&self, face: &FaceInfo) -> Vec<FaceInfo> {
-        let index = self.snapshot();
-        let same = |f: &FaceInfo| {
-            f.path == face.path && f.blob == face.blob && f.index == face.index && f.style == face.style && f.variations == face.variations
-        };
-        for i in index.by_family.get(&face.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default() {
-            let Some(listed) = index.face(*i) else { continue };
-            let others = index.versions.get(i).into_iter().flatten();
-            if same(&listed.info) || others.clone().any(same) {
-                return std::iter::once(&listed.info).chain(others).cloned().collect();
-            }
-        }
-        Vec::new()
+        self.snapshot().versions_of(face)
     }
 
     /// The face for `name` in `style`, and how it matched. `name` is a family name (any of its
@@ -1294,19 +1511,21 @@ impl Catalog {
     /// legacy style), a full name or a PostScript name (which name one face; `style` is then
     /// ignored). Within the family, `style` matches by name; otherwise the nearest weight wins,
     /// italic differing counting as 1000, then the nearest width. An empty style is `Regular`.
+    /// A name none of these find is tried as a WWS family with its WWS style (name IDs 21 and 22),
+    /// then as a name with a format suffix (`Minion Pro (OTF)`, [`crate::split_format_suffix`]):
+    /// the family's faces of that technology, else the whole family, whose face of another
+    /// technology only stands in for the font ([`Match::NearestStyle`]).
     /// `None` when nothing has that name.
     pub fn resolve(&self, name: &str, style: &str) -> Option<(FaceInfo, Match)> {
-        let index = self.snapshot();
-        let (i, matched) = index.resolve(name, style)?;
-        Some((index.face(i)?.info.clone(), matched))
+        self.snapshot().resolve_face(name, style)
     }
 
     /// The face with this PostScript name (a named instance's too), ignoring case and everything
-    /// but letters and digits.
+    /// but letters and digits. A name no face has, with a format suffix (`MinionPro-Regular (TT)`,
+    /// [`crate::split_format_suffix`]), names the face of the name without it, or that face's
+    /// family's face of that technology in its style.
     pub fn by_postscript_name(&self, name: &str) -> Option<FaceInfo> {
-        let index = self.snapshot();
-        let i = *index.postscript.get(&norm(name))?;
-        index.face(i).map(|f| f.info.clone())
+        self.snapshot().postscript_face(name)
     }
 
     /// The data of `face`, read from its file (shared with other faces of the file still loaded). A face added with
@@ -1389,8 +1608,12 @@ impl Catalog {
         let indexed_bytes = || {
             let (bytes, stamp) = held.as_ref()?;
             let bytes = bytes.upgrade()?;
-            let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
-            (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
+            // A scope's face is indexed only in its scope, and a removed scope holds none.
+            let indexed = match face.scope() {
+                Some(scope) => lock(&self.added).scopes.get(&scope).and_then(|s| indexed_stamp(s.faces.iter().map(|f| &f.info), face)),
+                None => self.index.read().unwrap_or_else(PoisonError::into_inner).file_stamp(face),
+            };
+            (indexed == Some(stamp.hash())).then_some(bytes)
         };
         let stamp = std::fs::metadata(path)
             .map_err(FontFileError::Io)
@@ -1431,14 +1654,7 @@ impl Catalog {
     /// `source`. Returns the faces added. Doesn't wait for or start the first scan: the installed
     /// faces join them when a lookup scans.
     pub fn add_bytes(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
-        let size = bytes.len() as u64;
-        if size > limits.max_file_bytes {
-            return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
-        }
-        let mut faces = scan::data_faces(&bytes, limits.max_faces_per_file, None, source);
-        if faces.is_empty() {
-            return Err(FontFileError::NotAFont);
-        }
+        let mut faces = bytes_faces(&bytes, source, limits)?;
         let mut added = lock(&self.added);
         if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
@@ -1477,27 +1693,7 @@ impl Catalog {
     /// Add the faces of the font file at `path` for this session, as `source`, read in place.
     /// Returns the faces added. Like [`Catalog::add_bytes`], it doesn't scan.
     pub fn add_file(&self, path: &Path, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
-        // Stamped before it is read: a file saved again meanwhile changes its stamp after this, so a scan reads it again.
-        let meta = std::fs::metadata(path)?;
-        // A FIFO or a device isn't a font, and opening a FIFO waits for a writer.
-        if !meta.is_file() {
-            return Err(FontFileError::NotAFont);
-        }
-        let stamp = FileStamp::of(&meta);
-        let size = stamp.len;
-        if size > limits.max_file_bytes {
-            return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
-        }
-        let mut faces = scan::file_faces(path, limits.max_file_bytes, source);
-        // The file can grow between the check above and the read.
-        if let Some(size) = read_size(&faces).filter(|s| *s > limits.max_file_bytes) {
-            return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
-        }
-        keep_fonts(&mut faces, limits.max_faces_per_file as usize);
-        if faces.is_empty() {
-            return Err(FontFileError::NotAFont);
-        }
-        stamp.record_parse(path, &mut faces);
+        let faces = file_faces_within(path, source, limits)?;
         let mut added = lock(&self.added);
         if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
@@ -1544,14 +1740,94 @@ impl Catalog {
         if added.pending.is_empty() {
             self.pending.store(false, Ordering::Release);
         }
-        let blobs: HashSet<u64> = added.faces.iter().filter_map(|f| f.info.blob).chain(added.pending.iter().map(|(b, _)| *b)).collect();
-        added.blobs.retain(|b, _| blobs.contains(b));
+        added.drop_unused_blobs();
         let removed = before - added.faces.len();
         if removed > 0 {
             let scanned = self.scanned();
             self.publish(Index::build(&added.faces, &scanned));
         }
         removed
+    }
+
+    /// A new scope with no faces, for one document's fonts. Faces added to it ([`Catalog::add_scoped_bytes`],
+    /// [`Catalog::add_scoped_file`]) are seen only through its view ([`Catalog::view`]); every other method of the
+    /// catalog ignores them, except [`Catalog::load`] and [`Catalog::face_data`], which load any face.
+    pub fn new_scope(&self) -> ScopeId {
+        // Numbered across every catalog, so a scope of one catalog never names a scope of another.
+        static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+        ScopeId(NEXT_SCOPE.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// [`Catalog::add_bytes`] into `scope`: only the scope's view sees the faces, and [`Catalog::generation`] stays.
+    /// [`Limits::max_added_faces`] counts the scope's faces alone.
+    pub fn add_scoped_bytes(&self, scope: ScopeId, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        let mut faces = bytes_faces(&bytes, source, limits)?;
+        let mut added = lock(&self.added);
+        check_scope_room(&added, scope, faces.len(), limits)?;
+        let blob = added.next_blob;
+        added.next_blob += 1;
+        added.blobs.insert(blob, Blob::Shared(bytes.into()));
+        for f in &mut faces {
+            f.info.blob = Some(blob);
+        }
+        Ok(push_scoped(&mut added, scope, faces))
+    }
+
+    /// [`Catalog::add_file`] into `scope`: only the scope's view sees the faces, and [`Catalog::generation`] stays.
+    /// [`Limits::max_added_faces`] counts the scope's faces alone. The file is read once: a scan doesn't read it again
+    /// when it is saved.
+    pub fn add_scoped_file(&self, scope: ScopeId, path: &Path, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        let faces = file_faces_within(path, source, limits)?;
+        let mut added = lock(&self.added);
+        check_scope_room(&added, scope, faces.len(), limits)?;
+        Ok(push_scoped(&mut added, scope, faces))
+    }
+
+    /// Removes `scope`'s faces (its document closed). Returns how many. Other scopes, the catalog's own lookups and
+    /// [`Catalog::generation`] don't change.
+    pub fn remove_scope(&self, scope: ScopeId) -> usize {
+        let mut added = lock(&self.added);
+        let removed = added.scopes.get(&scope).map_or(0, |s| s.faces.len());
+        if removed > 0 {
+            added.changed(scope).faces.clear();
+            added.drop_unused_blobs();
+        }
+        removed
+    }
+
+    /// The catalog as `scope` sees it: the scope's faces first, then the catalog's.
+    pub fn view(self: &Arc<Self>, scope: ScopeId) -> CatalogView {
+        CatalogView { catalog: Arc::clone(self), scope }
+    }
+
+    /// The index lookups in `scope` read: the catalog's own while the scope has no faces.
+    fn scoped_index(&self, scope: ScopeId) -> Arc<Index> {
+        // Scans first, and reads the pending static fonts, which need `added` unlocked.
+        drop(self.snapshot());
+        // The faces the index is built from, copied with `added` locked: every publish and every store of the scanned
+        // faces happens with it locked, so they match the global index read here.
+        let (base, stamp, own, faces, scanned) = {
+            let added = lock(&self.added);
+            let base = Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner));
+            let Some(scoped) = added.scopes.get(&scope).filter(|s| !s.faces.is_empty()) else { return base };
+            if let Some((built_on, index)) = &scoped.view
+                && Arc::ptr_eq(built_on, &base)
+            {
+                return Arc::clone(index);
+            }
+            (base, scoped.stamp, scoped.faces.clone(), added.faces.clone(), self.scanned())
+        };
+        // Built with `added` unlocked, so loads and fonts added meanwhile don't wait for it.
+        let index = Arc::new(Index::build_scoped(&own, &faces, &scanned));
+        let mut added = lock(&self.added);
+        let current = Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner));
+        // Kept only while neither the scope nor the catalog has changed since the copy.
+        if Arc::ptr_eq(&current, &base)
+            && let Some(scoped) = added.scopes.get_mut(&scope).filter(|s| s.stamp == stamp)
+        {
+            scoped.view = Some((base, Arc::clone(&index)));
+        }
+        index
     }
 
     /// The faces the last scan found.
@@ -1674,16 +1950,20 @@ impl Catalog {
         // A rescan that read no file, lost none and hid or listed none keeps the index and its generation, so the
         // caches keyed on the generation (the picker's family infos and samples) stay.
         let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
-        if !unchanged {
+        let scanned: Option<Arc<[Face]>> = (!unchanged).then(|| {
             let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
             by_path.sort_by(|a, b| a.0.cmp(b.0));
-            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect();
-        }
+            by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect()
+        });
         state.files = files;
-        drop(state);
-
         *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
+        // Stored with `added` locked, as the publish below, so a view's index reads the scanned faces of the index it
+        // is built over; and with the scan still locked, so a later scan's faces are never replaced by these.
+        if let Some(scanned) = scanned {
+            *lock(&self.scanned) = scanned;
+        }
+        drop(state);
         let read = self.read_pending(&mut added);
         let refreshed = refresh_added_files(&mut added);
         if !unchanged || read || refreshed {
@@ -1692,6 +1972,121 @@ impl Catalog {
         }
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The catalog as one scope sees it ([`Catalog::view`]): the scope's faces first, then the catalog's. A scoped face
+/// supersedes a face of the catalog with its PostScript name, or with its family and style when either has no
+/// PostScript name. Lookups follow [`Catalog`]'s rules over that set of faces.
+#[derive(Clone)]
+pub struct CatalogView {
+    catalog: Arc<Catalog>,
+    scope: ScopeId,
+}
+
+impl std::fmt::Debug for CatalogView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogView").field("catalog", &self.catalog.id).field("scope", &self.scope).finish()
+    }
+}
+
+impl CatalogView {
+    fn index(&self) -> Arc<Index> {
+        self.catalog.scoped_index(self.scope)
+    }
+
+    /// The scope it shows.
+    pub fn scope(&self) -> ScopeId {
+        self.scope
+    }
+
+    /// The [`Catalog::id`] of the catalog it shows.
+    pub fn catalog_id(&self) -> u64 {
+        self.catalog.id()
+    }
+
+    /// [`Catalog::is_ready`].
+    pub fn is_ready(&self) -> bool {
+        self.catalog.is_ready()
+    }
+
+    /// [`Catalog::families`] with the scope's families.
+    pub fn families(&self) -> Arc<[String]> {
+        Arc::clone(&self.index().families)
+    }
+
+    /// [`Catalog::listed_families`] with the scope's families.
+    pub fn listed_families(&self) -> Arc<[String]> {
+        Arc::clone(&self.index().listed)
+    }
+
+    /// Every face, the scope's first.
+    pub fn faces(&self) -> Arc<[FaceInfo]> {
+        Arc::clone(&self.index().infos)
+    }
+
+    /// [`Catalog::family`] in the scope.
+    pub fn family(&self, name: &str) -> Option<String> {
+        self.index().family_name(name)
+    }
+
+    /// [`Catalog::styles`] in the scope: the scope's faces of the family and the catalog's faces they don't supersede.
+    pub fn styles(&self, family: &str) -> Vec<FaceInfo> {
+        self.index().styles_of(family)
+    }
+
+    /// [`Catalog::versions`] in the scope.
+    pub fn versions(&self, face: &FaceInfo) -> Vec<FaceInfo> {
+        self.index().versions_of(face)
+    }
+
+    /// [`Catalog::resolve`] in the scope.
+    pub fn resolve(&self, name: &str, style: &str) -> Option<(FaceInfo, Match)> {
+        self.index().resolve_face(name, style)
+    }
+
+    /// [`Catalog::by_postscript_name`] in the scope.
+    pub fn by_postscript_name(&self, name: &str) -> Option<FaceInfo> {
+        self.index().postscript_face(name)
+    }
+
+    /// [`Catalog::load`].
+    pub fn load(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        self.catalog.load(face)
+    }
+
+    /// [`Catalog::load_within`].
+    pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
+        self.catalog.load_within(face, max)
+    }
+
+    /// [`Catalog::load_single`].
+    pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        self.catalog.load_single(face)
+    }
+
+    /// [`Catalog::face_data`].
+    pub fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
+        self.catalog.face_data(face)
+    }
+
+    /// [`Catalog::load_family`] in the scope: the faces [`CatalogView::styles`] gives, loaded. A family the scope
+    /// changes nothing of shares the catalog's load; one with faces of the scope, or with faces of the catalog a scoped
+    /// face supersedes, is read on each call.
+    pub fn load_family(&self, family: &str) -> Arc<[LoadedFace]> {
+        let Some(name) = self.family(family) else { return Arc::from([]) };
+        let styles = self.styles(&name);
+        if styles == self.catalog.styles(&name) {
+            return self.catalog.load_family(&name);
+        }
+        styles.into_iter().filter_map(|info| Some(LoadedFace { data: self.load(&info).ok()?, info })).collect()
+    }
+
+    /// Counts the changes lookups in the scope see: [`Catalog::generation`] plus a stamp of the scope's last change.
+    /// It changes when either does and never goes back, [`Catalog::remove_scope`] included.
+    pub fn generation(&self) -> u64 {
+        let global = self.catalog.generation();
+        global + lock(&self.catalog.added).scopes.get(&self.scope).map_or(0, |s| s.stamp)
     }
 }
 

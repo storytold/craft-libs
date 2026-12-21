@@ -25,7 +25,7 @@ use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
-const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
+pub(crate) const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf");
 
 pub(crate) fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
@@ -52,6 +52,8 @@ struct Seen {
     id: Option<egui::Id>,
     /// The keys of the host rows picked, in order.
     host_picks: Vec<String>,
+    /// Whether each pick in `picks` was reported as a style row pick.
+    style_row_picks: Vec<bool>,
 }
 
 fn rig(catalog: Arc<Catalog>, served: Vec<String>) -> (Fixture, Rc<RefCell<Seen>>) {
@@ -109,6 +111,7 @@ fn rig_full(
         }
         if let Some(family) = out.picked {
             seen.picks.push((family, out.picked_style));
+            seen.style_row_picks.push(out.style_row_picked);
         }
         seen.rested.extend(out.rested);
         seen.host_picks.extend(out.host_picked);
@@ -1161,6 +1164,47 @@ fn the_open_list_shows_the_interface_languages_fonts_above_the_others() {
     }
     let (cjk_row, inter_row) = (fx.by_label(&cjk).expect("the CJK family row"), fx.by_label(&inter).expect("the Inter row"));
     assert!(cjk_row.rect.top() < inter_row.rect.top(), "the CJK family lists above Inter: {:?} {:?}", cjk_row.rect, inter_row.rect);
+}
+
+/// A picker told the interface language (`ui_language`) lists that language's fonts first under a host with no I18n;
+/// without it such a host lists in name order.
+#[trial]
+fn a_picker_told_the_interface_language_lists_its_fonts_first() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let open_list = |language: Option<&'static str>| {
+        // The rows' names as the list shows them in that language.
+        let all = family_rows(&catalog, &FamilyInfos::of(&catalog), "", None, &FontFilters::default(), &[], language.unwrap_or("en"));
+        let shown = |part: &str| all.iter().find(|row| row.family.contains(part)).expect("a family row").shown.clone();
+        let (cjk, inter) = (shown("CJK"), shown("Inter"));
+        let catalog = catalog.clone();
+        let jobs = Arc::new(craft_host::ManualJobs::new());
+        let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+        let mut settings = FontPickerSettings::default();
+        settings.language_fonts_first = true;
+        let mut family = String::new();
+        let mut fx = Fixture::new(move |ui| {
+            let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings));
+            if let Some(code) = language {
+                picker = picker.ui_language(code);
+            }
+            picker.show(ui);
+        });
+        fx.host(Arc::new(host));
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+        for _ in 0..3 {
+            jobs.run_all();
+            fx.settle();
+        }
+        let top = |label: &str| fx.by_label(label).expect("a family row").rect.top();
+        (top(&cjk), top(&inter))
+    };
+    let (cjk_top, inter_top) = open_list(Some("ja"));
+    assert!(cjk_top < inter_top, "told Japanese, the CJK family lists above Inter");
+    let (cjk_top, inter_top) = open_list(None);
+    assert!(inter_top < cjk_top, "untold, the host has no language and Inter lists first by name");
 }
 
 /// The `Plain` list names the language's group with a heading of its own, between the recents and all fonts, and it
@@ -3206,5 +3250,191 @@ fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
         fx.settle();
         assert!(present(&fx, "Unavailable"), "the list shows again under {motion:?}");
         assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
+    }
+}
+
+/// A style row pick is reported as one, apart from a family row pick, though both report a style: the host applies
+/// the chosen style only for the first.
+#[trial]
+fn a_style_row_pick_is_reported_apart_from_a_family_row_pick() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let style = fx.by_label("SemiBold").expect("the style row");
+    fx.click(&style);
+    fx.settle();
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.click(&inter);
+    fx.settle();
+    let seen = seen.borrow();
+    assert_eq!(seen.picks.len(), 2, "two picks: {:?}", seen.picks);
+    assert!(seen.picks.iter().all(|(_, style)| style.is_some()), "both picks report a style: {:?}", seen.picks);
+    assert_eq!(seen.style_row_picks, [true, false], "only the style row's pick is a style row pick");
+}
+
+/// A picker over `catalog` with the query `query` typed into it, `similar_in_search` set to `on`.
+fn searched(catalog: Arc<Catalog>, query: &str, on: bool) -> Fixture {
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).similar_in_search(on).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text(query);
+    fx.settle();
+    fx
+}
+
+/// With `similar_in_search`, a query that is a family's whole name lists the families most like it under a heading
+/// after the matches; without it the query lists only the matches.
+#[trial]
+fn a_search_naming_a_family_lists_similar_families_only_with_the_option() {
+    let words = FontPickerWords::default();
+    let heading = words.similar_group.fill(&[("family", "Inter")]);
+    // The list is sized for the catalog's three families, so the heading pushes the group's farther family below
+    // the fold: the group is seen by whichever of the others is drawn.
+    let others = ["Hack", "Ubuntu"];
+    let fx = searched(three_faces(), "inter", true);
+    let inter = fx.by_label("Inter").expect("the named family is listed");
+    let similar = others.iter().find_map(|family| fx.by_label(family)).expect("a family that doesn't match the query is listed as similar");
+    assert!(present(&fx, &heading), "the similar group has its heading");
+    assert!(similar.rect.top() > inter.rect.top(), "the similar group follows the named family");
+
+    let fx = searched(three_faces(), "inter", false);
+    assert!(fx.by_label("Inter").is_some(), "the named family is listed");
+    assert!(others.iter().all(|family| fx.by_label(family).is_none()), "without the option no other family is listed");
+    assert!(!present(&fx, &heading), "and no similar heading");
+
+    let fx = searched(three_faces(), "int", true);
+    assert!(others.iter().all(|family| fx.by_label(family).is_none()), "a query that names no whole family adds no group");
+}
+
+/// While a search that names a family lists the similar group, passes that change nothing rank the candidates no
+/// more, with served families beside the installed ones.
+#[trial]
+fn a_search_listing_similar_families_ranks_no_more_while_nothing_changes() {
+    let catalog = three_faces();
+    let served = vec!["Served Sans".to_owned()];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).served(&served).similar_in_search(true).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("inter");
+    fx.settle();
+    assert!(present(&fx, &FontPickerWords::default().similar_group.fill(&[("family", "Inter")])), "the similar group lists");
+    let before = craft_font_manager::picker::rankings(fx.ctx());
+    for _ in 0..3 {
+        fx.frame(vec![]);
+    }
+    assert_eq!(craft_font_manager::picker::rankings(fx.ctx()), before, "unchanged passes reuse the ranking");
+}
+
+/// A host row marked `kept_while_searching` stays listed while a search that doesn't match its name narrows the list;
+/// an unmarked one goes.
+#[trial]
+fn a_kept_host_row_stays_listed_while_a_search_narrows_the_list() {
+    let catalog = three_faces();
+    let rows = [HostFontRow::face("", "— (Clear)", None).kept_while_searching(), HostFontRow::face("parent", "Parent's Font", None)];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        let groups = [HostFontGroup::new(None, &rows)];
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).host(&groups).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    assert!(fx.by_label("Parent's Font").is_some(), "both host rows show before a search");
+    fx.type_text("zzz_no_font");
+    fx.settle();
+    assert!(fx.by_label("— (Clear)").is_some(), "the kept row stays while searching");
+    assert!(fx.by_label("Parent's Font").is_none(), "an unmarked row that doesn't match goes");
+}
+
+/// With `chips_summary`, the `Chips` layout shows how many families a search leaves of all of them and announces the
+/// line when it changes; without it there is no such line.
+#[trial]
+fn the_chips_summary_counts_the_families_a_search_leaves_only_with_the_option() {
+    let catalog = three_faces();
+    let total = catalog.listed_families().len();
+    let shown = family_rows(&catalog, &FamilyInfos::of(&catalog), "Ha", None, &FontFilters::default(), &[], "en").len();
+    assert!(shown < total, "the query narrows the list");
+    let words = FontPickerWords::default();
+    let count = words.count.fill(&[("shown", shown.to_string().as_str()), ("total", total.to_string().as_str())]);
+    for on in [true, false] {
+        let catalog = Arc::clone(&catalog);
+        let (mut family, mut filters) = (String::new(), FontFilters::default());
+        let mut fx = Fixture::new(move |ui| {
+            FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+                .filters(Bind::bound(&mut filters))
+                .filter_layout(FilterLayout::Chips)
+                .chips_summary(on)
+                .show(ui);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+        let _ = take_output(fx.ctx());
+        fx.type_text("Ha");
+        fx.settle();
+        let announced = take_output(fx.ctx()).announcements.iter().any(|said| said.trim_end_matches('\u{200b}') == count);
+        assert_eq!(present(&fx, &count), on, "the count shows only with the option (on: {on})");
+        assert_eq!(announced, on, "the changed line is announced only with the option (on: {on})");
+    }
+}
+
+/// With `missing_brackets`, a family the catalog lacks shows in brackets while the value stays the family, and a host
+/// row shown as the value keeps the missing mark; without it the name shows plain and the host row drops the mark.
+#[trial]
+fn a_missing_family_shows_in_brackets_and_keeps_its_mark_under_a_host_row_only_with_the_option() {
+    for on in [true, false] {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let seen = Rc::new(RefCell::new(Seen { family: "Gotham".to_owned(), ..Seen::default() }));
+        let shown = Rc::clone(&seen);
+        let host_row = Rc::new(Cell::new(false));
+        let with_host = Rc::clone(&host_row);
+        let rows = vec![HostFontRow::face("document", "Document Sans", None)];
+        let mut fx = Fixture::new(move |ui| {
+            let mut seen = shown.borrow_mut();
+            let groups = [HostFontGroup::new(None, &rows)];
+            let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog)
+                .kind(FontPickerKind::Plain)
+                .shown_as("Inter")
+                .host(&groups)
+                .missing_brackets(on);
+            if with_host.get() {
+                picker = picker.current_host("document".to_owned());
+            }
+            let out = picker.show(ui);
+            seen.id = Some(out.edit.response.id);
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        let field = fx.by_role(craft_ui::runtime::access::Role::COMBO_BOX).into_iter().next().expect("the family field");
+        let value = fx.tree().value_of(field.node).map(str::to_owned).unwrap_or_default();
+        assert_eq!(value.starts_with('[') && value.ends_with(']'), on, "brackets only with the option: {value:?}");
+        assert!(value.contains("Gotham"), "the field names the missing family: {value:?}");
+        let field = fx.by_label("Font family").expect("the family field");
+        fx.click(&field);
+        fx.key(Key::Enter, Modifiers::NONE);
+        fx.settle();
+        assert_eq!(seen.borrow().family, "Gotham", "the value never takes the brackets (on: {on})");
+
+        host_row.set(true);
+        fx.settle();
+        let picker = seen.borrow().id.expect("the picker");
+        assert_eq!(fx.part_rect(picker, PartKey::new("missing")).is_some(), on, "a host row keeps the mark only with the option (on: {on})");
     }
 }

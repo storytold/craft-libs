@@ -5,6 +5,8 @@ pub(crate) mod axes;
 // their faces with this binary's dev-dependencies, so they compile here and not in the library.
 #[path = "../../src/picker/emoji_section_tests.rs"]
 pub(crate) mod emoji_section_tests;
+#[path = "../../src/picker/format_options_tests.rs"]
+pub(crate) mod format_options_tests;
 pub(crate) mod glyphs;
 pub(crate) mod menu_size;
 pub(crate) mod missing;

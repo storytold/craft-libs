@@ -14,6 +14,7 @@
 //! [`picker::FontPicker`], the font family field for text tools and panels.
 #![warn(missing_docs)]
 
+pub mod classify;
 pub mod filter;
 pub mod index;
 pub mod installed;
