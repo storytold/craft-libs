@@ -370,6 +370,7 @@ fn trace_line(
             soft += usize::from(across.soft);
         }
     }
+    drop(old);
     // The stroke is as wide as the ink at the line's middle point (where no ink could be read, as
     // wide as its pixels make it).
     let mid = widths.len() / 2;
