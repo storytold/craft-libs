@@ -68,6 +68,7 @@ impl InkDecimals {
         let ink = matches!(model.id(), "cmyk" | "gray") && channel.unit == "%";
         match self {
             InkDecimals::Hundredths if ink => Some(2),
+            InkDecimals::Whole if ink => Some(0),
             _ => None,
         }
     }

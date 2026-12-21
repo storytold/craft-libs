@@ -657,6 +657,7 @@ impl Look {
             .pointer_modifiers(self.pointer_modifiers)
             .scalar_access_step(self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0));
         let field = match typed_decimals {
+            Some(0) => field.max_decimals(0).whole_scalar_values(),
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
