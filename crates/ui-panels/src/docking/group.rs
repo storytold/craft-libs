@@ -345,8 +345,9 @@ pub struct DockGroupOutput {
     pub item: Option<GroupItem>,
     /// The panel commands that reached the group's scope this pass, from a menu row, a key or the palette.
     pub commands: Vec<DockCommands>,
-    /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
-    /// group.
+    /// The collapse arrow, or a double click on the band, the strip's empty room or, with
+    /// [`tab_double_click_minimizes`](DockGroup::tab_double_click_minimizes), a panel's tab, asked to minimize or
+    /// expand the group.
     pub toggle_minimized: bool,
     /// The Float button ([`float_button`](DockGroup::float_button)) was pressed this pass: the host floats the shown
     /// panel where the group is.
@@ -438,6 +439,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The wheel over the tabs shows the next or previous panel, one per wheel notch.
     #[prop(flag)]
     wheel_selects_tabs: bool,
+    /// A double click on a panel's tab minimizes or restores the group, as one on the strip's empty room does, unless
+    /// the panel turns it off ([`PanelTitle::tab_double_click_minimizes`]). A document's tab and Enter never do.
+    #[prop(flag)]
+    tab_double_click_minimizes: bool,
     /// The look of the tabs: [`tab_look`](DockGroup::tab_look).
     tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
@@ -546,6 +551,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             movable: true,
             closable: false,
             wheel_selects_tabs: false,
+            tab_double_click_minimizes: false,
             tab_look: PanelTabLook::Plain,
             titled: false,
             centered_title: false,
@@ -1254,6 +1260,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
+                    double_minimizes: self.tab_double_click_minimizes,
                     look: self.tab_look,
                     take_focus: self.take_focus,
                     dock: self.dock,
@@ -1319,7 +1326,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 TabEvent::TornOff(torn) => reported.torn_off = Some(torn),
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,
-                TabEvent::EmptyDouble => reported.toggle_minimized = true,
+                TabEvent::EmptyDouble | TabEvent::TabDouble => reported.toggle_minimized = true,
                 // The tab's drag records the arrangement it started on and the group's size, which only the group reads:
                 // the tab row's measuring runs see no size.
                 TabEvent::DragStarted => {
@@ -1358,6 +1365,8 @@ enum TabEvent {
     EmptyDrag,
     /// A double click on the strip's empty room.
     EmptyDouble,
+    /// A double click on a panel's tab that minimizes the group ([`DockGroup::tab_double_click_minimizes`]).
+    TabDouble,
     /// A tab's drag started.
     DragStarted,
 }
@@ -1391,6 +1400,8 @@ struct TabRow<'a, P> {
     active: PanelKey,
     closable: bool,
     wheel_selects: bool,
+    /// A double click on a panel's tab asks to minimize or restore the group ([`DockGroup::tab_double_click_minimizes`]).
+    double_minimizes: bool,
     look: PanelTabLook,
     /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
     /// takes it while it runs.
@@ -1548,6 +1559,15 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
                 }
             }
             crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked(key)),
+            // The strip activates a tab on Enter as well as on the second press of a double click; only the pointer's
+            // double click minimizes, so a key on a tab keeps its meaning. A document's tab is no panel's.
+            crate::contract::CollectionEvent::Activate(key)
+                if row.double_minimizes
+                    && strip.response.activation_clicks == 2
+                    && panels.iter().any(|panel| panel.key == key && panel.tab_double_click_minimizes) =>
+            {
+                row.sent.send(TabEvent::TabDouble);
+            }
             _ => {}
         }
     }

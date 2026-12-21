@@ -119,6 +119,11 @@ pub struct DockConfig {
     pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
+    /// A double click on a panel's tab minimizes its group to its tab row, or restores a minimized group, in docked
+    /// groups and floating windows, as one on the strip's empty room does. The first click shows the tab as any click
+    /// does. A panel turns it off for its own tab with [`PanelSpec::tab_double_click_minimizes`](super::PanelSpec);
+    /// a document's tab and Enter on a tab never minimize. Off: a double click on a tab only shows it.
+    pub tab_double_click_minimizes: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
     /// filled rounded pill ([`PanelTabLook::Pill`]), on that pill with an upper-case caption label
     /// ([`PanelTabLook::PillCaption`]), a square filled block on a canvas strip ([`PanelTabLook::Block`]), or an
@@ -207,6 +212,7 @@ impl Default for DockConfig {
             titled_headers: false,
             centered_titled_headers: false,
             wheel_selects_tabs: false,
+            tab_double_click_minimizes: false,
             tab_look: PanelTabLook::Plain,
             native_windows: true,
             group_order_items: false,
@@ -424,6 +430,13 @@ impl DockConfig {
     #[must_use]
     pub fn wheel_selects_tabs(mut self, on: bool) -> Self {
         self.wheel_selects_tabs = on;
+        self
+    }
+
+    /// See [`DockConfig::tab_double_click_minimizes`].
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
         self
     }
 

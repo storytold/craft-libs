@@ -2193,6 +2193,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                     .swatch(spec.swatch)
                                     .documents(spec.documents.clone())
                                     .hide_lone_tab(spec.hide_lone_tab)
+                                    .tab_double_click_minimizes(spec.tab_double_click_minimizes)
                             })
                             .collect(),
                     )
@@ -2292,6 +2293,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if scene.config.wheel_selects_tabs {
                 group = group.wheel_selects_tabs();
+            }
+            if scene.config.tab_double_click_minimizes {
+                group = group.tab_double_click_minimizes();
             }
             group
         };

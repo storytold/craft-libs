@@ -310,6 +310,11 @@ pub struct PanelSpec {
     /// it shows (a timeline's sequence tabs). The group is still dragged by its header's empty room, and among other
     /// panels the tab shows, as it is how the panel is reached.
     pub hide_lone_tab: bool,
+    /// A double click on the panel's tab minimizes or restores its group where the dock turns that on
+    /// ([`DockConfig::tab_double_click_minimizes`](super::DockConfig::tab_double_click_minimizes)); on by default. A
+    /// panel whose tab takes double clicks for its own purpose, or whose group should never shrink to its tab row,
+    /// turns it off. The strip's empty room, the drag band and the menus still minimize the group.
+    pub tab_double_click_minimizes: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
     /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
@@ -348,6 +353,7 @@ impl PanelSpec {
             swatch: None,
             documents: Vec::new(),
             hide_lone_tab: false,
+            tab_double_click_minimizes: true,
             host_body: false,
             command_scope: None,
         }
@@ -405,6 +411,14 @@ impl PanelSpec {
     #[must_use]
     pub fn hide_lone_tab(mut self, hide: bool) -> Self {
         self.hide_lone_tab = hide;
+        self
+    }
+
+    /// Whether a double click on the panel's tab minimizes or restores its group
+    /// ([`tab_double_click_minimizes`](Self::tab_double_click_minimizes)).
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
         self
     }
 

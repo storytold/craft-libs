@@ -145,6 +145,9 @@ pub struct PanelTitle {
     pub documents: Vec<PanelDocument>,
     /// The panel shows no tab while it is alone in its group ([`PanelSpec::hide_lone_tab`]).
     pub hide_lone_tab: bool,
+    /// A double click on the panel's tab minimizes or restores its group, where the group turns that on
+    /// ([`PanelSpec::tab_double_click_minimizes`]).
+    pub tab_double_click_minimizes: bool,
 }
 
 /// The tab titles of one group with their content key, taken once when they are made: a memoized view that holds them
@@ -195,6 +198,7 @@ impl PanelTitle {
             swatch: None,
             documents: Vec::new(),
             hide_lone_tab: false,
+            tab_double_click_minimizes: true,
         }
     }
 
@@ -221,6 +225,13 @@ impl PanelTitle {
     #[must_use]
     pub fn hide_lone_tab(mut self, hide: bool) -> Self {
         self.hide_lone_tab = hide;
+        self
+    }
+
+    /// Whether a double click on the panel's tab minimizes or restores its group.
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
         self
     }
 

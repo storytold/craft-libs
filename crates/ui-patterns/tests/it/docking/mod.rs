@@ -45,6 +45,7 @@ pub(crate) mod host_keys;
 pub(crate) mod host_runs;
 pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
+pub(crate) mod tab_minimize;
 pub(crate) mod workspace_dialogs;
 
 pub(crate) mod native;
