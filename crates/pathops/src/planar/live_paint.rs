@@ -1085,9 +1085,8 @@ fn segment_key(segment: &PathSeg) -> (usize, [u64; 8]) {
         PathSeg::Cubic(cubic) => &[cubic.p0, cubic.p1, cubic.p2, cubic.p3],
     };
     let mut coordinates = [0; 8];
-    for (xy, point) in coordinates.chunks_exact_mut(2).zip(points) {
-        xy[0] = coordinate_bits(point.x);
-        xy[1] = coordinate_bits(point.y);
+    for (xy, point) in coordinates.as_chunks_mut::<2>().0.iter_mut().zip(points) {
+        *xy = [coordinate_bits(point.x), coordinate_bits(point.y)];
     }
     (points.len(), coordinates)
 }
