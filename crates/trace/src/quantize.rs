@@ -164,7 +164,11 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
                 // none of them the color nearest to the mean of all its pixels. A bin nearest to
                 // the anti-aliasing beside a rare color takes that rare color when it is at least
                 // halfway from the color on the other side to it, and that color otherwise.
-                for (i, c, _) in all.iter().chain(&every) {
+                // Both lists are in bin order, and every is a subset of all. Use the
+                // preferred mean immediately instead of replacing an earlier palette lookup.
+                let mut choosing = every.iter().peekable();
+                for entry in &all {
+                    let (i, c, _) = choosing.next_if(|candidate| candidate.0 == entry.0).unwrap_or(entry);
                     let n = nearest(&center_labs, oklab(*c));
                     lut[*i] = n.checked_sub(centers.len()).and_then(|t| traced_as.get(t)).map_or(n, |&(_, rare, other)| {
                         let (Some(r), Some(o)) = (centers.get(rare), centers.get(other)) else { return rare };
