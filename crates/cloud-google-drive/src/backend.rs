@@ -56,6 +56,10 @@ pub(crate) struct Inner {
     keep: Option<Arc<Mutex<bool>>>,
     /// Path → folder id, for every folder path handed out. `""` is My Drive.
     folders: Mutex<HashMap<String, String>>,
+    /// Path → the folder id it had when that folder was last browsed. A relist of a parent can
+    /// hand a browsed path to a same-named sibling; a save into the path then refuses, rather than
+    /// landing in a folder the person never chose.
+    browsed: Mutex<HashMap<String, String>>,
     /// Sign-ins started by [`Job::LinkStart`], by the handle the page polls.
     links: Mutex<HashMap<String, Linking>>,
     /// The sign-in waiting for the browser, if one is: a new one, or a sign-out, stops it.
@@ -202,6 +206,7 @@ impl GoogleDriveBackend {
                 store,
                 keep,
                 folders: Mutex::new(HashMap::new()),
+                browsed: Mutex::new(HashMap::new()),
                 links: Mutex::new(HashMap::new()),
                 cancel: Mutex::new(None),
                 signed_ins: AtomicU64::new(0),
@@ -304,11 +309,14 @@ impl Inner {
             let mut folders = lock(&self.folders);
             if folders.len() >= MAX_FOLDERS {
                 folders.clear();
+                lock(&self.browsed).clear();
             }
         }
         let children = self.drive(|d| {
             let id = self.folder_id(d, &path)?;
-            self.children(d, &path, &id)
+            let children = self.children(d, &path, &id)?;
+            lock(&self.browsed).insert(path.clone(), id);
+            Ok(children)
         })?;
         Ok(children.into_iter().map(|(at, file)| entry(&file, at)).collect())
     }
@@ -354,6 +362,13 @@ impl Inner {
         let folder = folder.trim_end_matches('/').to_owned();
         let file = self.drive(|d| {
             let parent = self.folder_id(d, &folder)?;
+            let chosen = lock(&self.browsed).get(&folder).cloned();
+            if chosen.is_some_and(|chosen| chosen != parent) {
+                return Err(Error::Invalid(format!(
+                    "{} now names a different Google Drive folder than the one you chose; choose the folder again",
+                    if folder.is_empty() { "My Drive" } else { folder.as_str() }
+                )));
+            }
             if d.child_named(&parent, name.trim())?.is_some() {
                 return Err(Error::Invalid(format!("{} already exists", name.trim())));
             }
@@ -406,6 +421,7 @@ impl Inner {
             Ok(()) => {
                 // A new sign-in may be another account: no folder ids carry over.
                 lock(&self.folders).clear();
+                lock(&self.browsed).clear();
                 self.signed_ins.fetch_add(1, Ordering::SeqCst);
                 SignedIn::Yes
             }
@@ -441,6 +457,7 @@ impl Inner {
         });
         let mut guard = lock(&self.drive);
         lock(&self.folders).clear();
+        lock(&self.browsed).clear();
         // The lock may have been held by a transfer for a long time, and the person may have
         // signed in again meanwhile. That session isn't the one this sign-out was asked for: it
         // is left as it is, signed in and stored, and nothing is revoked on its behalf.

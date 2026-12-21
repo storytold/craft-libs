@@ -750,6 +750,7 @@ fn a_trickling_connection_doesnt_hold_up_the_redirect() {
     });
     let started = Instant::now();
     assert_eq!(listener.wait("st", "Craft", &AtomicBool::new(false), Duration::from_secs(20)).unwrap(), "c2");
+    // time-bound: allow(the test is about timing: a silent connection costs only its own 5 s limit, not the 20 s wait)
     assert!(started.elapsed() < Duration::from_secs(8), "one silent connection costs at most its own limit");
     browser.join().unwrap();
 }

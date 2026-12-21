@@ -6,7 +6,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use craft_cloud::{Capability, EntryKind};
 use craft_cloud_google_drive::http::{Method, Request, Response, Transport};
@@ -163,19 +163,28 @@ fn wired(config: craft_cloud_google_drive::Result<ClientConfig>, google: &Arc<Go
     (app, egui::Context::default())
 }
 
-/// Pumps the pages until `done`, or fails after ten seconds.
+/// How many times a test looks before it gives up on the backend: a cap on polls, not on time.
+const POLLS: usize = 4000;
+
+/// Checks `ready` every few milliseconds, and fails with `what` after [`POLLS`] looks.
+fn poll(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..POLLS {
+        if ready() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("{what}");
+}
+
+/// Pumps the pages until `done`, or fails after [`POLLS`] passes.
 fn settle(app: &mut Harness, ctx: &egui::Context, mut done: impl FnMut(&Harness) -> bool) {
-    let start = Instant::now();
-    loop {
+    poll("timed out waiting for the backend", || {
         ctx.begin_pass(Default::default());
         cloud::pump(app, ctx);
         ctx.end_pass().textures_delta.clear();
-        if done(app) {
-            return;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the backend");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        done(app)
+    });
 }
 
 /// My Drive holds a folder and a Google Sheet; the folder holds an `.xlsx`.
@@ -390,6 +399,59 @@ fn save_as_goes_into_the_folder_being_browsed() {
 }
 
 #[test]
+fn save_as_refuses_a_browsed_path_that_a_relist_gave_to_another_folder() {
+    // Three folders named Reports: /Reports, /Reports (2), /Reports (3). The person browses
+    // /Reports (2), then the first is renamed and the parent relisted, so /Reports (2) now
+    // names the third folder.
+    let google = Google::new();
+    // Later routes win: every folder but My Drive is empty.
+    google.on(|r| (r.method == Method::Get && decode(&r.url).contains(" in parents")).then(|| json_reply(200, json!({"files": []}))));
+    let renamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = renamed.clone();
+    google.on(move |r| {
+        (r.method == Method::Get && decode(&r.url).contains("'root' in parents")).then(|| {
+            let first = if flag.load(std::sync::atomic::Ordering::SeqCst) { "Old reports" } else { "Reports" };
+            json_reply(
+                200,
+                json!({"files": [
+                    {"id": "fold1", "name": first, "mimeType": FOLDER},
+                    {"id": "fold2", "name": "Reports", "mimeType": FOLDER},
+                    {"id": "fold3", "name": "Reports", "mimeType": FOLDER},
+                ]}),
+            )
+        })
+    });
+    google.on(|r| {
+        (r.method == Method::Post && r.url.contains("uploadType=multipart")).then(|| json_reply(200, file("n1", "Plan.xlsx", XLSX, "rev-1")))
+    });
+    let uploads =
+        |g: &Google| g.seen().into_iter().filter(|r| r.method == Method::Post && r.url.contains("uploadType=multipart")).collect::<Vec<_>>();
+    let (mut app, ctx) = wired(Ok(client()), &google, signed_in_store());
+    cloud::browse(&mut app, "");
+    settle(&mut app, &ctx, |a| a.cloud().mine.loaded);
+    cloud::browse(&mut app, "/Reports (2)");
+    settle(&mut app, &ctx, |a| a.cloud().mine.path == "/Reports (2)" && !a.cloud().mine.loading);
+
+    renamed.store(true, std::sync::atomic::Ordering::SeqCst);
+    cloud::browse(&mut app, "");
+    settle(&mut app, &ctx, |a| a.cloud().mine.path.is_empty() && !a.cloud().mine.loading);
+
+    cloud::save_as(&mut app, "/Reports (2)", "Plan").unwrap();
+    settle(&mut app, &ctx, |a| a.cloud().busy.is_none());
+    assert!(uploads(&google).is_empty(), "nothing is uploaded into the folder the path now names");
+    assert!(app.said.lock().unwrap().iter().any(|m| m.contains("choose the folder again")), "{:?}", app.said.lock().unwrap());
+    assert!(!app.cloud().origins.contains_key(&1));
+
+    // Choosing the folder again saves into the folder the path names now.
+    cloud::browse(&mut app, "/Reports (2)");
+    settle(&mut app, &ctx, |a| a.cloud().mine.path == "/Reports (2)" && !a.cloud().mine.loading);
+    cloud::save_as(&mut app, "/Reports (2)", "Plan").unwrap();
+    settle(&mut app, &ctx, |a| a.cloud().origins.contains_key(&1));
+    let body = String::from_utf8_lossy(&uploads(&google)[0].body).into_owned();
+    assert!(body.contains(r#""parents":["fold3"]"#), "{body}");
+}
+
+#[test]
 fn shared_files_say_who_shared_them_and_folders_are_left_out() {
     let google = Google::new();
     google.on(|r| {
@@ -415,17 +477,9 @@ fn sign_out_revokes_at_google_and_forgets_the_token() {
     let store = signed_in_store();
     let (mut app, ctx) = wired(Ok(client()), &google, store.clone());
     cloud::sign_out(&mut app);
-    let start = Instant::now();
-    while store.get(&oauth::token_handle(&client())).unwrap().is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10), "the token was never removed");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    poll("the token was never removed", || store.get(&oauth::token_handle(&client())).unwrap().is_none());
     // The token goes first; the revoke follows on the worker.
-    let start = Instant::now();
-    while !google.seen().iter().any(|r| r.url == oauth::REVOKE_ENDPOINT) {
-        assert!(start.elapsed() < Duration::from_secs(10), "never revoked at Google");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    poll("never revoked at Google", || google.seen().iter().any(|r| r.url == oauth::REVOKE_ENDPOINT));
     let _ = ctx;
     let revoke = google.seen().into_iter().find(|r| r.url == oauth::REVOKE_ENDPOINT).unwrap();
     assert!(String::from_utf8_lossy(&revoke.body).contains("token=refresh-1"));
@@ -491,10 +545,13 @@ fn signing_out_during_a_long_transfer_removes_the_token_at_once() {
     let google = Google::new();
     let (release, wait) = std::sync::mpsc::channel::<()>();
     let wait = Mutex::new(wait);
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = answered.clone();
     google.on(move |r| {
         r.url.contains("/files/big?fields").then(|| {
-            // A download that takes until the test lets it finish.
-            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            // A download that lasts until the test lets it finish (or fails and drops `release`).
+            let _ = wait.lock().unwrap().recv();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
             json_reply(200, file("big", "Big.xlsx", XLSX, "rev-1"))
         })
     });
@@ -514,17 +571,11 @@ fn signing_out_during_a_long_transfer_removes_the_token_at_once() {
         shared_by: None,
     };
     cloud::submit(&app, Job::Read { entry, into: None });
-    let start = Instant::now();
-    while !google.seen().iter().any(|r| r.url.contains("/files/big?fields")) {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    poll("the download never started", || google.seen().iter().any(|r| r.url.contains("/files/big?fields")));
     cloud::sign_out(&mut app);
-    let start = Instant::now();
-    while store.get(&oauth::token_handle(&client())).unwrap().is_some() {
-        assert!(start.elapsed() < Duration::from_secs(5), "the token waited for the transfer");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // The download is held until `release`, so a sign-out that waited for it would never get here.
+    poll("the token waited for the transfer", || store.get(&oauth::token_handle(&client())).unwrap().is_none());
+    assert!(!answered.load(std::sync::atomic::Ordering::SeqCst), "the token went while the download was still running");
     release.send(()).unwrap();
     let _ = ctx;
 }
