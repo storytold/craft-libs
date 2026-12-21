@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
   tab row and a second one restores it, in dock columns and floating windows, as a double click on the strip's empty
-  room does. With many tabs the strip has no empty room left, so the tab is the only place to double-click.
+  room does. With many tabs the strip has no empty room left, so the tab is the only place to double-click. A double
+  click on a tab behind the front one in a minimized group restores the group and shows that tab.
 - `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs and Enter on a tab
   never minimize, so keys keep the paths they had, such as the group menu's Minimize row
   (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and

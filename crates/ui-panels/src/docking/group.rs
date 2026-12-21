@@ -353,7 +353,8 @@ pub struct DockGroupOutput {
     pub commands: Vec<DockCommands>,
     /// The collapse arrow, or a double click on the band, the strip's empty room or, with
     /// [`tab_double_click_minimizes`](DockGroup::tab_double_click_minimizes), a panel's tab, asked to minimize or
-    /// expand the group.
+    /// expand the group. A tab's double click whose first click already restored the group (by showing a tab from
+    /// behind, which follows the group's `minimized` prop) asks nothing more.
     pub toggle_minimized: bool,
     /// The Float button ([`float_button`](DockGroup::float_button)) was pressed this pass: the host floats the shown
     /// panel where the group is.
@@ -1312,10 +1313,13 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // right click on it does.
         let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let minimized = self.minimized;
-        let at_pick = cx.memory::<MinimizedAtPick>().0;
-        if !sent.iter().any(|event| matches!(event, TabEvent::TabDouble)) && sent.iter().any(|event| matches!(event, TabEvent::Picked(_))) {
+        // A pick in this pass has changed nothing yet: it is the baseline, even beside the double press.
+        let at_pick = if sent.iter().any(|event| matches!(event, TabEvent::Picked(_))) {
             cx.memory::<MinimizedAtPick>().0 = Some(minimized);
-        }
+            Some(minimized)
+        } else {
+            cx.memory::<MinimizedAtPick>().0
+        };
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
             Some(document) => reported.picked_document = Some(document),
