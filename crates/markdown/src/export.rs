@@ -25,7 +25,7 @@ pub(super) fn escape_line_start(s: String) -> String {
         || t.starts_with("+\t")
         || t == "-"
         || t == "+"
-        || t.starts_with('=')
+        || (t.starts_with('=') && t.trim_end_matches([' ', '\t']).chars().all(|c| c == '='))
         || (t.starts_with('-') && t.trim_end_matches([' ', '\t']).chars().all(|c| c == '-'))
         || thematic_break(t)
         || {
@@ -74,6 +74,9 @@ enum Mark {
     Bold,
     Italic,
     Strike,
+    Sup,
+    Sub,
+    Highlight,
 }
 
 /// Inline spans → Markdown with properly nested markers.
@@ -94,12 +97,12 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     for i in inlines.iter() {
         match i {
             Inline::Text(t, f) => {
-                let has_emph = f.bold || f.italic || f.strike;
+                let has_emph = f.bold || f.italic || f.strike || f.sup || f.sub || f.background.is_some();
                 if has_emph && !f.code {
                     let core = t.trim_matches([' ', '\t', '\n']);
                     let lead = &t[..t.len() - t.trim_start_matches([' ', '\t', '\n']).len()];
                     let trail = &t[t.trim_end_matches([' ', '\t', '\n']).len()..];
-                    let plain = Fmt { bold: false, italic: false, strike: false, ..f.clone() };
+                    let plain = Fmt { bold: false, italic: false, strike: false, sup: false, sub: false, background: None, ..f.clone() };
                     if !lead.is_empty() {
                         pieces.push((lead.to_string(), plain.clone(), None));
                     }
@@ -143,9 +146,15 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     let mut out = String::new();
     let mut stack: Vec<Mark> = Vec::new();
     let mut link: Option<Arc<str>> = None;
+    let push_marker = |dst: &mut String, mk: &str| {
+        if dst.ends_with('~') && mk.starts_with('~') {
+            dst.push_str(EMPTY_COMMENT);
+        }
+        dst.push_str(mk);
+    };
     let close_all = |out: &mut String, stack: &mut Vec<Mark>| {
         while let Some(m) = stack.pop() {
-            out.push_str(marker(m));
+            push_marker(out, marker(m));
         }
     };
     for (text, f, raw) in pieces {
@@ -166,8 +175,18 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
                 link = Some(l);
             }
         }
-        let want: Vec<Mark> =
-            [(f.bold, Mark::Bold), (f.italic, Mark::Italic), (f.strike, Mark::Strike)].iter().filter(|x| x.0).map(|x| x.1).collect();
+        let want: Vec<Mark> = [
+            (f.bold, Mark::Bold),
+            (f.italic, Mark::Italic),
+            (f.strike, Mark::Strike),
+            (f.sup, Mark::Sup),
+            (f.sub && !f.sup, Mark::Sub),
+            (f.background.is_some(), Mark::Highlight),
+        ]
+        .iter()
+        .filter(|x| x.0)
+        .map(|x| x.1)
+        .collect();
         let body = if f.code {
             if in_table { code_span(&text.replace('|', "\\|")) } else { code_span(&text) }
         } else {
@@ -178,14 +197,14 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         while let Some(pos) = stack.iter().position(|m| !want.contains(m)) {
             while stack.len() > pos {
                 if let Some(m) = stack.pop() {
-                    close.push_str(marker(m));
+                    push_marker(&mut close, marker(m));
                 }
             }
         }
         let mut open = String::new();
         for m in want {
             if !stack.contains(&m) {
-                open.push_str(marker(m));
+                push_marker(&mut open, marker(m));
                 stack.push(m);
             }
         }
@@ -197,10 +216,14 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         let prev = out.chars().next_back();
         let next = body.chars().next();
         let word = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !is_punct(c));
+        if close.starts_with('~') && out.ends_with('~') {
+            out.push_str(EMPTY_COMMENT);
+        }
         out.push_str(&close);
         let close_needs = !close.is_empty() && prev.is_some_and(is_punct) && (!open.is_empty() || word(next));
         let open_needs = !open.is_empty() && next.is_some_and(is_punct) && (!close.is_empty() || word(prev));
-        if close_needs || open_needs {
+        let tilde_merge = open.starts_with('~') && out.ends_with('~');
+        if close_needs || open_needs || tilde_merge {
             out.push_str(EMPTY_COMMENT);
         }
         out.push_str(&open);
@@ -252,6 +275,9 @@ fn marker(m: Mark) -> &'static str {
         Mark::Bold => "**",
         Mark::Italic => "*",
         Mark::Strike => "~~",
+        Mark::Sup => "^",
+        Mark::Sub => "~",
+        Mark::Highlight => "==",
     }
 }
 
