@@ -1630,6 +1630,8 @@ pub struct FontPickerStyle {
     pub(crate) kept_line: f32,
     /// The gap between the menu's stacked rows: `space.gap.row`.
     pub(crate) row_gap: f32,
+    /// Padding surrounding a remembered dropdown's content.
+    pub(crate) popup_pad: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1718,6 +1720,7 @@ impl Component for FontPicker<'_> {
             star_column,
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
+            popup_pad: cx.tokens.space.pad.regular,
         }
     }
 

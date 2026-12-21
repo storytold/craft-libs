@@ -1249,7 +1249,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         OverlayFit::ContentCapped(share) => egui::vec2(window.x * share.x, window.y * share.y),
         _ => window,
     };
-    let pad = 2.0 * cx.env.tokens.space.pad.regular;
+    let pad = 2.0 * cx.style.popup_pad;
     let overlay = if resizable {
         let minimum =
             popup_floor.unwrap_or_else(|| egui::vec2(list_size.star + list_size.least_name + pad, sample_size.row * LEAST_ROWS as f32 + pad));
