@@ -2,9 +2,9 @@ use super::RADIUS_RANGE;
 use super::ShapeChange;
 use super::panel::{Cells, NumberCell};
 use crate::ui::shape_drag::BoxConstraints;
-use craft_behavior::{EditEvent, GestureId, Mixed};
-use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::runtime::memory;
+use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed};
+use craft_ui::contract::{Bind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::form::Field;
 use craft_ui::text::link_toggle;
 use egui::Ui;
 
@@ -70,32 +70,41 @@ impl Cells<'_, '_> {
             self.number_row(ui, cell, |value| side.change(value, other));
             return;
         }
-        let slot = memory::sub(ui.scope_id(), ("star-corner-start", cell.key));
-        let (events, alert) = cell.labelled(ui);
-        memory::with_shown(ui.ctx(), slot, slot, |start: &mut Option<(GestureId, f64)>| {
-            for event in events {
-                let id = event.id();
-                if let Some(id) = id
-                    && matches!(event, EditEvent::Begin { .. })
-                {
-                    // Host feedback can pair both corners before the next pass. Undo still needs the original other side.
-                    *start = Some((id, other));
+        let (events, alert) = Field::new(cell.caption.clone())
+            .id_salt(cell.key)
+            .side(SideLabel::new().scrub(true))
+            .show(ui, |ui, row| {
+                let (events, alert) = cell.show(ui);
+                let start = row.memory::<Option<(GestureId, f64)>>();
+                let mut mapped = EditEvents::new();
+                for event in events {
+                    let id = event.id();
+                    if let Some(id) = id
+                        && matches!(event, EditEvent::Begin { .. })
+                    {
+                        // Host feedback can pair both corners before the next pass; undo needs the original other side.
+                        *start = Some((id, other));
+                    }
+                    let original_other = (*start).filter(|(gesture, _)| Some(*gesture) == id).map_or(other, |(_, radius)| radius);
+                    let mut change = event.map(|value| side.change(value, value));
+                    match &mut change {
+                        EditEvent::Begin { before, .. }
+                        | EditEvent::Commit { before, .. }
+                        | EditEvent::Set { before, .. }
+                        | EditEvent::Cancel { before: Some(before), .. } => side.restore_other(before, original_other),
+                        _ => {}
+                    }
+                    if matches!(change, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && start.is_some_and(|(gesture, _)| Some(gesture) == id)
+                    {
+                        *start = None;
+                    }
+                    mapped.push(change);
                 }
-                let original_other = (*start).filter(|(gesture, _)| Some(*gesture) == id).map_or(other, |(_, radius)| radius);
-                let mut change = event.map(|value| side.change(value, value));
-                match &mut change {
-                    EditEvent::Begin { before, .. }
-                    | EditEvent::Commit { before, .. }
-                    | EditEvent::Set { before, .. }
-                    | EditEvent::Cancel { before: Some(before), .. } => side.restore_other(before, original_other),
-                    _ => {}
-                }
-                if matches!(change, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && start.is_some_and(|(gesture, _)| Some(gesture) == id) {
-                    *start = None;
-                }
-                self.events.push(change);
-            }
-        });
+                (mapped, alert)
+            })
+            .inner
+            .unwrap_or_default();
+        self.events.extend(events);
         self.alert(alert);
     }
 }

@@ -184,3 +184,37 @@ fn a_linked_corner_scrub_preserves_the_starting_pair_through_feedback() {
         }
     }
 }
+
+/// The linked corner snapshot is shown memory, not an entry that outlives its panel.
+#[trial]
+fn linked_star_corner_memory_is_evicted_when_the_panel_unmounts() {
+    use craft_ui::testing::memory::slot_records;
+    use std::cell::Cell;
+
+    let unmount = |linked| {
+        let visible = Rc::new(Cell::new(true));
+        let shown = Rc::clone(&visible);
+        let mut fixture = Fixture::new(move |ui| {
+            if shown.get() {
+                let star = StarProperties::new(180.0, 75.0, 5, 3.0).corner_radii(7.0, linked);
+                let shape = LiveShape::Star(star);
+                let appearance = ShapeAppearance::new(Paint::None, Paint::None, 0.0);
+                let _ = ShapePanel::new("Shape properties", &shape, &appearance, 72.0).show(ui);
+            }
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Inner corner radius").is_some(), "the two rows mounted");
+        let mounted = slot_records(fixture.ctx());
+        visible.set(false);
+        fixture.advance(1.0);
+        for _ in 0..4 {
+            fixture.frame(Vec::new());
+        }
+        assert!(fixture.by_label("Inner corner radius").is_none(), "the panel unmounted");
+        let unmounted = slot_records(fixture.ctx());
+        assert!(unmounted < mounted, "the ordinary row owners reached their eviction grace");
+        unmounted
+    };
+
+    assert_eq!(unmount(true), unmount(false), "removing the panel cannot leave orphaned linked-corner state");
+}
