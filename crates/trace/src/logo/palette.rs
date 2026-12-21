@@ -452,9 +452,10 @@ pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]])
                     .filter(|&(xx, yy)| (xx, yy) != (x, y))
                     .filter_map(|(xx, yy)| pix.get(yy * w + xx).filter(|p| p[3] > 0.98))
                     .peekable();
-                // Use the flat-bar colour tolerance: a small rounding difference in recovered
-                // opaque ink is fine, but gradual changes along the ink are not a flat run.
-                let same_ink = |q| dist2(c, rgb255(q)) < 12.0;
+                // Recover the source RGB samples before comparing, so premultiplication's
+                // floating-point rounding is tolerated without accepting a gradual ink ramp.
+                let ink = c.map(f64::round);
+                let same_ink = |q| rgb255(q).map(f64::round) == ink;
                 let flat_at = |xx: isize, yy: isize| {
                     let (Ok(xx), Ok(yy)) = (usize::try_from(xx), usize::try_from(yy)) else { return false };
                     xx < w && yy < h && pix.get(yy * w + xx).is_some_and(|q| q[3] > 0.98 && same_ink(q))
@@ -552,7 +553,7 @@ mod tests {
 
     #[test]
     fn thin_gradients_are_not_flat_even_when_each_colour_is_in_the_palette() {
-        for step in [7, 24] {
+        for step in [1, 3, 7, 24] {
             let palette: Vec<[u8; 3]> = (0..8).map(|i| [24 + step * i, 80, 160]).collect();
             for width in [1, 2] {
                 let pix = blocks(24, 24, |x, y| {
