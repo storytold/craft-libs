@@ -2931,6 +2931,119 @@ fn a_click_on_a_harmony_wheel_marker_reports_it() {
     assert_eq!(clicked.get(), Some(Some(1)), "the click names the second marker");
 }
 
+/// Whether a filled rectangle inside `target` is painted in `color`.
+fn paints(shapes: &[egui::Shape], target: &Target, color: Srgba) -> bool {
+    let fill = egui::Color32::from(color);
+    shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == fill && target.rect.expand(0.5).contains_rect(rect.rect)))
+}
+
+/// The color a test host draws in place of any color, as a preview of how it prints.
+const DRAWN: Srgba = Srgba::rgb(0.3, 0.35, 0.4);
+
+/// A palette draws the host's colors on its swatches and on its recent row, and a click on either still picks the
+/// cell's own color, which stays its accessible value and the color that selects it.
+#[trial]
+fn a_palette_draws_the_hosts_colors_and_picks_its_own() {
+    let reports = Reports::default();
+    let out = reports.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let swatches = [(Label::from("Outside"), BLUE), (Label::from("Inside"), RED)];
+        let palette = SwatchPalette::new("Swatches", Bind::given(BLUE), &swatches).recent("Recent", &RECENT);
+        let drawn = |cell| matches!(cell, PaletteCell::Swatch(0) | PaletteCell::Recent(0)).then_some(DRAWN);
+        collect(&out, palette.drawn(drawn).show(ui));
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let shapes = flat(fixture.frame_shapes());
+    let recent = RECENT[0].to_hex();
+    let [outside, inside, recent] = ["Outside", "Inside", recent.as_str()].map(|name| fixture.by_label(name).expect("the cell is shown"));
+    assert!(paints(&shapes, &outside, DRAWN) && !paints(&shapes, &outside, BLUE), "the swatch draws the host's color");
+    assert!(paints(&shapes, &inside, RED) && !paints(&shapes, &inside, DRAWN), "a swatch the host gives no color draws its own");
+    assert!(paints(&shapes, &recent, DRAWN) && !paints(&shapes, &recent, RECENT[0]), "so does the recent cell");
+    assert_eq!(fixture.tree().value_of(outside.node), Some(BLUE.to_hex().as_str()));
+    assert_eq!(fixture.tree().selected_of(outside.node), Some(true), "the bound color selects the swatch by its own color");
+    fixture.click(&outside).settle();
+    fixture.click(&recent).settle();
+    let picked: Vec<_> = reports.borrow().picked.iter().map(|color| color.to_rgba()).collect();
+    assert_eq!(picked, [BLUE.to_rgba(), RECENT[0].to_rgba()]);
+}
+
+/// A Recent Colors chip draws the host's color, stays the selected chip of the edited color and sets its own color; a
+/// chip past the end of the host's colors draws its own.
+#[trial]
+fn a_fill_stroke_recent_chip_draws_the_hosts_color_and_sets_its_own() {
+    let edits: Edits = Default::default();
+    let seen = Rc::clone(&edits);
+    let recent = [BLUE, RECENT[0]];
+    let edited = Rc::new(Cell::new(BLUE));
+    let shown = Rc::clone(&edited);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState::default();
+        let out = ColorPanel::new(Bind::bound(&mut state), [DRAWN, RED])
+            .layout(ColorPanelLayout::FillStroke)
+            .edited(Some(PickedColor::rgb(shown.get())))
+            .recent(&recent)
+            .recent_drawn(&[DRAWN])
+            .show(ui);
+        seen.borrow_mut().extend(out.edits);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let shapes = flat(fixture.frame_shapes());
+    let [first, second] = recent.map(|color| fixture.by_label(&color.to_hex()).expect("a chip is named by its own hex"));
+    assert!(paints(&shapes, &first, DRAWN) && !paints(&shapes, &first, BLUE), "the chip draws the host's color");
+    assert!(paints(&shapes, &second, RECENT[0]), "a chip without one draws its own");
+    assert_eq!(fixture.tree().selected_of(first.node), Some(true), "the chip of the edited color stays selected");
+    edited.set(RED);
+    fixture.settle();
+    fixture.click(&first).settle();
+    let edits = edits.take();
+    assert!(
+        matches!(edits.as_slice(), [(PanelTarget::Foreground, EditEvent::Set { after, .. })] if after.color.to_rgba() == BLUE.to_rgba()),
+        "one Set to the chip's own color: {edits:?}"
+    );
+}
+
+/// The Color Guide draws the host's colors on its base, its strip and its grid. The chosen and picked cells and the
+/// cells' names keep the guide's colors.
+#[trial]
+fn the_color_guide_draws_the_hosts_colors_and_reports_its_own() {
+    let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&state), Rc::clone(&chosen));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = held.borrow_mut();
+        let (state, picked) = &mut *held;
+        // Every cell but the pure base color is drawn as the host asks.
+        let out = HarmonyPanel::new(Bind::bound(state), Bind::bound(picked), RED)
+            .base_drawn(DRAWN)
+            .cell_drawn(|cell| if cell.color.to_rgba() == RED.to_rgba() { BLUE } else { DRAWN })
+            .show(ui);
+        seen.borrow_mut().extend(out.chosen);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let shapes = flat(fixture.frame_shapes());
+    let base = fixture.by_label("Set base color to the current color").expect("the base swatch");
+    assert!(paints(&shapes, &base, DRAWN) && !paints(&shapes, &base, RED), "the base draws the host's color");
+    for table in ["Harmony colors", "Variations"] {
+        let rect = fixture.by_label(table).expect("the table").rect;
+        let cells: Vec<Target> = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().filter(|cell| rect.contains(cell.center())).collect();
+        let named = |cell: &Target| fixture.tree().name_of(cell.node).map(str::to_owned).expect("a cell is named");
+        let red = cells.iter().find(|cell| named(cell) == RED.to_hex()).expect("the base color's cell");
+        assert!(paints(&shapes, red, BLUE) && !paints(&shapes, red, RED), "{table}: the base color's cell draws its color of the host");
+        let other = cells.iter().find(|cell| named(cell) != RED.to_hex()).expect("another cell");
+        assert!(paints(&shapes, other, DRAWN), "{table}: another cell draws the host's color");
+        let own = named(other);
+        fixture.click(other).settle();
+        let reported = chosen.take();
+        assert!(!reported.is_empty() && reported.iter().all(|cell| cell.color.to_hex() == own), "{table}: {own} is chosen: {reported:?}");
+        if table == "Variations" {
+            let held = state.borrow();
+            let picked = held.1.cells();
+            assert_eq!(picked.len(), 1, "the click picked one variation: {picked:?}");
+            assert_eq!(picked[0].color.to_hex(), own, "the picked variation keeps its guide color");
+        }
+    }
+}
+
 /// The Color Guide's variation end labels sit at the two sides of the grid: Shades at its left edge and Tints at its
 /// right edge.
 #[trial]

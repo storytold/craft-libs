@@ -445,6 +445,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// shows typed values finer than its step. A label scrub keeps its Alt tenth.
     #[prop(flag)]
     whole_steps: bool,
+    whole_scalar_values: bool,
     /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
     /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
     /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
@@ -684,6 +685,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_keeps_decimals: false,
             dialog_step_keys: false,
             whole_steps: false,
+            whole_scalar_values: false,
             step_from_typed: false,
             automatic: false,
             mixed_word: false,
@@ -820,6 +822,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub(super) fn zero_and_negative_clamp(mut self) -> Self {
         self.positive_only = false;
+        self.commit_outside_range()
+    }
+
+    /// Keep out-of-range typed numbers as draft text until commit, when the value is clamped
+    /// to the field's range. Typing an in-range number continues to apply as usual.
+    #[must_use]
+    pub fn commit_outside_range(mut self) -> Self {
         self.outside_waits = true;
         self
     }
@@ -1031,6 +1040,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// A landing in shown units, converted back without perturbing a stored range endpoint.
     fn store_landing(&self, shown: f64) -> f64 {
         if self.round_trip_f32 { self.to_stored(shown) } else { Rule::new(self.range.as_ref(), None).store_shown(shown, self.scale) }
+    }
+
+    /// Quantize an explicit accessibility value to a whole number before applying the range.
+    pub fn whole_scalar_values(mut self) -> Self {
+        self.whole_scalar_values = true;
+        self
     }
 
     /// `stored` kept in the range.
@@ -1984,6 +1999,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if cx.in_wheel_run() {
                 cx.commit();
             }
+            let next = if self.whole_scalar_values { next.round() } else { next };
             let next = self.store_landing(rule.settle(next));
             if let Some(next) = self.write_number(next) {
                 cx.set(V::of_number(next));

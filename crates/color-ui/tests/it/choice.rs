@@ -27,15 +27,23 @@ struct Rig {
 
 impl Rig {
     fn new(start: ChosenColor, custom: Option<Srgba>) -> Self {
+        Rig::drawing(start, custom, None)
+    }
+
+    /// A rig whose choice draws `drawn`'s color in place of each row's own, when given.
+    fn drawing(start: ChosenColor, custom: Option<Srgba>, drawn: Option<fn(Srgba) -> Srgba>) -> Self {
         let value = Rc::new(RefCell::new(start));
         let reports = Rc::new(RefCell::new(Reports::default()));
         let (held, reported) = (value.clone(), reports.clone());
         let mut fixture = Fixture::new(move |ui| {
             let value = held.borrow().clone();
-            let shown = ColorChoice::new("Color", &value)
+            let mut choice = ColorChoice::new("Color", &value)
                 .named([NamedColor::new("red", "Red", Some(RED)), NamedColor::new("blue", "Blue", Some(BLUE))])
-                .custom(custom)
-                .show(ui);
+                .custom(custom);
+            if let Some(drawn) = drawn {
+                choice = choice.drawn(drawn);
+            }
+            let shown = choice.show(ui);
             if let Some(chosen) = shown.chosen {
                 *held.borrow_mut() = chosen.clone();
                 reported.borrow_mut().chosen.push(chosen);
@@ -98,4 +106,40 @@ fn custom_color_picker_waits_for_a_committed_row() {
         assert_eq!(reports.requests[0].key, ColorChoice::CUSTOM_KEY);
         assert_eq!(reports.requests[0].color, Some(custom.unwrap_or(BLUE)));
     }
+}
+
+/// The color a test host draws for `color`: its inverse, so each drawn color differs from the color it stands for.
+fn inverted(color: Srgba) -> Srgba {
+    Srgba::rgb(1.0 - color.r, 1.0 - color.g, 1.0 - color.b)
+}
+
+/// Whether a rectangle of `shapes` is filled with `color`.
+fn paints(shapes: &[egui::Shape], color: Srgba) -> bool {
+    let fill = egui::Color32::from(color);
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == fill,
+        egui::Shape::Vec(inner) => paints(inner, color),
+        _ => false,
+    })
+}
+
+/// The host's drawn color stands in for each row's swatch, the custom one's included, while the picker still starts on
+/// the custom color itself.
+#[trial]
+fn rows_draw_the_hosts_color_and_the_picker_starts_on_the_custom_color() {
+    let mut rig = Rig::drawing(ChosenColor::Custom, Some(CUSTOM), Some(inverted));
+    let shapes = rig.fixture.frame_shapes();
+    assert!(paints(&shapes, inverted(CUSTOM)), "the closed choice draws the host's color for the custom color");
+    assert!(!paints(&shapes, CUSTOM), "the custom color itself is not drawn");
+
+    rig.open();
+    rig.fixture.idle(2);
+    let shapes = rig.fixture.frame_shapes();
+    assert!(paints(&shapes, inverted(RED)) && paints(&shapes, inverted(BLUE)), "the named rows draw the host's colors");
+    assert!(!paints(&shapes, RED) && !paints(&shapes, BLUE), "the named colors themselves are not drawn");
+
+    rig.fixture.key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle().idle(2);
+    let reports = rig.reports.borrow();
+    assert_eq!(reports.requests.len(), 1, "Select Custom Color asks for the picker");
+    assert_eq!(reports.requests[0].color, Some(CUSTOM), "the picker starts on the custom color, not the drawn one");
 }

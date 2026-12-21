@@ -5594,6 +5594,67 @@ fn exact_float_steps_wheel_scrub_and_accessibility_keep_the_fractional_origin() 
 }
 
 #[trial]
+fn exact_float_checks_draft_range_before_rounding() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::RangeAlert;
+    use std::rc::Rc;
+    for (maximum, input, inside, whole, expected) in
+        [(0.1, "0.1", true, false, 0.1), (10.0, "10.0000001", false, false, 10.0), (10.4, "10.45", false, true, 10.0)]
+    {
+        let initial = Some(0.0625);
+        let value = Rc::new(Cell::new(initial));
+        let alerts: Rc<RefCell<Vec<RangeAlert>>> = Rc::default();
+        let (held, seen) = (Rc::clone(&value), Rc::clone(&alerts));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Amount", Bind::bound(&mut now))
+                .range(0.0..=maximum)
+                .round_trip_f32(true)
+                .commit_outside_range()
+                .whole_only(whole)
+                .show(ui);
+            held.set(now);
+            seen.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        fixture.click(&amount).key(Key::A, Modifiers::COMMAND).type_text(input).settle();
+        assert_eq!(value.get() != initial, inside, "live value for {input}");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let committed = value.get().expect("the committed value");
+        assert!(committed <= maximum && (expected - committed).abs() < 1e-7, "committed {input} to {committed}");
+        let alerts = alerts.borrow();
+        assert_eq!(alerts.len(), usize::from(!inside), "alerts for {input}: {alerts:?}");
+        if let Some(alert) = alerts.first() {
+            assert_eq!(alert.typed, input.parse::<f64>().expect("a decimal input"));
+        }
+    }
+}
+
+#[trial]
+fn exact_float_scaled_draft_commits_the_range_endpoint() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let start = Some(f64::from(0.02_f32));
+    let maximum = f64::from(0.03_f32);
+    let value = Rc::new(Cell::new(start));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let lengths = LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+        NumberField::length("Length", Bind::bound(&mut now), lengths).range(0.0..=maximum).round_trip_f32(true).commit_outside_range().show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Length").expect("the field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("2.15999996").settle();
+    assert_eq!(value.get(), start, "the draft exceeds the upper bound in points");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(maximum));
+}
+
+#[trial]
 fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
     use craft_ui::testing::Fixture;
     use craft_ui::testing::focus::set_value;
