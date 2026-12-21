@@ -11,8 +11,9 @@ use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StateSet, StyleCx, Su
 use egui::emath::GuiRounding as _;
 use egui::{Rect, Vec2};
 
-/// The filter's existing touching slot pitch, independent of generic button metrics.
-const SLOT_SIZE: Vec2 = Vec2::new(24.0, 23.0);
+/// The filter's touching slot pitch, independent of generic button metrics: the 24 x 24 point minimum pointer target,
+/// since touching slots have no spacing around them.
+const SLOT_SIZE: Vec2 = Vec2::splat(24.0);
 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 pub(crate) struct KindButtonStyle {

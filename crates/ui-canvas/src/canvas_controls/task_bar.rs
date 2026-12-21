@@ -21,7 +21,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::kurbo::Point;
 use craft_behavior::overlay::{Align, PlaceRequest, Side};
-use craft_behavior::{EditEvent, GesturePhase, IconId, Metrics, Mixed, Sense};
+use craft_behavior::{EditEvent, GesturePhase, IconId, Metrics, Mixed, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
@@ -97,6 +97,10 @@ pub struct TaskBar<'a> {
     hang: Hang<'a>,
     place: Bind<'a, TaskBarPlace>,
     rows: Vec<PanelRow>,
+    /// Sets the host actions above a separator and Hide, Reset, Pin in the More menu, in the given order.
+    /// Selecting one reports its index through [`TaskBarOutput::leading_action_index`]. An empty list keeps the default menu.
+    #[prop]
+    leading_more_actions: Vec<Label>,
     /// Which bar this is: the task bar, a bar over a selection, or a fixed bar.
     #[prop]
     kind: TaskBarKind,
@@ -201,6 +205,10 @@ pub struct TaskBarOutput {
     pub response: Response,
     /// Hide bar was picked from the More menu.
     pub hide: bool,
+    /// One of the host's leading actions was picked from the More menu.
+    pub leading_action: bool,
+    /// The zero-based index of the host's picked leading action, if any.
+    pub leading_action_index: Option<usize>,
     /// The bar's rect on screen.
     pub rect: Rect,
     /// The bar closed: an outside press, Escape or its anchor going. The caller stops showing it.
@@ -232,6 +240,7 @@ impl TaskBarCx<'_> {
 /// A row of the More menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuPick {
+    Leading(usize),
     Hide,
     Reset,
     Pin,
@@ -246,6 +255,7 @@ struct MoreMenu {
     pinned: bool,
     /// The host's rows, after the bar's own.
     rows: Vec<PanelRow>,
+    leading_actions: Vec<Label>,
     placed: bool,
     pick: Option<MenuPick>,
 }
@@ -259,13 +269,31 @@ impl MoreMenu {
         let words = Arc::clone(&self.words);
         let more = IconButton::new(IconId::new("more")).popup(PopupKind::Menu).label(words.task_bar_more.clone()).show(ui);
         let mut pick = None;
-        let rows = [
+        let mut rows = [
             (MenuPick::Hide, "eye_off", &words.task_bar_hide, false),
             (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
         ];
+        let leading = &self.leading_actions;
+        if !leading.is_empty() {
+            // Leading actions use Hide, Reset, Pin regardless of the default menu order.
+            rows.sort_unstable_by_key(|(row, ..)| match row {
+                MenuPick::Hide => 0,
+                MenuPick::Reset => 1,
+                MenuPick::Pin => 2,
+                MenuPick::Leading(_) => 3,
+            });
+        }
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
+            for (index, label) in leading.iter().enumerate() {
+                if MenuItem::new(label.clone()).show(ui).ran {
+                    pick = Some(MenuPick::Leading(index));
+                }
+            }
+            if !leading.is_empty() {
+                Divider::horizontal().show(ui);
+            }
             for (row, icon, name, checked) in rows {
                 if MenuItem::new(name.clone()).icon(IconSpec::svg(IconId::new(icon))).check(checked).show(ui).ran {
                     pick = Some(row);
@@ -284,7 +312,7 @@ impl MoreMenu {
 fn offered(row: &PanelRow) -> bool {
     match row {
         PanelRow::Item(_) => false,
-        PanelRow::Submenu(_, rows) => rows.iter().all(offered),
+        PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => rows.iter().all(offered),
         _ => true,
     }
 }
@@ -297,6 +325,7 @@ impl<'a> TaskBar<'a> {
             hang: Hang::Points(anchor),
             place,
             rows: Vec::new(),
+            leading_more_actions: Vec::new(),
             kind: TaskBarKind::Task,
             side: None,
             align: Align::Center,
@@ -328,6 +357,7 @@ impl<'a> TaskBar<'a> {
             hang,
             place: Bind::given(Mixed::Same(TaskBarPlace::default())),
             rows: Vec::new(),
+            leading_more_actions: Vec::new(),
             kind,
             side: None,
             align: Align::Center,
@@ -357,6 +387,12 @@ impl<'a> TaskBar<'a> {
         self
     }
 
+    /// Puts a host action above a separator and Hide, Reset, Pin in the More menu.
+    /// Selecting it sets [`TaskBarOutput::leading_action`].
+    pub fn leading_more_action(self, label: impl Into<Label>) -> Self {
+        self.leading_more_actions(vec![label.into()])
+    }
+
     /// Hangs the bar on `side` of the anchor's screen bounds, aligned by `align`, in place of the kind's side (below
     /// for the task bar, above for a selection bar) and centred.
     pub fn side(mut self, side: Side, align: Align) -> Self {
@@ -365,13 +401,14 @@ impl<'a> TaskBar<'a> {
         self
     }
 
-    /// Shows the bar inside `area`; `body` fills its members.
+    /// Shows the bar inside `area` when its wrapped rows fit; `body` fills its members.
     pub fn show<R>(self, ui: &mut Ui, area: Rect, mut body: impl FnMut(&mut Ui, &mut TaskBarCx<'_>) -> R) -> Inner<TaskBarOutput, R> {
         let TaskBar {
             label,
             hang,
             mut place,
             rows,
+            leading_more_actions,
             kind,
             side,
             align,
@@ -416,47 +453,56 @@ impl<'a> TaskBar<'a> {
                 room.then(|| Hung { rect: edge_rect(area, env.tokens.space.pad.regular), side, align: edge_align, clear: None })
             }
         };
-        let shows = hung.is_some();
         let held = match place.reborrow().get() {
             Some(Mixed::Same(held)) => held,
             _ => TaskBarPlace::default(),
         };
+        let mut menu = MoreMenu {
+            words: Arc::clone(&words),
+            offered: movable && more_menu,
+            pinned: held.pinned,
+            rows,
+            leading_actions: leading_more_actions,
+            placed: false,
+            pick: None,
+        };
+        // Only the task bar moves, so only it starts with the grip.
+        let grip = movable.then(|| words.task_bar_move.clone());
+        let bar = || {
+            // The bar is the one surface: the grip is its first member, on the members' line inside its padding.
+            let bar = Bar::new(Label::Empty, BarKind::Tool).surface(SurfaceKind::Floating).wrap();
+            // A compact bar takes a popup's smaller corners and lighter shadow, as production's small frame.
+            let bar = if compact { bar.compact().surface(SurfaceKind::Popup) } else { bar };
+            match member_gap {
+                Some(gap) => bar.gap(gap),
+                None => bar,
+            }
+            .edge(edge)
+        };
+        let mut members = |ui: &mut Ui, moving| {
+            match (&grip, grip_look) {
+                (Some(grip), TaskBarGrip::Bar) => {
+                    let _ = GripBar { common: Common::new(), moving }.label(grip.clone()).show(ui);
+                }
+                (Some(grip), _) => {
+                    let _ = Icon::new(IconSpec::svg(IconId::new("grip"))).label(grip.clone()).show(ui);
+                }
+                (None, _) => {}
+            }
+            menu.placed = false;
+            let inner = body(ui, &mut TaskBarCx { menu: &mut menu });
+            menu.place(ui);
+            inner
+        };
+        // Placement can move an oversized bar but can't keep its rows clear of the canvas scrollbars.
+        let hung = hung.filter(|_| bar().measure_in(ui, Proposal::Width(area.width()), |ui, _| members(ui, false)).y <= area.height());
         let rtl = env.layer_direction().is_rtl();
         let overlay = match kind {
             TaskBarKind::Selection => selection_overlay(hung.as_ref(), area, dismiss),
             TaskBarKind::Task | TaskBarKind::Fixed => layer_overlay(&held, hung.as_ref(), area, movable),
         };
-        let layer = TaskBarLayer::new(label, overlay, shows, kind);
-        let mut menu = MoreMenu { words: Arc::clone(&words), offered: movable && more_menu, pinned: held.pinned, rows, placed: false, pick: None };
-        // Only the task bar moves, so only it starts with the grip.
-        let grip = movable.then(|| words.task_bar_move.clone());
-        let mut shown = layer.show(ui, |ui, layer| {
-            let moving = layer.moving();
-            // The bar is the one surface: the grip is its first member, on the members' line inside its padding.
-            let bar = Bar::new(Label::Empty, BarKind::Tool).surface(SurfaceKind::Floating).wrap();
-            // A compact bar takes a popup's smaller corners and lighter shadow, as production's small frame.
-            let bar = if compact { bar.compact().surface(SurfaceKind::Popup) } else { bar };
-            let bar = match member_gap {
-                Some(gap) => bar.gap(gap),
-                None => bar,
-            }
-            .edge(edge);
-            bar.show(ui, |ui, _| {
-                match (&grip, grip_look) {
-                    (Some(grip), TaskBarGrip::Bar) => {
-                        let _ = GripBar { common: Common::new(), moving }.label(grip.clone()).show(ui);
-                    }
-                    (Some(grip), _) => {
-                        let _ = Icon::new(IconSpec::svg(IconId::new("grip"))).label(grip.clone()).show(ui);
-                    }
-                    (None, _) => {}
-                }
-                menu.placed = false;
-                let inner = body(ui, &mut TaskBarCx { menu: &mut menu });
-                menu.place(ui);
-                inner
-            })
-        });
+        let layer = TaskBarLayer::new(label, overlay, hung.is_some(), kind);
+        let mut shown = layer.show(ui, |ui, layer| bar().show(ui, |ui, _| members(ui, layer.moving())));
         let rect = shown.output.response.rect;
         let pick = menu.pick;
         if let Some(hung) = hung.as_ref().filter(|_| movable) {
@@ -473,8 +519,18 @@ impl<'a> TaskBar<'a> {
                 let _ = shown.settle(|cx, _| place.reborrow().write(cx, &event));
             }
         }
-        let output =
-            TaskBarOutput { response: shown.output.response, hide: pick == Some(MenuPick::Hide), rect, closed: shown.output.closed.is_some() };
+        let leading_action_index = match pick {
+            Some(MenuPick::Leading(index)) => Some(index),
+            _ => None,
+        };
+        let output = TaskBarOutput {
+            response: shown.output.response,
+            hide: pick == Some(MenuPick::Hide),
+            leading_action: leading_action_index.is_some(),
+            leading_action_index,
+            rect,
+            closed: shown.output.closed.is_some(),
+        };
         match shown.inner {
             Some(bar) => Inner { output, inner: bar.inner, settle: bar.settle },
             None => Inner { output, inner: None, settle: None },
@@ -545,6 +601,8 @@ fn layer_overlay(held: &TaskBarPlace, hang: Option<&Hung>, area: Rect, movable: 
     // its members and slides over the anchor, inside the area, instead of showing an empty surface.
     let mut hung = Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).flipping_across().covering_anchor();
     if movable {
+        // The offset, zero before a move, keeps the move here: the layer follows its anchor instead of staying where it
+        // was dropped.
         hung = hung.offset(held.offset_in().unwrap_or(Vec2::ZERO));
     }
     overlay.place(match hang.clear {

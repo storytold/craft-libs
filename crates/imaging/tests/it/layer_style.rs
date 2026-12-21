@@ -5,10 +5,10 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::layer_style::{
-    EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
-    StyleValue,
+    ChoiceOption, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage,
+    StyleParams, StyleValue,
 };
 use craft_imaging::ui::layer_style::LayerStyleDialog;
 use craft_ui::contract::Role;
@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default() }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), show_when: Vec::new(), max_instances: None }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -89,6 +89,156 @@ fn focus(fixture: &mut Fixture, target: &Target) {
 }
 
 #[trial]
+fn pattern_overlay_dial_edits_keep_the_stored_start() {
+    let kind = EffectKind::PatternOverlay;
+    let rig = |stored| {
+        let mut overlay = instance(1, kind, true);
+        overlay.params.set("angle", StyleValue::Number(stored));
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        rig_of(host(draft, vec![EffectSpec::photoshop(kind)]))
+    };
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|value| value.value), Some(-90.0));
+    focus(&mut fixture, &dial);
+    fixture.frame(
+        [Key::ArrowRight, Key::ArrowUp]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(270.0), Some(-89.0)), (Some(-89.0), Some(-88.0))]);
+
+    for (stored, cancel) in [(270.0, false), (-270.0, true)] {
+        let (mut fixture, host) = rig(stored);
+        let dial = one(&fixture, Role::SLIDER, "Angle");
+        let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+        let movement = Vec2::new(15.0, 18.0);
+        fixture.drag_hold_at(start, movement);
+        {
+            let session = host.borrow();
+            assert_ne!(angle(&session.draft.style), Some(stored), "the host applied the live proposal");
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Begin { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+        if cancel {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.release_at(start + movement).idle(2);
+        let session = host.borrow();
+        if cancel {
+            let event = session.edits.iter().find(|event| matches!(event, EditEvent::Cancel { .. })).expect("Escape cancelled the dial");
+            let mut restored = session.draft.style.clone();
+            event.apply(&mut restored);
+            assert_eq!(angle(&restored), Some(stored));
+        } else {
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Commit { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+    }
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+    let movement = Vec2::new(15.0, 18.0);
+    fixture.drag_hold_at(start, movement);
+    let applied = angle(&host.borrow().draft.style).expect("the dial proposed an angle");
+    assert_ne!(applied, 270.0);
+    let replacement = if applied > 0.0 { applied - 360.0 } else { applied + 360.0 };
+    host.borrow_mut().draft.style.effects[0].params.set("angle", StyleValue::Number(replacement));
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(start + movement).idle(2);
+    let session = host.borrow();
+    assert!(session.edits.iter().any(|event| matches!(event, EditEvent::Cancel { before: None, .. })), "{:?}", session.edits);
+    assert_eq!(angle(&session.draft.style), Some(replacement), "the host's replacement survived cancellation");
+}
+
+#[trial]
+fn batched_number_steps_undo_through_the_normalized_angle() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(
+        [Key::ArrowUp, Key::ArrowDown]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
+#[trial]
+fn a_step_undoes_to_the_normalized_angle_from_a_wheel_commit() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(vec![
+        pointer::moved(field.center()),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::Y,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    assert_eq!(angle(&host.borrow().draft.style), Some(360.0), "the live wheel proposal is untouched");
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. } => {
+                Some((angle(before), angle(after)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
+#[trial]
 fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
     let mut style = LayerStyle::default();
     let mut blue = instance(1, EffectKind::Stroke, true);
@@ -118,7 +268,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, show_when: Vec::new(), max_instances: None }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the
@@ -217,6 +367,42 @@ fn outer_glow_shows_its_rows_in_titled_groups() {
     }
 }
 
+/// storytold/photocraft#16710: the Gradient Overlay page shows its controls in one group titled Gradient, as the
+/// reference application does; the page's Reset to Default and Make Default stay outside it.
+#[trial]
+fn gradient_overlay_shows_its_controls_in_one_gradient_group() {
+    let (fixture, _host) = page_rig(EffectKind::GradientOverlay, None);
+    let tree = fixture.tree();
+    let within = |child: &Target, group: &Target| {
+        std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node)
+    };
+    let heading = one(&fixture, Role::HEADING, "Gradient");
+    let group = named(&fixture, Role::GROUP, "Gradient").into_iter().find(|group| within(&heading, group)).expect("the Gradient title heads a group");
+    let angle = named(&fixture, Role::SPIN_BUTTON, "Angle")
+        .into_iter()
+        .next()
+        .or_else(|| named(&fixture, Role::TEXT_INPUT, "Angle").into_iter().next())
+        .expect("the Angle field");
+    let rows = [
+        one(&fixture, Role::COMBO_BOX, "Blend Mode"),
+        one(&fixture, Role::SLIDER, "Opacity"),
+        one(&fixture, Role::CHECK_BOX, "Reverse"),
+        one(&fixture, Role::COMBO_BOX, "Style"),
+        angle,
+        one(&fixture, Role::SLIDER, "Scale"),
+        one(&fixture, Role::COMBO_BOX, "Method"),
+    ];
+    for row in &rows {
+        let label = name(tree, row.node).unwrap_or_default();
+        assert!(within(row, &group), "{label} sits in the Gradient group");
+        assert!(heading.rect.bottom() <= row.rect.top(), "the Gradient title heads {label}");
+    }
+    for label in ["Reset to Default", "Make Default"] {
+        let button = fixture.by_label(label).expect(label);
+        assert!(!within(&button, &group), "{label} stays outside the Gradient group");
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]
@@ -234,6 +420,90 @@ fn bevel_style_offers_stroke_emboss_in_menu_order() {
     let (fixture, _host) = page_rig(EffectKind::BevelEmboss, Some(params));
     let style = one(&fixture, Role::COMBO_BOX, "Style");
     assert_eq!(fixture.tree().value_of(style.node), Some("Stroke Emboss"));
+}
+
+/// photocraft#14917: the Inner Glow page draws its rows in three titled sections, Structure, Elements and Quality, top
+/// to bottom, with Noise right under Opacity and Source as a Center / Edge radio pair; a click on Center writes it.
+#[trial]
+fn inner_glow_groups_its_rows_and_offers_source_as_a_radio_pair() {
+    let (mut fixture, host) = page_rig(EffectKind::InnerGlow, None);
+    let section = |fixture: &Fixture, title: &str| {
+        named(fixture, Role::GROUP, title).into_iter().map(|t| t.rect).reduce(|a, b| a.union(b)).unwrap_or_else(|| panic!("a {title} group"))
+    };
+    let [structure, elements, quality] = ["Structure", "Elements", "Quality"].map(|title| section(&fixture, title));
+    assert!(structure.bottom() <= elements.top() && elements.bottom() <= quality.top(), "the groups stack Structure, Elements, Quality");
+    let rows: [(&str, Role, &str); 9] = [
+        ("Structure", Role::COMBO_BOX, "Blend Mode"),
+        ("Structure", Role::SLIDER, "Opacity"),
+        ("Structure", Role::SLIDER, "Noise"),
+        ("Elements", Role::COMBO_BOX, "Technique"),
+        ("Elements", Role::RADIO_BUTTON, "Center"),
+        ("Elements", Role::RADIO_BUTTON, "Edge"),
+        ("Elements", Role::SLIDER, "Choke"),
+        ("Elements", Role::SLIDER, "Size"),
+        ("Quality", Role::SLIDER, "Range"),
+    ];
+    for (title, role, label) in rows {
+        let group = section(&fixture, title);
+        assert!(group.contains_rect(one(&fixture, role, label).rect), "{label} sits in the {title} group");
+    }
+    let (opacity, noise) = (one(&fixture, Role::SLIDER, "Opacity"), one(&fixture, Role::SLIDER, "Noise"));
+    assert!(opacity.rect.top() < noise.rect.top(), "Noise is under Opacity");
+    assert!(named(&fixture, Role::COMBO_BOX, "Source").is_empty(), "Source is no longer a dropdown");
+
+    let picked = |fixture: &Fixture, label: &str| fixture.tree().toggled_of(one(fixture, Role::RADIO_BUTTON, label).node) == Some(Mixed::Same(true));
+    assert!(picked(&fixture, "Edge") && !picked(&fixture, "Center"), "Edge, the default, is the selected radio");
+    let center = one(&fixture, Role::RADIO_BUTTON, "Center");
+    fixture.click(&center).settle();
+    assert!(picked(&fixture, "Center") && !picked(&fixture, "Edge"), "a click selects Center");
+    let host = host.borrow();
+    let written = host.draft.style.effect(EffectId(1)).and_then(|effect| effect.params.get("source").cloned());
+    assert_eq!(written, Some(StyleValue::Text("center".into())), "the click writes Center to the instance");
+}
+
+/// A Stroke page with a Fill Type choice, as a host builds it: the Color row only for Color, the Gradient and Style
+/// rows only for Gradient.
+fn fill_type_spec() -> EffectSpec {
+    let option = |value: &'static str, label: &'static str| ChoiceOption { value: value.into(), label: label.into() };
+    let mut spec = EffectSpec::photoshop(EffectKind::Stroke);
+    spec.fields.extend([
+        EffectField {
+            key: "fillType".into(),
+            label: "Fill Type".into(),
+            kind: FieldKind::Choice(vec![option("color", "Color"), option("gradient", "Gradient")].into()),
+        },
+        EffectField { key: "stops".into(), label: "Gradient".into(), kind: FieldKind::Gradient },
+        EffectField { key: "style".into(), label: "Style".into(), kind: FieldKind::Choice(vec![option("linear", "Linear")].into()) },
+    ]);
+    let fill = |value: &str| vec![StyleValue::Text(value.to_owned())];
+    spec.show_when("color", "fillType", fill("color")).show_when("stops", "fillType", fill("gradient")).show_when(
+        "style",
+        "fillType",
+        fill("gradient"),
+    )
+}
+
+/// Picking another Fill Type swaps the rows in the next pass: the page's row list is not fixed when the dialog opens.
+#[trial]
+fn a_fill_type_choice_shows_only_the_rows_of_the_chosen_type() {
+    let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::Stroke, on: true, params: StyleParams::default() }];
+    let draft = LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![fill_type_spec()]));
+    assert!(named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows are hidden while the fill is Color");
+    assert!(named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row is hidden while the fill is Color");
+    assert!(fixture.by_label("Color").is_some(), "a missing Fill Type shows its first option's rows");
+    assert!(fixture.by_label("Size").is_some(), "a row without a rule always shows");
+
+    let fill = one(&fixture, Role::COMBO_BOX, "Fill Type");
+    fixture.click(&fill).settle();
+    let gradient = named(&fixture, Role::LIST_BOX_OPTION, "Gradient").into_iter().next().expect("the Gradient option");
+    fixture.click(&gradient).settle();
+    let chosen = host.borrow().draft.style.effect(EffectId(1)).and_then(|e| e.params.get("fillType").cloned());
+    assert_eq!(chosen, Some(StyleValue::Text("gradient".into())));
+    assert!(!named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows show once Gradient is picked");
+    assert!(!named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row shows once Gradient is picked");
+    assert!(fixture.by_label("Color").is_none(), "the Color row goes");
+    assert!(fixture.by_label("Size").is_some());
 }
 
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only
@@ -258,6 +528,51 @@ fn page_shows_defaults_under_the_values_and_writes_only_edits() {
     let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
     assert!(written.number("distance") > defaults.number("distance"), "the arrow key steps the distance up from its default");
     assert_eq!(written.number("opacity"), None, "only the edited key is written");
+}
+
+/// The number of Drop Shadows in the host's draft.
+fn drop_shadows(host: &Rc<RefCell<Host>>) -> usize {
+    host.borrow().draft.style.instances(EffectKind::DropShadow).count()
+}
+
+/// photocraft#14891: eleven clicks on the first Drop Shadow's `+` stop at the spec's ten; at ten every Drop Shadow's
+/// `+` is greyed (no button left to press) and the `+` key adds none either. Removing one lets `+` add again.
+#[trial]
+fn the_plus_stops_at_ten_drop_shadows() {
+    let draft = LayerStyleDraft::new(LayerStyle { effects: vec![instance(1, EffectKind::DropShadow, true)], ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::DropShadow)]));
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow");
+    for _ in 0..11 {
+        fixture.click_at(plus.center());
+        fixture.idle(2);
+    }
+    assert_eq!(drop_shadows(&host), 10, "eleven clicks on + give ten Drop Shadows");
+    let adders: Vec<_> =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|b| name(fixture.tree(), b.node).is_some_and(|n| n.starts_with("Add another"))).collect();
+    assert!(adders.iter().all(|b| !is_interactive(fixture.tree(), b.node)), "no + is pressable at ten");
+
+    let row = one(&fixture, Role::LIST_ITEM, "Drop Shadow 1");
+    fixture.click(&row);
+    fixture.idle(2);
+    fixture.type_key(Key::Plus, "+");
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "the + key adds none at ten");
+
+    fixture.click(&one(&fixture, Role::BUTTON, "Add a layer style"));
+    fixture.idle(2);
+    let entry = one(&fixture, Role::MENU_ITEM, "Drop Shadow");
+    assert!(!is_interactive(fixture.tree(), entry.node), "the fx menu's Drop Shadow is greyed at ten");
+    fixture.type_key(Key::Escape, "");
+    fixture.idle(2);
+
+    let minus = one(&fixture, Role::BUTTON, "Remove this Drop Shadow 1");
+    fixture.click(&minus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 9);
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow 1");
+    fixture.click(&plus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "at nine + adds one again");
 }
 
 /// A Drop Shadow with its own `size`, so an action that rewrote an effect's values shows up in the tests below.
@@ -544,5 +859,65 @@ fn the_inner_shadow_page_groups_its_rows_under_structure_and_quality() {
     for (role, label) in [(Role::CHECK_BOX, "Anti-aliased"), (Role::SLIDER, "Noise")] {
         let row = one(&fixture, role, label);
         assert!(quality.rect.contains_rect(row.rect), "{label} sits in Quality");
+    }
+}
+
+/// The painted run of `text` on the line of the check box `check` and after its start, nearest to it: the label the
+/// check box shows after its box. The run is painted whole, inside its clip.
+fn painted_after(fixture: &Fixture, check: &Target, text: &str) -> Option<egui::Rect> {
+    let mark = check.rect;
+    let found = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.text == text)
+        .filter(|run| run.rect.left() > mark.left() && run.rect.center().y > mark.top() && run.rect.center().y < mark.bottom())
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))?;
+    assert!(!found.elided && found.clip.contains_rect(found.rect), "{text:?} is painted whole: {found:?}");
+    Some(found.rect)
+}
+
+/// photocraft#16342: the Channels checks of Blending Options stand side by side on one line, each with its channel's
+/// name painted after its box, for RGB, CMYK and Lab documents.
+#[trial]
+fn blending_channels_stand_in_one_row_each_named_after_its_box() {
+    for names in [&["R", "G", "B"][..], &["C", "M", "Y", "K"], &["L", "a", "b"]] {
+        let mut model = host(LayerStyleDraft::default(), Vec::new());
+        model.channels = names.iter().map(|name| (*name).to_owned()).collect();
+        let (fixture, _host) = rig_of(model);
+        let mut before: Option<(Target, egui::Rect)> = None;
+        for name in names {
+            let check = one(&fixture, Role::CHECK_BOX, name);
+            let label =
+                painted_after(&fixture, &check, name).unwrap_or_else(|| panic!("{names:?}: {name} is painted after its box: {:?}", fixture.texts()));
+            if let Some((previous, previous_label)) = &before {
+                assert!(check.rect.left() >= previous_label.right() - 0.5, "{names:?}: {name} stands after the name before it");
+                assert!(
+                    check.rect.top() < previous.rect.bottom() && check.rect.bottom() > previous.rect.top(),
+                    "{names:?}: {name} shares the line of the check before it"
+                );
+            }
+            before = Some((check, label));
+        }
+    }
+}
+
+/// photocraft#16342: every Anti-aliased check beside a contour picker paints its label after its box, on each page
+/// with a contour, Bevel & Emboss's Gloss Contour and Contour both.
+#[trial]
+fn each_anti_aliased_check_paints_its_label_after_its_box() {
+    for (kind, count) in [
+        (EffectKind::BevelEmboss, 2),
+        (EffectKind::InnerShadow, 1),
+        (EffectKind::InnerGlow, 1),
+        (EffectKind::Satin, 1),
+        (EffectKind::OuterGlow, 1),
+        (EffectKind::DropShadow, 1),
+    ] {
+        let (fixture, _host) = page_rig(kind, None);
+        let checks = named(&fixture, Role::CHECK_BOX, "Anti-aliased");
+        assert_eq!(checks.len(), count, "{kind:?}: one Anti-aliased check per contour picker");
+        for check in &checks {
+            assert!(painted_after(&fixture, check, "Anti-aliased").is_some(), "{kind:?}: Anti-aliased is painted after its box: {check:?}");
+        }
     }
 }

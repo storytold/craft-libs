@@ -239,6 +239,27 @@ fn drop_zones_into_before_and_after_the_last_row() {
     assert_eq!(dropped(&mut fixture, &app, from, below), Some((vec![8], 9, LayerPosition::After, false)), "the space below the last row");
 }
 
+/// The empty space below the rows is the bottom of the top level, at any indent, even when an open group ends the list;
+/// only the lower part of the group's last row lands inside the group (the reference application does both).
+#[trial]
+fn a_drop_below_the_rows_lands_at_the_bottom_of_the_top_level() {
+    let mut tree = FakeLayers::default();
+    let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let inner = tree.add(Some(group), LayerInfo::new("Inner", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Top").center();
+    let last = row(&fixture, "Inner").rect;
+    for x in [last.left() + 2.0, last.center().x, last.right() - 2.0] {
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, Pos2::new(x, last.bottom() + 20.0));
+        let Some(DropMark::Line { from: start, .. }) = mark else { panic!("a line below the rows at {x}: {mark:?}") };
+        assert!(start.x < last.left() + 1.0, "the line at {x} spans the top level's indent, from {start:?}");
+        assert_eq!(landed, Some((vec![top], group, LayerPosition::After, false)), "below the rows at {x}");
+    }
+    let to = Pos2::new(last.center().x, last.bottom() - 2.0);
+    assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![top], inner, LayerPosition::After, false)), "the lower edge of Inner");
+}
+
 #[trial]
 fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     let mut tree = FakeLayers::default();
@@ -258,11 +279,91 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
         ("Empty sublayer", 0.1, layer, LayerPosition::Into),
         ("Empty sublayer", 0.9, group, LayerPosition::Before),
         ("Empty group", 0.1, group, LayerPosition::Before),
-        ("Empty group", 0.5, populated, LayerPosition::Before),
+        ("Empty group", 0.5, group, LayerPosition::Into),
     ] {
         let to = at(&row(&fixture, name), share);
         assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], target, position, false)), "{name} at {share}");
     }
+}
+
+/// Guards the announced state of a stack thumbnail (`LayerInfo::stack_thumbs`): its button reads out whether the host
+/// has its group open (`LayerTree::sub_rows_open`), and follows when the host closes it.
+#[trial]
+fn a_stack_thumbnail_reads_out_whether_its_group_is_open() {
+    let (mut fixture, app) = rig(FakeLayers::stacks());
+    let expanded = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let button = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Select the layer content (Rust")));
+        let button = button.unwrap_or_else(|| {
+            let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
+            panic!("no content thumbnail button for Rust; the tree has {names:?}")
+        });
+        tree.expanded_of(button)
+    };
+    assert_eq!(expanded(&fixture), Some(true), "the open stack reads as expanded");
+    app.borrow_mut().tree.layer_mut(1).effects_open = false;
+    fixture.settle();
+    assert_eq!(expanded(&fixture), Some(false), "the host's close reads as collapsed");
+}
+
+/// A group made just now holds nothing, and the middle of its row still takes a dropped layer; the edges and a layer that is not a
+/// group keep their sibling slots. (storytold/photocraft#21728)
+#[trial]
+fn a_new_empty_group_takes_a_center_drop_and_a_plain_layer_does_not() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("New group", LayerKind::Group), false);
+    let plain = tree.add(None, LayerInfo::new("Plain layer", LayerKind::Pixel), false);
+    let source = tree.add(None, LayerInfo::new("Dragged layer", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged layer").center();
+
+    let into = {
+        let to = at(&row(&fixture, "New group"), 0.5);
+        dropped(&mut fixture, &app, from, to)
+    };
+    assert_eq!(into, Some((vec![source], group, LayerPosition::Into, false)), "the middle of an empty group lands inside it");
+    let edge = {
+        let to = at(&row(&fixture, "New group"), 0.1);
+        dropped(&mut fixture, &app, from, to)
+    };
+    assert_eq!(edge, Some((vec![source], group, LayerPosition::Before, false)), "its top edge still lands before it");
+    let beside = {
+        let to = at(&row(&fixture, "Plain layer"), 0.5);
+        dropped(&mut fixture, &app, from, to)
+    };
+    assert_ne!(
+        beside.map(|(_, target, position, _)| (target, position)),
+        Some((plain, LayerPosition::Into)),
+        "a plain layer never takes a drop inside"
+    );
+}
+
+/// An empty group whose effects rows show still takes a drop on its middle inside it: the effects rows under it are not
+/// a place beside the group. (storytold/photocraft#21728)
+#[trial]
+fn an_empty_group_with_open_effects_takes_a_center_drop() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Styled group", LayerKind::Group), false);
+    tree.layer_mut(group).info.has_effects = true;
+    tree.layer_mut(group).effects_open = true;
+    tree.layer_mut(group).effects = Some(craft_layers::ui::mock::effects(&["Drop Shadow"]));
+    tree.add(None, LayerInfo::new("Plain layer", LayerKind::Pixel), false);
+    let source = tree.add(None, LayerInfo::new("Dragged layer", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged layer").center();
+
+    let to = at(&row(&fixture, "Styled group"), 0.5);
+    assert_eq!(
+        dropped(&mut fixture, &app, from, to),
+        Some((vec![source], group, LayerPosition::Into, false)),
+        "the middle of an empty group with open effects lands inside it"
+    );
+    let to = at(&row(&fixture, "Styled group"), 0.1);
+    assert_eq!(
+        dropped(&mut fixture, &app, from, to),
+        Some((vec![source], group, LayerPosition::Before, false)),
+        "its top edge still lands before it"
+    );
 }
 
 /// Three top-level layers: "Upper" and "Middle", both empty, and "Lower", open over "First" and "Last". Returns their
@@ -532,6 +633,21 @@ fn a_drop_on_a_closed_group_with_effects_lands_first_inside_it() {
     }
 }
 
+/// The lower edge of an open group whose effects show under its row marks the group row, not a line between the group
+/// and its effects, and the release lands first inside the group. (storytold/photocraft#21376)
+#[trial]
+fn the_lower_edge_of_an_open_group_with_effects_marks_the_group() {
+    let (tree, group, source) = styled_group(true);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    let group_row = row(&fixture, "Group");
+    let to = at(&group_row, 0.9);
+    let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+    let Some(DropMark::Into(marked)) = mark else { panic!("the group row is marked as the target: {mark:?}") };
+    assert_eq!(marked, group_row.rect, "the mark is on the group row");
+    assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "the drop lands first inside the group");
+}
+
 /// A sublayer with no children takes a drop into itself, also over its lower edge when its effects show under its row:
 /// the mark is on the row, not a line above the effects, and the release lands inside it.
 /// (storytold/photocraft#21376)
@@ -778,8 +894,8 @@ impl LayerTree for RefusesGroup {
         self.tree.is_open(id)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
-        self.tree.effects_open(id)
+    fn sub_rows_open(&self, id: &u32, group: SubRowGroup) -> bool {
+        self.tree.sub_rows_open(id, group)
     }
 
     fn info(&self, id: &u32) -> LayerInfo {
@@ -825,4 +941,36 @@ fn below_a_groups_effects_the_host_is_asked_about_the_drop_released() {
         drag_to(&mut fixture, from, to);
         assert_eq!(layer_drop(&events.borrow()), None, "{name} at {share}");
     }
+}
+
+/// The selects among `events`: each one's change and whether a row click made it.
+fn selects(events: &[LayersEvent<u32>]) -> Vec<(SelectionChange<u32>, bool)> {
+    events
+        .iter()
+        .filter_map(|event| if let LayersEvent::Select(select) = event { Some((select.change.clone(), select.click)) } else { None })
+        .collect()
+}
+
+/// A plain click on a row's name reports its select as a row click; an arrow key and a right-click that select a row
+/// do not, so a host can act on the click alone (photocraft#19671).
+#[trial]
+fn only_a_primary_click_on_a_row_reports_its_select_as_a_click() {
+    let (mut fixture, app) = rig(FakeLayers::sample());
+    let styled = row(&fixture, "Styled");
+    take(&app);
+    fixture.click(&styled).idle(2);
+    let clicked = selects(&take(&app));
+    assert!(clicked.iter().any(|(change, click)| *change == SelectionChange::Set(vec![7]) && *click), "the click selects Styled: {clicked:?}");
+
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    let keyed = selects(&take(&app));
+    assert!(!keyed.is_empty() && keyed.iter().all(|(_, click)| !click), "an arrow key's select is no click: {keyed:?}");
+
+    let title = row(&fixture, "Title").center();
+    fixture.frame(vec![pointer::moved(title)]);
+    fixture.frame(vec![pointer::secondary(title, true)]);
+    fixture.frame(vec![pointer::secondary(title, false)]);
+    fixture.idle(3);
+    let right = selects(&take(&app));
+    assert!(!right.is_empty() && right.iter().all(|(_, click)| !click), "a right-click's select is no click: {right:?}");
 }

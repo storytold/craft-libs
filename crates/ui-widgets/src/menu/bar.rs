@@ -41,15 +41,16 @@ use crate::runtime::commands::{self, CommandRef};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::memory::{Facts, Remember as _};
+use crate::runtime::overlay::{self, Rank};
 use crate::runtime::words::common::CommonWords;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use crate::text::TextField;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, OwnerClass, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
 use craft_theme::Flags;
-use egui::{Context, Rect, Response, Ui, Vec2};
+use egui::{Context, Id, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
 const TITLE: PartKey = PartKey::new("title");
@@ -159,7 +160,7 @@ impl Component for TitleFace {
                 picture: None,
                 trail: None,
                 loading: false,
-                mnemonic: None,
+                mnemonic: self.mnemonic,
                 align: crate::primitives::HAlign::Center,
                 chord: None,
                 detail: None,
@@ -282,7 +283,7 @@ impl<'a> MenuHelp<'a> {
 pub struct MenuBarOutput {
     /// The bar's response.
     pub response: Response,
-    /// A menu of the bar is open.
+    /// A menu of the bar is open once the pass ends: a close the overlay queued (a press outside, a pick) counts.
     pub open: bool,
     /// The titles alone (with "…" when it shows), from the first title's reading start to the last title's end.
     pub titles: Rect,
@@ -293,6 +294,12 @@ pub struct MenuBarOutput {
     /// True in the one pass where a menu of the bar opened while no menu of the bar was open when the pass began. A
     /// rerun pass in the same frame and a switch from one open title to another report false.
     pub opened: bool,
+    /// The title (its position among the titles) whose menu a press with the command modifier (⌘ on macOS, Ctrl
+    /// elsewhere) on it opened in this pass: an app can show that menu differently for this open.
+    pub command_opened: Option<usize>,
+    /// The title (its position among the titles) whose menu is open once the pass ends; none while no menu or the
+    /// overflow menu is open. A switch to another title changes it.
+    pub open_title: Option<usize>,
 }
 
 impl Outcome for MenuBarOutput {
@@ -316,17 +323,33 @@ struct Query(String, u32, bool);
 
 craft_ui_contract::stays!(BarFact);
 
-/// What the bar published for `is_open` and `is_focused`.
+/// The open menu and focus the bar published for the next pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BarFact {
-    open: bool,
+    popup: Option<Id>,
     focused: bool,
 }
 
 /// Whether a menu of a bar is open. The app leaves the keys to it meanwhile: its shortcuts wait until the menu
 /// closes.
 pub fn is_open(ctx: &Context) -> bool {
-    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.open))
+    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.popup.is_some()))
+}
+
+/// Whether the popup shown last pass at `id` is a title's menu, or a submenu opened from one, of a menu bar.
+/// A different popup, a modal, or a menu that has finished closing does not belong to the bar.
+pub fn owns_popup(ctx: &Context, mut id: Id) -> bool {
+    while let Some(entry) = overlay::entry(ctx, id) {
+        if entry.exiting || entry.rank != Rank::Popup || entry.keys != OwnerClass::Menu {
+            return false;
+        }
+        if Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.popup == Some(id))) {
+            return true;
+        }
+        let Some(parent) = entry.parent else { return false };
+        id = parent;
+    }
+    false
 }
 
 /// Whether the keyboard is on a menu bar's titles.
@@ -390,7 +413,13 @@ pub struct MenuBar<'a> {
     /// `ScreenTop`, which hides the app menu's bar. Off by default.
     #[prop]
     in_view: bool,
+    /// The title (its position among the titles) whose menu opens in this pass, closing any other: the app reopens a
+    /// menu it changed (a menu that shows its hidden rows). For a title folded into "…" the overflow menu opens, which
+    /// holds it as a submenu.
+    #[prop]
+    open_menu: Option<usize>,
     open: bool,
+    command_opened: Option<usize>,
     /// The width of every title side by side, from this pass's measure or parts step.
     natural: f32,
     /// A menu opened in this pass while none was open when it began.
@@ -407,7 +436,9 @@ impl<'a> MenuBar<'a> {
             keyboard: true,
             alt_keys: true,
             in_view: false,
+            open_menu: None,
             open: false,
+            command_opened: None,
             natural: 0.0,
             opened: false,
         }
@@ -425,7 +456,7 @@ impl<'a> MenuBar<'a> {
         let refs: Vec<&str> = labels.iter().map(Label::as_str).collect();
         let own: Vec<Option<char>> = self.titles.iter().map(|title| title.mnemonic).collect();
         let folder = env.folder();
-        let marks = if env.shell().os.is_mac() { vec![None; refs.len()] } else { mnemonic::assign_with(&refs, &own, &folder) };
+        let marks = if env.os().is_mac() { vec![None; refs.len()] } else { mnemonic::assign_with(&refs, &own, &folder) };
         refs.iter().zip(marks).map(|(label, mark)| (mnemonic::marked(label, &folder).0, mark)).collect()
     }
 
@@ -438,12 +469,23 @@ impl<'a> MenuBar<'a> {
         if shown == 0 { words.bar_all.as_str().to_owned() } else { words.bar_more.as_str().to_owned() }
     }
 
-    /// Each title's width as its face measures, the face height, and the width of the "…" title, each with the gap
+    /// Each title's widest plain or marked face, the face height, and the width of the "…" title, each with the gap
     /// after it ([`Self::gap`]).
     fn widths(&self, cx: &MeasureCx<'_, Self>) -> (Vec<f32>, f32, f32) {
         let texts = self.texts(&cx.env);
         let gap = Self::gap(cx);
-        let sizes: Vec<Vec2> = texts.iter().map(|(text, _)| cx.face(Self::face(text, false, None))).collect();
+        let sizes: Vec<Vec2> = texts
+            .iter()
+            .map(|(text, mark)| {
+                let plain = cx.face(Self::face(text, false, None));
+                let marked = if self.keyboard {
+                    mark.and_then(|(_, index)| index).map_or(plain, |index| cx.face(Self::face(text, false, Some(index))))
+                } else {
+                    plain
+                };
+                Vec2::new(plain.x.max(marked.x), plain.y.max(marked.y))
+            })
+            .collect();
         let more = cx.face(Self::face(&Self::more_text(&cx.env.words::<MenuWords>(), 1), false, None));
         let height = sizes.iter().map(|size| size.y).fold(more.y, f32::max);
         (sizes.iter().map(|size| size.x + gap).collect(), height, more.x + gap)
@@ -596,6 +638,22 @@ impl Component for MenuBar<'_> {
         if opened.is_none() && !cx.is_focused() {
             focus::forget_bar_return(&cx.core.ctx);
         }
+        // The press on a title toggled its menu before this step: one the command modifier held opened is reported.
+        self.command_opened = (0..found.shown).find(|at| {
+            let press = cx.part_if_declared(TITLE.at(*at as u64)).map(|result| result.press);
+            press.is_some_and(|press| matches!(press.phase, PressPhase::Down { .. }) && press.mods.cmd)
+                && Self::popup(cx, Open::Title(*at), found).is_open(cx)
+        });
+        let request = self.open_menu.and_then(|at| match at < found.shown {
+            true => Some(Open::Title(at)),
+            false => (at < self.titles.len() && found.more).then_some(Open::More),
+        });
+        if let Some(target) = request
+            && opened != Some(target)
+        {
+            Self::open_only(cx, &slots, found, target);
+        }
+        let opened = Self::opened(cx, &slots, found);
         for key in keys {
             match key {
                 MenuKey::Letter(letter) => {
@@ -635,7 +693,8 @@ impl Component for MenuBar<'_> {
         });
         self.opened = opened.is_some() && !began_open;
         self.open = opened.is_some();
-        Facts::<BarFact>::register(&cx.ctx, BarFact { open: self.open, focused: cx.is_focused() });
+        let popup = opened.map(|slot| Self::popup(cx, slot, found).id());
+        Facts::<BarFact>::register(&cx.ctx, BarFact { popup, focused: cx.is_focused() });
     }
 
     /// The open title's menu below it: the caller's body, with the help search above it in the Help menu. The
@@ -714,7 +773,13 @@ impl Component for MenuBar<'_> {
                                         .collect()
                                 };
                                 for entry in &listed {
-                                    let row = MenuItem::command(entry.command().clone()).label(entry.label().clone());
+                                    // An entry's label is the text its menu row shows, not markup: its `&` marks no letter.
+                                    // An entry without one leaves the row its command's label.
+                                    let row = MenuItem::command(entry.command().clone());
+                                    let row = match cx.env.resolve(entry.label()) {
+                                        Label::Empty => row,
+                                        label => row.label(mnemonic::literal(label.as_str())),
+                                    };
                                     if entry.path().is_empty() {
                                         row.show(ui)
                                     } else {
@@ -802,8 +867,15 @@ impl Component for MenuBar<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> MenuBarOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> MenuBarOutput {
         let found = declared(&cx);
+        // The overlay may have closed the menu since `update` (a press outside it, a pick): the state it leaves.
+        let shown = Self::opened(&mut cx, &Self::slots(found), found);
+        let open = shown.is_some();
+        let open_title = match shown {
+            Some(Open::Title(at)) => Some(at),
+            _ => None,
+        };
         let texts = self.texts(&cx.env);
         // A title in the overflow menu has no part rect, so it records nothing.
         for (at, title) in self.titles.iter().enumerate().take(found.shown) {
@@ -816,6 +888,14 @@ impl Component for MenuBar<'_> {
         let rects = Self::slots(found).into_iter().filter_map(|slot| cx.part_if_declared(Self::slot_part(slot)).map(|result| result.rect));
         let start = if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.left_top() };
         let titles = rects.reduce(Rect::union).unwrap_or_else(|| Rect::from_min_size(start, Vec2::ZERO));
-        MenuBarOutput { response: cx.response.clone(), open: self.open, titles, natural: self.natural, opened: self.opened }
+        MenuBarOutput {
+            response: cx.response.clone(),
+            open,
+            titles,
+            natural: self.natural,
+            opened: self.opened,
+            command_opened: self.command_opened,
+            open_title,
+        }
     }
 }

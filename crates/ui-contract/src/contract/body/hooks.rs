@@ -10,8 +10,8 @@ use super::regions::{
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
-    Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset, scroll_of, scroll_strip_height,
-    strips_of, view_within,
+    ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset,
+    overflows_by_less_than_a_view, past_end_room, placed_offset, scroll_of, scroll_strip_height, strips_of, view_within,
 };
 use super::size::MeasureKey;
 use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PassOf};
@@ -20,6 +20,7 @@ use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
 use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
+use crate::contract::overlay::{Anchor, Place};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
 use crate::layout::{self};
@@ -27,7 +28,7 @@ use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
-use crate::runtime::egui::{alloc, areas, child, repaint, response, style};
+use crate::runtime::egui::{alloc, areas, child, repaint, response, sizing, style};
 use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -39,11 +40,29 @@ use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_thickness, surfa
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
-use egui::emath::GuiRounding as _;
 use egui::layers::ShapeIdx;
 use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
 use std::sync::Arc;
+
+/// Whether `layout` has no wrapping, non-start row alignment, or grid measurements of its own.
+fn fixed_layout_ok(body_layout: &layout::BodyLayout) -> bool {
+    matches!(body_layout, layout::BodyLayout::Stack | layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+}
+
+/// Persists whether a `fixed_extent` container has been measured once and whether its body layout needs
+/// measuring records (`measure_sharing`, row line/shrink, content columns, first-line alignment, centered/end/spread/wrap rows, or grids).
+#[derive(Clone, Copy, Default)]
+struct FixedExtentProbe {
+    measured: bool,
+    needs_measure: bool,
+    is_row: bool,
+    least_height: Option<crate::contract::LeastHeight>,
+    /// Minimum room along the shared axis needed by a single filling child (`0.0` when unconstrained).
+    min_fill: f32,
+    /// Measured `(shared_height, (centre, height))` for an unwrapped `Start` `Row` when the shortcut skips `record_line`.
+    row_line: Option<(f32, Vec2)>,
+}
 
 /// The layout inputs and measured regions of a settled end-region footer.
 #[derive(Clone, PartialEq)]
@@ -225,10 +244,13 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn parts(&mut self, _comp: &mut C, rect: Rect, pcx: &mut PartsCx<'_, C>) {
-        self.parts_in(rect, pcx);
+        self.scroll_wheel = self.parts_in(rect, pcx);
     }
 
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
+        if let Some((taker, reset_room)) = self.scroll_wheel.take() {
+            wheel::register_scroll_body(&cx.core.ctx, taker, reset_room, cx.core.clip);
+        }
         self.reorder_keys(comp.props(Internal::new()), cx.core);
     }
 
@@ -287,12 +309,31 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
-        let mounted = crate::contract::mount::host(props, &at, self.open, at.label, moving);
+        let resolved = panel_anchored(props, at.env.panel_rect);
+        let props = resolved.as_ref().unwrap_or(props);
+        let sized = self.body_sized(props, at.size);
+        let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
         if mounted.exiting {
             self.exiting = true;
             self.open = true;
         }
         mounted.host
+    }
+
+    /// `props` with the default body size of its layer (`Overlay::body_size`) made the layer's default size: the
+    /// regions this pass measured, laid around that body, and what `measured` (the container's size) holds past the
+    /// regions it measured, its padding. `None` for a layer with no default body size or a default size of its own.
+    fn body_sized(&self, props: &ContainerProps, measured: Vec2) -> Option<ContainerProps> {
+        let body = overlay_of(props).filter(|overlay| overlay.size.is_none()).and_then(|overlay| overlay.body_size)?;
+        let (header, footer, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_footer, self.measured_end.unwrap_or(Vec2::ZERO));
+        let took = self.regions_size(props, self.measured_body.unwrap_or(Vec2::ZERO), header, footer, end);
+        let size = self.regions_size(props, body, header, footer, end) + (measured - took).max(Vec2::ZERO);
+        let mut sized = props.clone();
+        match &mut sized.mount {
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.size = Some(size),
+            _ => return None,
+        }
+        Some(sized)
     }
 
     fn dismissed_in(&mut self, pass: &mut dyn ContainerPass<'_>, why: CloseReason) {
@@ -319,7 +360,7 @@ impl BodyHooks<'_> {
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
-        self.given = self.given_axes(props, env, at);
+        self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
         self.scroll_room = self.passes_scroll_room(props, (ui, env), at);
         self.least_width = self.least_width_of(props, env, scx.tokens);
@@ -370,10 +411,10 @@ impl BodyHooks<'_> {
         let (vertical, pad) = (plan.vertical, plan.pad);
         let took = match plan.reused {
             Some(reused) => self.take_reused(&plan, reused),
-            // A share of a scrolling view is laid out as given while the content fits it, so the children that fill
-            // share it; taller, the body takes its content height (the children that fill at their least) and the view
-            // scrolls.
-            None if plan.scrolled_share => self.measure_share(pass, at, &plan),
+            // A share of a scrolling view is laid out as given, so the children that fill share it as the real run
+            // shows them; content taller than the share (the children that fill at their least) takes its height and
+            // the view scrolls.
+            None if plan.scrolled_share => self.measure_run(pass, at, plan.key, None),
             // A capped body takes its content height while that fits its room. Taller, the run is taken back and the body
             // is laid out as given the room, at the footer and header this run measured, so the children that fill share
             // it; its record of the content height lets later runs of the pass and kept transcripts lay it out the same.
@@ -395,6 +436,72 @@ impl BodyHooks<'_> {
         self.shown_closed = fading;
         self.takes_room = false;
         self.flow_unbounded = false;
+        self.fixed_shortcut = false;
+        if props.fixed_extent
+            && !layer
+            && self.open
+            && props.header.is_none()
+            && props.footer.is_none()
+            && props.end.is_none()
+            && props.label.is_none()
+            && !props.label_column
+            && scroll_of(&props).is_none()
+            && fixed_layout_ok(&props.layout)
+            && !matches!(props.mount, Mount::Pane(crate::contract::ShellPane { content_extent: true, .. }))
+            && !at.place.content_column
+            && at.place.first_line.is_none()
+            && !(matches!(props.layout, layout::BodyLayout::Row { .. }) && at.place.row_line.is_some())
+        {
+            let probe = MemoryStage::peek_session::<FixedExtentProbe>(&ctx, sub(id, "fixed_probe"));
+            let is_row = matches!(props.layout, layout::BodyLayout::Row { .. });
+            if probe.measured && !probe.needs_measure && probe.is_row == is_row && probe.least_height == props.least_height {
+                let room = match &props.mount {
+                    Mount::Pane(crate::contract::ShellPane { at: Some(rect), .. }) => rect.size(),
+                    _ => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
+                };
+                let inline = matches!((at.at, &props.mount), (ShowAt::Flow, Mount::Inline));
+                let given = self.given_axes(&props, at.place, at.at, None);
+                let shared_axis = inline
+                    && [(craft_behavior::Axis::X, given.0), (craft_behavior::Axis::Y, given.1)]
+                        .into_iter()
+                        .any(|(axis, is_given)| is_given && crate::layout::fill_share(at.place, axis).is_some());
+                if given == (true, true) && !shared_axis && room.x.is_finite() && room.y.is_finite() {
+                    let (prev_room, prev_given, prev_fixed_height) = (self.room, self.given, self.fixed_height);
+                    self.room = room;
+                    self.given = given;
+                    self.fixed_height = self.fixed_height(&props, at.at);
+                    let pad = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
+                    let body_room = (room - pad).max(Vec2::ZERO);
+                    let fill_room = match &props.layout {
+                        layout::BodyLayout::Stack => body_room.y,
+                        layout::BodyLayout::Row { .. } => body_room.x,
+                        _ => f32::INFINITY,
+                    };
+                    let line_ok = match &props.layout {
+                        layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start } => {
+                            probe.row_line.is_some_and(|(shared, _)| (body_room.y - shared).abs() <= 0.5)
+                        }
+                        _ => true,
+                    };
+                    if line_ok && (probe.min_fill <= 0.0 || fill_room >= probe.min_fill) {
+                        if matches!(props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+                            && let Some((shared, took)) = probe.row_line
+                        {
+                            layout_memory::emit_record(
+                                &ctx,
+                                sub(sub(id, "layout"), "line"),
+                                layout_memory::Measured::new(Vec2::new(0.0, shared), took),
+                            );
+                        }
+                        self.takes_room = true;
+                        self.fixed_shortcut = true;
+                        self.measured_body = Some(body_room);
+                        return self.extent_in(comp.view().container_props(), at.ui, at.place, at.at, id, at.scx);
+                    }
+                    (self.room, self.given, self.fixed_height) = (prev_room, prev_given, prev_fixed_height);
+                }
+            }
+        }
         let fit_id = sub(id, "footer fit");
         let reflow = footer_in_end(&props) && comp.view().reflow_labels().is_some();
         let mut cached = if reflow { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
@@ -402,6 +509,7 @@ impl BodyHooks<'_> {
         let mut column = Vec2::ZERO;
         let mut settled = false;
         let mut fit = None;
+        let mut window = None;
         loop {
             let mut run = || {
                 let squeezed = self.squeezed;
@@ -411,13 +519,14 @@ impl BodyHooks<'_> {
                     let mut stage = MemoryStage::open_peek(&ctx, id);
                     let mut fresh = self.measuring_hooks(fading);
                     fresh.squeezed = squeezed;
-                    comp.measuring_run(&mut fresh, at, &mut stage);
+                    let extent = comp.measuring_run(&mut fresh, at, &mut stage);
                     let (takes_room, flow_unbounded, band) = (fresh.takes_room, fresh.flow_unbounded, fresh.footer_band);
                     drop(fresh);
                     self.takes_room = takes_room;
                     self.flow_unbounded = flow_unbounded;
                     // The real run places the regions by the band the measuring run kept.
                     self.footer_band = band;
+                    window = Some(extent);
                 }
                 self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
                 let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
@@ -440,7 +549,7 @@ impl BodyHooks<'_> {
                         let shown = MemoryStage::peek::<Vec<Label>>(&ctx, sub(id, "footer labels"));
                         if shown == labels { labels } else { labels.into_iter().chain(shown).collect() }
                     },
-                    key: self.measure_key(at.env, at.width),
+                    key: self.measure_key(at.env, at.width, &ctx, id),
                     room: self.room,
                     screen: ctx.content_rect().size(),
                     frame,
@@ -488,6 +597,13 @@ impl BodyHooks<'_> {
                     *stage.shown::<Option<FooterFit>>(fit_id) = fit;
                     stage.write_back();
                 }
+                // A window sized by its content takes the whole container as the measuring run sized it, recorded before
+                // the host opens or keeps the window in this pass. The regions' sizes in the window would not serve: the
+                // container fills the window there, so a size taken from them follows the window's own.
+                if let Some(window) = window.filter(|_| self.window_from_content) {
+                    let whole = crate::contract::steps::padded(comp.style(), window, at.resolved);
+                    crate::contract::steps::record_window_size(&ctx, id, whole);
+                }
                 return extent;
             }
         }
@@ -528,6 +644,7 @@ impl BodyHooks<'_> {
                 let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1, weight);
                 Vec2::new(size.x, at_least_line(self.least_line(props, place), ui, place, height))
             }
+            Sizing::Content if super::size::submenu_in_vertical_slot(props, ui.ctx(), id) => size.min(ui.available_size()),
             Sizing::Content => size,
             // The role's width, and the height as `Fill` takes it.
             Sizing::RoleWidth(role) => {
@@ -566,18 +683,15 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, ui.ctx(), id, tokens);
         let inner = self.inner_rect(&props, tokens, content, band);
-        let regions = self.regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(
-            &props,
-            content.min.y,
-            band,
-        );
+        let room = self.room_size(&props, ui.ctx(), id, rect, inner);
+        let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(&props, content.min.y, band);
         let mut slots =
             header.map_or_else(PartSlots::default, |(header, parts)| self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl).1);
         slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
         Some(std::rc::Rc::new(slots))
     }
 
-    fn parts_in(&mut self, rect: Rect, pcx: &mut dyn BodyParts<'_>) {
+    fn parts_in(&mut self, rect: Rect, pcx: &mut dyn BodyParts<'_>) -> Option<(WheelTaker<Id>, WheelRoom)> {
         let props = Arc::clone(&self.props);
         let here = pcx.at();
         let ctx = here.ui.ctx().clone();
@@ -586,12 +700,13 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, &ctx, here.id, tokens);
         let inner = self.inner_rect(&props, tokens, here.content_rect, band);
-        let room = self.room_size(rect, inner);
+        let room = self.room_size(&props, &ctx, here.id, rect, inner);
         let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(
             &props,
             here.content_rect.min.y,
             band,
         );
+        let mut scroll_wheel = None;
         let scroll = scroll_of(&props);
         if self.open && scroll.is_some() {
             let at = regions.body;
@@ -620,8 +735,9 @@ impl BodyHooks<'_> {
                 // A positive wheel moves the offset back on y, and on x in left-to-right flow.
                 let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
                 if vertical || horizontal {
-                    wheel::register(
-                        &ctx,
+                    let reset_extent = Vec2::new(max.x as f32, max.y as f32);
+                    let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
+                    scroll_wheel = Some((
                         WheelTaker::new(here.id, at)
                             .vertical(vertical)
                             .horizontal(horizontal)
@@ -629,7 +745,8 @@ impl BodyHooks<'_> {
                             .gated(here.scope.wheel == crate::runtime::env::WheelScope::Gated)
                             .notch(notch)
                             .room(WheelRoom::new(positive, negative)),
-                    );
+                        WheelRoom::new(reset_positive, reset_extent - reset_positive),
+                    ));
                 }
             }
         }
@@ -645,6 +762,7 @@ impl BodyHooks<'_> {
         }
         Self::move_parts(&props, &regions, rect, self.mode.held(), pcx);
         self.pane_grip = Self::pane_grip(&props, rect, pcx);
+        scroll_wheel
     }
 
     fn updated_in(&mut self, pass: &mut dyn ContainerPass<'_>) {
@@ -712,9 +830,12 @@ impl BodyHooks<'_> {
         self.close_label(&mut plan);
         // The end region's controls are not the label's: the real run shows them once the label scope closed, as the
         // measuring run did before it opened.
+        // An end region that shows no control (a field's that only keeps its column group's trailing width) leaves
+        // the label naming the one control alone.
         if plan.real && plan.is_open && props.end.is_some() {
+            let before = scope::controls_registered(&plan.ctx);
             self.end_step(pass, ui, &mut plan);
-            if props.label.is_some() {
+            if props.label.is_some() && scope::controls_registered(&plan.ctx) != before {
                 scope::name_the_container(&plan.ctx, plan.id);
             }
         }
@@ -800,6 +921,9 @@ impl BodyHooks<'_> {
     }
 
     fn record_in(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id) {
+        // A reset the body asked for while it ran (`reset_scroll`) is in context data until this stage first takes the
+        // scroll slot, which the writes below may do: read it first.
+        let reset_requested = !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending;
         if let Some(size) = self.body_size {
             crate::contract::steps::record_body_size(ctx, &self.props.mount, id, size);
         }
@@ -823,6 +947,9 @@ impl BodyHooks<'_> {
                 layout_memory::ask_discard(ctx);
             }
             state.extent = (extent.x, extent.y);
+            if let Some(starts) = self.child_starts.take() {
+                state.starts = starts;
+            }
         }
         if self.extent.is_some() || self.view.is_some() {
             stage.shown::<BodyView>(sub(id, "view")).view = self.view.map(|view| [view.min.x, view.min.y, view.max.x, view.max.y]);
@@ -833,6 +960,50 @@ impl BodyHooks<'_> {
         if self.moved {
             let at_end = self.last.view.map(rect_of).is_some_and(|view| self.offset.y >= f64::from(self.last_extent.1 - view.height()) - 0.5);
             stage.session::<ScrollState>(sub(id, "scroll")).follow_end = Some(at_end);
+        }
+        if !self.props.fixed_extent {
+            if MemoryStage::peek_session::<FixedExtentProbe>(ctx, sub(id, "fixed_probe")).measured {
+                stage.session::<FixedExtentProbe>(sub(id, "fixed_probe")).measured = false;
+            }
+        } else if self.open {
+            let layout_id = sub(id, "layout");
+            let unmeasured_share = crate::runtime::pass_state::with::<crate::layout::body::FillCounts, _>(ctx, |counts| {
+                counts.0.remove(&sub(layout_id, "needs_share")).is_some()
+            });
+            if !self.fixed_shortcut || unmeasured_share {
+                let layout_needs = !fixed_layout_ok(&self.props.layout);
+                let share_needs = layout_memory::measured(ctx, sub(layout_id, "share")).is_some_and(|found| found.took.y > 0.0 && found.took.x > 0.0)
+                    || layout_memory::measured(ctx, sub(layout_id, "share_hits")).is_some_and(|found| found.took.x >= 2.0);
+                let row_needs = layout_memory::measured(ctx, sub(layout_id, "row_deps")).is_some_and(|found| found.took.x >= 2.0)
+                    || layout_memory::measured(ctx, sub(layout_id, "row_shrink")).is_some_and(|found| found.took.x > 0.0);
+                let min_fill = layout_memory::measured(ctx, sub(layout_id, "share_least")).map_or(0.0, |found| found.took.x);
+                let is_row = matches!(self.props.layout, layout::BodyLayout::Row { .. });
+                let row_line = matches!(self.props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+                    .then(|| layout_memory::measured(ctx, sub(layout_id, "line")))
+                    .flatten()
+                    .map(|found| (found.room.y, found.took));
+                let state = stage.session::<FixedExtentProbe>(sub(id, "fixed_probe"));
+                state.measured = true;
+                state.needs_measure = unmeasured_share || layout_needs || share_needs || row_needs;
+                state.is_row = is_row;
+                state.least_height = self.props.least_height;
+                state.min_fill = min_fill;
+                state.row_line = row_line;
+            }
+        }
+        // The body may have reset itself while this stage held its old scroll state. Apply that request after all
+        // ordinary writes, so neither its offset, content anchor nor glide can bring the old reading position back.
+        if reset_requested || (!stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending) {
+            pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
+            let state = stage.session::<ScrollState>(sub(id, "scroll"));
+            let reset_pending = !self.open_at_read || crate::runtime::overlay::drawing_exiting(ctx);
+            *state = ScrollState { reset_pending, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+            if !reset_pending {
+                sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+                if !ctx.will_discard() {
+                    repaint::request(ctx);
+                }
+            }
         }
     }
 }
@@ -875,7 +1046,7 @@ impl BodyHooks<'_> {
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
-        self.least_width = least_of(&env.tokens, props.least_width);
+        self.least_width = least_of(&env.tokens, props.least_width).max(props.least_points);
         self.most_width = most_of(&env.tokens, props.most_width);
         let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
         if !matches!(props.mount, Mount::Inline | Mount::Pane(_))
@@ -903,6 +1074,12 @@ impl BodyHooks<'_> {
             _ => Presence { t: f32::from(u8::from(self.open)), visible: self.open, exiting: false },
         };
         self.mode = stage.session::<WindowMode>(sub(id, "window_mode")).clone();
+        self.window_from_content = match &props.mount {
+            Mount::Viewport { fallback, spec } => {
+                windows::mount_window(&ctx, id, spec.as_ref()) && crate::contract::mount::window_sized_by_content(fallback)
+            }
+            _ => false,
+        };
         self.fixed = match &props.mount {
             Mount::FullWindow => true,
             // A viewport whose fallback covers the window is fixed in both modes, as a full-window mount is: its body
@@ -910,12 +1087,20 @@ impl BodyHooks<'_> {
             Mount::Viewport { fallback, .. } if fallback.is_full_window() => true,
             Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()) => true,
             Mount::Layer(_) | Mount::Viewport { .. } => {
+                // A default body size counts as a default size: the host shows the layer at a rect of its own
+                // (`host_in`), so the container fills it, as one with `Overlay::size` does.
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
-                    let screen = crate::contract::overlay::screen_for(&ctx, env, overlay);
-                    shown_placement(&ctx, id, save.as_ref(), overlay, None, screen, &env.tokens)
+                    let overlay = overlay.sized_by_body();
+                    let screen = crate::contract::overlay::screen_for(&ctx, env, &overlay);
+                    shown_placement(&ctx, id, save.as_ref(), &overlay, None, screen, &env.tokens)
                 });
-                // A layer the user sized takes that size, at its saved position or where its anchor places it.
-                placement.size.is_some()
+                // A layer the user sized takes that size, at its saved position or where its anchor places it. A
+                // resizable layer that opens at its default size (`Overlay::opening_size`) is shown at that size before
+                // any resize (`LayerHost`), so its body fills that size too instead of the room its anchor leaves.
+                let opens_sized = overlay_of(props).is_some_and(|overlay| {
+                    overlay.opens_at_size && overlay.size.is_some() && overlay.fit == crate::contract::overlay::OverlayFit::Resizable
+                });
+                placement.size.is_some() || opens_sized
             }
             _ => false,
         };
@@ -923,20 +1108,30 @@ impl BodyHooks<'_> {
         self.strip = scroll_strip_height(&env.tokens);
         self.row = env.tokens.size.control.md;
         let Some(scroll) = scroll else { return };
-        // A scrolled body of a layer, or in one, starts at the top at every opening of the layer, as at its first.
+        // A layer opening resets saved scrolling unless the body already has an explicit reset.
         let opening = match props.mount {
             Mount::Layer(_) => crate::runtime::overlay::appears(&ctx, id, false),
             _ => crate::runtime::overlay::drawing_parent(&ctx).is_some_and(|layer| crate::runtime::overlay::opening(&ctx, layer)),
         };
-        if opening && bound_scroll.is_none() {
+        // A reset still pending from `reset_scroll` (held while the layer exits) is not reset again on opening; it ends
+        // once the body shows open again.
+        let pending = MemoryStage::peek_session::<ScrollState>(&ctx, sub(id, "scroll")).reset_pending;
+        let reset = opening && bound_scroll.is_none() && !pending;
+        if reset {
             *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
         }
-        self.last_extent = stage.session::<ScrollState>(sub(id, "scroll")).extent;
+        if pending && self.open && !stage.is_peek() && !crate::runtime::overlay::drawing_exiting(&ctx) {
+            crate::runtime::memory::with_session::<ScrollState, _>(&ctx, sub(id, "scroll"), |state| state.reset_pending = false);
+        }
+        // The read step peeks the state and leaves it in context data: the body's own measuring runs (`past_end_start`)
+        // and the reads of its regions (`BodyCx::child_at_view_start`) read it there during the run. The update and
+        // record steps write it through the stage.
+        let state = MemoryStage::peek_session::<ScrollState>(&ctx, sub(id, "scroll"));
+        self.last_extent = state.extent;
         self.scroll_bound = bound_scroll.is_some();
         let held = match bound_scroll {
             Some(pos) => pos,
             None => {
-                let state = stage.session::<ScrollState>(sub(id, "scroll"));
                 self.anchor = state.anchor;
                 ScrollPos { x: state.offset.0, y: state.offset.1 }
             }
@@ -982,12 +1177,23 @@ impl BodyHooks<'_> {
         }
         // A move of the area's own ends a glide; a child reveal starts one. A running glide moves the offset toward
         // its aim. What was stored is what the write-back compares with, so a glide a move ended is cleared there.
-        let stored = stage.session::<ScrollState>(sub(id, "scroll")).glide;
+        let stored = state.glide;
         self.glide = if self.moved { None } else { stored };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
             self.glide = Some(Glide { child, to: None, running: false });
         }
         self.glide_at_read = stored;
+        // A glide that starts or ends here is in the area's state at once, not only after the run: the regions of this
+        // pass read it (`BodyCx::gliding`). The store takes the write unless the stage holds the slot it just reset.
+        if !quiet && !stage.is_peek() && self.glide != stored {
+            let glide = self.glide;
+            if reset {
+                stage.session::<ScrollState>(sub(id, "scroll")).glide = glide;
+            } else {
+                crate::runtime::memory::with_session::<ScrollState, _>(&ctx, sub(id, "scroll"), |state| state.glide = glide);
+            }
+            self.glide_at_read = glide;
+        }
         if let Some(glide) = self.glide.as_mut()
             && let Some(to) = glide.to
             && (glide.running || !quiet)
@@ -998,13 +1204,18 @@ impl BodyHooks<'_> {
                 glide.running = true;
             }
             let at = driver.anim("glide", to, spec::FOLLOW);
+            // The aim is worked out again after each run from where the child was placed, and children are placed on
+            // whole pixels: it moves by a fraction of a point as the offset nears it, so the two may never be equal.
+            // Within a pixel of the aim the child is where it will be, and the glide ends there.
+            let pixel = 1.0 / ctx.pixels_per_point();
+            let at = if (at - to).abs().max_elem() < pixel { to } else { at };
             self.offset = ScrollPos { x: f64::from(at.x), y: f64::from(at.y) };
             self.moved = true;
             if at == to {
                 self.glide = None;
             }
         }
-        let follows = stage.session::<ScrollState>(sub(id, "scroll")).follow_end.unwrap_or(true);
+        let follows = state.follow_end.unwrap_or(true);
         self.follows_end = scroll.anchor == crate::contract::ScrollAnchor::End && follows;
         if self.follows_end && !self.moved {
             self.offset.y = f64::from((self.last_extent.1 - view.y).max(0.0));
@@ -1048,7 +1259,7 @@ impl BodyHooks<'_> {
             }
             let moved = Vec2::new((offset.x - from.x) as f32, (offset.y - from.y) as f32);
             let moved = Vec2::new(if rtl { -moved.x } else { moved.x }, moved.y);
-            crate::contract::Focus::reveal(core, rect.translate(-moved).intersect(view));
+            core.forwarded_reveal = Some(rect.translate(-moved).intersect(view));
         }
         // AccessKit Expand, Collapse and Click reach a collapsible container as an activation: it folds or unfolds.
         if props.collapse.is_some() && core.activation().is_some_and(|activation| activation.by_key) {
@@ -1082,60 +1293,90 @@ impl BodyHooks<'_> {
         let (layer, rect) = self.begin_measure_run(at, pass.core_mut(), padding);
         let mut values = AppValues::default();
         pass.content_env(&mut values);
-        // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
-        // scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
-        // bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
-        // shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
-        // fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
-        // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
-        // run when it fits there: wrapped text that the lane pushed onto another line shows no bar.
         if let Some(scroll) = scroll_of(&self.props) {
-            let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
-            let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
-            (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
-            if no_room_taken {
-                self.sweeps(pass, at, (layer, rect), &values);
-                (self.view_moves, self.lane_overflows) = (None, None);
-            } else {
-                let ctx = at.ui.ctx().clone();
-                let (outcome, _) = crate::contract::draft(
-                    &ctx,
-                    || {
-                        self.sweeps(pass, at, (layer, rect), &values);
-                        (self.view_moves.take(), self.lane_overflows.take())
-                    },
-                    |(moves, lane)| moves.is_none() && lane.is_none(),
-                );
-                let overflow = match outcome {
-                    (Some(extent), _) => Some(extent),
-                    (None, Some((x, _))) => {
-                        // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
-                        // leaves the view with the lane and runs again beside it.
-                        self.last_extent = (x, 0.0);
-                        crate::contract::draft(
-                            &ctx,
-                            || {
-                                self.sweeps(pass, at, (layer, rect), &values);
-                                self.lane_overflows = None;
-                                self.view_moves.take()
-                            },
-                            Option::is_none,
-                        )
-                        .0
-                    }
-                    (None, None) => None,
-                };
-                if let Some(extent) = overflow {
-                    self.last_extent = extent;
-                    self.sweeps(pass, at, (layer, rect), &values);
-                    (self.view_moves, self.lane_overflows) = (None, None);
-                }
-            }
+            self.scrolled_sweeps(pass, at, (layer, rect), &values, scroll);
         } else {
             (self.last_extent, self.view_moves, self.lane_overflows) = ((0.0, 0.0), None, None);
             self.sweeps(pass, at, (layer, rect), &values);
         }
         self.end_measure_run(at, pass.core().id, key, content)
+    }
+
+    /// A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
+    /// scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
+    /// bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
+    /// shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
+    /// fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
+    /// vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
+    /// run when it fits there: wrapped text that the lane pushed onto another line shows no bar. A body that overflowed
+    /// by less than a view in the last pass asks the full width first: content that overflows there too then runs once
+    /// more, beside the lane, and content that fits there runs as if it had not asked.
+    // Kept out of `measure_run`, whose frame is on the stack of every body: only a scrolling body holds these locals.
+    #[inline(never)]
+    fn scrolled_sweeps(
+        &mut self,
+        pass: &mut dyn ContainerPass<'_>,
+        at: &Measuring<'_, '_>,
+        (layer, rect): (areas::LayerKey, Rect),
+        values: &AppValues,
+        scroll: Scroll,
+    ) {
+        let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
+        let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
+        let asks = overflows_by_less_than_a_view(at.ui.ctx(), pass.core().id, scroll, self.last_extent.1);
+        (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
+        if no_room_taken {
+            self.sweeps(pass, at, (layer, rect), values);
+            (self.view_moves, self.lane_overflows) = (None, None);
+            return;
+        }
+        let ctx = at.ui.ctx().clone();
+        let mut over = None;
+        if asks {
+            self.last_extent = (0.0, 0.0);
+            (over, _) = crate::contract::draft(
+                &ctx,
+                || {
+                    self.sweeps(pass, at, (layer, rect), values);
+                    self.lane_overflows = None;
+                    self.view_moves.take()
+                },
+                |_| false,
+            );
+            self.last_extent = over.unwrap_or((assume, assume));
+        }
+        let (outcome, _) = crate::contract::draft(
+            &ctx,
+            || {
+                self.sweeps(pass, at, (layer, rect), values);
+                (self.view_moves.take(), self.lane_overflows.take())
+            },
+            |(moves, lane)| moves.is_none() && (lane.is_none() || over.is_some()),
+        );
+        let overflow = match outcome {
+            (Some(extent), _) => Some(extent),
+            (None, Some((x, _))) if over.is_none() => {
+                // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
+                // leaves the view with the lane and runs again beside it.
+                self.last_extent = (x, 0.0);
+                crate::contract::draft(
+                    &ctx,
+                    || {
+                        self.sweeps(pass, at, (layer, rect), values);
+                        self.lane_overflows = None;
+                        self.view_moves.take()
+                    },
+                    Option::is_none,
+                )
+                .0
+            }
+            (None, _) => None,
+        };
+        if let Some(extent) = overflow {
+            self.last_extent = extent;
+            self.sweeps(pass, at, (layer, rect), values);
+            (self.view_moves, self.lane_overflows) = (None, None);
+        }
     }
 
     /// The measuring run's sweeps of the regions at the view it lays the content out for.
@@ -1280,7 +1521,8 @@ impl BodyHooks<'_> {
             let outer = (self.regions_size(&props, body, header, footer, end) + pad).x;
             reached.forward(ctx, |columns, past| if row { outer - columns } else { past + outer - body.x });
         }
-        layout_memory::end_measure(ctx, id, key);
+        let placement = key.placement();
+        layout_memory::end_measure(ctx, id, key, placement);
         let body = if self.open { self.body_size.unwrap_or(Vec2::ZERO) } else { Vec2::ZERO };
         let (header, footer, end) =
             (self.header_size.unwrap_or(Vec2::ZERO), self.footer_size.unwrap_or(Vec2::ZERO), self.end_size.unwrap_or(Vec2::ZERO));
@@ -1396,8 +1638,8 @@ struct ScrollRegion {
 }
 
 /// The `Ui` a measuring run lays a transformed body out in: on the body layer the real run shows it on.
-fn measure_layer_ui(ui: &mut Ui, id: Id, body_rect: Rect) -> Box<Ui> {
-    Box::new(alloc::child(ui, UiBuilder::new().layer_id(areas::body_layer(ui.layer_id(), id)).max_rect(body_rect)))
+fn measure_layer_ui(ui: &mut Ui, layer: areas::Layer, body_rect: Rect) -> Box<Ui> {
+    Box::new(alloc::child(ui, UiBuilder::new().layer_id(layer).max_rect(body_rect)))
 }
 
 /// The body region's `Ui` at `at` in `parent`, with the gap between its children and the clip of an opening body. It
@@ -1416,6 +1658,41 @@ fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
         body_ui.set_clip_rect(at.intersect(body_ui.clip_rect()));
     }
     body_ui
+}
+
+/// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into `panel_rect`, the rect of
+/// the panel the container's caller runs in, in that caller's layer space, which is the opener's: the host places the
+/// layer from it as from any rect anchor. `None` when nothing names `Anchor::Panel` or no panel encloses the caller;
+/// the variant then hangs from the opener's rect (`resolve_anchor`). `Opener::new` sees only the opener's response,
+/// so this is the first step that holds both the layer's overlay and the caller's env.
+fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<ContainerProps> {
+    let panel = panel_rect?;
+    let overlay = overlay_of(props)?;
+    let named = matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. })
+        || overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(|one| one.anchor == Some(Anchor::Panel)));
+    if !named {
+        return None;
+    }
+    let mut resolved = props.clone();
+    let overlay = match &mut resolved.mount {
+        Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay,
+        _ => return None,
+    };
+    if let Place::Anchored { anchor, .. } = &mut overlay.place
+        && *anchor == Anchor::Panel
+    {
+        *anchor = Anchor::Rect(panel);
+    }
+    let to_rect = |anchor: &mut Option<Anchor>| {
+        if *anchor == Some(Anchor::Panel) {
+            *anchor = Some(Anchor::Rect(panel));
+        }
+    };
+    if let Some(opener) = &mut overlay.opener {
+        to_rect(&mut opener.anchor);
+        opener.others.iter_mut().for_each(|other| to_rect(&mut other.anchor));
+    }
+    Some(resolved)
 }
 
 struct BodyFacts<'p> {
@@ -1467,7 +1744,7 @@ impl BodyHooks<'_> {
         let pad = self.pads(props, &env.tokens);
         let band = top_band(props, &ctx, id, &env.tokens);
         let inner = self.inner_rect(props, &env.tokens, core.content_rect, band);
-        let room = self.room_size(rect, inner);
+        let room = self.room_size(props, &ctx, id, rect, inner);
         // A measuring run lays out and measures: it registers no instance, focus body, scroll region or body layer,
         // and claims no room in a parent flow.
         let real = !ui.is_sizing_pass();
@@ -1492,6 +1769,9 @@ impl BodyHooks<'_> {
         let region_env = env.derive(|scoped| {
             self.scope_regions(scoped, props, core, window, values, real);
             scoped.surface = SurfaceKind::under(surface, scoped.surface);
+            if surface == Some(SurfaceKind::Panel) {
+                scoped.panel_rect = Some(rect);
+            }
         });
         // The size and glyph role the container gives its children reach every region: header, body, end region and
         // footer.
@@ -1576,6 +1856,7 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
+            plan.id,
         )
         .with_header_room(keeps_header_room(props).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
@@ -1583,15 +1864,18 @@ impl BodyHooks<'_> {
         // A container that takes its width from its content holds a fill-width child of its header at its measured
         // width and shows it across the header's band in the real run too, as it does in its body.
         let column = !self.wide();
-        let header_env = (!plan.real || column).then(|| {
-            plan.region_env.derive_local(|scoped| {
-                if !plan.real {
-                    scoped.first_line = Some(plan.first.0);
-                }
-                scoped.content_column |= column;
-            })
+        // A header is as high as its content: its band is placed from what the measuring run found, so that run has
+        // no height to give it (a band of none). The room along y is unbounded there, as in a body that scrolls along
+        // y, so a container that fills the header's width (a strip of tabs) takes its content's height in both runs,
+        // not the band's.
+        let header_env = plan.region_env.derive_local(|scoped| {
+            if !plan.real {
+                scoped.first_line = Some(plan.first.0);
+            }
+            scoped.content_column |= column;
+            scoped.unbounded.1 = true;
         });
-        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: header_env.as_ref().unwrap_or(&plan.region_env), gap: plan.gap };
+        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &header_env, gap: plan.gap };
         // A container the header shows marks no body in the scope: only the body below the header is one.
         let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
         let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
@@ -1653,6 +1937,7 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
+            plan.id,
         )
         .with_exiting(self.exiting);
         // The end region shares the body's line, above a scroll bar under the body: its children sit on the
@@ -1724,9 +2009,18 @@ impl BodyHooks<'_> {
         let slot = Rect::from_min_size(Pos2::new(start, body.min.y), Vec2::new(side, height));
         let share = plan.share(false);
         let (comp, core) = pass.split();
-        let mut lead_cx =
-            BodyCx::new(plan.body_id, plan.line_env.view(), plan.resolved, slot, &mut *core.memory, &mut plan.open, plan.gate.as_mut(), Some(share))
-                .with_exiting(self.exiting);
+        let mut lead_cx = BodyCx::new(
+            plan.body_id,
+            plan.line_env.view(),
+            plan.resolved,
+            slot,
+            &mut *core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+            plan.id,
+        )
+        .with_exiting(self.exiting);
         let lead_env = plan.line_env.derive_local(|scoped| scoped.glyphs = crate::style::GlyphRole::Lead);
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &lead_env, gap: plan.gap };
         let layout = egui::Layout::top_down(egui::Align::Center).with_main_align(egui::Align::Center).with_main_justify(true);
@@ -1802,6 +2096,11 @@ impl BodyHooks<'_> {
         plan.body_env = Some(plan.line_env.derive_local(|scoped| {
             self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
             scoped.inside_label = inside.map(|inside| inside as crate::runtime::env::Held);
+            if props.label.is_some()
+                && let Some(view) = env.lazy.filter(|view| view.whole_rows)
+            {
+                scoped.hold_strip_row(view, view.rect_from(ui, plan.rect));
+            }
             scoped.cell_fills = cell_fills;
             if footer_slot.is_some() {
                 scoped.footer_slot = footer_slot;
@@ -1840,8 +2139,17 @@ impl BodyHooks<'_> {
         };
         let body_rect = plan.body_rect;
         let share = plan.share(false);
-        let mut bcx =
-            BodyCx::new(plan.body_id, body_env.view(), plan.resolved, body_rect, &mut *core.memory, &mut plan.open, plan.gate.as_mut(), Some(share));
+        let mut bcx = BodyCx::new(
+            plan.body_id,
+            body_env.view(),
+            plan.resolved,
+            body_rect,
+            &mut *core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+            plan.id,
+        );
         let mut bars = Vec2::ZERO;
         let mut end = |ui: &mut Ui, bcx: &mut BodyCx<'_>| comp.fill_body_end(ui, bcx);
         self.body_size = match props.transform {
@@ -1863,12 +2171,16 @@ impl BodyHooks<'_> {
         bars: &mut Vec2,
         end: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> Option<Vec2> {
-        if !run.real {
-            return self.run_body(run, &mut measure_layer_ui(ui, run.id, body_rect), body_rect, bcx, bars, end);
-        }
         let parent = ui.layer_id();
         let layer = areas::body_layer(parent, run.id);
         let tf = areas::body_transform(body_rect.min, transform.scale, transform.offset);
+        if !run.real {
+            // Coordinate reads during sizing need the current mapping. Restore it afterward because egui keeps
+            // layer transforms across frames, and a sizing run may never show the layer.
+            return areas::with_layer_transform(run.ctx, layer, tf, || {
+                self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, bcx, bars, end)
+            });
+        }
         if self.props.arena {
             crate::primitives::sensing::set_layer(run.ctx, ArenaId::new(run.id), layer);
         }
@@ -1963,6 +2275,19 @@ impl BodyHooks<'_> {
         bars: &mut Vec2,
     ) -> Option<Vec2> {
         let mut region = self.scroll_region(run, scroll, body_ui, at);
+        // An enclosing field labels the viewport, whose first line stays at its top. The
+        // scrolled descendants would otherwise report a moving baseline and displace the
+        // viewport itself. Labels opened inside the scroll region still line up normally.
+        if run.real && scroll.vertical_on() && self.last_extent.1 > region.seen.height() + 0.5 && scope::in_label(run.ctx) {
+            let env = crate::primitives::text::TextEnv {
+                tokens: &run.env.tokens,
+                direction: run.env.text_direction,
+                ink: crate::style::ink_color(&run.env.tokens, run.env.ink),
+                fonts: crate::fonts::stack_facts(run.ctx),
+            };
+            let line = crate::primitives::TextRun::new("x").layout(run.ctx, &env, f32::INFINITY);
+            scope::record_line(run.ctx, region.seen, Some(region.seen.top() + line.first_baseline), None);
+        }
         let (body, settle) = (&mut *self.body, &self.settle);
         layout::run_body_measured(&mut region.ui, &region.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
             shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), labels, |ui| body(ui, bcx))
@@ -1979,16 +2304,15 @@ impl BodyHooks<'_> {
         let last = Vec2::new(self.last_extent.0, self.last_extent.1);
         let inset = overflow_inset(scroll, last, at.size(), bar);
         let shows = view_within(scroll, last, at, self.strip);
+        let whole_rows = shows != at;
+        // The strips already set the visible bottom edge used for whole-row clipping and reveal.
+        let bottom = if whole_rows { shows.max.y } else { shows.max.y - inset.y };
         let seen = Rect::from_min_max(
             Pos2::new(if rtl { shows.min.x + inset.x } else { shows.min.x }, shows.min.y),
-            Pos2::new(if rtl { shows.max.x } else { shows.max.x - inset.x }, shows.max.y - inset.y),
+            Pos2::new(if rtl { shows.max.x } else { shows.max.x - inset.x }, bottom),
         );
         let (width, height) = (if scroll.horizontal_on() { big } else { seen.width() }, if scroll.vertical_on() { big } else { seen.height() });
-        // The content moves by whole physical pixels on steps of egui's UI rounding, the grids widget rects and paint
-        // are rounded to: a settled run moved with the content then replays where a run would be
-        // (`lazy::keeps_placement`).
-        let ppp = ctx.pixels_per_point();
-        let (x, y) = ((off.x as f32).round_to_pixels(ppp).round_ui(), (off.y as f32).round_to_pixels(ppp).round_ui());
+        let Vec2 { x, y } = placed_offset(off, ctx.pixels_per_point());
         let x = if scroll.horizontal_on() { x } else { 0.0 };
         let min_x = if rtl { seen.max.x - width + x } else { seen.min.x - x };
         let max = Rect::from_min_size(Pos2::new(min_x, seen.min.y - y), Vec2::new(width, height));
@@ -2005,7 +2329,9 @@ impl BodyHooks<'_> {
             owner: id,
             rect: seen.translate(shift),
             content: max,
+            layer: region_ui.layer_id(),
             axes: (scroll.horizontal_on(), scroll.vertical_on()),
+            whole_rows,
             rtl,
             no_room_x: false,
         };
@@ -2036,9 +2362,22 @@ impl BodyHooks<'_> {
         let (ctx, id) = (run.ctx, run.id);
         let ScrollRegion { ui: region_ui, installed, seen, max, shown, bar, lays_out, laid_for, .. } = region;
         Env::restore(ctx, installed);
-        let extent = region_ui.min_rect().size();
-        if lays_out {
-            let placed = crate::runtime::lazy::placed(ctx, id);
+        let content = region_ui.min_rect().size();
+        let placed = lays_out.then(|| crate::runtime::lazy::placed(ctx, id));
+        // The room past the end is measured from the last child's start: this run's where it placed the children, else
+        // the last real run's.
+        let last_start = match &placed {
+            Some(placed) => {
+                let starts = ChildStarts::of(placed, placed_offset(shown, ctx.pixels_per_point()), seen.size());
+                let last = starts.last();
+                self.child_starts = Some(starts);
+                last
+            }
+            None => MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).starts.last(),
+        };
+        // Everything that bounds or sizes the scroll reads the content with that room.
+        let extent = content + past_end_room(scroll, content, seen.size(), last_start);
+        if let Some(placed) = placed {
             crate::contract::run::draw_bar_rules(&region_ui, &placed.line);
             let keeps = !self.scroll_bound && !self.follows_end;
             follow_anchor(ctx, (&placed, scroll, keeps), (extent, seen.size()), (&mut self.offset, self.offset_at_read), &mut self.anchor);
@@ -2083,6 +2422,7 @@ impl BodyHooks<'_> {
         }
         // A measuring run decided the label before the control reported its minimum width: it decides again
         // from the minimum this run recorded, so the extent it measures is the one the real run lays out.
+        let mut read = None;
         if let (false, Some(input)) = (real, plan.label_input.as_mut()) {
             input.control_min = scope::open_control_min(ctx, plan.id);
             // The footer starts under the control column this decision gives, not the one before the control
@@ -2090,8 +2430,15 @@ impl BodyHooks<'_> {
             let placed = label::control_after(ui, env, input);
             (plan.body_rect, plan.label_rect, plan.caption) = (placed.control, placed.label, placed.caption);
             plan.label_extra = label_extra_of(plan.regions.body, plan.body_rect, plan.label_rect, plan.rtl);
+            read = placed.column.filter(|_| scope::open_control_wraps(ctx, plan.id));
         }
         if let Some(size) = &mut self.body_size {
+            // A control that wraps at its width, placed past the group's label column, keeps the lines it measured
+            // while the control is at least as wide as they took: lines broken greedily break the same at any width
+            // from their widest up. A group whose column ends wider than that measures the row again at it.
+            if let Some((column, width)) = &read {
+                layout::note_beside(ctx, column, width + (plan.body_rect.width() - size.x).max(0.0));
+            }
             // A labelled row of a bracketed row reports where its control lies: the bracket runs from it.
             if let (Some(row), Some(_)) = (env.bracket, props.label.as_ref()) {
                 let body = plan.body_rect;
@@ -2165,8 +2512,17 @@ impl BodyHooks<'_> {
         let mut footer_ui = plan.frame().region(ui, "footer", at);
         let share = plan.share(false);
         let (comp, core) = pass.split();
-        let mut bcx =
-            BodyCx::new(plan.body_id, plan.region_env.view(), plan.resolved, at, &mut *core.memory, &mut plan.open, plan.gate.as_mut(), Some(share));
+        let mut bcx = BodyCx::new(
+            plan.body_id,
+            plan.region_env.view(),
+            plan.resolved,
+            at,
+            &mut *core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+            plan.id,
+        );
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
         comp.fill_footer(&mut footer_ui, &mut bcx);
         Env::restore(&plan.ctx, installed);
@@ -2225,6 +2581,7 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
+            plan.id,
         )
         .with_footer_fit(self.squeezed, retry);
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
@@ -2350,7 +2707,7 @@ impl BodyHooks<'_> {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
         };
-        self.given = self.given_axes(&props, at.env, at.at);
+        self.given = self.given_axes(&props, at.env, at.at, at.width);
         self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
@@ -2403,8 +2760,9 @@ impl BodyHooks<'_> {
         }
         // A body that fills both axes its parent gives it takes the room, whatever its contents take: a parent's
         // measuring run does not run them. It measures them in its own real run. A share of a scrolling view is the
-        // least of what it takes: its content may be taller.
-        self.takes_room = self.given == (true, true) && self.room.is_finite() && !scrolled_share;
+        // least of what it takes, and so is a room inside one (`Scoped::room_from_scroll_y`, a mixer's strip): its
+        // content may be taller.
+        self.takes_room = self.given == (true, true) && self.room.is_finite() && !scrolled_share && !at.env.room_from_scroll_y;
         self.flow_unbounded = flows && !bounded.is_finite();
         if at.ui.is_sizing_pass() && self.takes_room {
             return Err(self.room);
@@ -2421,7 +2779,7 @@ impl BodyHooks<'_> {
         let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(&ctx));
         // A record a run of this pass left serves as before; a kept one serves only while the inputs it was measured
         // under hold.
-        let key = self.measure_key(at.env, at.width);
+        let key = self.measure_key(at.env, at.width, &ctx, id);
         // In its column's second sweep a held container measures across the column: its first-sweep record is
         // content-sized.
         let reused = ((self.reuse || at.ui.is_sizing_pass()) && !(self.across && at.ui.is_sizing_pass()))
@@ -2442,15 +2800,6 @@ impl BodyHooks<'_> {
             layout_memory::kept_also_under(&plan.ctx, plan.id, plan.key.clone());
         }
         took
-    }
-
-    /// The measuring run of a share of a scrolling view: as given while the content fits it, else at its content.
-    fn measure_share(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
-        let fits = self.room.y + plan.tolerance;
-        self.given.1 = false;
-        let (content, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y > fits);
-        self.given.1 = true;
-        if kept { content } else { self.measure_run(pass, at, plan.key.clone(), None) }
     }
 
     /// The measuring run of a capped body: its content height while that fits the room, else laid out as given the room.
@@ -2486,7 +2835,9 @@ impl BodyHooks<'_> {
     /// reserves its width before the body is measured again.
     fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
-        let reserve = self.squeezed && footer_in_end(&self.props);
+        // Side actions must be known before retaining the body's width-dependent measurement. Keep the
+        // existing bounded two-run strategy: adaptive footer content cannot create an unbounded retry loop.
+        let reserve = footer_in_end(&self.props);
         let (took, kept) =
             crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y <= fits && !reserve);
         if kept {
@@ -2518,7 +2869,7 @@ impl BodyHooks<'_> {
         Box::new(BodyHooks {
             save: self.save.clone(),
             layer: self.layer,
-            fixed: self.fixed,
+            fixed: self.fixed && !self.window_from_content,
             open_bound: self.open_bound,
             scroll_bound: self.scroll_bound,
             last_extent: self.last_extent,
