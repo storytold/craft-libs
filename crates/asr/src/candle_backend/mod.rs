@@ -1,4 +1,4 @@
-//! Whisper inference through candle, on the CPU.
+//! Whisper inference through candle: on the CPU, or on a Mac's GPU for a user's own model folder.
 //!
 //! The model files are the user's: [`WhisperEngine::load`] reads each file once into a buffer
 //! bounded by its manifest size, verifies that exact buffer against [`crate::whisper_tiny`], and
@@ -19,19 +19,28 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use candle_core::{IndexOp, Tensor};
+use candle_core::{DType, Device, IndexOp, Module, Tensor};
+use candle_nn::LayerNorm;
 
 use crate::audio::{AudioBuffer, AudioError, Limits, MAX_SAMPLES, StreamResampler, TARGET_RATE};
 use crate::manifest::{ModelManifest, sha256_hex};
 use crate::provider::{AsrError, Recognizer, Segment, State, Status};
 use crate::transcribe::mel::{HOP, N_BINS};
 use crate::transcribe::whisper::model::{Config, Model};
+use crate::transcribe::whisper::repeated_tail;
 use crate::transcribe::whisper::tokenizer::Tokenizer;
 
 /// Samples in the encoder's 30-second window.
 const N_SAMPLES: usize = 30 * TARGET_RATE as usize;
 /// Mel frames in that window.
 const N_FRAMES: usize = N_SAMPLES / HOP;
+
+/// Largest `config.json` or `tokenizer.json` read from a user's folder (Whisper's tokenizers are
+/// under 4 MB).
+const MAX_JSON_BYTES: u64 = 32 << 20;
+/// Largest weights file read from a user's folder. The largest Whisper model is 3.1 GB in half
+/// precision, and one saved in single precision is twice that.
+const MAX_WEIGHTS_BYTES: u64 = 7 << 30;
 
 /// The tokens Whisper uses to say a window holds no speech (older and newer tokenizers).
 const NO_SPEECH_TOKENS: [&str; 2] = ["<|nocaptions|>", "<|nospeech|>"];
@@ -50,6 +59,10 @@ const LANGUAGE_CODES: &[&str] = &[
 /// position is above this, the window holds no speech. (The reference implementation's
 /// `no_speech_threshold`.)
 const NO_SPEECH_THRESHOLD: f64 = 0.6;
+
+/// Whisper's multilingual vocabularies have at least this many tokens; the English-only models
+/// (`whisper-small.en`) have one fewer. Their tokenizers name the language tokens all the same.
+const MULTILINGUAL_VOCABULARY: usize = 51_865;
 
 /// A loaded Whisper model.
 pub struct WhisperEngine {
@@ -85,17 +98,32 @@ impl WhisperEngine {
     pub fn load_manifest(dir: &Path, manifest: &ModelManifest) -> Result<Self, AsrError> {
         manifest.validate().map_err(|error| AsrError::provider(format!("the model manifest is damaged: {error}")))?;
         let mut assets = verified_assets(dir, manifest)?;
-        let config_bytes = asset(&mut assets, "config.json")?;
-        let config: Config =
-            serde_json::from_slice(&config_bytes).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
+        let (config, tokenizer) = (asset(&mut assets, "config.json")?, asset(&mut assets, "tokenizer.json")?);
+        Self::build(&config, &tokenizer, || asset(&mut assets, "model.safetensors"), Device::Cpu)
+    }
+
+    /// Load any Whisper model from a folder the user chose: `config.json`, `tokenizer.json` and
+    /// `model.safetensors` as Hugging Face publishes them (`openai/whisper-large-v3-turbo`, a
+    /// fine-tuned model). It runs on the GPU when the app builds `candle-nn` with its `metal`
+    /// feature and the Mac has one, else on the CPU. A model that the GPU then can't hold is an error:
+    /// it is not tried again on the CPU, which shares the Mac's memory.
+    ///
+    /// There is no manifest to check such a folder against, so nothing here vouches for what the
+    /// model writes. The files are still untrusted input: their sizes are bounded and
+    /// `config.json` is checked as in [`WhisperEngine::load_manifest`].
+    pub fn load_folder(dir: &Path) -> Result<Self, AsrError> {
+        let read = |name: &str, limit| bounded_read(&dir.join(name), limit);
+        let (config, tokenizer) = (read("config.json", MAX_JSON_BYTES)?, read("tokenizer.json", MAX_JSON_BYTES)?);
+        Self::build(&config, &tokenizer, || read("model.safetensors", MAX_WEIGHTS_BYTES), best_device())
+    }
+
+    /// `weights` is called once the config and the tokenizer are accepted, so a folder that isn't a
+    /// usable model is refused before gigabytes are read.
+    fn build(config: &[u8], tokenizer: &[u8], weights: impl FnOnce() -> Result<Vec<u8>, AsrError>, device: Device) -> Result<Self, AsrError> {
+        let config: Config = serde_json::from_slice(config).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
         validate_config(&config)?;
-        let tokenizer_bytes = asset(&mut assets, "tokenizer.json")?;
-        let tokenizer = Tokenizer::from_json(&String::from_utf8_lossy(&tokenizer_bytes))
+        let tokenizer = Tokenizer::from_json(&String::from_utf8_lossy(tokenizer))
             .map_err(|error| AsrError::provider(format!("cannot read the tokenizer: {error}")))?;
-        let weights = asset(&mut assets, "model.safetensors")?;
-        if weights.is_empty() {
-            return Err(AsrError::provider("the weights file is empty"));
-        }
         let special = |name: &str| tokenizer.special_id(name).ok_or_else(|| AsrError::provider(format!("the tokenizer has no {name}")));
         let (sot, transcribe, no_ts, eot) =
             (special("<|startoftranscript|>")?, special("<|transcribe|>")?, special("<|notimestamps|>")?, special("<|endoftext|>")?);
@@ -109,7 +137,11 @@ impl WhisperEngine {
             return Err(AsrError::provider("the tokenizer names a token the model's vocabulary does not have"));
         }
         let suppress = config.suppress_tokens.clone();
-        let model = Model::load(config, weights).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
+        let weights = weights()?;
+        if weights.is_empty() {
+            return Err(AsrError::provider("the weights file is empty"));
+        }
+        let model = Model::load_on(config, weights, device).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
         Ok(WhisperEngine { model, tokenizer, sot, transcribe, no_ts, eot, no_speech, suppress, timestamp_begin, languages })
     }
 
@@ -119,15 +151,12 @@ impl WhisperEngine {
     }
 
     /// Transcribe up to 30 seconds of 16 kHz mono audio. `language` is a Whisper language token
-    /// (`"en"`, `"es"`); `None` detects it from the audio.
+    /// (`"en"`, `"es"`); `None` detects it from the audio. An English-only model refuses any other
+    /// language than `"en"`.
     pub fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> Result<String, AsrError> {
         let pcm = window(audio);
         let features = self.encode(&pcm)?;
-        let language = match language.map(str::trim).filter(|tag| !tag.is_empty()) {
-            Some(tag) => self.language_token(tag)?,
-            None => self.detect_language(&features)?,
-        };
-        let prompt = [self.sot, language, self.transcribe, self.no_ts];
+        let prompt = self.prompt(&features, language)?;
         let mut ids: Vec<u32> = Vec::new();
         // The prompt and every decoded token take a position in the decoder's table.
         let max = self.model.cfg.max_target_positions.saturating_sub(prompt.len()).min(224);
@@ -158,8 +187,30 @@ impl WhisperEngine {
                 break;
             }
             ids.push(next);
+            if let Some(extra) = repeated_tail(&ids) {
+                // The model is looping: keep what it said once.
+                ids.truncate(ids.len() - extra);
+                break;
+            }
         }
         Ok(self.tokenizer.decode(&ids).trim().to_string())
+    }
+
+    /// The tokens that ask for plain text in `language`, or in the one the audio is in.
+    fn prompt(&mut self, features: &Tensor, language: Option<&str>) -> Result<Vec<u32>, AsrError> {
+        let tag = language.map(str::trim).filter(|tag| !tag.is_empty());
+        if self.vocab_size() < MULTILINGUAL_VOCABULARY {
+            // These models were trained without a language or a task in the prompt.
+            return match tag {
+                None | Some("en") => Ok(vec![self.sot, self.no_ts]),
+                Some(tag) => Err(AsrError::provider(format!("this Whisper model knows only English, not `{tag}`"))),
+            };
+        }
+        let language = match tag {
+            Some(tag) => self.language_token(tag)?,
+            None => self.detect_language(features)?,
+        };
+        Ok(vec![self.sot, language, self.transcribe, self.no_ts])
     }
 
     /// Whisper's silence test: the no-speech probability from the distribution the start token
@@ -479,8 +530,23 @@ pub(crate) fn verified_assets(dir: &Path, manifest: &ModelManifest) -> Result<Ha
     Ok(assets)
 }
 
-/// Read at most `limit` bytes, refusing a file that claims more before allocating. The manifest's
-/// recorded size is the limit; `0` (no manifest entry) reads nothing.
+/// The GPU when the Mac has one and `candle-nn` was built with its `metal` feature, else the CPU.
+pub(crate) fn best_device() -> Device {
+    metal_device().unwrap_or(Device::Cpu)
+}
+
+/// A GPU that can run a model. An app that turned on `metal` for `candle-core` only gets a device,
+/// but none of `candle-nn`'s kernels, and every recognition on it would fail.
+fn metal_device() -> candle_core::Result<Device> {
+    let device = Device::new_metal(0)?;
+    let ones = Tensor::ones((1, 1), DType::F32, &device)?;
+    // With a bias, as the models have: that is what runs the GPU kernel.
+    LayerNorm::new(ones.squeeze(0)?, ones.squeeze(0)?, 1e-5).forward(&ones)?;
+    Ok(device)
+}
+
+/// Read at most `limit` bytes, refusing a file that claims more before allocating. The limit is
+/// the manifest's recorded size, or a constant for a user's own folder; `0` (no manifest entry) reads nothing.
 fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
     if limit == 0 {
         return Err(AsrError::provider(format!("{} is not part of the model manifest", path.display())));
@@ -490,7 +556,7 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
         return Err(AsrError::provider(format!("{} is not a file", path.display())));
     }
     if meta.len() > limit {
-        return Err(AsrError::provider(format!("{} is larger than the manifest says", path.display())));
+        return Err(AsrError::provider(format!("{} is larger than {limit} bytes", path.display())));
     }
     let mut file = std::fs::File::open(path).map_err(|error| AsrError::provider(format!("cannot read {}: {error}", path.display())))?;
     let mut out = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
@@ -501,7 +567,7 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
         .read_to_end(&mut out)
         .map_err(|error| AsrError::provider(format!("cannot read {}: {error}", path.display())))?;
     if out.len() as u64 > limit {
-        return Err(AsrError::provider(format!("{} is larger than the manifest says", path.display())));
+        return Err(AsrError::provider(format!("{} is larger than {limit} bytes", path.display())));
     }
     Ok(out)
 }
@@ -624,6 +690,56 @@ mod tests {
         let mut config = tiny_config();
         config.suppress_tokens = vec![u32::MAX];
         assert!(validate_config(&config).is_err(), "a suppressed token outside the vocabulary was accepted");
+    }
+
+    #[test]
+    fn an_english_only_model_is_not_asked_for_a_language_or_a_task() {
+        let engine = |vocab_size| {
+            let cfg = Config {
+                d_model: 2,
+                encoder_layers: 1,
+                encoder_attention_heads: 1,
+                decoder_layers: 1,
+                decoder_attention_heads: 1,
+                vocab_size,
+                ..tiny_config()
+            };
+            // The published English-only tokenizers name the language and task tokens too.
+            let names =
+                ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|ru|>", "<|translate|>", "<|transcribe|>", "<|notimestamps|>", "<|0.00|>"];
+            let added: Vec<_> = (0u32..).zip(names).map(|(id, content)| serde_json::json!({"id": id, "content": content})).collect();
+            let tokenizer = serde_json::json!({"model": {"vocab": {}}, "added_tokens": added}).to_string();
+            WhisperEngine {
+                model: Model::zeros(cfg).expect("model"),
+                tokenizer: Tokenizer::from_json(&tokenizer).expect("tokenizer"),
+                eot: 0,
+                sot: 1,
+                transcribe: 5,
+                no_ts: 6,
+                no_speech: Vec::new(),
+                suppress: Vec::new(),
+                timestamp_begin: 7,
+                languages: vec![("en".into(), 2), ("ru".into(), 3)],
+            }
+        };
+        let features = Tensor::zeros((1, 4, 2), DType::F32, &Device::Cpu).expect("features");
+        let mut english = engine(51_864);
+        assert_eq!(english.prompt(&features, None), Ok(vec![1, 6]));
+        assert_eq!(english.prompt(&features, Some("en")), Ok(vec![1, 6]));
+        assert!(english.prompt(&features, Some("ru")).is_err(), "it would write English nonsense");
+        assert_eq!(engine(51_865).prompt(&features, Some("ru")), Ok(vec![1, 3, 5, 6]));
+    }
+
+    #[test]
+    fn a_damaged_user_folder_is_refused_before_its_weights_are_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let load = || WhisperEngine::load_folder(dir.path()).err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(load().contains("config.json"), "the missing file is named: {}", load());
+        for name in ["config.json", "tokenizer.json"] {
+            std::fs::write(dir.path().join(name), "{}").expect("write");
+        }
+        // There are no weights: reading them first would report that instead.
+        assert!(load().contains("config is damaged"), "{}", load());
     }
 
     #[test]

@@ -60,6 +60,10 @@ recognizer.finish()?;
   ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)); its weights are Apache-2.0 and are
   never shipped. Capture devices and worker threads stay with the app. It needs only
   `candle-core` and `candle-nn`: see [One Whisper engine](#one-whisper-engine).
+  `WhisperEngine::load_folder` loads any Whisper model from a folder the user chose, such as
+  `whisper-large-v3-turbo`, without a manifest: sizes and dimensions are bounded, but nothing
+  vouches for the weights. It runs on the GPU when the app also depends on `candle-nn` with its
+  `metal` feature on macOS.
 - `download`: the HTTPS transport for model files.
 
 `transcribe` builds without `candle`; only `transcribe::whisper` needs it, and
@@ -155,10 +159,12 @@ too-high sample rate, a zero or too-many channel count, a partial frame, an over
 and so are damaged manifests, unsafe names, wrong sizes and digests, and hostile `config.json`
 dimensions. A non-finite *sample* is not an error: conversion sanitizes it (NaN becomes silence,
 an infinity the nearest bound), so one bad sample cannot discard a block.
-Model files are at most 1 GiB each and 64 per model. A streaming transcript keeps at most the
-configured number of segments (`Limits::max_segments`, 100,000 by default). A whole-file
-`Transcript` has no word cap of its own: decoding stops at 224 tokens per 30-second window,
-so its size follows the length of the audio the caller passes in. It labels at most 1,024
+A manifest's model files are at most 1 GiB each and 64 per model. From a user's folder,
+`config.json` and `tokenizer.json` are at most 32 MiB each and `model.safetensors` 7 GiB. A
+streaming transcript keeps at most the configured number of segments (`Limits::max_segments`,
+100,000 by default). A whole-file `Transcript` has no word cap of its own: decoding stops at
+224 tokens per 30-second window, so its size follows the length of the audio the caller passes
+in. It labels at most 1,024
 speakers,
 and speaker clustering keeps a single speaker when a recording splits into more than 256
 chunks (stretches of speech between pauses), because its work grows with the cube of that count.

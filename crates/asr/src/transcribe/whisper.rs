@@ -312,6 +312,12 @@ fn argmax(x: &[f32]) -> u32 {
 /// The tail of `seq` (text tokens) repeats a short pattern many times: a decoding loop.
 fn repeating(seq: &[u32], tb: u32) -> bool {
     let text: Vec<u32> = seq.iter().copied().filter(|&t| t < tb).collect();
+    repeated_tail(&text).is_some()
+}
+
+/// How many tokens at the end of `text` only repeat the short pattern before them, when it
+/// repeats often enough to be a decoding loop. Cutting them leaves the pattern once.
+pub(crate) fn repeated_tail(text: &[u32]) -> Option<usize> {
     for n in 1..=8 {
         let reps = if n == 1 { 12 } else { 5 };
         if text.len() < n * reps {
@@ -319,10 +325,12 @@ fn repeating(seq: &[u32], tb: u32) -> bool {
         }
         let tail = &text[text.len() - n * reps..];
         if (1..reps).all(|r| tail[r * n..(r + 1) * n] == tail[..n]) {
-            return true;
+            // Ten times one token is also five times a pair of it: what is kept is the shortest unit.
+            let unit = (1..n).find(|&unit| tail[unit..] == tail[..tail.len() - unit]).unwrap_or(n);
+            return Some(tail.len() - unit);
         }
     }
-    false
+    None
 }
 
 impl Transcriber for Whisper {
@@ -421,6 +429,17 @@ impl Transcriber for Whisper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cutting_a_loop_leaves_the_phrase_once() {
+        let looped: Vec<u32> = [7, 8].into_iter().chain([1, 2, 3].repeat(5)).collect();
+        let extra = repeated_tail(&looped).expect("five repeats are a loop");
+        assert_eq!(looped[..looped.len() - extra], [7, 8, 1, 2, 3]);
+        // One token at a time, as the engine decodes: it stops at the first length that is a loop.
+        let (length, extra) = (1..20).find_map(|n| Some((n, repeated_tail(&vec![7; n])?))).expect("one token over and over is a loop");
+        assert_eq!(length - extra, 1, "a single token is kept once too");
+        assert_eq!(repeated_tail(&[1, 2, 3].repeat(4)), None, "a phrase said four times is still speech");
+    }
 
     #[test]
     fn audio_buffer_allocation_failures_are_reported() {
