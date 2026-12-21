@@ -385,8 +385,10 @@ impl NativeMenu {
     /// Run `hook` with each command clicked in the menus, from the menu event handler, as the
     /// click arrives: on macOS on the main thread, between frames, also while egui is idle. Only
     /// app commands the current gate ([`NativeMenu::set_gate`]) allows reach it, and key
-    /// equivalents reported as key presses don't. It must return quickly; it is for waking the
-    /// app's own loop or a worker.
+    /// equivalents reported as key presses don't. With [`Backend::update_while_open`] the gate is all that greys a
+    /// closed menu, so a click (or a key equivalent reported as one) can name a command the app's state disables: the
+    /// hook checks the command's state before it runs it. It must return quickly; it is for waking the app's own loop
+    /// or a worker.
     ///
     /// The hook returns `true` when it ran the command: [`NativeMenu::take_clicks`] then leaves
     /// it out. A command it returned `false` for comes back from `take_clicks`, after the gate as
@@ -576,7 +578,8 @@ impl NativeMenu {
 
     /// Whether the menus show every app item enabled, whatever the model says: with
     /// [`Backend::update_while_open`] the app brings the model's state up to date only when a menu opens, so between
-    /// openings it is stale, and AppKit doesn't pass a disabled item's key equivalent on.
+    /// openings it is stale, and AppKit doesn't pass a disabled item's key equivalent on. It relies on the platform
+    /// reporting the end of tracking: while the backend still reports a menu open, the model's state shows.
     fn all_enabled(&self) -> bool {
         self.backend.update_while_open() && !self.backend.tracking()
     }
