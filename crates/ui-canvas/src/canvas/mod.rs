@@ -1682,12 +1682,13 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
-        if !measure::active(&cx.response.ctx)
-            && self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn
-            && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id)
-        {
-            for command in MomentaryCommands::ALL {
-                commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), CommandState::new().enabled(false));
+        if !measure::active(&cx.response.ctx) && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id) {
+            commands::follow_held::<MomentaryCommands>(&cx.response.ctx, cx.core.id, cx.env.command_chain(), None);
+            if self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn {
+                for command in MomentaryCommands::ALL {
+                    let state = CommandState::new().enabled(false);
+                    commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), state);
+                }
             }
         }
         let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);

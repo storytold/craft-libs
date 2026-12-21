@@ -177,7 +177,7 @@ fn add_missing_members(members: &[Member], manifest_path: &std::path::Path) {
 fn features_table_matches_member_manifests() {
     let members = members();
     let want = expected(&members);
-    let path = common::workspace_root().join("crates/craft/Cargo.toml");
+    let path = common::crates_dir().join("craft/Cargo.toml");
     let manifest = std::fs::read_to_string(&path).unwrap();
     let (start, end) = checked_in(&manifest);
     if std::env::var_os("UPDATE_FACADE").is_some() {

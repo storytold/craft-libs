@@ -560,6 +560,8 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
 struct InCanvas(Option<CanvasSpace>);
 
 impl EnvValue for InCanvas {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InCanvas(None)
     }

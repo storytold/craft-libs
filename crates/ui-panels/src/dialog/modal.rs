@@ -223,7 +223,8 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn viewport(self) -> Self {
         let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport(overlay);
+        // The window opens at the dialog's content size.
+        let mount = Mount::viewport(overlay.window_from_content());
         Dialog { props: self.props.mount(mount), ..self }
     }
 
@@ -295,7 +296,10 @@ impl<'a> Dialog<'a> {
     /// Whether edge grips resize the dialog. A `Dialog::new` starts with grips on its sides and bottom; on puts them on
     /// every edge and keeps the size the user leaves it at, saved with `remember`. A dialog shown in the window as a
     /// layer, with no size or position from its caller, opens from its content, up to the share of the window's height
-    /// every dialog is capped at; the user may resize it past that. Off, the dialog keeps the size its content gives.
+    /// every dialog is capped at; the user may resize it past that. In an OS window of its own
+    /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
+    /// is the least size the user may resize the window to; a size from its caller opens it at that size, with the
+    /// overlay's least size. Off, the dialog keeps the size its content gives.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };

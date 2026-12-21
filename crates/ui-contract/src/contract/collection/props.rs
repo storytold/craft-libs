@@ -87,6 +87,10 @@ pub struct ReorderRule {
     pub keys: ReorderKeys,
     /// Pointer drops stay between complete subtrees of the grabbed row's actual parent.
     pub siblings_only: bool,
+    /// With `into_groups`, a drop in the empty space below the last row lands at the end of the top level at any
+    /// indent, even when an open group ends the list (a layers panel); without it the pointer's indent picks the depth
+    /// there, as under the last row's bottom edge.
+    pub below_rows_at_top_level: bool,
 }
 
 impl ReorderRule {
@@ -99,7 +103,7 @@ impl ReorderRule {
 
     /// A rule that only moves.
     pub const fn new() -> Self {
-        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false }
+        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false, below_rows_at_top_level: false }
     }
 
     /// The key scheme that reorders the items.
@@ -113,6 +117,13 @@ impl ReorderRule {
     #[must_use]
     pub const fn into_groups(mut self) -> Self {
         self.into_groups = true;
+        self
+    }
+
+    /// A drop in the empty space below the rows lands at the end of the top level (see `below_rows_at_top_level`).
+    #[must_use]
+    pub const fn below_rows_at_top_level(mut self) -> Self {
+        self.below_rows_at_top_level = true;
         self
     }
 
@@ -366,6 +377,9 @@ pub struct CollectionProps {
     pub drag_picture: Option<DragPicture>,
     /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
     pub copy_rows: bool,
+    /// Select All on a focused multi-select collection selects every shown row (on by default). Off, Select All stays
+    /// with the commands around the collection: a layers list whose app's Select All selects pixels.
+    pub select_all: bool,
     /// Rows take the width of the widest row, and the collection scrolls sideways to reach long rows.
     pub unwrapped_rows: bool,
     /// While a drag whose payload is neither the collection's own nor one of its drop kinds rests over an item that is
@@ -534,6 +548,7 @@ impl CollectionProps {
             picks_beside_current: false,
             drag_picture: None,
             copy_rows: false,
+            select_all: true,
             unwrapped_rows: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
@@ -925,6 +940,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn copy_rows(mut self, on: bool) -> Self {
         self.copy_rows = on;
+        self
+    }
+
+    /// Whether Select All on the focused multi-select collection selects its rows ([`select_all`](Self::select_all),
+    /// on by default); off, it stays with the commands around the collection.
+    #[must_use]
+    pub const fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
         self
     }
 

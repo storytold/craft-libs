@@ -35,7 +35,7 @@ use super::rank::{
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
+    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -987,8 +987,16 @@ fn row_text(at: &impl FacesCx, catalog: &Arc<Catalog>, infos: &FamilyInfos, fami
 }
 
 /// The line of a host row: a face with its name as the sample in its own face, an action, or a notice that takes no
-/// activation. A face row lays out in the list's columns as a family row does.
-fn host_line<'r>(row: &'r HostFontRow, checked: bool, cells: &[(ColumnKey, egui::Rect)], size: ThumbSize, sample: Sample) -> ListRow<'r> {
+/// activation. A face row lays out in the list's columns as a family row does. `(checked, selected, on_white)`: the row is
+/// the current font, the list shows the row selected in this pass (its sample in the selected row's ink), and samples
+/// are drawn in black on white paper (`FontPickerSettings::samples_on_white`), as the family rows' are.
+fn host_line<'r>(
+    row: &'r HostFontRow,
+    (checked, selected, on_white): (bool, bool, bool),
+    cells: &[(ColumnKey, egui::Rect)],
+    size: ThumbSize,
+    sample: Sample,
+) -> ListRow<'r> {
     match &row.kind {
         HostFontKind::Notice => ListRow::new(row.name.clone()).depth(0).enabled(false),
         HostFontKind::Action => ListRow::new(row.name.clone()).option().depth(0),
@@ -997,7 +1005,10 @@ fn host_line<'r>(row: &'r HostFontRow, checked: bool, cells: &[(ColumnKey, egui:
             match face.as_ref().filter(|_| size != ThumbSize::None) {
                 Some(font) => {
                     let text = row.name.as_str();
-                    let sample = FontSample::new(format!("{text}: {text}"), text, SampleFace::Font(font), sample.side * SAMPLE_EM).band(sample.side);
+                    let sample = FontSample::new(format!("{text}: {text}"), text, SampleFace::Font(font), sample.side * SAMPLE_EM)
+                        .band(sample.side)
+                        .on_white(on_white)
+                        .chosen(selected);
                     line.cell_field(SAMPLE, sample, |_| {})
                 }
                 None => line,
@@ -1115,7 +1126,7 @@ fn write_popup_settings<'a>(
             } else {
                 "Font preview size"
             };
-            write(&mut picker.settings, cx, changed, label);
+            picker.write_settings(cx, changed, label);
         }
     }
 }
@@ -1137,10 +1148,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut classes_room = cx.memory::<Typing>().classes_room;
     let mut rows_width = cx.memory::<Typing>().rows_width;
     let mut properties_open = cx.memory::<Typing>().properties_open;
+    let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
-    let settings = read(&mut picker.settings, cx);
+    let settings = picker.read_settings(cx);
     let plain = picker.kind == FontPickerKind::Plain;
-    let bound_filters = read(&mut picker.filters, cx);
+    let bound_filters = picker.read_filters(cx);
     // The plain list hides the filter bar and class column while still applying filters bound by the host.
     let mut filters = bound_filters.clone().filter(|_| !plain);
     let actions = picker.actions;
@@ -1237,7 +1249,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let label = words.preview_of.fill(&[("family", shown_name.as_str())]);
                 // What the family's row shows: the text, or its name or first glyphs when the face can't draw it.
                 let shown_text = row_text(faces_at, catalog, &infos, &banner_family, text, &shown_name);
-                FontPreviewBanner::new(label, &shown_name, &shown_text, face).on_white(on_white).show(ui);
+                FontPreviewBanner::new(label, &shown_name, &shown_text, face, &mut unavailable).on_white(on_white).open(open).show(ui);
             }
             if let Some(filters) = filters.as_mut() {
                 let open = properties.then_some(&mut properties_open);
@@ -1315,7 +1327,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
                             Slot::Gap(_) => ListRow::separator(),
                             Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
-                            Slot::Host { row, .. } => host_line(row, current == Some(item.at), item.cells(), size, sample_size),
+                            Slot::Host { row, .. } => {
+                                let marks = (current == Some(item.at), item.row.selected, on_white);
+                                host_line(row, marks, item.cells(), size, sample_size)
+                            }
                             Slot::Heading(Heading::Recent) => ListRow::new(words.recently_used.clone()).section_heading(),
                             Slot::Heading(Heading::Language(script)) => {
                                 let name = words.language_fonts.fill(&[("script", script_label(*script, &words).as_str())]);
@@ -1330,7 +1345,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                     return line;
                                 }
                                 let names = (family.as_str(), shown.as_str(), face.style.as_str());
-                                let sample = style_sample(faces_at, catalog, &infos, names, face, sample_text, sample_size).on_white(on_white);
+                                let sample = style_sample(faces_at, catalog, &infos, names, face, sample_text, sample_size)
+                                    .on_white(on_white)
+                                    .chosen(item.row.selected);
                                 line.cell_field(SAMPLE, sample, |_| {})
                             }
                             Slot::Family { row, open } => {
@@ -1360,7 +1377,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                 if size == ThumbSize::None {
                                     return line;
                                 }
-                                let sample = sample(faces_at, catalog, &infos, &row.family, &row.shown, sample_text, sample_size).on_white(on_white);
+                                let sample = sample(faces_at, catalog, &infos, &row.family, &row.shown, sample_text, sample_size)
+                                    .on_white(on_white)
+                                    .chosen(item.row.selected);
                                 line.cell_field(SAMPLE, sample, |_| {})
                             }
                         });
@@ -1442,6 +1461,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.classes_room = classes_room;
     typing.rows_width = rows_width;
     typing.over_rows = over_rows;
+    typing.unavailable = unavailable;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
     // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
@@ -1464,7 +1484,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         && filters != Some(narrowing)
         && let Some(filters) = filters
     {
-        write(&mut picker.filters, cx, filters, "Font filters");
+        picker.write_filters(cx, filters);
     }
     let chosen = picked.and_then(|key| slot_of(&slots, &key));
     if let Some(Slot::Action(at)) = chosen {
