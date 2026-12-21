@@ -586,6 +586,19 @@ impl NumberCodec {
         self
     }
 
+    /// Parse the input and its note before converting the result to `f32`.
+    pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            Ok((self.empty, ParseNote::default()))
+        } else if let Some(parse) = &self.primary {
+            let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
+            Ok((Some(number), ParseNote::default()))
+        } else {
+            self.parse_builtin(trimmed, start)
+        }
+    }
+
     /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
     /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
     /// input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value). Formatting and
@@ -764,15 +777,7 @@ impl Codec for NumberCodec {
     /// The note's unit is the tag of the unit the text named; `None` when it named no tagged unit or a custom parser
     /// read it. With zoom typing the note's `cut` says a second decimal separator cut the text.
     fn parse_tagged(&self, text: &str, start: &Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
-        let trimmed = text.trim();
-        let (value, note) = if trimmed.is_empty() {
-            (self.empty, ParseNote::default())
-        } else if let Some(parse) = &self.primary {
-            let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
-            (Some(number), ParseNote::default())
-        } else {
-            self.parse_builtin(trimmed, *start)?
-        };
+        let (value, note) = self.parse_unrounded(text, *start)?;
         if self.round_trip_f32
             && let Some(number) = value
         {

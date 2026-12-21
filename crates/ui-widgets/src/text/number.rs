@@ -822,6 +822,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub(super) fn zero_and_negative_clamp(mut self) -> Self {
         self.positive_only = false;
+        self.commit_outside_range()
+    }
+
+    /// Keep out-of-range typed numbers as draft text until commit, when the value is clamped
+    /// to the field's range. Typing an in-range number continues to apply as usual.
+    #[must_use]
+    pub fn commit_outside_range(mut self) -> Self {
         self.outside_waits = true;
         self
     }
