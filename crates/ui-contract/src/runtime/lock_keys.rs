@@ -37,39 +37,8 @@ pub(crate) fn caps_on(ctx: &Context) -> bool {
     })
 }
 
+/// Whether the platform has been asked for a lock state in this context.
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
-pub(crate) mod tests {
-    use super::{Reading, WindowHost, caps_lock, global};
-    use crate::contract::MemoView;
-    use crate::runtime::memory::MemoryStage;
-    use crate::testing::{Frames, MemoRun, last_pass_memo_runs, trial};
-
-    #[trial]
-    fn memoized_key_readers_leave_caps_lock_unqueried() {
-        let mut frames = Frames::new();
-        for _ in 0..3 {
-            frames.frame(vec![], |ui| {
-                MemoView::new("key reader", (), |_, ui| crate::runtime::keys::keyed(ui.ctx())).show(ui);
-            });
-        }
-        assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
-        let reading = MemoryStage::peek_session::<Reading>(&frames.ctx, global("craft-ui lock keys", ()));
-        assert!(reading.pass.is_none(), "neither recording nor replaying needs the platform lock state");
-    }
-
-    #[trial]
-    fn nested_lock_readers_replay_until_the_lock_changes() {
-        let mut frames = Frames::new();
-        let host = WindowHost::of(&frames.ctx);
-        for on in [false, true, false] {
-            host.set_caps_lock(Some(on));
-            for _ in 0..3 {
-                frames.frame(vec![], |ui| {
-                    let lock = MemoView::new("outer", (), |_, ui| MemoView::new("inner", (), |_, ui| caps_lock(ui.ctx())).show(ui)).show(ui);
-                    assert_eq!(lock.flatten(), Some(on));
-                });
-            }
-            assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
-        }
-    }
+pub(crate) fn queried(ctx: &Context) -> bool {
+    crate::runtime::memory::MemoryStage::peek_session::<Reading>(ctx, global("craft-ui lock keys", ())).pass.is_some()
 }
