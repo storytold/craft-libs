@@ -60,7 +60,7 @@ pub(crate) fn show(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
 /// The labels shown in a picker must distinguish the stored keys, including a set whose name
 /// shadows a newly added built-in. On a collision prefer the stored names; the Based on picker's
 /// additional Current shortcuts choice reserves a label of its own.
-fn picker_labels(env: &Env<'_>, names: &[String], reserved: Option<&str>) -> Vec<(String, String)> {
+pub(crate) fn picker_labels(env: &Env<'_>, names: &[String], reserved: Option<&str>) -> Vec<(String, String)> {
     let mut unique = std::collections::BTreeSet::new();
     let labels: Vec<_> = names.iter().filter(|name| unique.insert(name.as_str())).map(|name| (name, env.set_label(name))).collect();
     labels
