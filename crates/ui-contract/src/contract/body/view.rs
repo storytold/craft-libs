@@ -9,7 +9,7 @@ use crate::runtime::access::Role;
 use crate::runtime::env::{AppValues, Env, EnvView, Label};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{SurfaceKind, UiTokens};
+use crate::style::{StyleView, SurfaceKind, UiTokens};
 use craft_behavior::{Axis, Flow, HitShape, PartKey, PartRef, ScrollPos, ScrollSpan, Sense};
 use egui::{Id, Rect, Ui, Vec2};
 use std::any::Any;
@@ -227,8 +227,10 @@ impl<'a, C: Container> ContainerPass<'a> for PassOf<'_, 'a, C> {
 pub(super) trait ContainerMeasure {
     /// The container.
     fn view(&self) -> &dyn ContainerView;
-    /// Runs the container's measuring run with `hooks` (`run::measured_extent`).
-    fn measuring_run(&mut self, hooks: &mut super::BodyHooks<'_>, at: &Measuring<'_, '_>, stage: &mut MemoryStage);
+    /// The container's style.
+    fn style(&self) -> &dyn StyleView;
+    /// Runs the container's measuring run with `hooks` (`run::measured_extent`) and returns the extent it found.
+    fn measuring_run(&mut self, hooks: &mut super::BodyHooks<'_>, at: &Measuring<'_, '_>, stage: &mut MemoryStage) -> Vec2;
 }
 
 /// A container with the style and shown value its measuring run starts from.
@@ -243,8 +245,12 @@ impl<C: Container> ContainerMeasure for MeasureOf<'_, C> {
         &*self.comp
     }
 
-    fn measuring_run(&mut self, hooks: &mut super::BodyHooks<'_>, at: &Measuring<'_, '_>, stage: &mut MemoryStage) {
-        crate::contract::run::measured_extent(&mut *self.comp, hooks, at, stage, self.style, self.shown.clone());
+    fn style(&self) -> &dyn StyleView {
+        self.style
+    }
+
+    fn measuring_run(&mut self, hooks: &mut super::BodyHooks<'_>, at: &Measuring<'_, '_>, stage: &mut MemoryStage) -> Vec2 {
+        crate::contract::run::measured_extent(&mut *self.comp, hooks, at, stage, self.style, self.shown.clone()).0
     }
 }
 

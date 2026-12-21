@@ -272,11 +272,14 @@ fn russian_hyphenation_and_hyphenated_output_are_linear() {
     }
 }
 
+/// #9950: a Gujarati pack's patterns hyphenate no word, Gujarati or not; its exception words
+/// still come before the akshara rules.
 #[test]
 fn gujarati_pack_patterns_fit_checks_script_and_exceptions() {
     let pats = Patterns::parse("1ક 1ત પુ-સ્ત-ક");
     let gu_word: Vec<char> = "પુસ્તક".chars().collect();
-    assert!(pack_patterns_fit(ProofLang::Gu, &pats, &gu_word));
+    assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &gu_word));
+    assert_eq!(indic_breaks(crate::indic::Script::Gujarati, Some(&pats), &gu_word), (vec![2, 5], Source::Dictionary));
     let en_word: Vec<char> = "hyphenation".chars().collect();
     assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &en_word));
 }
@@ -288,8 +291,8 @@ fn indic_pack_exceptions_reach_words_with_joiners() {
     for (lang, word) in [(ProofLang::Gu, "પુસ્\u{200D}તક"), (ProofLang::Hi, "पुस्\u{200D}तक")] {
         let pats = Patterns::parse(&format!("1ક 1क \\hyphenation{{{word}}}"));
         let core: Vec<char> = word.chars().collect();
-        assert!(pack_patterns_fit(lang, &pats, &core), "{lang:?}");
-        assert_eq!(core_breaks_patterns(&pats, &core), (vec![], Source::Dictionary), "{lang:?}");
+        let script = crate::indic::Script::of(lang).unwrap();
+        assert_eq!(indic_breaks(script, Some(&pats), &core), (vec![], Source::Dictionary), "{lang:?}");
     }
 }
 

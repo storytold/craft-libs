@@ -377,6 +377,15 @@ fn system(root: &Path) -> Arc<Catalog> {
 }
 
 #[test]
+fn explicitly_listed_extensionless_font_survives_the_folder_walk() {
+    let root = temp("listed-extensionless");
+    let path = root.join("usr/share/fonts/test/no-extension");
+    write(&path, font(&spec("Listed Extensionless", "Regular", 400)));
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![path.clone()]));
+    assert_eq!(catalog.family("Listed Extensionless").as_deref(), Some("Listed Extensionless"));
+}
+
+#[test]
 fn lookup_by_every_name_kind() {
     let root = temp("lookup");
     let cat = system(&root);
@@ -1837,6 +1846,18 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
 
 /// Ubuntu Regular: a real font, with every table a drawing face has.
 const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+
+#[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
 
 #[test]
 fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
