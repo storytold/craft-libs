@@ -12,8 +12,8 @@ use crate::contract::{
     Collection, Common, Component, Cx, DragPreview, DropMark, DropTarget, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, WordSetCx as _,
 };
-use crate::primitives::{DataMode, DataWidth, PaintShape};
-use crate::primitives::{IconSpec, TextRun};
+use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
+use crate::primitives::{IconSpec, TextRun, has_icon};
 use crate::runtime::access::items::{HeaderCell, report_header};
 use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
@@ -345,7 +345,9 @@ impl Header {
     pub(super) fn label_width(&self, ui: &Ui, env: &crate::runtime::env::EnvView<'_>, at: usize) -> f32 {
         let Some(spec) = self.specs.get(at).filter(|_| self.height > 0.0) else { return 0.0 };
         let text = env.resolve(&spec.header).as_str().to_owned();
-        HeaderText::new(Label::from(text), self.inset, self.sort_of(&spec.key)).measure_in(ui, Proposal::Ideal).x
+        let mut label = HeaderText::new(Label::from(text), self.inset, self.sort_of(&spec.key));
+        label.header_icon = spec.header_icon.clone();
+        label.measure_in(ui, Proposal::Ideal).x
     }
 
     /// The width the columns take side by side with nothing to share: a fixed column its width, a `Content` column its
@@ -401,9 +403,9 @@ impl Header {
         })
     }
 
-    /// Each column's alignment and whether its figures are tabular, in display order.
-    pub(super) fn aligns(&self) -> Vec<(ColumnKey, ColumnAlign, bool)> {
-        self.specs.iter().map(|spec| (spec.key.clone(), spec.align, spec.tabular)).collect()
+    /// Each column's alignment, whether its figures are tabular, and how its text is cut, in display order.
+    pub(super) fn aligns(&self) -> Vec<(ColumnKey, ColumnAlign, bool, Wrap)> {
+        self.specs.iter().map(|spec| (spec.key.clone(), spec.align, spec.tabular, spec.elide)).collect()
     }
 
     /// The toggle columns that have a key, with the key.
@@ -445,11 +447,11 @@ impl Header {
 
     /// Step 7: one focusable part per column, a resize grip at the end edge of each resizable one, and the group. The
     /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view.
-    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, lane: f32) {
         self.cells.clear();
         self.headless = false;
         if self.height <= 0.0 {
-            self.headless_parts(pcx, offset);
+            self.headless_parts(pcx, offset, lane);
             return;
         }
         let area = pcx.content_rect;
@@ -534,14 +536,15 @@ impl Header {
     /// Step 7 with the header row off: a resizable column keeps its resize grip, a full-height one at its end edge
     /// over the rows, with the same part, drag and events as the header's. The columns have no header parts, so they
     /// take no focus; the `Resize` command works on the first resizable column while the collection holds focus.
-    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, lane: f32) {
         self.view = None;
         self.room = None;
         if !self.specs.iter().any(|spec| spec.resizable) {
             return;
         }
         self.headless = true;
-        let area = pcx.content_rect;
+        let mut area = pcx.content_rect;
+        area.max.y -= lane;
         let grip = scroll_bar_thickness(pcx.tokens);
         let rtl = pcx.flow.is_rtl();
         let widths = self.widths(area.width());
@@ -987,6 +990,7 @@ impl Header {
                 .resizable
                 .then(|| HeaderEdge { state: cx.core.part_state(GRIP.at(cell.hash)), keyed: self.memory.resizing.as_ref() == Some(&spec.key) });
             let mut label = HeaderText::new(Label::from(text), self.inset, sort).id(sub(id, ("header_text", cell.hash)));
+            label.header_icon = spec.header_icon.clone();
             label.lead = comp.header_lead(&spec.key, cx.style).max(0.0);
             label.edge = edge;
             label.align = spec.align;
@@ -1179,6 +1183,8 @@ struct HeaderText<'a> {
     /// Whether the label is its own AccessKit node. The header row's label is not: its `ColumnHeader` sub-node carries
     /// the name.
     node: bool,
+    /// An optional icon shown instead of the header text when available.
+    header_icon: Option<IconId>,
     /// The column's alignment: an end-aligned column's label and sort mark end at the cell's end, over its cells.
     align: ColumnAlign,
     /// The collection's own component for the cell: the cell shows it in place of a label and a sort mark.
@@ -1195,8 +1201,19 @@ impl HeaderText<'static> {
 
 impl HeaderText<'_> {
     fn new(text: Label, inset: f32, sort: Option<bool>) -> Self {
-        HeaderText { common: Common::new(), inset, lead: 0.0, sort, edge: None, node: false, align: ColumnAlign::Start, field: None, remove: None }
-            .label(text)
+        HeaderText {
+            common: Common::new(),
+            inset,
+            lead: 0.0,
+            sort,
+            edge: None,
+            node: false,
+            header_icon: None,
+            align: ColumnAlign::Start,
+            field: None,
+            remove: None,
+        }
+        .label(text)
     }
 
     /// The label on one line, cut with an ellipsis when its column is narrower than the text.
@@ -1262,8 +1279,9 @@ impl Component for HeaderText<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let line = cx.layout(&self.run(cx.resolved.label)).size();
+        let width = self.header_icon.as_ref().filter(|icon| has_icon(icon)).map_or(line.x, |_| cx.style.mark);
         let mark = if self.sort.is_some() { cx.style.mark + cx.style.gap } else { 0.0 };
-        Vec2::new(self.lead + line.x + mark + 2.0 * self.inset, line.y)
+        Vec2::new(self.lead + width + mark + 2.0 * self.inset, line.y)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -1279,16 +1297,21 @@ impl Component for HeaderText<'_> {
         let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
         let ink = if self.sort.is_some() { cx.style.sorted } else { cx.style.ink };
         let run = self.run(cx.core.resolved.label).color(ink);
+        let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
         // end-aligned column puts the two at the cell's end.
         let mark = self.sort.map(|descending| (descending, cx.style.mark, cx.style.gap));
         // The remove control sits at the cell's end: the label and the mark keep clear of it.
         let width = inner.rect().width() - self.remove.map_or(0.0, |remove| remove.rect.width());
         let room = (width - mark.map_or(0.0, |(_, side, gap)| side + gap)).max(0.0);
-        let label = ui.draw().layout(&run, room).size().x.min(room);
+        let label = if header_icon.is_some() { cx.style.mark.min(room) } else { ui.draw().layout(&run, room).size().x.min(room) };
         let lead = if self.align == ColumnAlign::End { room - label } else { 0.0 };
         let (text, rest) = Flow::new(inner.span(lead, width - lead), rtl).take_start(label);
-        ui.draw().text(text, &run);
+        if let Some(icon) = header_icon {
+            ui.draw().icon(text, &IconSpec::svg(icon.clone()).color(ink));
+        } else {
+            ui.draw().text(text, &run);
+        }
         if let Some((descending, side, gap)) = mark {
             let slot = Flow::new(rest.span(gap, side), rtl);
             let id = IconId::new(if descending { "arrow_down" } else { "arrow_up" });

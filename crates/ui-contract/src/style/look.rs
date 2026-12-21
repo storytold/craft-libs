@@ -45,6 +45,64 @@ impl From<Color32> for DataColor {
     }
 }
 
+/// A name of a data colour in the theme: the one a colour channel is drawn in (`tokens.color.data.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DataChannel {
+    /// Luminance.
+    Luma,
+    /// The red channel.
+    Red,
+    /// The green channel.
+    Green,
+    /// The blue channel.
+    Blue,
+    /// Cyan.
+    Cyan,
+    /// Magenta.
+    Magenta,
+    /// Yellow.
+    Yellow,
+}
+
+impl DataChannel {
+    /// The channel's colour among the theme's data colours: the one mapping every channel reader (style step, paint,
+    /// imaging's plots) goes through, so a theme's data colours apply everywhere alike.
+    pub fn token(self, data: &craft_theme::DataColors) -> craft_theme::Rgba {
+        match self {
+            DataChannel::Luma => data.luma,
+            DataChannel::Red => data.red,
+            DataChannel::Green => data.green,
+            DataChannel::Blue => data.blue,
+            DataChannel::Cyan => data.cyan,
+            DataChannel::Magenta => data.magenta,
+            DataChannel::Yellow => data.yellow,
+        }
+    }
+}
+
+/// A colour that inks a part in place of its tone: a data colour or a named channel colour.
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum Hue {
+    /// A colour from data.
+    Data(DataColor),
+    /// A channel colour, resolved per theme.
+    Channel(DataChannel),
+}
+
+impl From<DataColor> for Hue {
+    fn from(color: DataColor) -> Self {
+        Hue::Data(color)
+    }
+}
+
+impl From<DataChannel> for Hue {
+    fn from(channel: DataChannel) -> Self {
+        Hue::Channel(channel)
+    }
+}
+
 /// How a text field looks where it sits: one value picks its fill, its edge and its placeholder together, so they
 /// cannot come apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -139,7 +197,7 @@ pub enum SurfaceKind {
     Scrim,
     /// An outlined box without fill.
     Frame,
-    /// The app's colour as a surface: the strong accent, square corners, no edge.
+    /// The app's colour as a surface: the accent fill, square corners, no edge.
     Brand,
 }
 
@@ -164,10 +222,29 @@ impl SurfaceKind {
         SurfaceKind::Brand,
     ];
 
+    /// The colour role the surface fills with; `None` for a frame, which has no fill.
+    pub const fn fill_token(self) -> Option<craft_theme::ColorToken> {
+        use craft_theme::ColorToken as T;
+        Some(match self {
+            SurfaceKind::Background => T::SurfaceBackground,
+            SurfaceKind::Canvas => T::SurfaceCanvas,
+            SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
+            SurfaceKind::Raised => T::SurfaceRaised,
+            SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
+            SurfaceKind::Pressed => T::StatePressed,
+            SurfaceKind::Knob => T::SurfaceKnob,
+            SurfaceKind::Scrim => T::SurfaceScrim,
+            SurfaceKind::Frame => return None,
+            SurfaceKind::Brand => T::AccentFill,
+        })
+    }
+
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {
-            SurfaceKind::Scrim | SurfaceKind::Brand => super::Ink::OnDark,
+            SurfaceKind::Scrim => super::Ink::OnDark,
+            SurfaceKind::Brand => super::Ink::OnAccentFill,
             _ => super::Ink::OnPanel,
         }
     }
@@ -238,6 +315,12 @@ pub struct SurfaceLook {
     /// The border replaces the kind's flat edge instead of drawing over it, so a state whose border is transparent
     /// shows no frame. A bevel stays.
     pub border_replaces_edge: bool,
+    /// A ring at the outer edge that frames the rest of the look: in a state where it shows (any colour but clear),
+    /// the kind's surface, the border and the inner line stand inside it, so it covers none of a bevel, as Windows
+    /// frames its default push button.
+    pub ring: Option<Stateful<StyleColor>>,
+    /// The ring width.
+    pub ring_width: f32,
 }
 
 impl SurfaceLook {
@@ -254,6 +337,8 @@ impl SurfaceLook {
             radius: CornerRadius::ZERO,
             corners: Corners::All,
             border_replaces_edge: false,
+            ring: None,
+            ring_width: 0.0,
         }
     }
 
@@ -306,6 +391,61 @@ impl SurfaceLook {
         self.border = Some(border);
         self.border_width = width;
         self
+    }
+
+    /// Sets the ring colours and width.
+    pub fn ring(mut self, ring: Stateful<StyleColor>, width: f32) -> Self {
+        self.ring = Some(ring);
+        self.ring_width = width;
+        self
+    }
+
+    /// The rect inside this look's edges over `rect` in `state` at `pixels_per_point`, where content painted over the
+    /// surface (a bar's fill) starts so it never covers the edge: inside the ring when it shows, then inside the kind's
+    /// edge or the border, whichever reaches further in. [`Draw::surface_look`](crate::primitives::Draw::surface_look)
+    /// returns it.
+    pub fn content_rect(&self, tokens: &super::UiTokens, state: &super::StateSet, rect: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+        use egui::emath::GuiRounding as _;
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let inset = if ring.is_some() { self.ring_width } else { 0.0 };
+        let edge = style.map_or(0.0, |style| style.edge.thickness(pixels_per_point));
+        let border = if self.border.is_some() { border_width } else { 0.0 };
+        // A kind's surface lies on the pixel grid.
+        let rect = if style.is_some() { rect.round_to_pixels(pixels_per_point) } else { rect };
+        rect.shrink(inset + edge.max(border))
+    }
+
+    /// How this look lays its edges in `state`: the kind's surface style, the ring when it shows in `state` (the rest
+    /// stands `ring_width` inside it), and the width the border draws at. Under a bevel the border (a state line:
+    /// invalid, focus) is a bevel ring wide and covers the outer ring exactly, so the inner ring still shows.
+    pub(crate) fn edges(
+        &self,
+        tokens: &super::UiTokens,
+        state: &super::StateSet,
+        pixels_per_point: f32,
+    ) -> (Option<super::surface::SurfaceStyle>, Option<StyleColor>, f32) {
+        let style = self.kind_in(state).map(|kind| self.kind_style(tokens, kind));
+        let ring = self.ring.as_ref().map(|ring| state.resolve(ring)).filter(|ring| ring.egui().a() > 0);
+        let border_width = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Bevel { width, .. }) => super::surface::ring_width(width, pixels_per_point),
+            _ => self.border_width,
+        };
+        (style, ring, border_width)
+    }
+
+    /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
+    /// it names one, and no flat edge when the border replaces it. The state fill replaces the kind's fill.
+    pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
+        let mut style = super::surface::surface_style(tokens, kind);
+        // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
+        // kind's corners shows outside it.
+        if self.radius != CornerRadius::ZERO {
+            style.radius = self.radius;
+        }
+        if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
+            style.edge = super::surface::SurfaceEdge::None;
+        }
+        style
     }
 }
 
@@ -368,7 +508,7 @@ pub enum TrackFill {
     /// `text.muted` on a `line.control_edge` groove.
     #[default]
     Muted,
-    /// `accent.solid` on a `line.outline` groove: VectorCraft's.
+    /// `accent.indicator` on a `line.button_edge` groove: VectorCraft's.
     Accent,
     /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
     Plain,
@@ -455,10 +595,6 @@ pub struct TrackLook {
     pub unfilled: Stateful<StyleColor>,
     /// The part of the groove the value fills.
     pub filled: Stateful<StyleColor>,
-    /// The edge around the groove, for a track drawn as a bar.
-    pub edge: Stateful<StyleColor>,
-    /// The width of the edge.
-    pub edge_width: f32,
     /// The thickness of the groove.
     pub thickness: f32,
     /// The thickness of the groove when a gradient ramp is its face.

@@ -15,7 +15,7 @@ use std::sync::{Condvar, Mutex};
 use craft_font_catalog::Catalog;
 pub use craft_font_store::PreviewStore;
 #[cfg(not(target_arch = "wasm32"))]
-use craft_font_store::{Cancel, Client, Face, FontStore, Network, PINNED_INDEX, verify_font};
+use craft_font_store::{Cancel, Client, Face, FontFile, FontStore, Network, Trust};
 pub use craft_font_store::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, UserSource};
 
 use crate::index::{Family, Index};
@@ -30,7 +30,8 @@ pub use fake::{Call, FakeStore};
 pub struct RemoveRequest {
     /// The family name.
     pub family: String,
-    /// The files the catalog found for it in the font store.
+    /// The files the catalog found for it in the font store; for a whole family, its folder in the store
+    /// ([`StoreFamily::dir`]) names it as well.
     pub files: Vec<PathBuf>,
     /// The whole family, its licence included; otherwise only `files`.
     pub whole: bool,
@@ -40,6 +41,26 @@ impl RemoveRequest {
     /// A request to remove `files` of `family`, or the whole family when `whole`.
     pub fn new(family: impl Into<String>, files: Vec<PathBuf>, whole: bool) -> Self {
         RemoveRequest { family: family.into(), files, whole }
+    }
+}
+
+/// A family installed in the font store, as the store records it: one per source, so two sources' families of the
+/// same name are two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoreFamily {
+    /// The ID of the source it was installed from (`google/fonts`).
+    pub source: String,
+    /// Its name in that source's index, which can differ from the name in the fonts themselves.
+    pub family: String,
+    /// Its folder in the store, holding its files.
+    pub dir: PathBuf,
+}
+
+impl StoreFamily {
+    /// The family `family` of `source`, in `dir`.
+    pub fn new(source: impl Into<String>, family: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
+        StoreFamily { source: source.into(), family: family.into(), dir: dir.into() }
     }
 }
 
@@ -216,6 +237,12 @@ pub trait Installer: PreviewStore {
         Vec::new()
     }
 
+    /// The installed store families with the source each came from. A store that can't tell sources apart lists
+    /// none, and the panel then counts its fonts toward every family of their name.
+    fn installed_families(&self) -> Vec<StoreFamily> {
+        Vec::new()
+    }
+
     /// The user's choice for the store family `family`: available to all apps (`true`) or kept
     /// in Craft apps only (`false`). `None` when none is recorded (installed before the choice
     /// existed, or by an agent): [`Installer::craft_apps_only`] decides.
@@ -355,39 +382,18 @@ impl Installer for SuiteStore {
             return Err(err(craft_font_store::Error::NetworkOff));
         }
         let total = family.size();
-        let cancel = Cancel::new();
-        let mut before = 0u64;
-        let mut out = Vec::new();
-        for file in &family.files {
-            let mut reasons = Vec::new();
-            for url in index.file_urls(family, file) {
-                let mut on_bytes = |n: u64| progress(Progress { done: before.saturating_add(n), total });
-                match self.store.client().get(&url, file.size, &cancel, &mut on_bytes) {
-                    Ok(bytes) => match verify_font(file, &bytes) {
-                        Ok(()) => {
-                            out.push(Downloaded { path: file.path.clone(), bytes });
-                            reasons.clear();
-                            break;
-                        }
-                        Err(e) => reasons.push(format!("{url}: {e}")),
-                    },
-                    Err(e) => reasons.push(format!("{url}: {e}")),
-                }
-            }
-            if !reasons.is_empty() {
-                return Err(StoreError(format!("downloading {} failed: {}", file.file_name(), reasons.join("; "))));
-            }
-            before = before.saturating_add(file.size);
-        }
-        Ok(out)
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        let mut report = |done: u64| progress(Progress { done, total });
+        let bytes = self.store.download_files(index, family, &files, &Cancel::new(), &mut report).map_err(err)?;
+        Ok(family.files.iter().zip(bytes).map(|(file, bytes)| Downloaded { path: file.path.clone(), bytes }).collect())
     }
 
     fn indexes(&self) -> Result<Index, StoreError> {
-        Ok(self.store.offline_indexes())
+        Ok(self.store.current_indexes(&Trust::compiled()))
     }
 
     fn fetch_indexes(&self) -> Result<Index, StoreError> {
-        self.store.fetch_indexes(&PINNED_INDEX, &Cancel::new()).map_err(err)
+        self.store.refresh_indexes(&Trust::compiled(), &Cancel::new()).map_err(err)
     }
 
     fn user_sources(&self) -> Vec<UserSource> {
@@ -437,6 +443,11 @@ impl Installer for SuiteStore {
     fn store_families(&self) -> Vec<(String, Vec<PathBuf>)> {
         let dir = self.store.dir();
         self.store.installed().into_iter().map(|f| (f.family, vec![dir.join(&f.dir)])).collect()
+    }
+
+    fn installed_families(&self) -> Vec<StoreFamily> {
+        let dir = self.store.dir();
+        self.store.installed().into_iter().map(|f| StoreFamily { dir: dir.join(&f.dir), source: f.source, family: f.family }).collect()
     }
 
     fn available_to_all_choice(&self, family: &str, files: &[PathBuf]) -> Option<bool> {

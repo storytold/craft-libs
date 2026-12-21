@@ -5,6 +5,7 @@ mod appkit;
 pub(crate) mod backstage;
 pub(crate) mod bar;
 mod custom_content;
+mod customize;
 mod disabled_reason;
 mod driver;
 pub(crate) mod from_items;
@@ -20,6 +21,8 @@ pub(crate) mod ribbon;
 pub(crate) mod ribbon_gallery;
 mod sample;
 pub(crate) mod shortcuts;
+mod show_all;
+pub(crate) mod theme;
 pub(crate) mod title_bar;
 
 craft_ui::registry!();

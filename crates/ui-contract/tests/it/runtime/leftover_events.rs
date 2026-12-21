@@ -183,7 +183,7 @@ fn a_clip_keeps_its_place_beside_equal_events_a_widget_took() {
 fn a_disabled_hold_leaves_the_press_and_its_release_to_the_host() {
     const HELD: &str = "leftoverTrial.disabledHold";
     let mut frames = Frames::new();
-    let chord = Binding::parse("X").expect("the trial's chord parses").trigger.chord;
+    let chord = Binding::parse("X").expect("the trial's chord parses").trigger.chord().expect("the trial's trigger is a key chord");
     let held = CommandDef::new(HELD, "Hold", Scope::app()).with_default(Binding::new(Trigger::hold(chord)));
     let mut states = Tracked::new(CommandStates::new());
     states.set(CommandRef::new(HELD), CommandState::new().enabled(false));

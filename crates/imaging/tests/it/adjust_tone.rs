@@ -6,12 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_imaging::ui::adjust::{CurvesPanel, Levels, LevelsEditor, LevelsPanel, ToneChannels, ToneCurves, ToneSpace};
+use craft_imaging::ui::adjust::{
+    CurvesPanel, Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPanel, LevelsWords, ToneChannels, ToneCurves, ToneSpace,
+};
 use craft_imaging::ui::curve::Curve;
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use egui::{Key, Modifiers, Vec2};
 
 fn grey(v: f32) -> Srgba {
     Srgba { r: v, g: v, b: v, a: 1.0 }
@@ -173,4 +176,188 @@ fn the_levels_fields_hold_their_values_whole() {
             }
         }
     }
+}
+
+/// How many nodes are named `label`, a field's name: none while the editor's fields are closed.
+fn named(fixture: &Fixture, label: &str) -> usize {
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(label)).count()
+}
+
+/// The accessible name of a thumb: its row's name, then its own. Its field has the thumb's own name alone.
+fn thumb_name(row: &str, thumb: &str) -> String {
+    format!("{row}, {thumb}")
+}
+
+/// Whether the focus is on the field named `label`.
+fn focus_in_field(fixture: &Fixture, label: &str) -> bool {
+    fixture.tree().name_of(fixture.tree().focused_key()) == Some(label)
+}
+
+/// With the fields on demand, a double click on a thumb or Enter on a focused one opens the five fields with the focus
+/// in that thumb's field. Enter commits and closes them, Escape drops the draft and closes them, and the focus leaving
+/// them closes them. The double click no longer resets the thumb (the Reset button does, as in production). Every frame runs
+/// a second pass, which has no input of its own: it opens and closes nothing a second time.
+#[trial]
+fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur() {
+    let start = Levels::new(20.0, 1.25, 230.0, 0.0, 255.0);
+    let words = LevelsWords::default();
+    let (in_black, gamma_name, in_white) = (words.in_black.as_str(), words.gamma.as_str(), words.in_white.as_str());
+    let state = Rc::new(RefCell::new(start));
+    let held = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).fields(LevelsFields::OnDemand).show(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial reruns every pass");
+        }
+    });
+    fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+    fixture.settle();
+    let thumb =
+        |fixture: &Fixture, label: &str| fixture.by_label(&thumb_name(words.input.as_str(), label)).unwrap_or_else(|| panic!("the {label} thumb"));
+
+    assert_eq!(named(&fixture, in_black), 0, "closed, there is no field");
+    let black = thumb(&fixture, in_black);
+    let printed = fixture.texts().iter().any(|text| {
+        text.text.parse::<f64>() == Ok(start.in_black)
+            && text.rect.top() >= black.rect.bottom()
+            && (text.rect.center().x - black.rect.center().x).abs() <= text.rect.width()
+    });
+    assert!(printed, "closed, the input black value prints under its thumb");
+
+    // A double click opens the fields, focused in the thumb's own, and leaves the value alone.
+    fixture.click(&black).click(&black).settle();
+    assert_eq!(state.borrow().in_black, start.in_black, "a double click on the thumb opens rather than resets");
+    assert!(named(&fixture, in_black) > 0, "the double click opens the fields");
+    assert!(focus_in_field(&fixture, in_black), "the focus is in the input black field");
+
+    // Enter commits the typed value and closes them.
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("40").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(state.borrow().in_black != start.in_black, "Enter commits the typed value");
+    assert_eq!(named(&fixture, in_black), 0, "Enter closes the fields");
+
+    // Enter on a focused thumb opens them; Escape drops the draft and closes them. A press on a thumb moves no focus, as
+    // in production: the focus is given as assistive technology and the keyboard give it.
+    let gamma = thumb(&fixture, gamma_name);
+    fixture.access(AccessActionKind::Focus, &gamma).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(named(&fixture, gamma_name) > 0, "Enter on a thumb opens the fields");
+    assert!(focus_in_field(&fixture, gamma_name), "the focus is in the gamma field");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().gamma, start.gamma, "Escape drops the typed draft");
+    assert_eq!(named(&fixture, gamma_name), 0, "Escape closes the fields");
+
+    // The focus leaving the fields closes them.
+    let white = thumb(&fixture, in_white);
+    fixture.access(AccessActionKind::Focus, &white).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(focus_in_field(&fixture, in_white), "Enter on the input white thumb opens its field");
+    let plot = fixture.by_label(words.histogram.as_str()).expect("the plot");
+    fixture.click(&plot).settle();
+    assert_eq!(named(&fixture, in_white), 0, "a click away from the fields closes them");
+}
+
+/// A field left with text that is no number keeps the text and takes the focus back, the fields stay open and the
+/// editor tells the host, until Escape puts the value back.
+#[trial]
+fn an_invalid_draft_keeps_its_field_and_the_focus_until_escape() {
+    let start = Levels::new(20.0, 1.25, 230.0, 0.0, 255.0);
+    let words = LevelsWords::default();
+    let gamma_name = words.gamma.as_str();
+    let state = Rc::new(RefCell::new(start));
+    let invalid = Rc::new(Cell::new(false));
+    let (held, flag) = (Rc::clone(&state), Rc::clone(&invalid));
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).fields(LevelsFields::OnDemand).show(ui);
+        flag.set(shown.invalid);
+    });
+    fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+    fixture.settle();
+    let gamma = fixture.by_label(&thumb_name(words.input.as_str(), gamma_name)).expect("the gamma thumb");
+    fixture.access(AccessActionKind::Focus, &gamma).key(Key::Enter, Modifiers::NONE).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("bad").settle();
+    assert!(invalid.get(), "the host hears of the draft while it is typed");
+
+    let plot = fixture.by_label(words.histogram.as_str()).expect("the plot");
+    fixture.click(&plot).settle();
+    assert!(named(&fixture, gamma_name) > 0, "the fields stay open");
+    assert!(focus_in_field(&fixture, gamma_name), "the focus comes back to the gamma field");
+    assert!(invalid.get(), "the draft is still there");
+    assert_eq!(*state.borrow(), start, "the draft changed nothing");
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!invalid.get(), "Escape drops the draft");
+    assert_eq!(named(&fixture, gamma_name), 0, "Escape closes the fields");
+    assert_eq!(*state.borrow(), start);
+}
+
+/// Outputs that keep their sides stop short of each other on the side each is on: an inverted pair stays inverted and
+/// an upright pair upright, for a drag past the other thumb and for a typed value past it.
+#[trial]
+fn kept_side_outputs_stop_short_of_each_other_upright_or_inverted() {
+    for (out_black, out_white) in [(200.0, 60.0), (60.0, 200.0)] {
+        let inverted = out_black > out_white;
+        let state = Rc::new(RefCell::new(Levels::new(0.0, 1.0, 255.0, out_black, out_white)));
+        let held = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).outputs(LevelsOutputs::KeepSides).show(ui);
+        });
+        fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+        fixture.settle();
+        let kept = |state: &RefCell<Levels>| {
+            let levels = *state.borrow();
+            levels.out_black > levels.out_white
+        };
+
+        let words = LevelsWords::default();
+        let thumb = fixture.by_label(&thumb_name(words.output.as_str(), words.out_black.as_str())).expect("the output black thumb");
+        let past = if inverted { -1000.0 } else { 1000.0 };
+        fixture.drag(&thumb, Vec2::new(past, 0.0)).settle();
+        assert!(state.borrow().out_black != out_black, "the drag moves the output black thumb");
+        assert_eq!(kept(&state), inverted, "a drag past the output white thumb stops short of it ({out_black}, {out_white})");
+
+        let field = fixture.by_label(words.out_black.as_str()).expect("the output black field");
+        let typed = if inverted { "0" } else { "255" };
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(kept(&state), inverted, "a typed value past the output white stops short of it ({out_black}, {out_white})");
+    }
+}
+
+/// Smooth is an icon in the mode row beside the two mode icons (#9220): it keeps its name for assistive tech and its
+/// tooltip, paints no word, and in pencil mode a click still smooths the drawn curve.
+#[trial]
+fn smooth_is_an_icon_button_that_still_smooths_the_drawn_curve() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    let channels = rgb();
+    let curves = Rc::new(RefCell::new(ToneCurves { curves: vec![Curve::Map(bumpy.clone()); channels.len()], mode: CurvesMode::Pencil }));
+    let shown = Rc::clone(&curves);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = CurvesPanel::new("Curves", Bind::bound(&mut *shown.borrow_mut()), rgb()).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 700.0));
+    fixture.settle();
+    let smooth = fixture.by_label("Smooth").expect("the Smooth button keeps its accessible name");
+    assert!(fixture.texts().iter().all(|text| text.text != "Smooth"), "Smooth paints an icon, not its name");
+    let points = fixture.by_label("Edit points to modify the curve").expect("the Edit points icon").rect;
+    assert!((smooth.rect.height() - smooth.rect.width()).abs() < 1.0, "Smooth is a square icon button: {:?}", smooth.rect);
+    assert!((smooth.rect.height() - points.height()).abs() < 1.0, "Smooth matches the mode icons' size: {:?} {points:?}", smooth.rect);
+    fixture.click(&smooth).settle();
+    let Curve::Map(map) = &curves.borrow().curves[0] else { panic!("the drawn curve stays a map") };
+    let roughness = |map: &[f32]| map.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum::<f32>();
+    assert!(roughness(map) < roughness(&bumpy), "a click on Smooth smooths the drawn curve");
+}
+
+/// A disabled Curves panel ignores its host's Smooth press, as its own Smooth icon would (#9220).
+#[trial]
+fn a_disabled_panel_ignores_a_footer_smooth_press() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    let channels = rgb();
+    let curves = Rc::new(RefCell::new(ToneCurves { curves: vec![Curve::Map(bumpy.clone()); channels.len()], mode: CurvesMode::Pencil }));
+    let shown = Rc::clone(&curves);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = CurvesPanel::new("Curves", Bind::bound(&mut *shown.borrow_mut()), rgb()).enabled(false).footer_smooth(true).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 700.0));
+    fixture.settle();
+    assert!(curves.borrow().curves[0] == Curve::Map(bumpy), "a disabled panel leaves the drawn curve as it was");
 }
