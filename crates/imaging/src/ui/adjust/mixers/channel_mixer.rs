@@ -4,7 +4,7 @@ use craft_behavior::{EditEvent, IconId};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchShape};
-use craft_ui::contract::{Bind, BodyCx, EditResponse, Entry, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, BodyCx, EditResponse, Entry, Gap, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Icon, Text};
 use craft_ui::form::{Field, Help, SliderField};
 use craft_ui::layout_components::Row;
@@ -74,6 +74,17 @@ impl ChannelMixer {
         self
     }
 
+    /// The value with Monochrome turned `on` or off. On starts the Gray row at [`Self::MONOCHROME_START`]. Off hands
+    /// the Gray row to each of the three outputs, as the reference application does, so the image stays gray until an
+    /// output is edited (photocraft#14412).
+    fn with_monochrome(self, on: bool) -> Self {
+        match (on, self.gray) {
+            (true, _) => Self { gray: Some(Self::MONOCHROME_START), ..self },
+            (false, Some(gray)) => Self { red: gray, green: gray, blue: gray, gray: None },
+            (false, None) => self,
+        }
+    }
+
     /// The sum of the three sources.
     fn total(row: [f64; 4]) -> f64 {
         row[0] + row[1] + row[2]
@@ -90,7 +101,8 @@ fn total_text(units: &Units, words: &AdjustWords, total: f64) -> String {
     } else {
         let number = units.number_ungrouped(whole, 0..=0);
         let (before, after) = units.affixes(UnitKind::Percent);
-        format!("{} {number} {}", before.trim(), after.trim()).trim().to_owned()
+        // The measured dialog separates a trailing % (#14415). Keep other locales' affixes intact.
+        if before.is_empty() && after == "%" { format!("{number} %") } else { format!("{before}{number}{after}") }
     }
 }
 
@@ -137,6 +149,15 @@ fn mixer_row(
     run.push(cx, edit, |now, value| set(now, *value));
 }
 
+/// Pair the visible channel name with its swatch so colour is never the only way to identify it.
+fn output_swatch(ui: &mut Ui, name: impl Into<Label>, color: Srgba, index: usize) {
+    let name = name.into();
+    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+        Swatch::new(name.clone(), color).shape(SwatchShape::Round).member(index).show(ui);
+        Text::new(name.clone()).role(TypeRole::Label).show(ui);
+    });
+}
+
 /// What a Channel Mixer editor keeps between passes: the output channel shown and the value its running gesture began
 /// with.
 #[derive(Clone, Default)]
@@ -148,7 +169,7 @@ struct MixerMemory {
 /// Channel Mixer: output swatches, Monochrome, the three source rows, Total and Constant.
 ///
 /// - The output channel is view state of the editor. With Monochrome on the one output is Gray, and turning it off
-///   removes the Gray row.
+///   transfers the Gray mix to every colour output.
 /// - Rows Red, Green, Blue (−200..200 %, tracks from black to the channel while dynamic tracks are on) start from the
 ///   identity of their output on a reset; Constant resets to 0.
 /// - The Total readout is the sum of the three sources and warns above 100 %.
@@ -216,10 +237,10 @@ impl<'a> ChannelMixerEditor<'a> {
                     .show(ui, |ui, _| {
                         Row::new().show(ui, |ui, _| {
                             if mono {
-                                Swatch::new(words.gray.clone(), Srgba::from(tones::GRAY.0)).shape(SwatchShape::Round).member(0usize).show(ui);
+                                output_swatch(ui, words.gray.clone(), Srgba::from(tones::GRAY.0), 0);
                             } else {
                                 for (i, (_, name)) in sources.iter().enumerate() {
-                                    Swatch::new((*name).clone(), Srgba::from(mix::SOURCES[i].0)).shape(SwatchShape::Round).member(i).show(ui);
+                                    output_swatch(ui, (*name).clone(), Srgba::from(mix::SOURCES[i].0), i);
                                 }
                             }
                         });
@@ -229,7 +250,7 @@ impl<'a> ChannelMixerEditor<'a> {
             });
             if dialog {
                 let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
-                run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
+                run.push(cx, monochrome, |now, on| now.with_monochrome(*on));
             }
             let set = move |now: &ChannelMixer, i: usize, x: f64| {
                 let mut row = now.shown_row(out);
@@ -281,7 +302,7 @@ impl<'a> ChannelMixerEditor<'a> {
             mixer_row(&mut run, ui, cx, &constant, row[3], context, move |now: &ChannelMixer, x| set(now, 3, x));
             if !dialog {
                 let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
-                run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
+                run.push(cx, monochrome, |now, on| now.with_monochrome(*on));
             }
             let memory = cx.memory::<MixerMemory>();
             memory.began = run.began();

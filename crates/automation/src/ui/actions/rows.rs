@@ -48,7 +48,7 @@ fn set_open(list: &ActionList, state: &ActionsPanelState, host: Option<&dyn Acti
 
 /// Whether the action `index` shows its steps: expanded, or being recorded.
 fn action_open(list: &ActionList, state: &ActionsPanelState, host: Option<&dyn ActionsHost>, index: usize) -> bool {
-    host.and_then(|host| host.recording()) == Some(index) || list.action(index).is_some_and(|action| state.expanded.contains(&action.name))
+    host.and_then(|host| host.recording()) == Some(index) || state.is_expanded(list, index)
 }
 
 impl<'a> ActionRows<'a> {

@@ -1,6 +1,6 @@
 //! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button, modifier and key
-//! state, pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
-//! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
+//! state, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running platform's
+//! with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
 use std::sync::Mutex;
@@ -97,14 +97,17 @@ pub trait WindowSystem: Send + Sync {
         None
     }
 
-    /// Moves the system pointer to `to` in desktop points. Returns whether the platform moved it.
-    fn warp_pointer(&self, to: [f32; 2]) -> bool;
+    /// Whether the app is the active app now, or `None` where the platform does not tell. Read so that a window focus
+    /// change the app never received (one lost while the computer slept) does not keep its palettes above other apps.
+    fn app_active(&self) -> Option<bool> {
+        None
+    }
 
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
 }
 
-/// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
+/// A platform with none of the services: the pointer is unknown and no monitors are listed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoWindows;
 
@@ -125,18 +128,14 @@ impl WindowSystem for NoWindows {
         None
     }
 
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
-    }
-
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
 }
 
-/// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS, and Core Graphics
-/// the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It warps no pointer and lists no monitors.
+/// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
+/// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
+/// none is told. It lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -249,8 +248,17 @@ impl WindowSystem for SystemWindows {
         }
     }
 
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
+    /// AppKit's `NSApplication.isActive`, read on the main thread.
+    fn app_active(&self) -> Option<bool> {
+        #[cfg(all(feature = "appkit", target_os = "macos"))]
+        {
+            let mtm = objc2::MainThreadMarker::new()?;
+            Some(objc2_app_kit::NSApplication::sharedApplication(mtm).isActive())
+        }
+        #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+        {
+            None
+        }
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -462,8 +470,8 @@ impl WindowSystem for ListingWindows {
         SystemWindows.key_held(name)
     }
 
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(to)
+    fn app_active(&self) -> Option<bool> {
+        SystemWindows.app_active()
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -629,8 +637,8 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test, warps are
-/// recorded.
+/// A scripted system: the pointer, the button, modifier and key state, whether the app is active and the monitors are
+/// set by the test.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -644,8 +652,9 @@ struct FakeState {
     command: Option<bool>,
     /// The keys reported down, by name; `None` where the platform does not tell.
     keys: Option<Vec<String>>,
+    /// Whether the app is active; `None` where the platform does not tell.
+    active: Option<bool>,
     monitors: Vec<Monitor>,
-    warps: Vec<[f32; 2]>,
 }
 
 impl FakeSystem {
@@ -684,14 +693,14 @@ impl FakeSystem {
         self.with(|state| state.keys = held.map(|keys| keys.iter().map(|key| (*key).to_owned()).collect()));
     }
 
+    /// Sets whether the test system reports the app active; `None` where the platform does not tell.
+    pub fn set_app_active(&self, active: Option<bool>) {
+        self.with(|state| state.active = active);
+    }
+
     /// Sets the monitors.
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         self.with(|state| state.monitors = monitors);
-    }
-
-    /// The targets of every warp so far.
-    pub fn warps(&self) -> Vec<[f32; 2]> {
-        self.with(|state| state.warps.clone())
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
@@ -727,12 +736,8 @@ impl WindowSystem for FakeSystem {
         self.with(|state| state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name)))
     }
 
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        self.with(|state| {
-            state.warps.push(to);
-            state.pointer = Some(DesktopPointer { points: Some(to), pixels: None });
-        });
-        true
+    fn app_active(&self) -> Option<bool> {
+        self.with(|state| state.active)
     }
 
     fn monitors(&self) -> Vec<Monitor> {

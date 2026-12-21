@@ -37,6 +37,23 @@ fn outputs(fixture: &Fixture) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The channel name must be painted beside its own swatch, above the similarly named source sliders.
+fn assert_output_captions(fixture: &Fixture, names: &[&str]) {
+    for (index, &name) in names.iter().enumerate() {
+        let swatch = target(fixture, Role::RADIO_BUTTON, name).rect;
+        let next = names.get(index + 1).map(|next| target(fixture, Role::RADIO_BUTTON, next).rect.left());
+        assert!(
+            fixture.texts().iter().any(|paint| {
+                paint.text == name
+                    && paint.rect.left() >= swatch.right()
+                    && next.is_none_or(|edge| paint.rect.right() <= edge)
+                    && swatch.y_range().contains(paint.rect.center().y)
+            }),
+            "missing visible caption beside the {name} swatch"
+        );
+    }
+}
+
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = target(fixture, Role::SPIN_BUTTON, label);
     fixture.click(&field).settle();
@@ -48,6 +65,7 @@ fn channel_mixer_outputs_are_named_swatches_with_red_selected_initially() {
     let (mut fixture, value) = editor(ChannelMixer::default());
     assert!(fixture.by_role(Role::COMBO_BOX).is_empty());
     assert_eq!(outputs(&fixture), vec![("Red".into(), true), ("Green".into(), false), ("Blue".into(), false)]);
+    assert_output_captions(&fixture, &["Red", "Green", "Blue"]);
     let green = target(&fixture, Role::RADIO_BUTTON, "Green");
     fixture.click(&green).settle();
     assert_eq!(outputs(&fixture), vec![("Red".into(), false), ("Green".into(), true), ("Blue".into(), false)]);
@@ -68,6 +86,7 @@ fn channel_mixer_monochrome_precedes_sources_and_has_one_gray_output() {
     assert!(mono.rect.bottom() <= red.rect.top());
     fixture.click(&mono).settle();
     assert_eq!(outputs(&fixture), vec![("Gray".into(), true)]);
+    assert_output_captions(&fixture, &["Gray"]);
     assert_eq!(value.borrow().gray, Some(ChannelMixer::MONOCHROME_START));
     type_into(&mut fixture, "Blue", "27");
     assert_eq!(value.borrow().gray, Some([40.0, 40.0, 27.0, 0.0]));

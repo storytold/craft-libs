@@ -8,7 +8,7 @@ use crate::runtime::focus::{self};
 use crate::runtime::keys;
 use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef};
 
-/// Whether the component takes activations (a click, a key, AccessKit `Click`): a disabled or read-only one drops them.
+/// Whether the component takes edit activations (a click, a key, AccessKit `Click`): disabled and read-only ones refuse them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
     resolved.enabled && !resolved.read_only
 }
@@ -26,10 +26,13 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }
-    if let Some(mods) = core.intents.take_activation()
-        && takes_activation(core.resolved)
-    {
-        core.activation = Some(crate::contract::Activation { by_key: true, mods });
+    if let Some(mods) = core.intents.take_activation() {
+        let activation = crate::contract::Activation { by_key: true, mods };
+        if takes_activation(core.resolved) {
+            core.activation = Some(activation);
+        } else if core.resolved.enabled && core.resolved.read_only {
+            core.selection_activation = Some(activation);
+        }
     }
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.
@@ -65,8 +68,11 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
         let core = v.core();
         // Typing in a dialog whose Escape closes it ends with the dialog: the typing is cancelled and the Escape is
         // left for the dialog, so one Escape cancels both (`focus::escape_closes_dialog`).
-        let dialog_escape =
-            !core.escape_to_list && matches!(input, Input::Text) && core.intents.untaken(&Intent::Cancel) && focus::escape_closes_dialog(&core.ctx);
+        let dialog_escape = !core.escape_to_list
+            && matches!(input, Input::Text)
+            && core.intents.untaken(&Intent::Cancel)
+            && focus::escape_closes_dialog(&core.ctx)
+            && !focus::escape_leaves_dialog_fields(&core.ctx);
         let escapes = !core.escape_to_list && !crate::runtime::keys::focus_in_modal_dialog(&core.ctx);
         let reason = if dialog_escape {
             // A dialog that keeps typing on Escape (`FocusPolicy::escape_keeps_typing`) commits it instead.

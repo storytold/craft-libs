@@ -8,13 +8,13 @@ use super::{FooterBar, FooterEdge};
 use crate::contract::overlay::Popup;
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, FooterRegion, HeaderRegion, LabelScheme, NoValue, Outcome, Pad, PaintUi,
-    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PastEnd, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, UiTokens};
+use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use egui::{CornerRadius, Id, Response, Ui};
 
@@ -29,8 +29,8 @@ pub struct PanelStyle {
     metrics: Metrics,
     /// The ring a selected panel shows inside its edge.
     ring: StyleColor,
-    /// The line of a framed panel's outline.
-    edge: StyleColor,
+    /// A framed panel's outline: the frame surface's edge.
+    edge: SurfaceLook,
     corners: CornerRadius,
 }
 
@@ -65,7 +65,9 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 ///   action opens the rows given to `menu` under the title row; Close asks the panel to close, which hides its body
 ///   until the host stops showing it (bind the state with `opened` to keep it); Float is reported in
 ///   `PanelOutput::action` for the host.
-/// - Body: scrolls vertically; the panel fills the width and height offered.
+/// - Strip: the closure given to `strip` fills a band under the title row (or at the top edge) that stays put while
+///   the body scrolls.
+/// - Body: scrolls vertically; the panel fills the width and height offered. `past_end` adds room after its content.
 /// - Selected: `selected(true)` draws an accent ring inside the panel's edge, so a host can mark the picked panel.
 /// - Framed: `framed()` outlines the panel's edge in the border line colour.
 /// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it,
@@ -96,6 +98,10 @@ pub struct Panel<'a> {
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     footer: Option<FooterFn<'a>>,
+    /// A band between the title row (or the top edge) and the scrolling body, outside the scroll view.
+    strip: Option<FooterFn<'a>>,
+    /// Whether the header draws its title row: set by `titled` and `band`.
+    title_row: bool,
     /// What separates the footer from the body.
     #[prop]
     footer_edge: FooterEdge,
@@ -130,6 +136,8 @@ impl<'a> Panel<'a> {
             actions: Vec::new(),
             commands: Vec::new(),
             footer: None,
+            strip: None,
+            title_row: false,
             footer_edge: FooterEdge::Open,
             taken: None,
             menu_opener: None,
@@ -149,6 +157,7 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn titled(mut self) -> Self {
         self.props.header = Some(HeaderRegion::new().rule(self.strength.ruled()).heads(true));
+        self.title_row = true;
         self
     }
 
@@ -179,6 +188,26 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn band(mut self, kind: SurfaceKind) -> Self {
         self.props.header = Some(HeaderRegion::new().fill(kind).inset(Pad::Regular));
+        self.title_row = true;
+        self
+    }
+
+    /// How far the body's scroll goes past its end ([`PastEnd`]).
+    #[must_use]
+    pub fn past_end(mut self, past_end: PastEnd) -> Self {
+        self.props.scroll = self.props.scroll.take().map(|scroll| scroll.past_end(past_end));
+        self
+    }
+
+    /// A band between the title row (or the top edge) and the scrolling body, in the header region outside the scroll
+    /// view, so it stays put while the body scrolls: a strip of jump tabs over a panel's sections. Without `titled` or
+    /// `band` the header holds the strip alone, with no title row and no rule.
+    #[must_use]
+    pub fn strip(mut self, content: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        if self.props.header.is_none() {
+            self.props.header = Some(HeaderRegion::new());
+        }
+        self.strip = Some(Box::new(content));
         self
     }
 
@@ -236,11 +265,17 @@ impl Component for Panel<'_> {
     type Output = PanelOutput;
 
     fn style(cx: &StyleCx<'_>, _: PanelStyleKey) -> PanelStyle {
+        let corners = UiTokens::corner(cx.tokens.shape.radius.panel);
+        let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
         PanelStyle {
             metrics: Metrics::new(),
-            ring: cx.color(cx.tokens.color.accent.solid),
-            edge: cx.color(cx.tokens.color.line.border),
-            corners: UiTokens::corner(cx.tokens.shape.radius.panel),
+            ring: cx.color(cx.tokens.color.accent.indicator),
+            edge: SurfaceLook::new(Stateful::new(clear))
+                .kind(SurfaceKind::Frame)
+                .radius(corners)
+                .border(cx.kind_edge(SurfaceKind::Frame, Stateful::new(cx.color(cx.tokens.color.line.border))), cx.tokens.stroke.thin)
+                .border_replaces_edge(),
+            corners,
         }
     }
 
@@ -250,7 +285,7 @@ impl Component for Panel<'_> {
 
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.framed {
-            ui.draw().stroke(&PaintShape::Rect(cx.rect, cx.style.corners), StrokeWidth::Thin, cx.style.edge);
+            ui.draw().surface_look(cx.rect, &cx.style.edge, cx.state());
         }
         if cx.resolved.selected == Some(true) {
             ui.draw().stroke(&PaintShape::Rect(cx.rect, cx.style.corners), StrokeWidth::Medium, cx.style.ring);
@@ -270,7 +305,32 @@ impl Container for Panel<'_> {
         self.open.as_mut().map(Bind::reborrow)
     }
 
+    /// The title row while the panel is `titled` or a `band`, then the strip under it in the same header `Ui`, so the
+    /// header region measures both and neither scrolls with the body.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if self.title_row {
+            self.show_title_row(ui, cx);
+        }
+        if let Some(strip) = self.strip.as_mut() {
+            strip(ui, cx);
+        }
+    }
+
+    fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if let Some(content) = self.footer.as_mut() {
+            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
+        }
+    }
+
+    fn closed(&mut self, why: CloseReason) {
+        self.closed.get_or_insert(why);
+    }
+}
+
+impl Panel<'_> {
+    /// The header's title row: the title with its note, subtitle and icon, the commands and the actions; Close asks
+    /// the panel to close and Menu hangs the panel's menu from the row.
+    fn show_title_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut row = TitleRow::new(cx.label()).strength(self.strength).actions(self.actions.iter().copied()).commands(self.commands.iter().cloned());
         if let Some(key) = &self.header_key {
             row = row.automation_key(key.clone());
@@ -290,17 +350,8 @@ impl Container for Panel<'_> {
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu.clone());
+            let title = cx.env.resolve(&cx.label());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
         }
-    }
-
-    fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if let Some(content) = self.footer.as_mut() {
-            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
-        }
-    }
-
-    fn closed(&mut self, why: CloseReason) {
-        self.closed.get_or_insert(why);
     }
 }

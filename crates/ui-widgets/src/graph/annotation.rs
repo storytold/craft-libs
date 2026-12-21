@@ -230,23 +230,40 @@ fn paint_marker(draw: &Draw<'_>, pin: Rect, marker: &Marker<'_>, style: &NodeGra
     }
 }
 
-/// The gesture a press runs: its id is the press's own, so a pass reads it from the phase and nothing is kept between
-/// passes, and a new press, even at the same point, is a new gesture.
+/// The id of the gesture a press runs. A new press at the same point is a new gesture.
 fn gesture_of(start: PressStart) -> GestureId {
     GestureId::new(start.time.to_bits())
 }
 
-/// The rect a backdrop had when its resize began, held for the press: the app previews each proposal on the rect it
-/// hands the graph, so a resize measures from this one, not from the preview.
-#[derive(Clone, Copy)]
-struct ResizeFrom {
-    gesture: Option<GestureId>,
-    rect: Rect,
+/// The annotation edit remains open through a hidden pass so its host can undo a preview when the graph returns.
+#[derive(Clone, Copy, Default)]
+struct AnnotationDrag {
+    frame: u64,
+    active: Option<ActiveAnnotation>,
 }
 
-impl Default for ResizeFrom {
-    fn default() -> Self {
-        ResizeFrom { gesture: None, rect: Rect::NOTHING }
+#[derive(Clone, Copy)]
+struct ActiveAnnotation {
+    key: AnnotationKey,
+    id: GestureId,
+    /// For a resize, the rect at the press, before the app previewed any changes on it.
+    resize_from: Option<Rect>,
+}
+
+impl ActiveAnnotation {
+    fn report(self, edit: EditEvent<Vec2>, min: Vec2) -> AnnotationEvent {
+        let key = self.key;
+        match self.resize_from {
+            None => AnnotationEvent::Move { key, edit },
+            Some(rect) => AnnotationEvent::Resize {
+                key,
+                edit: edit.map(|by| if by == Vec2::ZERO { rect } else { Rect::from_min_size(rect.min, (rect.size() + by).max(min)) }),
+            },
+        }
+    }
+
+    fn cancel(self, reason: CancelReason, min: Vec2) -> AnnotationEvent {
+        self.report(EditEvent::cancel(self.id, reason, Some(Mixed::Same(Vec2::ZERO))), min)
     }
 }
 
@@ -388,6 +405,8 @@ impl<'a> Layers<'a> {
         let mut events = Vec::new();
         let mut pressed = None;
         let min = cx.style.backdrop_min;
+        let frame = cx.ctx.cumulative_frame_nr();
+        let mut drag = *cx.keep::<AnnotationDrag>();
         let parts = self
             .backdrops
             .iter()
@@ -398,6 +417,16 @@ impl<'a> Layers<'a> {
             .chain(self.notes.iter().map(|note| (NOTE.at(note.id), AnnotationKey::Note(note.id), None)))
             .chain(self.markers.iter().map(|marker| (MARKER.at(marker.id), AnnotationKey::Marker(marker.id), None)));
         let parts: Vec<_> = parts.collect();
+        // An absent annotation ends its edit even while the graph keeps updating. A hidden graph keeps the edit
+        // until its return, when the frame gap closes it instead.
+        if drag.active.is_some_and(|active| {
+            frame > drag.frame.saturating_add(1)
+                || !parts.iter().any(|(_, key, resize)| *key == active.key && resize.is_some() == active.resize_from.is_some())
+        }) && let Some(active) = drag.active.take()
+        {
+            events.push(active.cancel(CancelReason::Removed, min));
+        }
+        drag.frame = frame;
         for (part, key, resize) in parts {
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
@@ -406,8 +435,9 @@ impl<'a> Layers<'a> {
             if by_access || matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary) {
                 pressed = Some(key);
             }
-            self.gesture(press, key, resize, (zoom, origin, min), cx, &mut events);
+            Self::gesture(press, key, resize, (zoom, origin, min), cx, &mut drag.active, &mut events);
         }
+        *cx.keep::<AnnotationDrag>() = if drag.active.is_some() { drag } else { AnnotationDrag::default() };
         let current = match annotations.as_mut() {
             Some(bind) => match bind.reborrow().read(&mut *cx) {
                 Some(Mixed::Same(held)) => held,
@@ -450,60 +480,51 @@ impl<'a> Layers<'a> {
     /// changes nothing. The parts' phases read in the rows' space, document units from the graph's top left at
     /// `origin`, so an offset is a difference of two of them and the menu's point goes through `zoom` to the layer.
     fn gesture<E: 'static>(
-        &self,
         press: PressState,
         key: AnnotationKey,
         resize: Option<Rect>,
         (zoom, origin, min): (CanvasTransform, Pos2, Vec2),
-        cx: &mut Cx<'_, NodeGraph<'_, E>>,
+        cx: &Cx<'_, NodeGraph<'_, E>>,
+        held: &mut Option<ActiveAnnotation>,
         events: &mut Vec<AnnotationEvent>,
     ) {
         let id = press.phase.start().map(gesture_of);
-        let resize = resize.map(|rect| {
-            let held = cx.press_slot::<ResizeFrom>();
-            if matches!(press.phase, PressPhase::DragStart { .. }) {
-                *held = Some(ResizeFrom { gesture: id, rect });
-            }
-            let from = held.filter(|from| from.gesture == id).map_or(rect, |from| from.rect);
-            if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
-                *held = None;
-            }
-            from
-        });
+        let active = held.filter(|active| Some(active.id) == id && active.key == key && active.resize_from.is_some() == resize.is_some());
         let offset = |start: PressStart, pos: Pos2| pos - start.origin;
-        let report = |edit: EditEvent<Vec2>| match resize {
-            None => AnnotationEvent::Move { key, edit },
-            // No movement leaves the rect as the app gave it, under the least size or not.
-            Some(rect) => AnnotationEvent::Resize {
-                key,
-                edit: edit.map(|by| if by == Vec2::ZERO { rect } else { Rect::from_min_size(rect.min, (rect.size() + by).max(min)) }),
-            },
-        };
         let before = || Mixed::Same(Vec2::ZERO);
         match press.phase {
             PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                 let id = gesture_of(start);
-                events.push(report(EditEvent::begin(id, before(), cx.core.label_arc(), None)));
-                events.push(report(EditEvent::update(id, offset(start, pos))));
+                let active = ActiveAnnotation { key, id, resize_from: resize };
+                *held = Some(active);
+                events.push(active.report(EditEvent::begin(id, before(), cx.core.label_arc(), None), min));
+                events.push(active.report(EditEvent::update(id, offset(start, pos)), min));
             }
-            PressPhase::Drag { start, pos, delta, .. } if start.button == PointerButton::Primary && delta != Vec2::ZERO => {
-                events.push(report(EditEvent::update(gesture_of(start), offset(start, pos))));
+            PressPhase::Drag { start, pos, delta, .. } if delta != Vec2::ZERO => {
+                if let Some(active) = active {
+                    events.push(active.report(EditEvent::update(active.id, offset(start, pos)), min));
+                }
             }
             PressPhase::Release { start, pos, click: false, .. } if start.button == PointerButton::Primary => {
-                let (id, by) = (gesture_of(start), offset(start, pos));
-                let edit = if by == Vec2::ZERO {
-                    EditEvent::cancel(id, CancelReason::Unchanged, Some(before()))
-                } else {
-                    EditEvent::commit(id, before(), by)
-                };
-                events.push(report(edit));
+                if let Some(active) = active {
+                    *held = None;
+                    let by = offset(start, pos);
+                    let event = if by == Vec2::ZERO {
+                        active.cancel(CancelReason::Unchanged, min)
+                    } else {
+                        active.report(EditEvent::commit(active.id, before(), by), min)
+                    };
+                    events.push(event);
+                }
             }
             PressPhase::Release { start, pos, click: true, .. } if start.button == PointerButton::Secondary => {
                 events.push(AnnotationEvent::ContextMenu { key, at: origin + zoom.to_layer((pos - origin).to_pos2()).to_vec2() });
             }
-            // Only a press that passed the slop began a gesture.
-            PressPhase::Cancel { start, reason, .. } if start.button == PointerButton::Primary && press.passed_slop() => {
-                events.push(report(EditEvent::cancel(gesture_of(start), reason.into(), Some(before()))));
+            PressPhase::Cancel { reason, .. } => {
+                if let Some(active) = active {
+                    *held = None;
+                    events.push(active.cancel(reason.into(), min));
+                }
             }
             _ => {}
         }

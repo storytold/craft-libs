@@ -204,7 +204,7 @@ pub enum TimelineLook {
     /// row, a grey work-area bar with brighter ends, ruler labels eight label heights apart that shade In and Out
     /// under their line, a ruler drag that snaps within a hit target, a fit that leaves 6% past the end, a docked zoom
     /// bar in its own row under the panes, a marching-ants marquee, a snap line ended by a triangle at each edge of the
-    /// panes, a selected clip outlined thick in `text.on_strong` with its name in a band at its top, a locked track
+    /// panes, a selected clip outlined thick in `text.on_picture` with its name in a band at its top, a locked track
     /// striped over its whole lane, the video pane's rows against the divider with a track's room above them, and the
     /// panel's timecode as inline text in a padded column with the marker and wrench toolbar glyphs.
     Video,
@@ -710,7 +710,7 @@ impl<'a> TimelineView<'a> {
         if !(target.points_per_second > 0.0 && target.points_per_second.is_finite()) {
             return target;
         }
-        let eased = f64::from(cx.anim("timeline.zoom", target.points_per_second.ln() as f32, spec::MOVE)).exp();
+        let eased = f64::from(cx.anim("timeline.zoom", target.points_per_second.ln() as f32, spec::FOLLOW)).exp();
         let zooming = (eased - target.points_per_second).abs() / target.points_per_second > ZOOM_SETTLE;
         let mut view = TimeView { start: target.start, points_per_second: if zooming { eased } else { target.points_per_second } };
         if let (true, Some((time, x))) = (zooming, self.anim.anchor) {
@@ -835,7 +835,7 @@ impl Component for TimelineView<'_> {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
         let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
-        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.solid };
+        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.indicator };
         let fit_gutter = if video { bar.thickness } else { 0.0 };
         TimelineViewStyle {
             metrics: Metrics::new(),
@@ -849,7 +849,7 @@ impl Component for TimelineView<'_> {
             ghost: cx.tokens.size.drop.ghost,
             well: cx.color(cx.tokens.color.surface.lane),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
-            drop_edge: cx.color(cx.tokens.color.accent.solid),
+            drop_edge: cx.color(cx.tokens.color.accent.indicator),
             end_room: end_room(cx.tokens),
             fit_margin: if video { VIDEO_FIT_MARGIN_SHARE } else { FIT_MARGIN_SHARE },
             fit_gutter,

@@ -8,14 +8,14 @@ use super::model::{
 };
 use super::options::apply_preset;
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice, WebView,
-    ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
+    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
 use craft_behavior::PixelSize;
@@ -25,6 +25,12 @@ use egui::load::SizedTexture;
 use serde_json::Value;
 use std::path::PathBuf;
 
+craft_ui::words! {
+    struct HeldSaveWords {
+        optimize_open: "saveForWeb.saveWhileOptimizeOpen" = "Close Optimize before choosing a save destination.";
+    }
+}
+
 /// A [`SaveForWebDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns. It keeps the settings and what the app
 /// answers (the pictures), drops stale answers, keeps the colour and path requests until the app takes them, and
 /// finishes with the result when the file dialog's path comes back or the user presses Done.
@@ -32,6 +38,7 @@ use std::path::PathBuf;
 /// ```ignore
 /// let mut web = HostedSaveForWeb::new("poster.psd", PixelSize::new(1200, 800), original).animation(Animation::new(12, 24.0));
 /// // each pass: for want in web.wanted_variants() { encode(want) -> web.set_variant(variant) }
+/// // when web.frame() changed: web.set_original(picture of that frame)
 /// // host.take_color_request() -> picker -> host.answer_color(id, MATTE_COLOR_KEY, color)
 /// // web.pick_path() -> file dialog -> web.answer_path(key, path)
 /// ```
@@ -49,6 +56,10 @@ pub struct HostedSaveForWeb {
     frame: u32,
     requests: HostRequests,
     saving: bool,
+    variant_pending: bool,
+    confirm_after_variant: Option<FinishAction>,
+    accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
+    refused_after_variant: Option<Label>,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
     /// The document's slices.
@@ -223,6 +234,10 @@ impl HostedSaveForWeb {
             frame: 0,
             requests: HostRequests::new(),
             saving: false,
+            variant_pending: false,
+            confirm_after_variant: None,
+            accepted_after_variant: None,
+            refused_after_variant: None,
             open: true,
             slices: Vec::new(),
             slice_warning: None,
@@ -287,14 +302,15 @@ impl HostedSaveForWeb {
         self.frame
     }
 
+    /// Shows `original` in the Original pane from the next pass, for example the document at a new
+    /// [`frame`](Self::frame) of its animation.
+    pub fn set_original(&mut self, original: SizedTexture) {
+        self.pictures.original = Some(original);
+    }
+
     /// The panes to encode when they changed since the last call.
     pub fn wanted_variants(&mut self) -> Vec<WantedVariant> {
         std::mem::take(&mut self.wanted)
-    }
-
-    /// The Original pane's picture from the next pass, for a document the app has rendered anew.
-    pub fn set_original(&mut self, original: SizedTexture) {
-        self.pictures.original = Some(original);
     }
 
     /// An encoded pane; one for an older revision than the last asked for is dropped.
@@ -304,7 +320,7 @@ impl HostedSaveForWeb {
         }
     }
 
-    /// Save… was pressed in the pass since the last call: the file dialog to open, keyed [`SAVE_PATH_KEY`](super::SAVE_PATH_KEY).
+    /// The file dialog requested by Save…, keyed [`SAVE_PATH_KEY`](super::SAVE_PATH_KEY), after any pending variant resolves.
     /// Returned once; answer with [`answer_path`](Self::answer_path).
     pub fn pick_path(&mut self) -> Option<PathRequest> {
         self.requests.take_path()
@@ -319,6 +335,9 @@ impl HostedSaveForWeb {
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
+        self.accepted_after_variant = None;
+        self.refused_after_variant = None;
+        self.confirm_after_variant = None;
         self.saving = false;
         self.requests.cancel();
     }
@@ -341,24 +360,45 @@ fn parsed<T: serde::de::DeserializeOwned>(field: &str, value: &Value) -> Result<
     serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(value).message(field))
 }
 
+impl HostedSaveForWeb {
+    fn finish(&mut self, action: FinishAction) -> Option<SaveForWebResult> {
+        let path = match action {
+            FinishAction::Done => None,
+            FinishAction::Save => {
+                let Some(path) = self.path.clone() else {
+                    if !self.saving {
+                        self.requests.request_path(save_request(&self.name, self.options.format));
+                        self.saving = true;
+                    }
+                    return None;
+                };
+                Some(path)
+            }
+        };
+        Some(result_of(self.options.clone(), path, self.options.output_size(self.size), self.view, self.remember.clone()))
+    }
+}
+
 impl StackDialog for HostedSaveForWeb {
     type Result = SaveForWebResult;
 
     /// Done (the `choice` field) answers at once with the settings and no path. Otherwise it answers only once the app
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
-    /// dialog as Save… does and answers none.
+    /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        if std::mem::take(&mut self.done) {
-            return Some(result_of(self.options.clone(), None, self.options.output_size(self.size), self.view, self.remember.clone()));
+        self.refused_after_variant = None;
+        if let Some((_, result)) = self.accepted_after_variant.take() {
+            return Some(result);
         }
-        let Some(path) = self.path.clone() else {
-            if !self.saving {
-                self.requests.request_path(save_request(&self.name, self.options.format));
-                self.saving = true;
-            }
+        if self.confirm_after_variant.is_some() {
             return None;
-        };
-        Some(result_of(self.options.clone(), Some(path), self.options.output_size(self.size), self.view, self.remember.clone()))
+        }
+        let action = if std::mem::take(&mut self.done) { FinishAction::Done } else { FinishAction::Save };
+        if self.variant_pending {
+            self.confirm_after_variant = Some(action);
+            return None;
+        }
+        self.finish(action)
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
@@ -369,9 +409,15 @@ impl StackDialog for HostedSaveForWeb {
         self.requests.answer_color(key, color);
     }
 
-    /// Waiting while the file dialog Save… asked for is open.
+    /// Waiting on a pending variant or file dialog, or Accepted while a deferred result awaits collection.
     fn held_state(&self) -> Option<HeldOk> {
-        self.saving.then_some(HeldOk::Waiting)
+        if self.accepted_after_variant.is_some() {
+            Some(HeldOk::Accepted)
+        } else if let Some(reason) = &self.refused_after_variant {
+            Some(HeldOk::Refused(reason.clone()))
+        } else {
+            (self.saving || self.confirm_after_variant.is_some()).then_some(HeldOk::Waiting)
+        }
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -526,44 +572,53 @@ impl StackDialog for HostedSaveForWeb {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<SaveForWebResult>> {
         // A measuring run keeps the host's answers and the inputs: the real run of the pass takes them.
         let measuring = crate::runtime::measure::active(ui.ctx());
+        let frame = crate::runtime::frame::running(ui.ctx()).map(|pass| pass.frame_nr);
+        if !measuring
+            && self.accepted_after_variant.as_ref().is_some_and(|(accepted_frame, _)| *accepted_frame != frame)
+            && let Some((_, result)) = self.accepted_after_variant.take()
+        {
+            return Some(DialogResult::Ok(result));
+        }
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
-        let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
-            .presets(self.presets.clone())
-            .saving(self.saving)
-            .answers(answers);
-        let dialog = SaveForWebDialog {
-            animation: self.animation,
-            remember: self.remember.clone(),
-            slices: &self.slices,
-            slice_warning: self.slice_warning.clone(),
-            view: Some(Bind::bound(&mut self.view)),
-            frame: Some(Bind::bound(&mut self.frame)),
-            open: Some(Bind::bound(&mut self.open)),
-            document: self.document.clone(),
-            formats: &self.formats,
-            color_tables: &self.color_tables,
-            marks: Some(&self.marks),
-            optimize: self.optimize,
-            table_files: self.table_files,
-            browser_preview: self.browser.clone(),
-            optimize_start: if measuring { None } else { self.optimize_start.take() },
-            optimize_answer: if measuring { None } else { self.optimize_answer.take() },
-            optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
-            ok_label: self.ok_label.clone(),
-            inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
-            ..dialog
+        let mut shown = {
+            let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
+                .presets(self.presets.clone())
+                .saving(self.saving)
+                .answers(answers);
+            let dialog = SaveForWebDialog {
+                animation: self.animation,
+                remember: self.remember.clone(),
+                slices: &self.slices,
+                slice_warning: self.slice_warning.clone(),
+                view: Some(Bind::bound(&mut self.view)),
+                frame: Some(Bind::bound(&mut self.frame)),
+                open: Some(Bind::bound(&mut self.open)),
+                document: self.document.clone(),
+                formats: &self.formats,
+                color_tables: &self.color_tables,
+                marks: Some(&self.marks),
+                optimize: self.optimize,
+                table_files: self.table_files,
+                browser_preview: self.browser.clone(),
+                optimize_start: if measuring { None } else { self.optimize_start.take() },
+                optimize_answer: if measuring { None } else { self.optimize_answer.take() },
+                optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
+                ok_label: self.ok_label.clone(),
+                inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
+                ..dialog
+            };
+            // Hosted field setters already report reduction changes to the host.
+            dialog.show_with_bound_restore(ui, false)
         };
-        let mut shown = dialog.show(ui);
+        if !measuring {
+            self.variant_pending = shown.variant_pending;
+        }
         if let Some(last) = shown.wanted_variants.first() {
             self.taken = last.request.revision;
             self.wanted = shown.wanted_variants;
         }
         if let Some(request) = shown.requests.take_color() {
             self.requests.request_color(request);
-        }
-        if let Some(request) = shown.requests.take_path() {
-            self.requests.request_path(request);
-            self.saving = true;
         }
         self.preset_events.extend(shown.preset_events);
         self.table_events.extend(shown.table);
@@ -576,6 +631,33 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        if !measuring
+            && !self.variant_pending
+            && shown.closed.is_none()
+            && let Some(action) = self.confirm_after_variant.take()
+        {
+            // A held confirmation already chose Save or Done. A footer click cannot publish a different completion.
+            let _ = shown.requests.take_path();
+            let accepted = match (action, shown.result.take()) {
+                (FinishAction::Done, Some(result)) if result.path.is_none() => Some(result),
+                (FinishAction::Save, Some(result)) if result.path.is_some() => Some(result),
+                (FinishAction::Save, _) if self.optimize_state.is_some() && self.path.is_none() => {
+                    self.refused_after_variant = Some(Env::of(ui).words::<HeldSaveWords>().optimize_open.clone());
+                    crate::runtime::frame::refuse(ui.ctx());
+                    None
+                }
+                _ => self.finish(action),
+            };
+            if let Some(result) = accepted {
+                // The automation control channel polls accepted answers before the next dialog pass closes them.
+                self.accepted_after_variant = Some((frame, result));
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(request) = shown.requests.take_path() {
+            self.requests.request_path(request);
+            self.saving = true;
+        }
         match (shown.result, shown.closed) {
             (Some(result), _) => Some(DialogResult::Ok(result)),
             (None, Some(_)) => {

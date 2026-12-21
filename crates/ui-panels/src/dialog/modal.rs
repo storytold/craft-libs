@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
+use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, UnfocusedEscape};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -22,7 +22,7 @@ use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
 use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
-use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, ViewportId};
+use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
 
 /// The style of a dialog: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -67,9 +67,14 @@ pub enum ButtonPlace {
 ///   accent edge flashes under reduced motion) and changes nothing else.
 /// - A refusal ([`refusal`](Dialog::refusal)) shows as a bad-tone notice under the body, above the footer.
 /// - Escape closes a modal dialog, and a modeless one with a footer; a modeless tool window without one ignores it.
+///   A modeless dialog closes on Escape while the focus is inside it; with [`unfocused_escape`](Dialog::unfocused_escape)
+///   also while nothing has the focus, ahead of the window's commands bound to Escape.
 /// - Focus starts on the body's first text or number field, else on the default button, else nowhere.
 /// - A [`title_note`](Dialog::title_note) runs on after the title in muted text ("· 3 comments selected"), and is
 ///   dropped before the title elides.
+/// - A [`title_room`](Dialog::title_room) keeps room in the title row, left of the close action, for one control the
+///   body shows there through [`Dialog::title_slot`] (a preferences window's search field); its Tab stop comes
+///   before the close action's.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Dialog<'a> {
@@ -106,6 +111,12 @@ pub struct Dialog<'a> {
     /// A muted note after the title.
     #[prop(into)]
     title_note: Option<Label>,
+    /// Keeps room this many points wide in the title row, between the title and the close action, for one control
+    /// the body shows there through [`Dialog::title_slot`]. On a narrow row the title elides first. A dialog whose
+    /// title the OS title bar shows draws no title row and keeps no room: the body shows the control in its own flow
+    /// then. Zero keeps none.
+    #[prop(quantity = "points, the room's width")]
+    title_room: f32,
     /// An icon of the catalog before the title, in the accent ink (a lock before "Password required").
     #[prop]
     title_icon: Option<craft_behavior::IconId>,
@@ -156,6 +167,7 @@ impl<'a> Dialog<'a> {
             closable: true,
             place: ButtonPlace::Foot,
             title_note: None,
+            title_room: 0.0,
             title_icon: None,
             close_unchanged: false,
             closed: None,
@@ -170,9 +182,20 @@ impl<'a> Dialog<'a> {
     /// Changes the layer the dialog shows in, for the settings without a setter of their own: the size a resizable
     /// dialog has until the user resizes it (`Overlay::size`) and the least it may be resized to (`Overlay::min_size`).
     #[must_use]
-    pub fn overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+    pub fn overlay(self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let footer = self.props.footer.is_some();
-        let change = |overlay| escape_rule(change(overlay), footer);
+        self.map_overlay(|overlay| escape_rule(change(overlay), footer))
+    }
+
+    /// Leaves this dialog open when it owns Escape.
+    pub(super) fn ignore_escape(self) -> Self {
+        self.map_overlay(|mut overlay| {
+            overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
+            overlay
+        })
+    }
+
+    fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
@@ -186,7 +209,8 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn viewport(self) -> Self {
         let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport(overlay);
+        // The window opens at the dialog's content size.
+        let mount = Mount::viewport(overlay.window_from_content());
         Dialog { props: self.props.mount(mount), ..self }
     }
 
@@ -222,6 +246,20 @@ impl<'a> Dialog<'a> {
         self.overlay(Overlay::modeless)
     }
 
+    /// Whose an Escape pressed while nothing has the focus is while the dialog is on top: the window's
+    /// ([`UnfocusedEscape::Window`], the default), so a modeless dialog closes on Escape only while the focus is inside
+    /// it, or the dialog's ([`UnfocusedEscape::Layer`]), so it closes ahead of the window's commands bound to Escape
+    /// and of every other reader of the window's Escape. For a modeless dialog on top of the window that the window's
+    /// Escape answers, as one that offers itself at start-up before the user clicked into it. A modal dialog owns that
+    /// Escape either way; a modeless tool window without a footer ignores Escape either way.
+    #[must_use]
+    pub fn unfocused_escape(self, escape: UnfocusedEscape) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.unfocused_escape(escape);
+            overlay
+        })
+    }
+
     /// How much of the dialog stays inside the window when the user moves it by its title band: the whole dialog
     /// ([`DragBounds::Inside`], the default), or only a strip of its title ([`DragBounds::TitleVisible`]), so a dialog
     /// that previews its change in the document behind it moves mostly aside and is taken back by its title.
@@ -243,10 +281,22 @@ impl<'a> Dialog<'a> {
 
     /// Whether edge grips resize the dialog, and the size the user leaves it at is saved. A dialog shown
     /// in the window as a layer, with no size or position from its caller, opens from its content, up to the share of
-    /// the window's height every dialog is capped at; the user may resize it past that.
+    /// the window's height every dialog is capped at; the user may resize it past that. In an OS window of its own
+    /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
+    /// is the least size the user may resize the window to; a size from its caller opens it at that size, with the
+    /// overlay's least size.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
+    }
+
+    /// The size a resizable dialog's body has until the user resizes the dialog, its title and footer around it
+    /// (`Overlay::body_size`): for a body that fills its room (a split area), which gives the dialog no size of its own.
+    /// The size the user leaves it at is saved and wins, as for every resizable dialog.
+    #[must_use]
+    // design: allow[props/point-size](the host's first size for a body that fills its room and has none of its own)
+    pub fn default_body_size(self, size: Vec2) -> Self {
+        self.overlay(|overlay| overlay.body_size(size))
     }
 
     /// What takes the keyboard focus when the dialog opens.
@@ -265,6 +315,18 @@ impl<'a> Dialog<'a> {
     pub fn escape_keeps_typing(self, on: bool) -> Self {
         self.overlay(|overlay| {
             let focus = overlay.focus.escape_keeps_typing(on);
+            overlay.focus(focus)
+        })
+    }
+
+    /// Whether Escape in a focused text field of the dialog leaves the field first: the field reverts its typing and
+    /// gives up the focus, the dialog stays open, and the next Escape closes it. Off (the default), the field keeps the
+    /// focus and an Escape it does not take for its typing closes the dialog. For a tool window whose fields the user
+    /// steps out of by Escape (`FocusPolicy::escape_leaves_fields`).
+    #[must_use]
+    pub fn escape_leaves_fields(self, on: bool) -> Self {
+        self.overlay(|overlay| {
+            let focus = overlay.focus.escape_leaves_fields(on);
             overlay.focus(focus)
         })
     }
@@ -399,6 +461,13 @@ impl<'a> Dialog<'a> {
     /// [`close_unchanged`](Dialog::close_unchanged).
     pub fn report_changed(cx: &mut BodyCx<'_>, changed: bool) {
         cx.memory::<Reported>().unchanged = !changed;
+    }
+
+    /// The room the title row kept in this pass ([`Dialog::title_room`]), for the body to show its control in; `None`
+    /// when the row kept none, as under an OS title bar.
+    pub fn title_slot(cx: &mut BodyCx<'_>, ui: &Ui) -> Option<TitleSlot> {
+        let pass = ui.ctx().cumulative_pass_nr();
+        cx.memory::<KeptRoom>().0.filter(|kept| kept.pass == pass).map(|kept| kept.slot)
     }
 
     /// The footer region: in the end region's column, in the body's slot, or across the foot.
@@ -609,14 +678,22 @@ impl Container for Dialog<'_> {
         if self.holds_outer_gesture() {
             outer::keep(ui.ctx(), cx);
         }
-        frame::header_in(
+        // The control in the title row's room is the body's, but its stop stands here, before the close action's.
+        let slot = ui.scope_id().with("title room");
+        if self.title_room > 0.0 {
+            crate::runtime::focus::reserve_slot(ui.ctx(), slot);
+        }
+        let room = frame::header_in(
             ui,
             cx,
             frame::close_action(self.closable && frame::close_button(ui.ctx())),
             self.title_note.as_ref(),
             self.title_icon.as_ref(),
             Some(self.props.pad),
+            self.title_room,
         );
+        let pass = ui.ctx().cumulative_pass_nr();
+        cx.memory::<KeptRoom>().0 = room.map(|rect| Kept { pass, slot: TitleSlot { rect, slot } });
         self.keep_window_draggable(ui);
     }
 
@@ -702,4 +779,41 @@ impl<'a> FooterHooks<'a> for Dialog<'a> {
 #[derive(Clone, Copy, Default)]
 struct Reported {
     unchanged: bool,
+}
+
+/// The room the title row kept for the body's control, and the pass it was kept in.
+#[derive(Clone, Copy, Default)]
+struct KeptRoom(Option<Kept>);
+
+#[derive(Clone, Copy)]
+struct Kept {
+    pass: u64,
+    slot: TitleSlot,
+}
+
+/// The room a dialog's title row keeps for one control of its body ([`Dialog::title_room`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleSlot {
+    rect: Rect,
+    slot: Id,
+}
+
+impl TitleSlot {
+    /// Where the room stands, in the dialog's layer space.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// Runs `add` from the body with the room's rect, clipped to the room, for it to show its control there with
+    /// `show_at`, which takes no room in the body's flow. The control's focus stops take the place the title row
+    /// reserved for them, before the close action.
+    pub fn hold<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+        let ctx = ui.ctx().clone();
+        let rect = self.rect;
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(rect);
+        let out = crate::runtime::focus::fill_slot(&ctx, self.slot, || add(ui, rect));
+        ui.set_clip_rect(clip);
+        out
+    }
 }
