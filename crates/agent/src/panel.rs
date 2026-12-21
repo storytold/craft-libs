@@ -689,7 +689,8 @@ fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     let mut picked_kind = None;
     let mut picked_model = None;
     let mut new_chat = false;
-    Row::new().show(ui, |ui, _| {
+    // Wraps, so New chat goes to its own line in a narrow panel instead of being cut short.
+    Row::new().wrap(true).show(ui, |ui, _| {
         picked_kind = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui).value().copied();
         if models.len() > 1 {
             picked_model = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui).value().cloned();
@@ -1068,6 +1069,26 @@ mod tests {
         let again = fixture.by_label("Try again").expect("Try again");
         fixture.click(&again).settle();
         assert_eq!(shared.borrow().draft, "first");
+    }
+
+    #[test]
+    fn a_narrow_panel_shows_new_chat_whole() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut s = state();
+        s.statuses = CliKind::ALL.iter().map(|k| (*k, Status::Ready(PathBuf::from(k.program())))).collect();
+        s.models = vec!["a-long-model-name".into()];
+        s.entries = vec![Entry::User("hello".into())];
+        let shared = Rc::new(RefCell::new(s));
+        let panel = shared.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = AgentPanel::new(&mut panel.borrow_mut()).show(ui, &mut NoTools);
+        });
+        fixture.room(egui::vec2(340.0, 700.0)).settle();
+        let label = fixture.texts().iter().find(|t| t.text == "New chat").expect("New chat is painted");
+        assert!(!label.elided, "New chat is cut short");
+        let button = fixture.by_label("New chat").expect("New chat");
+        assert!(button.rect.right() <= fixture.shown().right() + 0.5, "New chat reaches past the panel: {:?} in {:?}", button.rect, fixture.shown());
     }
 
     struct NoTools;
