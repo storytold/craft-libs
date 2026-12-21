@@ -26,9 +26,10 @@
 //!   Cut, Copy, Paste, Delete and Select All) and the
 //!   Hide Others and Minimize built-ins use the system's localized titles when the app supplies no
 //!   translation, that is when the label is still the English name.
-//! - While a menu is open, a change of labels, enabled or checked is made in place at once, so the open menu shows
-//!   it; a change that rebuilds menus waits until it closes. AppKit's start of tracking wakes egui, so a frame runs
-//!   while the menu is open, and [`NativeMenu::take_opened`] tells the app a menu opened.
+//! - While a menu is open, changes wait until it closes, and the end of tracking wakes egui to apply them. With
+//!   [`MacOptions::update_while_open`] the start of tracking wakes egui too, so a frame runs while the menu is open,
+//!   and a change of labels, enabled or checked is made in place at once, so the open menu shows it; a change that
+//!   rebuilds menus still waits until it closes. [`NativeMenu::take_opened`] tells the app a menu opened.
 //! - When AppKit refuses a rebuild, the menus as they were stay up and the same menus are tried
 //!   once more a second later ([`RebuildRetry`]), with no input needed; when that fails too, the
 //!   next change to the menus tries again.
@@ -66,11 +67,18 @@ pub struct MacOptions {
     /// in the Window menu ([`MenuBar::documents`]) and keeps them in one window turns it off: AppKit
     /// would list that window as well.
     pub window_list: bool,
+    /// Bring an open menu up to date. Off by default: every change waits until the menu closes, and only the end of
+    /// tracking wakes egui. On, the start of tracking wakes egui too, so a frame runs while the menu is open, and a
+    /// sync that changes only labels, enabled and checked updates the items in place at once; a change that rebuilds
+    /// menus still waits until the menu closes. An app that keeps its items' state out of the model (it asks it as
+    /// rows are drawn, [`crate::MenuBarUi::state`]) turns it on and runs [`crate::apply_state`] when
+    /// [`NativeMenu::take_opened`] reports an opening.
+    pub update_while_open: bool,
 }
 
 impl Default for MacOptions {
     fn default() -> MacOptions {
-        MacOptions { window_list: true }
+        MacOptions { window_list: true, update_while_open: false }
     }
 }
 
@@ -78,6 +86,12 @@ impl MacOptions {
     /// Set [`MacOptions::window_list`].
     pub fn window_list(mut self, on: bool) -> MacOptions {
         self.window_list = on;
+        self
+    }
+
+    /// Set [`MacOptions::update_while_open`].
+    pub fn update_while_open(mut self, on: bool) -> MacOptions {
+        self.update_while_open = on;
         self
     }
 }
@@ -89,10 +103,19 @@ pub fn install_with(ctx: &egui::Context, bar: &MenuBar, options: MacOptions) -> 
         let ctx = ctx.clone();
         move || ctx.request_repaint()
     });
-    let installed = native::NativeBar::install(&spec, native::Options::default().window_list(options.window_list), wake)?;
+    let native_options = native::Options::default().window_list(options.window_list).wake_on_open(options.update_while_open);
+    let installed = native::NativeBar::install(&spec, native_options, wake)?;
     let (tx, rx) = channel();
-    let backend =
-        Native { ctx: ctx.clone(), bar: installed, targets: Arc::new(Mutex::new(targets)), tx, rx, pending: None, retry: RebuildRetry::default() };
+    let backend = Native {
+        ctx: ctx.clone(),
+        bar: installed,
+        targets: Arc::new(Mutex::new(targets)),
+        tx,
+        rx,
+        pending: None,
+        retry: RebuildRetry::default(),
+        update_while_open: options.update_while_open,
+    };
     // `NativeMenu::new` attaches the driver's dispatch, which points the handler at this menu.
     Some(NativeMenu::new(Box::new(backend)))
 }
@@ -173,6 +196,8 @@ struct Native {
     pending: Option<MenuBar>,
     /// Menus AppKit could not build, and when to try them again.
     retry: RebuildRetry<native::Bar>,
+    /// [`MacOptions::update_while_open`].
+    update_while_open: bool,
 }
 
 impl Native {
@@ -307,11 +332,11 @@ fn native_label(it: &Item) -> String {
 impl Backend for Native {
     fn sync(&mut self, bar: &MenuBar) {
         if self.bar.tracking() {
-            // Labels, enabled and checked show in the open menu at once; these menus are then the newest, so nothing
-            // waits. A rebuild waits: the driver counts this sync as done and may not send these menus again, so
-            // `drain` applies them in the frame the end of tracking wakes ([`native::Wake`]).
-            let (spec, _) = lower(bar);
-            self.pending = if self.bar.update_in_place(&spec) { None } else { Some(bar.clone()) };
+            // With `update_while_open`, labels, enabled and checked show in the open menu at once; these menus are then
+            // the newest, so nothing waits. Anything else waits: the driver counts this sync as done and may not send
+            // these menus again, so `drain` applies them in the frame the end of tracking wakes ([`native::Wake`]).
+            let in_place = self.update_while_open && self.bar.update_in_place(&lower(bar).0);
+            self.pending = if in_place { None } else { Some(bar.clone()) };
             return;
         }
         self.pending = None;

@@ -131,7 +131,8 @@ of a Settings submenu that the model enables. Context rows drawn inside a memoiz
 of the view's last run when it replays, so that view must run in every pass while the menu is open. The native macOS
 menu asks no such function; it shows the model's state, which `apply_state` sets. Such an app runs `apply_state`
 when `NativeMenu::take_opened` says a menu opened, then syncs as usual (see Per frame): the open menu shows that state
-from the frame after it opens.
+from the frame after it opens. It installs the native menu with
+`mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`.
 
 ## Keyboard Shortcuts dialog
 
@@ -292,10 +293,12 @@ sets it back to the app's state, so the app's state always wins.
 
 While a menu is open, a click or Escape in the window closes it and does not reach egui (no
 canvas gesture, no tool action); pointer moves pass through. Only one click is kept this way
-until the menu reports closed, so a menu wrongly reported open costs one click. While a menu is
-open, a sync that changes only labels, enabled and checked states updates the items in place at
-once, and the open menu shows it. A sync that rebuilds menus waits until the menu closes; the end
-of tracking wakes egui, and that frame applies it. A rebuild that
+until the menu reports closed, so a menu wrongly reported open costs one click. Menu updates wait
+until the menu closes; the end of tracking wakes egui, and that frame applies them. With
+`MacOptions::update_while_open(true)` the start of tracking wakes egui too, so a frame runs while
+the menu is open, and a sync that changes only labels, enabled and checked states updates the
+items in place at once, so the open menu shows it; a sync that rebuilds menus still waits until
+the menu closes. A rebuild that
 fails keeps the menus as they were, and the same menus are tried once more a second later, with no
 input needed (`RebuildRetry`). When that fails too, the next change to the menus tries again.
 
@@ -303,10 +306,10 @@ AppKit's `NSMenuDidBeginTracking` and `NSMenuDidEndTracking` notifications say w
 open (`craft_window::native_menu::menu_tracking()`, safe from any thread). Each begin comes back
 once as `Event::Opened`, and `NativeMenu::take_opened` reports it once, for an app that refreshes
 what a menu lists (a scripts folder) or its items' state as it opens. It changes nothing the menus
-show, so it does not re-sync them. The begin wakes egui, so that frame runs while the menu is open;
-until it has run, the menu shows the state of the last sync. A click on an item it shows enabled
-can therefore name a command the app has disabled since: the app checks a command's state before
-it runs it, as it does for any command.
+show, so it does not re-sync them. With `update_while_open` the begin wakes egui, so that frame runs
+while the menu is open; until it has run, the menu shows the state of the last sync. A click on an
+item it shows enabled can therefore name a command the app has disabled since: the app checks a
+command's state before it runs it, as it does for any command.
 
 ## Per frame
 

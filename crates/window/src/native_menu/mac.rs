@@ -17,7 +17,8 @@
 //! - While a menu is open, a rebuild waits until it closes: replacing an `NSMenu` while AppKit tracks
 //!   it can leave the displayed menu stranded. Labels, enabled and checked can change in place
 //!   ([`Installed::update_in_place`]); AppKit redraws an open menu's items when they change.
-//! - `wake` runs when tracking begins and when it ends, so the app runs a frame while the menu is open.
+//! - `wake` runs when tracking ends, and with [`Options::wake_on_open`] when it begins too, so the app runs a frame
+//!   while the menu is open.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -53,16 +54,18 @@ pub(super) fn take_menu_began() -> bool {
     BEGAN.swap(false, Ordering::Relaxed)
 }
 
-/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking begins, so the
-/// app runs a frame while the menu is open and can bring its items' state up to date, and when it ends, so the app
-/// applies the changes it held back.
-fn observe_tracking(wake: Wake) {
+/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking ends, so the
+/// app applies the changes it held back while the menu was open. With `on_open`, `wake` runs when tracking begins
+/// too, so the app runs a frame while the menu is open and can bring its items' state up to date.
+fn observe_tracking(wake: Wake, on_open: bool) {
     craft_appkit::observe_menu_tracking(Arc::new(move |tracking| {
         TRACKING.store(tracking, Ordering::Relaxed);
         if tracking {
             BEGAN.store(true, Ordering::Relaxed);
         }
-        wake();
+        if !tracking || on_open {
+            wake();
+        }
     }));
 }
 
@@ -241,7 +244,7 @@ impl Installed {
             INSTALLED.store(false, Ordering::SeqCst);
             return None;
         }
-        observe_tracking(wake);
+        observe_tracking(wake, options.wake_on_open);
         Some(installed)
     }
 

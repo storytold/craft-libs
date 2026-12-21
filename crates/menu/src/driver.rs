@@ -442,10 +442,11 @@ impl NativeMenu {
 
     /// Whether a backend reported [`Event::Opened`] since the last call; reports it once and clears it.
     ///
-    /// On macOS the start of tracking wakes egui, so the frame that reads it runs while the menu is open. An app that
-    /// keeps its items' state out of the model then runs [`crate::apply_state`] and [`NativeMenu::sync_with`] as usual:
-    /// a change of labels, enabled and checked reaches the open menu in place at once, while a change that rebuilds
-    /// menus waits until it closes.
+    /// An app that keeps its items' state out of the model installs the macOS menu with
+    /// [`crate::mac::MacOptions::update_while_open`]: the start of tracking then wakes egui, so the frame that reads
+    /// this runs while the menu is open, and the app runs [`crate::apply_state`] and [`NativeMenu::sync_with`] as usual.
+    /// A change of labels, enabled and checked reaches the open menu in place at once; a change that rebuilds menus
+    /// waits until it closes. Without the option the frame comes with the next input and every change waits.
     pub fn take_opened(&mut self) -> bool {
         std::mem::take(&mut self.opened)
     }

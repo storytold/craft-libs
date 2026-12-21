@@ -44,9 +44,9 @@ pub use imp::{hide_app, hide_other_apps, install_app_menu, install_app_menu_with
 /// platform already handled.
 pub type Handler = Arc<dyn Fn(&str, Chosen) + Send + Sync>;
 
-/// Called from any thread when menu tracking begins and when it ends, so the app runs a frame: one while the menu is
-/// open, which can bring the items' state up to date ([`NativeBar::update_in_place`]), and one after it closes, which
-/// applies the changes held back.
+/// Called from any thread when menu tracking ends, so the app runs a frame that applies the changes it held back,
+/// and with [`Options::wake_on_open`] also when tracking begins, so a frame runs while the menu is open and can bring
+/// the items' state up to date ([`NativeBar::update_in_place`]).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// How a menu item was chosen: by a key equivalent or a click, and the modifiers held then.
@@ -259,11 +259,14 @@ pub struct Options {
     /// Make the [`MenuKind::Windows`] menu the platform's window list, which adds the app's
     /// windows after the menu's own items.
     pub window_list: bool,
+    /// Call `wake` when menu tracking begins too, not only when it ends, so the app runs a frame while the menu is
+    /// open (to bring the items' state up to date with [`NativeBar::update_in_place`]). Off by default.
+    pub wake_on_open: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { window_list: true }
+        Options { window_list: true, wake_on_open: false }
     }
 }
 
@@ -271,6 +274,12 @@ impl Options {
     /// Set [`Options::window_list`].
     pub fn window_list(mut self, on: bool) -> Options {
         self.window_list = on;
+        self
+    }
+
+    /// Set [`Options::wake_on_open`].
+    pub fn wake_on_open(mut self, on: bool) -> Options {
+        self.wake_on_open = on;
         self
     }
 }
@@ -330,7 +339,7 @@ impl NativeBar {
     /// loop starts menus of its own. `None` when the platform refused the menus (the app keeps its
     /// in-window menus), off the main thread, when a bar is already installed, or on a platform
     /// without an application menu bar. It replaces a menu from [`install_app_menu`]. `wake` is called when menu
-    /// tracking begins and when it ends.
+    /// tracking ends, and with [`Options::wake_on_open`] when it begins too.
     pub fn install(bar: &Bar, options: Options, wake: Wake) -> Option<NativeBar> {
         imp::Installed::install(bar, options, wake).map(NativeBar)
     }
