@@ -204,6 +204,20 @@ fn display_options(ui: &mut Ui, id: Id, display: &mut DisplayOptions, words: &Ad
     });
 }
 
+fn editor_for_display(mut editor: CurveEditor<'_>, context: AdjustContext, pencil: bool, ink: bool) -> CurveEditor<'_> {
+    if pencil {
+        editor = editor.pencil();
+    }
+    if ink {
+        editor = editor.ink_percent();
+    }
+    // The dialog reads out the curve under the pointer; Properties keeps its fields.
+    if context.is_dialog() {
+        editor = editor.hover_readout();
+    }
+    editor
+}
+
 /// Keep the existing square graph's minimum. At narrow widths the options follow it rather than
 /// forcing a wider dialog or squeezing its fields; with room they occupy the measured middle column.
 fn editor_and_display(
@@ -580,21 +594,12 @@ impl<'a> CurvesPanel<'a> {
                 .baseline(display.baseline)
                 .intersections(context.is_dialog() && display.intersections)
                 .field_scale(field_levels);
-            if pencil {
-                editor = editor.pencil();
-            }
-            if ink {
-                editor = editor.ink_percent();
-            }
+            editor = editor_for_display(editor, context, pencil, ink);
             if tab_steps {
                 editor = editor.tab_steps();
             }
             if end_delete_deselects {
                 editor = editor.end_delete_deselects();
-            }
-            // The dialog reads out the curve under the pointer; Properties keeps its fields.
-            if context.is_dialog() {
-                editor = editor.hover_readout();
             }
             if let Some(data) = &data {
                 editor = editor.histogram(data);
