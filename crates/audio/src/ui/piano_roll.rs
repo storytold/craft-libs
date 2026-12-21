@@ -94,8 +94,10 @@ pub struct PianoRollStyle {
     divider: StyleColor,
     /// The grid outside the roll's time range.
     scrim: StyleColor,
-    /// A ghost note's fill.
+    /// A ghost note's fill, opacity and separation from its neighbours.
     ghost: StyleColor,
+    ghost_opacity: f32,
+    ghost_gap: f32,
     /// A note's fill and a stem's ink.
     note: StyleColor,
     /// The pitch name on a note.
@@ -1321,8 +1323,15 @@ impl<'a> PianoRoll<'a> {
         }
         for ghost in self.ghosts {
             if let Some(rect) = layout.shown(ghost, axis) {
-                // The ghost ink can follow the same accent as editable notes. Keep the grid visible through it.
-                draw.faded(style.dim, |draw| draw.fill(&PaintShape::Rect(rect, square), style.ghost));
+                // Leave adjacent background notes distinct without reducing their pickable area.
+                let mut body = rect;
+                if rect.width() > style.ghost_gap * 2.0 {
+                    body.max.x -= style.ghost_gap;
+                }
+                if rect.height() > style.ghost_gap * 2.0 {
+                    body.max.y -= style.ghost_gap;
+                }
+                draw.faded(style.ghost_opacity, |draw| draw.fill(&PaintShape::Rect(body, square), style.ghost));
             }
         }
         self.paint_notes(draw, axis, layout, style, scope, channel);
@@ -1615,11 +1624,9 @@ impl Component for PianoRoll<'_> {
         // reserved for track headers there. Pitch bands should sit behind the notes.
         let surface = &tokens.color.surface;
         let music = cx.env::<TimelineLook>() == TimelineLook::Music;
-        let (row, shaded) = if music && cx.contrast() == Contrast::Standard {
-            (surface.canvas, over(surface.sunken.faded(Opacity::DERIVED), surface.canvas))
-        } else {
-            (surface.lane, surface.sunken)
-        };
+        let quiet = music && cx.contrast() == Contrast::Standard;
+        let (row, shaded) =
+            if quiet { (surface.canvas, over(surface.sunken.faded(Opacity::DERIVED), surface.canvas)) } else { (surface.lane, surface.sunken) };
         PianoRollStyle {
             metrics: Metrics::new(),
             zones: EdgeZones { edge: grab, roll: 0.0 },
@@ -1640,7 +1647,9 @@ impl Component for PianoRoll<'_> {
             sunken: cx.color(tokens.color.surface.sunken),
             divider: cx.color(tokens.color.line.divider),
             scrim: cx.color(tokens.color.surface.scrim),
-            ghost: cx.color(tokens.color.overlay.ghost),
+            ghost: cx.color(if quiet { tokens.color.text.normal } else { tokens.color.overlay.ghost }),
+            ghost_opacity: if quiet { Opacity::TINT } else { Opacity::DISABLED },
+            ghost_gap: if music { tokens.stroke.thin } else { 0.0 },
             note: cx.color(tokens.color.accent.fill),
             name_ink: cx.color(tokens.color.text.on_accent_fill),
             selected: cx.color(if music { tokens.color.text.normal } else { tokens.color.text.on_picture }),
