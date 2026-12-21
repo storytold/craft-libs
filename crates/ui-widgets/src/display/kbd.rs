@@ -121,8 +121,12 @@ impl Kbd {
     /// `words`; a double press is written twice and a hold with the word of `DisplayWords::kbd_hold`. Menus and dialogs
     /// that need the chord as a string build on it.
     pub fn text(trigger: &Trigger, os: Os, words: &DisplayWords, write: ChordWrite) -> String {
-        let key = trigger.chord.key;
-        let one = trigger.chord.display_with_return(os, write.return_glyph);
+        let (chord, press) = match *trigger {
+            Trigger::Keys { chord, press } => (chord, press),
+            Trigger::Click(click) => return click.display(os),
+        };
+        let key = chord.key;
+        let one = chord.display_with_return(os, write.return_glyph);
         let one = match words.key_name(key, os) {
             Some(name) => {
                 let base = Chord::plain(key).display_with_return(os, write.return_glyph);
@@ -133,7 +137,7 @@ impl Kbd {
             }
             None => one,
         };
-        match trigger.press {
+        match press {
             craft_keymap::chord::PressKind::Single => one,
             craft_keymap::chord::PressKind::Double => format!("{one} {one}"),
             craft_keymap::chord::PressKind::Hold => words.kbd_hold.fill(&[("chord", one.as_str())]),

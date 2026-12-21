@@ -27,7 +27,7 @@ use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{gone, moved, press, release, secondary};
 use craft_ui::testing::trial;
-use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+use craft_ui::testing::windows::{DesktopPointer, FakeSystem, HeldButtons};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui_test_kit::windows::{AppKitWindow, FilesOver, Out, Windows};
 use egui::{
@@ -1083,6 +1083,11 @@ fn palette_steps(dock: &NativeDock) -> Option<u16> {
 /// One frame of `dock` with `child` events, after which the palette's window is where the app sent it, as the OS
 /// puts it: its commands, with `at` the window's rect.
 fn placed_frame(dock: &mut NativeDock, child: Vec<Event>, at: &mut Rect) -> Vec<ViewportCommand> {
+    placed_frame_at(dock, child, at, 1.0)
+}
+
+/// [`placed_frame`] with the palette's window on a display of `pixels_per_point`.
+fn placed_frame_at(dock: &mut NativeDock, child: Vec<Event>, at: &mut Rect, pixels_per_point: f32) -> Vec<ViewportCommand> {
     let (_, commands) = dock.frame(child);
     for command in &commands {
         match command {
@@ -1091,7 +1096,7 @@ fn placed_frame(dock: &mut NativeDock, child: Vec<Event>, at: &mut Rect) -> Vec<
             _ => {}
         }
     }
-    dock.windows.child_info(info(true, *at));
+    dock.windows.child_info(scaled(true, *at, pixels_per_point));
     commands
 }
 
@@ -1134,6 +1139,70 @@ fn a_native_stepped_palette_resizes_in_whole_steps_that_the_app_runs() {
         assert_eq!(at.width(), grid.width(3), "{os:?}: the window takes the width of its steps");
         assert!((at.right() - right).abs() <= 0.5, "{os:?}: the right edge stays: {right} then {at:?}");
         assert!(!sent.iter().any(|command| matches!(command, ViewportCommand::BeginResize(_))), "{os:?}: the OS never resizes the window");
+    }
+}
+
+/// A drag of a native stepped palette's left side follows the system pointer, not the pass's pointer event. The app
+/// moves the window left each time the drag reaches another step, and the event of the next pass was sent before that
+/// move, relative to the window where it stood then. Measured from such an event against the window's new place, the
+/// drag reads a step too far and the window jumps out from under the pointer; from the system pointer each pass sets
+/// the steps the pointer has reached, and the right edge stays, also in a pass with no pointer event. Where the system
+/// gives the pointer's physical pixels (Windows), they are read at the window's own scale, so a pointer over a monitor
+/// of another density, whose points the system gives at that monitor's scale, still sets the steps it reached.
+#[trial]
+fn a_native_stepped_palettes_left_side_follows_the_system_pointer_not_a_stale_event() {
+    let grid = tools_grid();
+    let step = grid.width(2) - grid.width(1);
+    // The window of the pixels case is on a display of 2 pixels per point, and its points are those of a monitor at 1.
+    for (os, pixels) in [(Os::Mac, false), (Os::Windows, false), (Os::Windows, true)] {
+        let scale = if pixels { 2.0 } else { 1.0 };
+        let system = Arc::new(FakeSystem::new());
+        let point = |at: Pos2| {
+            if pixels {
+                let physical = [at.x * scale, at.y * scale];
+                system.set_pointer_sample(DesktopPointer { points: Some(physical), pixels: Some(physical) });
+            } else {
+                system.set_pointer(Some([at.x, at.y]));
+            }
+        };
+        let mut dock = NativeDock::stepped(os, Arc::clone(&system));
+        let mut at = FLOAT_AT;
+        for _ in 0..3 {
+            placed_frame_at(&mut dock, vec![], &mut at, scale);
+        }
+        let (right, start) = (at.right(), at.width());
+        let grip = Pos2::new(1.0, at.height() / 2.0);
+        let pressed = at.min + grip.to_vec2();
+        point(pressed);
+        for events in [vec![moved(grip)], vec![press(grip)]] {
+            placed_frame_at(&mut dock, events, &mut at, scale);
+        }
+        let mut sent_from = at;
+        let mut desktop = pressed;
+        let mut steps = Vec::new();
+        for _ in 0..6 {
+            desktop.x -= 0.35 * step;
+            point(desktop);
+            let event = moved(desktop - sent_from.min.to_vec2());
+            sent_from = at;
+            placed_frame_at(&mut dock, vec![event], &mut at, scale);
+            let wanted = grid.steps_within(start + (pressed.x - desktop.x));
+            assert_eq!(palette_steps(&dock), Some(wanted), "{os:?} {scale}: the steps the pointer reached, {} points out", pressed.x - desktop.x);
+            assert_eq!(at.width(), grid.width(wanted), "{os:?} {scale}: the window takes the width of those steps");
+            assert!((at.right() - right).abs() <= 0.5, "{os:?} {scale}: the right edge stays: {right} then {at:?}");
+            steps.push(wanted);
+        }
+        assert_eq!(steps, [1, 1, 2, 2, 2, 3], "{os:?} {scale}: the drag crosses two steps and stays on each while the pointer does");
+        // The pointer crosses another step with no pointer event in the pass.
+        desktop.x -= step;
+        point(desktop);
+        placed_frame_at(&mut dock, vec![], &mut at, scale);
+        assert_eq!(palette_steps(&dock), Some(4), "{os:?} {scale}: a pass with no pointer event reads the system pointer");
+        assert!((at.right() - right).abs() <= 0.5, "{os:?} {scale}: the right edge stays: {right} then {at:?}");
+        for events in [vec![release(desktop - at.min.to_vec2())], vec![], vec![]] {
+            placed_frame_at(&mut dock, events, &mut at, scale);
+        }
+        assert_eq!(palette_steps(&dock), Some(4), "{os:?} {scale}: the release keeps the steps");
     }
 }
 

@@ -388,6 +388,11 @@ impl PaintUi<'_> {
             }
             None => env,
         };
+        // A composite that hosts row children (`Cx::host_row_children`) shows them in its row group.
+        let env = match self.record.borrow().row_group {
+            Some(group) => env.derive_local(|scoped| scoped.row = Some(group)),
+            None => env,
+        };
         let installed = Env::install_for(kids, env.clone());
         // The child sits in a rect its owner chose, and the owner's own measure answers for it: no body's transcript
         // holds it.
@@ -454,13 +459,18 @@ impl PaintUi<'_> {
             faded: self.fade.is_some(),
             reported: reported && self.node,
         };
-        let (baseline, elided, record) = run::paint_face(self.ui, env, &source, part, face);
+        let (baseline, cut, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
         if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);
         }
-        if let Some(elided) = elided {
-            own.cut_faces.push((part, elided));
+        if let Some(cut) = cut {
+            // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's
+            // node; the face's part shows the whole text on hover either way.
+            if !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)) {
+                own.elided.get_or_insert_with(|| cut.clone());
+            }
+            own.cut_faces.push((part, cut));
         }
         own.faces.extend(record);
     }

@@ -89,6 +89,156 @@ fn focus(fixture: &mut Fixture, target: &Target) {
 }
 
 #[trial]
+fn pattern_overlay_dial_edits_keep_the_stored_start() {
+    let kind = EffectKind::PatternOverlay;
+    let rig = |stored| {
+        let mut overlay = instance(1, kind, true);
+        overlay.params.set("angle", StyleValue::Number(stored));
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        rig_of(host(draft, vec![EffectSpec::photoshop(kind)]))
+    };
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|value| value.value), Some(-90.0));
+    focus(&mut fixture, &dial);
+    fixture.frame(
+        [Key::ArrowRight, Key::ArrowUp]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(270.0), Some(-89.0)), (Some(-89.0), Some(-88.0))]);
+
+    for (stored, cancel) in [(270.0, false), (-270.0, true)] {
+        let (mut fixture, host) = rig(stored);
+        let dial = one(&fixture, Role::SLIDER, "Angle");
+        let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+        let movement = Vec2::new(15.0, 18.0);
+        fixture.drag_hold_at(start, movement);
+        {
+            let session = host.borrow();
+            assert_ne!(angle(&session.draft.style), Some(stored), "the host applied the live proposal");
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Begin { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+        if cancel {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.release_at(start + movement).idle(2);
+        let session = host.borrow();
+        if cancel {
+            let event = session.edits.iter().find(|event| matches!(event, EditEvent::Cancel { .. })).expect("Escape cancelled the dial");
+            let mut restored = session.draft.style.clone();
+            event.apply(&mut restored);
+            assert_eq!(angle(&restored), Some(stored));
+        } else {
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Commit { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+    }
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+    let movement = Vec2::new(15.0, 18.0);
+    fixture.drag_hold_at(start, movement);
+    let applied = angle(&host.borrow().draft.style).expect("the dial proposed an angle");
+    assert_ne!(applied, 270.0);
+    let replacement = if applied > 0.0 { applied - 360.0 } else { applied + 360.0 };
+    host.borrow_mut().draft.style.effects[0].params.set("angle", StyleValue::Number(replacement));
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(start + movement).idle(2);
+    let session = host.borrow();
+    assert!(session.edits.iter().any(|event| matches!(event, EditEvent::Cancel { before: None, .. })), "{:?}", session.edits);
+    assert_eq!(angle(&session.draft.style), Some(replacement), "the host's replacement survived cancellation");
+}
+
+#[trial]
+fn batched_number_steps_undo_through_the_normalized_angle() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(
+        [Key::ArrowUp, Key::ArrowDown]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
+#[trial]
+fn a_step_undoes_to_the_normalized_angle_from_a_wheel_commit() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(vec![
+        pointer::moved(field.center()),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::Y,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    assert_eq!(angle(&host.borrow().draft.style), Some(360.0), "the live wheel proposal is untouched");
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. } => {
+                Some((angle(before), angle(after)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
+#[trial]
 fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
     let mut style = LayerStyle::default();
     let mut blue = instance(1, EffectKind::Stroke, true);
