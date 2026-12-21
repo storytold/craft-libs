@@ -62,9 +62,15 @@ impl DetailPlan {
             let snapped = PixelRect::new(down(seen.x0), down(seen.y0), up(seen.x1), up(seen.y1)).intersect(&bounds);
             // A reduced region's texel count can round one up.
             let fits = |n: i32| n.unsigned_abs().div_ceil(factor).saturating_add(1) <= side;
-            // Snapped when that fits, else just what is in view (a window near the device's limit).
-            for region in [snapped, seen] {
-                if !region.is_empty() && fits(region.width()) && fits(region.height()) {
+            if !snapped.is_empty() && fits(snapped.width()) && fits(snapped.height()) {
+                return Some(DetailPlan { factor, region: snapped });
+            }
+            // Near the device's limit, keep the visible region on the factor grid.
+            // The one-texel allowance in `fits` covers the outward rounding;
+            // check the actual allocation size after clipping to the bounds.
+            if fits(seen.width()) && fits(seen.height()) {
+                let region = snap_to_texels(seen, [0, 0], factor).intersect(&bounds);
+                if !region.is_empty() && texel_extent(region, factor).iter().all(|&n| n <= side as usize) {
                     return Some(DetailPlan { factor, region });
                 }
             }
@@ -159,8 +165,8 @@ fn visible_pixels(view: &CanvasView, bounds: PixelRect) -> PixelRect {
 }
 
 /// `region` grown outward to whole texels of `factor` pixels counted from `origin`, the document pixel where the
-/// texture starts. A base texture starts at `[0, 0]`; a detail region that fell back to the visible rect does not
-/// start at a multiple of `factor`, and a region update must land on whole texels of its own grid.
+/// texture starts. A base texture starts at `[0, 0]`; clipping a detail region to the bounds can leave its origin
+/// off the factor grid. A region update must land on whole texels of its own grid.
 pub fn snap_to_texels(region: PixelRect, origin: [i32; 2], factor: u32) -> PixelRect {
     let f = i32::try_from(factor.max(1)).unwrap_or(i32::MAX);
     let [dx, dy] = origin;

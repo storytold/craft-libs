@@ -157,3 +157,38 @@ fn a_grid_shown_before_a_picture_lies_under_it_and_one_without_the_flag_lies_ove
     assert!(under_before > over_before, "the flagged grid's lines come before the picture: {under_before} against {over_before}");
     assert!(under_after < over_after, "the grid without the flag comes after it: {under_after} against {over_after}");
 }
+
+/// A grid without bounds runs across the whole view, past the edges of the document it lies over, turned or not: its
+/// extent holds every screen corner's document point, and its majors reach within a step of each visible edge on both
+/// sides of the document. Given the document as bounds, it stops at the document.
+#[trial]
+fn a_grid_without_bounds_covers_the_whole_view_beyond_the_document() {
+    const STEP: f64 = 5.0;
+    let document = craft_behavior::kurbo::Rect::new(0.0, 0.0, 40.0, 30.0);
+    for rotation in [0.0, 30.0] {
+        let mut view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(20.0, 15.0), 4.0);
+        view.rotation = rotation;
+        let space = CanvasSpace::new(view, 1.0);
+        let lines = CanvasGrid::new("Grid").spacing((STEP, STEP).into()).lines(&space);
+        let extent = lines.extent.expect("a grid over a shown view draws");
+        let r = view.rect;
+        for corner in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] {
+            let at = view.to_doc(corner);
+            assert!(
+                extent.inflate(1e-6, 1e-6).contains(at),
+                "at {rotation} degrees the screen corner {corner:?} ({at:?}) lies inside the grid's extent {extent:?}"
+            );
+        }
+        let visible = view.visible();
+        for (axis, lo, hi, doc_lo, doc_hi) in
+            [(&lines.x.major, visible.x0, visible.x1, document.x0, document.x1), (&lines.y.major, visible.y0, visible.y1, document.y0, document.y1)]
+        {
+            let (first, last) = (axis.iter().copied().fold(f64::INFINITY, f64::min), axis.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+            assert!(first <= lo + STEP && last >= hi - STEP, "at {rotation} degrees the majors {first}..{last} reach the visible {lo}..{hi}");
+            assert!(first < doc_lo && last > doc_hi, "at {rotation} degrees the majors {first}..{last} run past the document {doc_lo}..{doc_hi}");
+        }
+        let bounded = CanvasGrid::new("Grid").spacing((STEP, STEP).into()).bounds(document).lines(&space);
+        let inside = bounded.extent.expect("a document inside the view draws");
+        assert!(inside.area() < extent.area(), "the document bounds stop the grid at the document: {inside:?} against {extent:?}");
+    }
+}

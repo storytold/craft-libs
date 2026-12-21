@@ -5,6 +5,11 @@
 //!   replacing what the user copied ([`Clipboard::set_synthetic`]), and remembers what it wrote
 //!   last so the app can tell its own copy from one made in another app
 //!   ([`Clipboard::holds_ours`]).
+//! - A copy ([`ClipCopy`], written by [`Clipboard::copy`]) is the app's own snapshot of what was
+//!   copied plus the flavours other apps read, best first; a flavour is bytes now or a function
+//!   that makes them ([`CopyPart`]), rendered when the copy is written. Paste asks
+//!   [`Clipboard::own_copy`] first: while the clipboard holds this process's last copy, it gives the
+//!   snapshot back, in any window of the process on the OS clipboard.
 //! - [`ClipboardBackend`]: where the bytes go. `SystemClipboard` is the OS clipboard on the
 //!   desktop (feature `clipboard-system`, opened on first use); [`EventClipboard`] is the
 //!   browser's, fed from paste events, with a queue for pastes that arrive between passes
@@ -22,6 +27,8 @@
 //! No egui.
 
 mod backend;
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"), any(test, feature = "clipboard-system")))]
+mod bounded;
 mod convert;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, test)))]
 mod dib;
@@ -39,6 +46,8 @@ pub use backend::*;
 pub use event::*;
 pub use facade::*;
 pub use memory::MemoryClipboard;
+#[cfg(all(feature = "clipboard-system", windows))]
+pub use offer::ClipboardSession;
 pub use probe::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reopen::*;

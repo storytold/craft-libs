@@ -6,12 +6,13 @@ use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Pe
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::{FrameRules, frames};
-use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, FloatSpace, actions};
+use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, actions, dock_states, move_actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::style::{tokens, with_cx};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -28,10 +29,14 @@ fn workspace() -> Workspace<usize> {
     Workspace::new(Layout::new(Some(root), Vec::new()))
 }
 
+fn space() -> FloatSpace<usize> {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    FloatSpace::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 825.0)), &sizes)
+}
+
 /// Runs `command` on Library's tab menu as the dock does: over the workspace's layout and floated records.
 fn run(workspace: &mut Workspace<usize>, command: DockCommands) {
-    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
-    let space = FloatSpace::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 825.0)), &sizes);
+    let space = space();
     let actions = {
         let scene = DockScene::new(workspace.layout(), &space, false, &allow).floated(workspace.floated());
         actions(&scene, command, &LIBRARY).expect("the command applies to Library")
@@ -76,6 +81,64 @@ fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
     let layout = layout.borrow();
     assert_ne!(*layout, start, "the drag edited the layout");
     assert!(layout.contains(&0) && layout.contains(&1) && layout.contains(&2), "every body stays in the layout: {:?}", layout.root);
+}
+
+/// A folded pair whose first body is split itself: the first body keeps its own divider, which a drag and the arrow
+/// keys still move, while the pair's handle has no travel.
+#[trial]
+fn a_folded_pair_keeps_the_dividers_inside_its_first_body_and_they_still_move() {
+    use craft_ui::contract::Bind;
+
+    let first = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), first, Node::tabs(vec![2usize], 0));
+    let start = Layout::new(Some(root), Vec::new());
+    let layout = Rc::new(RefCell::new(start.clone()));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let (bound, revision, seen) = (layout.clone(), Rc::new(Cell::new(0u128)), rects.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let limits = |_: &usize| SizeLimits::default();
+        let mut layout = bound.borrow_mut();
+        let before = layout.clone();
+        SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get())
+            .fold_second(true, "Console")
+            .show(ui, |_, body| *seen.borrow_mut() = body.group_frames::<usize>());
+        if *layout != before {
+            revision.set(revision.get() + 1);
+        }
+    });
+    fixture.room(vec2(600.0, 300.0)).settle();
+    let rect_of = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect);
+    let (top, bottom) = (rect_of(0).expect("the top pane is shown"), rect_of(1).expect("the bottom pane is shown"));
+    assert!(bottom.top() >= top.bottom(), "the first body keeps its own split: {top:?} {bottom:?}");
+    let inner = |fixture: &Fixture| {
+        fixture
+            .by_role(Role::SPLITTER)
+            .into_iter()
+            .find(|node| node.rect.width() > node.rect.height())
+            .expect("the first body's own divider is exposed")
+    };
+    let pair = fixture.by_role(Role::SPLITTER).into_iter().find(|node| node.rect.height() > node.rect.width()).expect("the pair's handle stays");
+
+    fixture.drag_at(pair.rect.center() + vec2(0.0, pair.rect.height() / 4.0), vec2(-100.0, 0.0)).settle();
+    assert_eq!(*layout.borrow(), start, "the folded pair's handle has no travel");
+
+    fixture.drag_at(inner(&fixture).rect.center(), vec2(0.0, 40.0)).settle();
+    let dragged = layout.borrow().clone();
+    assert_ne!(dragged, start, "a drag on the first body's divider moves it");
+    assert!(rect_of(0).expect("the top pane is shown").height() > top.height(), "the drag grows the top pane");
+    let second_kept = |layout: &Layout<usize>, from: &Layout<usize>| match (&layout.root, &from.root) {
+        (Some(Node::Split { size, second, .. }), Some(Node::Split { size: was, second: had, .. })) => size == was && second == had,
+        _ => false,
+    };
+    assert!(second_kept(&dragged, &start), "the edit stays inside the first body: {:?}", dragged.root);
+
+    let handle = inner(&fixture);
+    fixture.access(AccessActionKind::Focus, &handle);
+    fixture.idle(2);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let keyed = layout.borrow().clone();
+    assert_ne!(keyed, dragged, "the arrow keys move the first body's divider");
+    assert!(second_kept(&keyed, &start), "the key edit stays inside the first body: {:?}", keyed.root);
 }
 
 /// `SplitterRest::Clear`: the splitter between two panes paints nothing at rest, so the gap's own fill shows, and its
@@ -184,6 +247,82 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     fixture.click_at(at).click_at(at);
     assert_eq!(resets.borrow().as_slice(), [Vec::<bool>::new()], "a double click asks for a reset of the pair's split");
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
+}
+
+/// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
+/// resize, the folded pane takes no room, and a drag on the rest of the divider still resizes.
+#[trial]
+fn a_fold_hides_the_second_pane_and_a_click_or_enter_on_the_divider_asks_for_it_and_a_drag_still_resizes() {
+    let size = Rc::new(Cell::new(SplitSize::Ratio(0.5)));
+    let folded = Rc::new(Cell::new(false));
+    let asked = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let mut fixture = Fixture::new({
+        let (size, folded, asked, rects) = (size.clone(), folded.clone(), asked.clone(), rects.clone());
+        move |ui| {
+            let limits = |_: &usize| SizeLimits::default();
+            let pair = SplitArea::pair("Pair", Axis::X, (0, 1), size.get(), FrameRules::new(&limits), 0).fold_second(folded.get(), "Console");
+            let area = pair.show(ui, |_, body| {
+                *rects.borrow_mut() = body.group_frames::<usize>();
+            });
+            for event in area.output.pair_size() {
+                if let Some(next) = event.value() {
+                    size.set(*next);
+                }
+            }
+            asked.borrow_mut().extend(area.output.fold);
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let rect_of = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect);
+    let first = rect_of(0).expect("the first pane is shown");
+    let second = rect_of(1).expect("the second pane is shown");
+    let given = size.get();
+    let words = DockWords::default();
+    let hide_name = words.hide_pane.fill(&[("pane", "Console")]);
+    let show_name = words.show_pane.fill(&[("pane", "Console")]);
+
+    let hide = fixture.by_label(&hide_name).expect("the fold button is named for the pane it hides");
+    fixture.click_at(hide.rect.center()).settle();
+    assert_eq!(asked.borrow().as_slice(), [true], "a click on the fold button asks to fold");
+    assert_eq!(size.get(), given, "a click on the fold button starts no resize");
+    assert!(rect_of(1).is_some(), "the area folds nothing itself; the host hands the state back");
+
+    folded.set(true);
+    asked.borrow_mut().clear();
+    fixture.settle();
+    assert!(rect_of(1).is_none_or(|rect| rect.area() <= 0.0), "the folded pane takes no room");
+    let widened = rect_of(0).expect("the first pane is shown");
+    assert!(widened.right() > second.center().x, "the first pane takes the room the folded one left");
+
+    assert!(fixture.by_label(&show_name).is_some(), "the fold button's name follows the state");
+    // The click left focus on the button, so the walk starts again from the divider.
+    let handle = fixture.by_role(Role::SPLITTER).into_iter().next().expect("the divider is exposed");
+    fixture.access(AccessActionKind::Focus, &handle);
+    fixture.idle(2);
+    let on_fold = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.name_of(craft_ui::testing::access::focused_key(tree)) == Some(show_name.as_str())
+    };
+    assert!(!on_fold(&fixture), "focus starts on the divider");
+    for _ in 0..3 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        if on_fold(&fixture) {
+            break;
+        }
+    }
+    assert!(on_fold(&fixture), "the fold button is its own Tab stop");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(asked.borrow().as_slice(), [false], "Enter on the focused fold button asks to unfold");
+
+    folded.set(false);
+    asked.borrow_mut().clear();
+    fixture.settle();
+    let divider = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").rect;
+    let rest = divider.center() + vec2(0.0, divider.height() / 4.0);
+    fixture.drag_at(rest, vec2(-100.0, 0.0)).settle();
+    assert!(rect_of(0).expect("the first pane is shown").width() < first.width(), "a drag on the rest of the divider still resizes");
+    assert!(asked.borrow().is_empty(), "a drag asks for no fold");
 }
 
 #[trial]
@@ -306,4 +445,27 @@ fn steps_above_for_height_tries_only_larger_counts() {
     assert_eq!(grid.steps_above_for_height(3, 640.0, height), 4, "a fit at one column does not stop the search");
     assert_eq!(grid.steps_above_for_height(1, 250.0, height), 6, "the most columns when none fits");
     assert_eq!(grid.steps_above_for_height(6, 640.0, height), 6, "a column at its most columns keeps them");
+}
+
+/// Whether Library's tab menu offers Float and Float Tab Group.
+fn floats_offered(workspace: &Workspace<usize>) -> (bool, bool) {
+    let space = space();
+    let states = dock_states(&DockScene::new(workspace.layout(), &space, false, &allow), &LIBRARY);
+    let enabled = |command| states.iter().any(|(c, state)| *c == command && state.is_enabled());
+    (enabled(DockCommands::FloatPanel), enabled(DockCommands::FloatGroup))
+}
+
+#[trial]
+fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
+    let mut workspace = workspace();
+    assert_eq!(floats_offered(&workspace), (true, true), "a docked panel and its group float");
+    run(&mut workspace, DockCommands::FloatPanel);
+    assert_eq!(floats_offered(&workspace), (false, false), "Library already floats alone in its window");
+    let joins = {
+        let space = space();
+        let scene = DockScene::new(workspace.layout(), &space, false, &allow);
+        move_actions(&scene, &DragUnit::Panel(EXPLORER), DockTo::tabs(LIBRARY, None)).expect("Explorer joins Library's tabs")
+    };
+    workspace.apply_all(joins, false, allow).expect("the workspace takes the move");
+    assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
 }

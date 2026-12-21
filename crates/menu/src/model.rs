@@ -171,6 +171,14 @@ pub enum Node {
         /// Keep this nonempty submenu reachable when its children are disabled. Off by default;
         /// does not enable any child or override this submenu's own `enabled` flag.
         open_with_disabled_children: bool,
+        /// The key of content the app draws as the submenu's body in the in-window bar, in place of `children`
+        /// ([`Node::custom_content`], [`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)). `children` stay the
+        /// fallback: the native macOS menu, context menus and a bar given no drawer show them, and a native submenu
+        /// with none shows as a disabled row.
+        custom: Option<String>,
+        /// A label colour for the submenu's own row, as [`Item::tint`] is an item's (a user's menu colours): the
+        /// in-window bar shades that row only, not the rows inside the submenu. The native macOS menu ignores it.
+        tint: Option<Srgba>,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -218,12 +226,19 @@ pub struct Item {
     /// accessible description; the native macOS menu ignores it (muda has no handle on the
     /// `NSMenuItem`'s tool tip).
     pub tooltip: Option<String>,
+    /// Why the item can't be chosen. While the row is disabled, the in-window bar shows it as the row's tooltip (in
+    /// place of `tooltip`) and reports it as the row's accessible description, and the row stays a keyboard stop so
+    /// the reason can be read; an enabled row ignores it. The native macOS menu ignores it, as it ignores `tooltip`.
+    pub disabled_reason: Option<String>,
     /// The command the item runs instead while its modifiers are held as it is chosen.
     pub alternate: Option<Alternate>,
     /// A small painted sample shown in the row, its width `aspect` times the row's text height
     /// (in-window bar only; the native menu ignores it, as it ignores `tint`).
     // PLAN: mn.M6 gives `Option<FacePaint>`, but the row's cell (mn.M14) needs the aspect too; the sheet follows q182.
     pub sample: Option<(ThumbAspect, FacePaint)>,
+    /// The model's label while [`apply_state`](crate::apply_state) shows a command state's title in `label`; restored
+    /// when the title goes away.
+    pub base_label: Option<String>,
     /// A colour mark shown in the row's mark column by the in-window bar; the native macOS menu
     /// ignores it. Unlike [`Item::tint`] it does not shade the row's background.
     pub swatch: Option<Srgba>,
@@ -281,6 +296,9 @@ pub enum ItemRole {
     Appearance,
     /// The app's language chooser, a submenu.
     Language,
+    /// The row ending a menu that has rows the user hid, which shows them again
+    /// ([`crate::Customization::apply_showing`]): it stays last in its menu.
+    ShowAllMenuItems,
 }
 
 /// The items AppKit provides.
@@ -399,8 +417,10 @@ impl Item {
             layout_shortcut: false,
             tint: None,
             tooltip: None,
+            disabled_reason: None,
             alternate: None,
             sample: None,
+            base_label: None,
             swatch: None,
             key: None,
         }
@@ -484,6 +504,13 @@ impl Item {
         self
     }
 
+    /// Say why the item can't be chosen: the in-window bar shows `text` while the row is disabled
+    /// ([`Item::disabled_reason`](Item#structfield.disabled_reason)).
+    pub fn disabled_reason(mut self, text: impl Into<String>) -> Item {
+        self.disabled_reason = Some(text.into());
+        self
+    }
+
     /// Show `face` in the row, painted by the in-window bar in a cell `aspect` times as wide as the row's text is high.
     pub fn sample(mut self, aspect: ThumbAspect, face: FacePaint) -> Item {
         self.sample = Some((aspect, face));
@@ -514,7 +541,19 @@ impl Node {
             enabled: true,
             open_with_disabled_children: false,
             key: None,
+            custom: None,
+            tint: None,
         }
+    }
+
+    /// Give an item's or a submenu's own row a label colour ([`Item::tint`]); a submenu's rows keep theirs.
+    pub fn tint(mut self, color: impl Into<Srgba>) -> Node {
+        match &mut self {
+            Node::Item(it) => it.tint = Some(color.into()),
+            Node::Submenu { tint, .. } => *tint = Some(color.into()),
+            Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
     }
 
     /// Give an item or a submenu an automation key in the in-window bar.
@@ -549,6 +588,17 @@ impl Node {
             Node::Item(it) => it.enabled = on,
             Node::Submenu { enabled, .. } => *enabled = on,
             Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
+    }
+
+    /// Let the app draw a submenu's body in the in-window bar: `key` names the content for the bar's drawer
+    /// ([`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)), which runs every frame the submenu is open, so
+    /// its content can change each frame (a search field over a list). The submenu's children are the fallback where no
+    /// drawer draws it. Other node kinds are unchanged.
+    pub fn custom_content(mut self, key: impl Into<String>) -> Node {
+        if let Node::Submenu { custom, .. } = &mut self {
+            *custom = Some(key.into());
         }
         self
     }
@@ -857,7 +907,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
 }
 
 /// Drop separators at the start or end of a level and collapse runs of them, drop empty
-/// submenus, and drop a heading with no item or submenu after it before the next separator or the
+/// submenus (but not one the app draws, [`Node::custom_content`]), and drop a heading with no item or submenu after it before the next separator or the
 /// end of its level, at every depth, in place. A submenu holding only a disabled placeholder (`No Recent
 /// Files`) stays.
 pub fn tidy(nodes: &mut Vec<Node>) {
@@ -865,10 +915,11 @@ pub fn tidy(nodes: &mut Vec<Node>) {
     nodes.reverse();
     let mut item_after = false;
     nodes.retain_mut(|node| match node {
-        Node::Submenu { children, .. } => {
+        Node::Submenu { children, custom, .. } => {
             tidy(children);
-            item_after |= !children.is_empty();
-            !children.is_empty()
+            let keep = !children.is_empty() || custom.is_some();
+            item_after |= keep;
+            keep
         }
         Node::Item(_) => {
             item_after = true;

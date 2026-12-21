@@ -49,6 +49,13 @@ pub trait ActionsHost {
     fn playing(&self) -> bool {
         false
     }
+
+    /// Delete takes no row while a recording runs: the footer's Delete, the Delete key, a row dropped on Delete and the
+    /// panel menu's Delete (with [`ActionsMenuFacts::locks_delete_while_recording`](super::ActionsMenuFacts::locks_delete_while_recording))
+    /// are off, steps included. False by default, when a step can still be deleted while recording.
+    fn locks_delete_while_recording(&self) -> bool {
+        false
+    }
 }
 
 impl ActionsSettings {
@@ -88,8 +95,8 @@ pub enum ActionSelection {
 /// What the panel keeps between passes. The app holds it beside the [`ActionList`]; only
 /// `settings` is persisted.
 ///
-/// The panel remaps `selected` itself when it reports a [`Reorder`](ActionsEvent::Reorder)
-/// that moves a row, since it owns the selection. After a [`Delete`](ActionsEvent::Delete) the
+/// The panel remaps `selected` and `expanded` itself when it reports a [`Reorder`](ActionsEvent::Reorder)
+/// that moves a row, since it owns them. After a [`Delete`](ActionsEvent::Delete) the
 /// app clears `selected` (the panel cannot tell which rows the delete removed).
 #[derive(Clone, Debug, Default, PartialEq, Eq, craft_ui::contract::MemoProps, craft_ui::contract::PlainData)]
 #[non_exhaustive]
@@ -98,11 +105,98 @@ pub struct ActionsPanelState {
     pub settings: ActionsSettings,
     /// The selected row (one at most).
     pub selected: Option<ActionSelection>,
-    /// The expanded actions, by name (names are unique, so expansion survives moves).
+    /// The expanded actions, by [`expand_key`](Self::expand_key): the name for the first action of
+    /// a name, so expansion survives moves. The panel moves the keys along when it reports a
+    /// [`Reorder`](ActionsEvent::Reorder); before deleting an action the app calls
+    /// [`remove_expanded`](Self::remove_expanded), around renaming one
+    /// [`rename_expanded`](Self::rename_expanded).
     pub expanded: BTreeSet<String>,
     /// The sets a shift-click selected, from the current set to the clicked one, in the set order; empty when there is
     /// no range.
     pub selected_sets: Vec<String>,
+}
+
+impl ActionsPanelState {
+    /// The key of the action at `index` in [`expanded`](Self::expanded): its name for the first
+    /// action of that name in the list, so two actions that share a name open and close on their
+    /// own. Each later one, and a name holding U+001F, is U+001F, its count, U+001F and the name
+    /// (`Foo`, then U+001F `2` U+001F `Foo` …): no name is such a key. `None` past the list.
+    pub fn expand_key(list: &ActionList, index: usize) -> Option<String> {
+        let names: Vec<&str> = list.actions().iter().map(|action| action.name.as_str()).collect();
+        key_in(&names, index)
+    }
+
+    /// Moves the expansion along with the action at `from` going to `to` (an index after the
+    /// removal, as [`ActionList::move_action`]); `list` is the list before the move.
+    pub fn move_expanded(&mut self, list: &ActionList, from: usize, to: usize) {
+        self.follow(list, |rows| {
+            if from < rows.len() && to < rows.len() {
+                let row = rows.remove(from);
+                rows.insert(to, row);
+            }
+        });
+    }
+
+    /// Forgets the expansion of the action at `index` and keeps the others' when it is deleted;
+    /// `list` is the list before the delete.
+    pub fn remove_expanded(&mut self, list: &ActionList, index: usize) {
+        self.follow(list, |rows| {
+            if index < rows.len() {
+                rows.remove(index);
+            }
+        });
+    }
+
+    /// Keeps every action's expansion, the renamed one's and its old and new namesakes', when the
+    /// action at `index` is renamed to `name`; `list` is the list before the rename.
+    pub fn rename_expanded<'a>(&mut self, list: &'a ActionList, index: usize, name: &'a str) {
+        self.follow(list, |rows| {
+            if let Some(row) = rows.get_mut(index) {
+                row.0 = name.trim();
+            }
+        });
+    }
+
+    /// Rekeys [`expanded`](Self::expanded) after `edit` reorders, renames or removes the rows of
+    /// `list` (each a name and whether it is expanded), so a namesake's count follows its action.
+    pub(super) fn follow<'a>(&mut self, list: &'a ActionList, edit: impl FnOnce(&mut Vec<(&'a str, bool)>)) {
+        let names: Vec<&str> = list.actions().iter().map(|action| action.name.as_str()).collect();
+        let mut rows = Vec::with_capacity(names.len());
+        for (index, name) in names.iter().enumerate() {
+            let key = key_in(&names, index);
+            rows.push((*name, key.is_some_and(|key| self.expanded.remove(&key))));
+        }
+        edit(&mut rows);
+        let after: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+        for (index, (_, open)) in rows.iter().enumerate() {
+            if let Some(key) = key_in(&after, index).filter(|_| *open) {
+                self.expanded.insert(key);
+            }
+        }
+    }
+
+    /// Whether the action at `index` is expanded.
+    pub fn is_expanded(&self, list: &ActionList, index: usize) -> bool {
+        Self::expand_key(list, index).is_some_and(|key| self.expanded.contains(&key))
+    }
+
+    /// Expands (`open`) or collapses the action at `index`.
+    pub fn set_expanded(&mut self, list: &ActionList, index: usize, open: bool) {
+        if let Some(key) = Self::expand_key(list, index) {
+            if open {
+                self.expanded.insert(key);
+            } else {
+                self.expanded.remove(&key);
+            }
+        }
+    }
+}
+
+/// [`ActionsPanelState::expand_key`] of the row at `index` of a list with these action names.
+fn key_in(names: &[&str], index: usize) -> Option<String> {
+    let name = *names.get(index)?;
+    let earlier = names[..index].iter().filter(|other| **other == name).count();
+    Some(if earlier == 0 && !name.contains('\u{1f}') { name.to_owned() } else { format!("\u{1f}{}\u{1f}{name}", earlier + 1) })
 }
 
 /// Which step cells the rows show.
@@ -363,7 +457,11 @@ impl Default for Session {
 ///     match event {
 ///         ActionsEvent::Play { action, from, .. } => app.play(action, from),
 ///         ActionsEvent::BeginRecording { into, .. } => app.record(into),
-///         ActionsEvent::Rename { action, text, .. } => { app.actions.rename(action, &text, |_, _, _| {})?; }
+///         ActionsEvent::Rename { action, text, .. } => {
+///             let before = app.actions.clone();
+///             app.actions.rename(action, &text, |_, _, _| {})?;
+///             ui_state.actions.rename_expanded(&before, action, &text);
+///         }
 ///         _ => app.run_action_event(event),
 ///     }
 /// }
@@ -385,7 +483,8 @@ impl Default for Session {
 ///   Duplicate Set, Delete Set, Set Options… and Save Set….
 /// - **Keys**: the rows are one Tab stop: arrows move, Left and Right close and open, Enter plays
 ///   an action or toggles a set, Space toggles the include cell, F2 renames, Delete deletes the
-///   selection (not an action while recording), Cmd/Ctrl+] and [ move the row, Shift to the ends. The footer
+///   selection (while recording only a step, and nothing when the host
+///   [locks Delete while recording](ActionsHost::locks_delete_while_recording)), Cmd/Ctrl+] and [ move the row, Shift to the ends. The footer
 ///   buttons are Tab stops after the list. Edits are refused while [`ActionsHost::playing`].
 /// - **Button Mode**: each action is a full-width button in its colour with its name at the reading start, set names
 ///   between; a click plays it once. Button Mode is off while recording.
