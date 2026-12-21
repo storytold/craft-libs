@@ -426,3 +426,25 @@ fn a_properties_color_row_draws_the_hosts_drawn_color() {
         assert_eq!(listed(&host, id).get("tint").cloned(), before, "the drawn color leaves the values (previews: {previews})");
     }
 }
+
+#[trial]
+fn properties_forms_can_scroll_the_last_field_above_the_footer() {
+    for hold_ok in [false, true] {
+        let mut fields = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = (0..24).map(|n| PropertyRow::field(Param::new(n.to_string(), format!("Option {n}"), ParamKind::bool(false)))).collect();
+            let tabs = vec![PropertiesTab::new("Settings", rows), PropertiesTab::new("Details", Vec::new())];
+            PropertiesDialog::new("options", "Options", tabs, Bind::bound(&mut fields)).collection_body(false).hold_ok(hold_ok).show(ui);
+        });
+        fixture.window(Vec2::new(800.0, 500.0)).idle(6);
+        let first = fixture.by_label("Option 0").expect("first option").rect;
+        fixture.frame(vec![craft_ui::testing::pointer::moved(first.center())]);
+        for _ in 0..12 {
+            fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+        }
+        fixture.settle();
+        let last = fixture.by_label("Option 23").expect("last option").rect;
+        let ok = fixture.by_label("OK").expect("footer button").rect;
+        assert!(last.top() >= 0.0 && last.bottom() <= ok.top(), "held={hold_ok}: last option {last:?} must be above the footer {ok:?}");
+    }
+}
