@@ -70,10 +70,11 @@ fn picker_labels(env: &Env<'_>, names: &[String], reserved: Option<&str>) -> Vec
                 || labels.iter().any(|(other, shown)| *other != *name && (shown == label || other.as_str() == label));
             let mut shown = if collision { (*name).clone() } else { label.clone() };
             if reserved == Some(shown.as_str()) {
-                shown = (2..)
+                // There are at most two occupied strings per set, so one of these candidates is free.
+                shown = (2..=labels.len().saturating_mul(2).saturating_add(2))
                     .map(|n| format!("{name} ({n})"))
                     .find(|candidate| !labels.iter().any(|(key, label)| key.as_str() == candidate || label == candidate))
-                    .expect("finite set names");
+                    .unwrap_or(shown);
             }
             ((*name).clone(), shown)
         })
