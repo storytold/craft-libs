@@ -7,7 +7,7 @@ use super::param::fill_defaults;
 use super::{DialogFields, FormDialog, HostRequests, Param, ParamDialog, ParamRows, ParamRowsOutput, ParamTab, SectionList, SharedRows, open_fields};
 use crate::buttons::Button;
 use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::Text;
 use crate::form::AfterSlider;
 use crate::list::ListRow;
@@ -259,6 +259,11 @@ pub struct PropertiesDialog<'a> {
     /// Where the shared rows go: above the tab strip, or under the shown tab's rows.
     #[prop]
     shared_rows: SharedRows,
+    /// The color each colour row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None`, the default, draws each row's own color. Display only, as
+    /// [`ParamDialog::drawn_colors`] says.
+    #[prop(optional)]
+    drawn_colors: Option<DrawnColors>,
 }
 
 impl<'a> PropertiesDialog<'a> {
@@ -284,6 +289,7 @@ impl<'a> PropertiesDialog<'a> {
             extra_buttons: Vec::new(),
             shared: Vec::new(),
             shared_rows: SharedRows::default(),
+            drawn_colors: None,
         }
     }
 
@@ -297,7 +303,7 @@ impl<'a> PropertiesDialog<'a> {
     /// }));
     /// ```
     pub fn into_param_dialog(self) -> ParamDialog<'a> {
-        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, canvas, extra_buttons, shared, shared_rows, .. } = self;
+        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, canvas, extra_buttons, shared, shared_rows, drawn_colors, .. } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
         let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other).stays_open(true))).collect();
         let mut dialog = ParamDialog::new(key, title, params(&shared, "properties.shared"))
@@ -305,7 +311,8 @@ impl<'a> PropertiesDialog<'a> {
             .shared_rows(shared_rows)
             .read_only(read_only)
             .values(values)
-            .extra_buttons(extra_buttons);
+            .extra_buttons(extra_buttons)
+            .drawn_colors(drawn_colors);
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -357,6 +364,7 @@ impl<'a> PropertiesDialog<'a> {
             hold_ok,
             finish_held,
             refusal,
+            drawn_colors,
             ..
         } = self;
         let env = Env::of(ui);
@@ -418,6 +426,9 @@ impl<'a> PropertiesDialog<'a> {
                         ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).after_slider(AfterSlider::FocusNumber);
                     if let Some(canvas) = canvas {
                         tab_rows = tab_rows.canvas(canvas);
+                    }
+                    if let Some(drawn) = &drawn_colors {
+                        tab_rows = tab_rows.drawn_colors(drawn);
                     }
                     *rows.borrow_mut() = Some(tab_rows.show(ui));
                 }
@@ -516,6 +527,9 @@ pub struct HostedPropertiesDialog {
     build: Box<Build>,
     /// The colour requests the rows made, and the host's answers to them.
     requests: HostRequests,
+    /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
+    /// host gives one.
+    drawn_colors: Option<Option<DrawnColors>>,
     /// The tab the host shows, bound to the dialog's `tab` prop.
     tab: usize,
     /// Whether the dialog has the Preview check box ([`previews`](HostedPropertiesDialog::previews)).
@@ -545,6 +559,7 @@ impl HostedPropertiesDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drawn_colors: None,
             tab: 0,
             previews: false,
             preview_on: true,
@@ -656,6 +671,9 @@ impl StackDialog for HostedPropertiesDialog {
         if self.previews {
             dialog = dialog.preview(Bind::bound(&mut self.preview_on));
         }
+        if let Some(drawn) = &self.drawn_colors {
+            dialog = dialog.drawn_colors(drawn.clone());
+        }
         // The host's refusal of the held OK leaves OK enabled; its refusal of the values does not.
         if let Some((reason, refused)) = self.held.refusal() {
             dialog = dialog.refusal((reason.clone(), refused.clone()));
@@ -701,6 +719,11 @@ impl StackDialog for HostedPropertiesDialog {
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
         self.requests.take_color()
+    }
+
+    /// Draws the colour rows in the host's color from the next pass on ([`PropertiesDialog::drawn_colors`]).
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = Some(drawn);
     }
 
     // PLAN: fl.F36 names inherent `pick_color`/`answer_color`/`cancel_color`; they clash with co.K13's trait methods,

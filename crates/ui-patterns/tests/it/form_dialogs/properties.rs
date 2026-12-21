@@ -4,7 +4,9 @@
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId};
-use craft_ui::patterns::form_dialogs::{DialogFields, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
+use craft_ui::patterns::form_dialogs::{
+    DialogFields, FieldValue, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow,
+};
 use craft_ui::runtime::sampler;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, Vec2};
@@ -204,4 +206,42 @@ fn a_dialog_over_a_canvas_keeps_it_open_as_a_form_and_as_a_parameter_dialog() {
             .previews()
     };
     assert_eq!(presses_under(covering), 0, "a dialog without a canvas leaves the canvas blocked");
+}
+
+/// Whether any rectangle of `shapes` is filled with `color`.
+fn paints(shapes: &[egui::Shape], color: egui::Color32) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == color,
+        egui::Shape::Vec(inner) => paints(inner, color),
+        _ => false,
+    })
+}
+
+// The host's drawn color reaches a properties dialog's colour rows, both as a form (Preview check box) and as a
+// tabbed parameter dialog, and leaves the values alone.
+#[trial]
+fn a_properties_colour_row_draws_the_hosts_drawn_color() {
+    let (blue, yellow) = (craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0), craft_theme::Srgba::new(1.0, 1.0, 0.0, 1.0));
+    let inverted: craft_ui::dialog::DrawnColors =
+        std::sync::Arc::new(|c: craft_theme::Srgba| craft_theme::Srgba::new(1.0 - c.r, 1.0 - c.g, 1.0 - c.b, 1.0));
+    for previews in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(900.0, 700.0));
+        let tabs = vec![PropertiesTab::new("Character", vec![PropertyRow::field(Param::new("tint", "Tint", ParamKind::color(None)))])];
+        let opened = DialogFields::from_pairs([("tint", FieldValue::Color([0.0, 0.0, 1.0]))]);
+        let dialog =
+            HostedPropertiesDialog::new("properties", opened, move |values| PropertiesDialog::new("properties", "Properties", tabs.clone(), values));
+        let id = host.borrow_mut().open(if previews { dialog.previews() } else { dialog });
+        fixture.idle(10);
+        assert!(paints(&fixture.frame_shapes(), blue.into()), "the row draws its own blue first (previews: {previews})");
+        let before = listed(&host, id).get("tint").cloned();
+
+        host.borrow_mut().drawn_colors(id, Some(std::sync::Arc::clone(&inverted)));
+        fixture.idle(4);
+        let shapes = fixture.frame_shapes();
+        assert!(paints(&shapes, yellow.into()) && !paints(&shapes, blue.into()), "the row draws the host's color (previews: {previews})");
+        assert_eq!(listed(&host, id).get("tint").cloned(), before, "the drawn color leaves the values (previews: {previews})");
+    }
 }
