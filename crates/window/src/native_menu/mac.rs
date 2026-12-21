@@ -14,8 +14,10 @@
 //!   it back to the app's state.
 //! - The platform items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window) are
 //!   AppKit's predefined ones, titled by the caller.
-//! - While a menu is open, changes wait until it closes: replacing or changing an `NSMenu` while
-//!   AppKit tracks it can leave the displayed menu stranded.
+//! - While a menu is open, a rebuild waits until it closes: replacing an `NSMenu` while AppKit tracks
+//!   it can leave the displayed menu stranded. Labels, enabled and checked can change in place
+//!   ([`Installed::update_in_place`]); AppKit redraws an open menu's items when they change.
+//! - `wake` runs when tracking begins and when it ends, so the app runs a frame while the menu is open.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -51,16 +53,16 @@ pub(super) fn take_menu_began() -> bool {
     BEGAN.swap(false, Ordering::Relaxed)
 }
 
-/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking ends so the
-/// app applies the changes it held back while the menu was open.
+/// Keep [`TRACKING`] and [`BEGAN`] in step with AppKit's notifications, and call `wake` when tracking begins, so the
+/// app runs a frame while the menu is open and can bring its items' state up to date, and when it ends, so the app
+/// applies the changes it held back.
 fn observe_tracking(wake: Wake) {
     craft_appkit::observe_menu_tracking(Arc::new(move |tracking| {
         TRACKING.store(tracking, Ordering::Relaxed);
         if tracking {
             BEGAN.store(true, Ordering::Relaxed);
-        } else {
-            wake();
         }
+        wake();
     }));
 }
 
@@ -348,6 +350,21 @@ impl Installed {
         if self.window.as_ref().map(|w| w.2) != Some(bar.windows) {
             rebuilt = self.rebuild_window(bar);
         }
+        self.set_items(bar);
+        rebuilt
+    }
+
+    /// [`Installed::apply`] when it would rebuild nothing; false, changing nothing, when it would.
+    pub(super) fn update_in_place(&mut self, bar: &Bar) -> bool {
+        if self.menu.is_none() || bar.structure != self.structure || self.window.as_ref().map(|w| w.2) != Some(bar.windows) {
+            return false;
+        }
+        self.set_items(bar);
+        true
+    }
+
+    /// Set the label, enabled and checked state of every native item `bar` describes.
+    fn set_items(&mut self, bar: &Bar) {
         let items: HashMap<&str, &Item> = bar.items().into_iter().map(|it| (it.id.as_str(), it)).collect();
         for (id, e) in &mut self.entries {
             let Some(it) = items.get(id.as_str()) else { continue };
@@ -374,7 +391,6 @@ impl Installed {
                 h.set_checked(c);
             }
         }
-        rebuilt
     }
 
     pub(super) fn failed(&self) -> bool {

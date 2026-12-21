@@ -441,6 +441,11 @@ impl NativeMenu {
     }
 
     /// Whether a backend reported [`Event::Opened`] since the last call; reports it once and clears it.
+    ///
+    /// On macOS the start of tracking wakes egui, so the frame that reads it runs while the menu is open. An app that
+    /// keeps its items' state out of the model then runs [`crate::apply_state`] and [`NativeMenu::sync_with`] as usual:
+    /// a change of labels, enabled and checked reaches the open menu in place at once, while a change that rebuilds
+    /// menus waits until it closes.
     pub fn take_opened(&mut self) -> bool {
         std::mem::take(&mut self.opened)
     }
@@ -474,6 +479,9 @@ impl NativeMenu {
     /// ([`ClipboardKeys::Egui`]) is asked of eframe here too.
     /// Each pass drains only the clicks still queued, so a second pass cannot replay them. Dropped window input
     /// discards application commands while Quit and Minimize still run.
+    ///
+    /// An item shows the state of the last sync, so a click can name a command the app has disabled since (an item
+    /// chosen in a menu that opened before a frame refreshed it): the app checks a command's state before it runs it.
     pub fn take_clicks(&mut self, ctx: &egui::Context) -> Vec<CommandRef> {
         let dropped = matches!(craft_ui::runtime::frame::window_input(ctx), craft_ui::runtime::frame::WindowInput::Dropped);
         if std::mem::take(&mut self.paste) && !dropped {

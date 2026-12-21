@@ -17,8 +17,10 @@
 //!   updated in place (label, enabled, checked).
 //! - When a rebuild fails, the menus stay as they were and [`NativeBar::failed`] reports it, so
 //!   the caller can apply the same bar again later.
-//! - While a menu is open ([`NativeBar::tracking`]) the caller waits to apply changes: replacing a
-//!   menu the platform is tracking can leave it stranded on screen.
+//! - While a menu is open ([`NativeBar::tracking`]) the caller waits to rebuild: replacing a menu the
+//!   platform is tracking can leave it stranded on screen. [`NativeBar::update_in_place`] changes only
+//!   the items' labels, enabled and checked states, which the platform shows at once, and can run while
+//!   a menu is open.
 //! - Only items with a [`Shortcut`] become key equivalents; the caller decides which shortcuts
 //!   those are.
 //! - The platform supplies text-editing items, and [`NativeBar::system_panel_has_keys`] detects a key system panel.
@@ -42,7 +44,9 @@ pub use imp::{hide_app, hide_other_apps, install_app_menu, install_app_menu_with
 /// platform already handled.
 pub type Handler = Arc<dyn Fn(&str, Chosen) + Send + Sync>;
 
-/// Called from any thread when menu tracking ends, so the app repaints and applies the changes it held back.
+/// Called from any thread when menu tracking begins and when it ends, so the app runs a frame: one while the menu is
+/// open, which can bring the items' state up to date ([`NativeBar::update_in_place`]), and one after it closes, which
+/// applies the changes held back.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// How a menu item was chosen: by a key equivalent or a click, and the modifiers held then.
@@ -326,7 +330,7 @@ impl NativeBar {
     /// loop starts menus of its own. `None` when the platform refused the menus (the app keeps its
     /// in-window menus), off the main thread, when a bar is already installed, or on a platform
     /// without an application menu bar. It replaces a menu from [`install_app_menu`]. `wake` is called when menu
-    /// tracking ends.
+    /// tracking begins and when it ends.
     pub fn install(bar: &Bar, options: Options, wake: Wake) -> Option<NativeBar> {
         imp::Installed::install(bar, options, wake).map(NativeBar)
     }
@@ -341,6 +345,14 @@ impl NativeBar {
     /// whether menus were rebuilt, in which case the ids of the items may have changed.
     pub fn apply(&mut self, bar: &Bar) -> bool {
         self.0.apply(bar)
+    }
+
+    /// Update labels, enabled and checked in place, as [`NativeBar::apply`] does when `bar` has the installed
+    /// [`Bar::structure`] and [`Bar::windows`]. Returns false and changes nothing when `bar` needs a rebuild; the
+    /// caller keeps it for [`NativeBar::apply`]. It changes no menu, only the items' properties, so it can run while a
+    /// menu is open, which then shows the new state.
+    pub fn update_in_place(&mut self, bar: &Bar) -> bool {
+        self.0.update_in_place(bar)
     }
 
     /// Whether the last [`NativeBar::apply`] had to rebuild menus and could not. The menus stay as

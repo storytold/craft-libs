@@ -26,7 +26,9 @@
 //!   Cut, Copy, Paste, Delete and Select All) and the
 //!   Hide Others and Minimize built-ins use the system's localized titles when the app supplies no
 //!   translation, that is when the label is still the English name.
-//! - While a menu is open, changes wait until it closes.
+//! - While a menu is open, a change of labels, enabled or checked is made in place at once, so the open menu shows
+//!   it; a change that rebuilds menus waits until it closes. AppKit's start of tracking wakes egui, so a frame runs
+//!   while the menu is open, and [`NativeMenu::take_opened`] tells the app a menu opened.
 //! - When AppKit refuses a rebuild, the menus as they were stay up and the same menus are tried
 //!   once more a second later ([`RebuildRetry`]), with no input needed; when that fails too, the
 //!   next change to the menus tries again.
@@ -305,9 +307,11 @@ fn native_label(it: &Item) -> String {
 impl Backend for Native {
     fn sync(&mut self, bar: &MenuBar) {
         if self.bar.tracking() {
-            // The driver counts this sync as done and may not send these menus again: `drain` applies them in
-            // the frame the end of tracking wakes ([`native::Wake`]).
-            self.pending = Some(bar.clone());
+            // Labels, enabled and checked show in the open menu at once; these menus are then the newest, so nothing
+            // waits. A rebuild waits: the driver counts this sync as done and may not send these menus again, so
+            // `drain` applies them in the frame the end of tracking wakes ([`native::Wake`]).
+            let (spec, _) = lower(bar);
+            self.pending = if self.bar.update_in_place(&spec) { None } else { Some(bar.clone()) };
             return;
         }
         self.pending = None;
