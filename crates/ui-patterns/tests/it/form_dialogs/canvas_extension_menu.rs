@@ -301,3 +301,32 @@ fn a_late_picker_reply_does_not_change_a_reopened_canvas_size() {
     let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed replacement") };
     assert_eq!(result.extension, CanvasExtension::Other([chosen.r, chosen.g, chosen.b]));
 }
+
+#[trial]
+fn only_the_latest_reply_for_this_host_changes_its_extension() {
+    let (mut other_ui, other_host) = open(true);
+    let well = swatch(&other_ui);
+    other_ui.click(&well).idle(3);
+    let (other_id, other) = other_host.borrow_mut().take_color_request().expect("the independent host requested a picker");
+
+    let (mut fixture, host) = open(true);
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    let (id, first) = host.borrow_mut().take_color_request().expect("the first request in this opening");
+    assert_eq!(other_id, id, "independent hosts use the same public dialog ID");
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    let (_, current) = host.borrow_mut().take_color_request().expect("a later request in the same opening");
+
+    let stale = Srgba::rgb(1.0, 0.25, 0.0);
+    host.borrow_mut().answer_color(id, &other.key, stale);
+    host.borrow_mut().answer_color(id, &first.key, stale);
+    fixture.idle(3);
+    assert_eq!(extension(&host), json!("background"), "neither a different host nor a superseded request can change the extension");
+
+    let chosen = Srgba::rgb(0.25, 0.5, 0.75);
+    host.borrow_mut().answer_color(id, &current.key, chosen);
+    host.borrow_mut().answer_color(id, &current.key, stale);
+    fixture.idle(3);
+    assert_eq!(extension(&host), json!({"other": [chosen.r, chosen.g, chosen.b]}), "the latest request's legitimate reply lands only once");
+}

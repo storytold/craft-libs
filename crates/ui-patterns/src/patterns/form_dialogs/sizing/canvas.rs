@@ -1,6 +1,7 @@
 //! `CanvasSize`: the Canvas Size dialog.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher as _;
 
 use super::{CanvasExtension, Kit, LinkedSize, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
 use crate::choice::{Checkbox, Swatch};
@@ -332,6 +333,8 @@ pub struct HostedCanvasSize {
     build: Box<Build>,
     /// Whether OK files its answer for the host instead of closing ([`held_ok`](HostedCanvasSize::held_ok)).
     hold: bool,
+    color_reply_namespace: [u64; 2],
+    color_reply_serial: u64,
     pending_color_reply: Option<String>,
     /// The OK the host holds back until it answers `answer_ok`.
     held: HeldAnswer<CanvasSizeValues>,
@@ -345,12 +348,16 @@ impl HostedCanvasSize {
 
     /// A dialog opening with `values`; `build` makes it over the values (`CanvasSize::new` with its settings).
     pub fn new(values: CanvasSizeValues, build: impl for<'b> Fn(Bind<'b, CanvasSizeValues>) -> CanvasSize<'b> + Send + 'static) -> Self {
+        // Each opening owns its reply namespace, including openings on different dialog hosts.
+        let reply_namespace = RandomState::new();
         HostedCanvasSize {
             id: dialog_id(Self::KEY),
             open: true,
             values,
             build: Box::new(build),
             hold: false,
+            color_reply_namespace: [reply_namespace.hash_one(0_u8), reply_namespace.hash_one(1_u8)],
+            color_reply_serial: 0,
             pending_color_reply: None,
             held: HeldAnswer::new(),
             #[cfg(feature = "testing")]
@@ -460,10 +467,12 @@ impl StackDialog for HostedCanvasSize {
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
-        static NEXT_REPLY: AtomicU64 = AtomicU64::new(1);
         let mut request = self.values.take_color_request()?;
-        // DialogId identifies the form, not its opening. The reply key belongs to this request.
-        request.key = format!("extension:{}", NEXT_REPLY.fetch_add(1, Ordering::Relaxed));
+        // DialogId identifies the form, not its opening. The sequence distinguishes requests on the same opening.
+        let [first, second] = self.color_reply_namespace;
+        let serial = self.color_reply_serial;
+        self.color_reply_serial = serial.wrapping_add(1);
+        request.key = format!("extension:{first:016x}{second:016x}:{serial}");
         self.pending_color_reply = Some(request.key.clone());
         Some(request)
     }
