@@ -60,6 +60,10 @@ recognizer.finish()?;
   ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)); its weights are Apache-2.0 and are
   never shipped. Capture devices and worker threads stay with the app. It needs only
   `candle-core` and `candle-nn`: see [One Whisper engine](#one-whisper-engine).
+  `WhisperEngine::load_folder` loads any Whisper model from a folder the user chose, such as
+  `whisper-large-v3-turbo`, without a manifest: sizes and dimensions are bounded, but nothing
+  vouches for the weights. It runs on the GPU when the app also depends on `candle-nn` with its
+  `metal` feature on macOS.
 - `download`: the HTTPS transport for model files.
 
 `transcribe` builds without `candle`; only `transcribe::whisper` needs it, and

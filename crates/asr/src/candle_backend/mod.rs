@@ -1,4 +1,4 @@
-//! Whisper inference through candle, on the CPU.
+//! Whisper inference through candle: on the CPU, or on a Mac's GPU for a user's own model folder.
 //!
 //! The model files are the user's: [`WhisperEngine::load`] reads each file once into a buffer
 //! bounded by its manifest size, verifies that exact buffer against [`crate::whisper_tiny`], and
@@ -19,19 +19,28 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use candle_core::{IndexOp, Tensor};
+use candle_core::{DType, Device, IndexOp, Module, Tensor};
+use candle_nn::LayerNorm;
 
 use crate::audio::{AudioBuffer, AudioError, Limits, MAX_SAMPLES, StreamResampler, TARGET_RATE};
 use crate::manifest::{ModelManifest, sha256_hex};
 use crate::provider::{AsrError, Recognizer, Segment, State, Status};
 use crate::transcribe::mel::{HOP, N_BINS};
 use crate::transcribe::whisper::model::{Config, Model};
+use crate::transcribe::whisper::repeated_tail;
 use crate::transcribe::whisper::tokenizer::Tokenizer;
 
 /// Samples in the encoder's 30-second window.
 const N_SAMPLES: usize = 30 * TARGET_RATE as usize;
 /// Mel frames in that window.
 const N_FRAMES: usize = N_SAMPLES / HOP;
+
+/// Largest `config.json` or `tokenizer.json` read from a user's folder (Whisper's tokenizers are
+/// under 4 MB).
+const MAX_JSON_BYTES: u64 = 32 << 20;
+/// Largest weights file read from a user's folder. The largest Whisper model is 3.1 GB in half
+/// precision, and one saved in single precision is twice that.
+const MAX_WEIGHTS_BYTES: u64 = 7 << 30;
 
 /// The tokens Whisper uses to say a window holds no speech (older and newer tokenizers).
 const NO_SPEECH_TOKENS: [&str; 2] = ["<|nocaptions|>", "<|nospeech|>"];
@@ -84,7 +93,26 @@ impl WhisperEngine {
     /// published Whisper model's does.
     pub fn load_manifest(dir: &Path, manifest: &ModelManifest) -> Result<Self, AsrError> {
         manifest.validate().map_err(|error| AsrError::provider(format!("the model manifest is damaged: {error}")))?;
-        let mut assets = verified_assets(dir, manifest)?;
+        Self::from_assets(verified_assets(dir, manifest)?, Device::Cpu)
+    }
+
+    /// Load any Whisper model from a folder the user chose: `config.json`, `tokenizer.json` and
+    /// `model.safetensors` as Hugging Face publishes them (`openai/whisper-large-v3-turbo`, a
+    /// fine-tuned model). It runs on the GPU when the app builds `candle-nn` with its `metal`
+    /// feature and the Mac has one, else on the CPU.
+    ///
+    /// There is no manifest to check such a folder against, so nothing here vouches for what the
+    /// model writes. The files are still untrusted input: their sizes are bounded and
+    /// `config.json` is checked as in [`WhisperEngine::load_manifest`].
+    pub fn load_folder(dir: &Path) -> Result<Self, AsrError> {
+        let mut assets = HashMap::new();
+        for (name, limit) in [("config.json", MAX_JSON_BYTES), ("tokenizer.json", MAX_JSON_BYTES), ("model.safetensors", MAX_WEIGHTS_BYTES)] {
+            assets.insert(name.to_string(), bounded_read(&dir.join(name), limit)?);
+        }
+        Self::from_assets(assets, best_device())
+    }
+
+    fn from_assets(mut assets: HashMap<String, Vec<u8>>, device: Device) -> Result<Self, AsrError> {
         let config_bytes = asset(&mut assets, "config.json")?;
         let config: Config =
             serde_json::from_slice(&config_bytes).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
@@ -109,7 +137,7 @@ impl WhisperEngine {
             return Err(AsrError::provider("the tokenizer names a token the model's vocabulary does not have"));
         }
         let suppress = config.suppress_tokens.clone();
-        let model = Model::load(config, weights).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
+        let model = Model::load_on(config, weights, device).map_err(|error| AsrError::provider(format!("the model could not be built: {error}")))?;
         Ok(WhisperEngine { model, tokenizer, sot, transcribe, no_ts, eot, no_speech, suppress, timestamp_begin, languages })
     }
 
@@ -158,6 +186,11 @@ impl WhisperEngine {
                 break;
             }
             ids.push(next);
+            if let Some(extra) = repeated_tail(&ids) {
+                // The model is looping: keep what it said once.
+                ids.truncate(ids.len() - extra);
+                break;
+            }
         }
         Ok(self.tokenizer.decode(&ids).trim().to_string())
     }
@@ -479,8 +512,23 @@ pub(crate) fn verified_assets(dir: &Path, manifest: &ModelManifest) -> Result<Ha
     Ok(assets)
 }
 
-/// Read at most `limit` bytes, refusing a file that claims more before allocating. The manifest's
-/// recorded size is the limit; `0` (no manifest entry) reads nothing.
+/// The GPU when the Mac has one and `candle-nn` was built with its `metal` feature, else the CPU.
+pub(crate) fn best_device() -> Device {
+    metal_device().unwrap_or(Device::Cpu)
+}
+
+/// A GPU that can run a model. An app that turned on `metal` for `candle-core` only gets a device,
+/// but none of `candle-nn`'s kernels, and every recognition on it would fail.
+fn metal_device() -> candle_core::Result<Device> {
+    let device = Device::new_metal(0)?;
+    let ones = Tensor::ones((1, 1), DType::F32, &device)?;
+    // With a bias, as the models have: that is what runs the GPU kernel.
+    LayerNorm::new(ones.squeeze(0)?, ones.squeeze(0)?, 1e-5).forward(&ones)?;
+    Ok(device)
+}
+
+/// Read at most `limit` bytes, refusing a file that claims more before allocating. The limit is
+/// the manifest's recorded size, or a constant for a user's own folder; `0` (no manifest entry) reads nothing.
 fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
     if limit == 0 {
         return Err(AsrError::provider(format!("{} is not part of the model manifest", path.display())));
@@ -490,7 +538,7 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
         return Err(AsrError::provider(format!("{} is not a file", path.display())));
     }
     if meta.len() > limit {
-        return Err(AsrError::provider(format!("{} is larger than the manifest says", path.display())));
+        return Err(AsrError::provider(format!("{} is larger than {limit} bytes", path.display())));
     }
     let mut file = std::fs::File::open(path).map_err(|error| AsrError::provider(format!("cannot read {}: {error}", path.display())))?;
     let mut out = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
@@ -501,7 +549,7 @@ fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, AsrError> {
         .read_to_end(&mut out)
         .map_err(|error| AsrError::provider(format!("cannot read {}: {error}", path.display())))?;
     if out.len() as u64 > limit {
-        return Err(AsrError::provider(format!("{} is larger than the manifest says", path.display())));
+        return Err(AsrError::provider(format!("{} is larger than {limit} bytes", path.display())));
     }
     Ok(out)
 }
@@ -624,6 +672,22 @@ mod tests {
         let mut config = tiny_config();
         config.suppress_tokens = vec![u32::MAX];
         assert!(validate_config(&config).is_err(), "a suppressed token outside the vocabulary was accepted");
+    }
+
+    #[test]
+    fn a_damaged_user_folder_is_an_error_that_names_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let load = || WhisperEngine::load_folder(dir.path()).err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(load().contains("config.json"), "{}", load());
+        for name in ["config.json", "tokenizer.json"] {
+            std::fs::write(dir.path().join(name), "{}").expect("write");
+        }
+        // Sparse, so the size is claimed without being written.
+        let weights = std::fs::File::create(dir.path().join("model.safetensors")).expect("create");
+        weights.set_len(MAX_WEIGHTS_BYTES + 1).expect("set_len");
+        assert!(load().contains("model.safetensors"), "{}", load());
+        weights.set_len(8).expect("set_len");
+        assert!(load().contains("config"), "{}", load());
     }
 
     #[test]

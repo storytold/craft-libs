@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-asr: Whisper from the user's own folder
+
+- `WhisperEngine::load_folder` loads any Whisper model from a folder the user chose, such as `whisper-large-v3-turbo`
+  or a fine-tuned one, on the Mac's GPU when the app builds `candle-nn` with `metal`.
+- `WhisperEngine::transcribe` stops when the model starts repeating itself and keeps the repeated words once. It wrote
+  up to 224 tokens of the same phrase.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

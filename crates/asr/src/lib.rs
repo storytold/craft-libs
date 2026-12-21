@@ -21,7 +21,7 @@
 //!
 //! - `candle` adds `WhisperEngine` and `WhisperRecognizer` (streaming) and
 //!   `transcribe::whisper` (whole-file, with word timings): Whisper inference through
-//!   [candle](https://github.com/huggingface/candle) on the CPU, following the model of
+//!   [candle](https://github.com/huggingface/candle), following the model of
 //!   Radford et al., *Robust Speech Recognition via Large-Scale Weak Supervision*
 //!   ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)). Both run one engine: the same
 //!   network, token decoder and log-mel front end. The capture device and the worker thread
