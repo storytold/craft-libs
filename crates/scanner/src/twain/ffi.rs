@@ -685,7 +685,13 @@ impl Session {
         session.dsm_open = true;
         match session.memory_functions() {
             Ok(()) => Ok(session),
-            Err(error) => Err(Unopened { error, closed: session.close().is_ok() }),
+            Err(error) => {
+                // What this close does not finish gets one more try when the session is dropped: only a manager still
+                // open after that has not closed.
+                let closed = session.close().is_ok();
+                drop(session);
+                Err(Unopened { error, closed: closed || !left_open() })
+            }
         }
     }
 

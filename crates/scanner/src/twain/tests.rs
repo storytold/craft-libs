@@ -354,7 +354,18 @@ fn a_source_or_colour_the_driver_moves_with_a_later_setting_is_refused() {
             values.insert(ICAP_PIXELTYPE, Container::One(pixel_type(Colour::Colour)));
         }
     });
-    for driver in [&mut unfed, &mut recoloured] {
+    // Or it goes back to one page, or stops feeding the stack along.
+    let mut one_page = checking(|values, cap, _| {
+        if cap == FRAME {
+            values.insert(CAP_XFERCOUNT, Container::One(1));
+        }
+    });
+    let mut hand_fed = checking(|values, cap, _| {
+        if cap == FRAME {
+            values.insert(CAP_AUTOFEED, Container::One(0));
+        }
+    });
+    for driver in [&mut unfed, &mut recoloured, &mut one_page, &mut hand_fed] {
         let refused = configure(driver, feeder_scan());
         assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "the scan would not run as chosen");
     }

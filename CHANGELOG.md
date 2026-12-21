@@ -1338,8 +1338,10 @@ Breaking (migrate as shown):
   when the scan succeeded with a page; one before the first page names the source the driver's own window chose; and
   `TwainScan::dpi` stays the first page's when the driver gave that page no resolution.
 - A TWAIN driver's name and maker are read in the system's code page.
-- A TWAIN scan is refused (`ErrorKind::Unsupported`) when the driver reads its source or colour mode back changed
-  once the other settings are written.
+- A TWAIN scan is refused (`ErrorKind::Unsupported`) when the driver reads its source, sides, automatic feeding,
+  page count or colour mode back changed once the other settings are written. A stop that finds a scan whose
+  straightening could not be read still names the source the driver's own window chose, and a manager that fails
+  its first checks and closes when asked once more leaves no marker.
 - A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
   still names the maker it named when it was opened: two drivers sharing a name are refused
   (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as

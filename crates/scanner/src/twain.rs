@@ -800,11 +800,21 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     let deskew = deskew_result(feeder && s.straighten, deskew_on(d)?);
     // Setting the frame may move the resolution too, so both axes are read again once every write is done.
     resolution_kept(d, s.dpi)?;
-    // So are the source and the colour, which a driver that ties its settings together may move with a later write.
-    if moved(d, CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)) || moved(d, ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)) {
+    // So are the source, its sides and feeding, the page count and the colour, which a driver that ties its settings
+    // together may move with a later write.
+    let pages = if feeder { u32::MAX } else { 1 };
+    let mut kept = vec![
+        (CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)),
+        (CAP_XFERCOUNT, TWTY_INT16, pages),
+        (ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)),
+    ];
+    if feeder {
+        kept.extend([(CAP_DUPLEXENABLED, TWTY_BOOL, u32::from(s.source == Source::Duplex)), (CAP_AUTOFEED, TWTY_BOOL, 1)]);
+    }
+    if kept.into_iter().any(|(cap, item_type, wanted)| moved(d, cap, item_type, wanted)) {
         return Err(ScanError::new(
             ErrorKind::Unsupported,
-            "The TWAIN driver changed the selected source or colour mode while it took the other settings.",
+            "The TWAIN driver changed the selected source, sides, page count or colour mode while it took the other settings.",
         ));
     }
     // A feeder that cannot detect paper may report none loaded (CAP_PAPERDETECTABLE, TWAIN 2.4 chapter 10): only one
@@ -1100,7 +1110,10 @@ fn scan_with(
         // sense paper reports it, turns an automatic scan to the glass: `run` returns it only once the Source disabled
         // cleanly, and a scan that kept any page is no error.
         let scan = run(d, source, cancelled, report, &mut |d| {
-            effective = Some(effective_settings(d, asked)?);
+            // The source is known before the straightening is read, and stays known when that read fails.
+            let source = effective_source(d, asked)?;
+            effective = Some((source, deskew));
+            effective = Some((source, effective_deskew(d, asked, source)?));
             Ok(())
         });
         let (source, deskew) = effective.unwrap_or((source, deskew));
@@ -1116,7 +1129,14 @@ fn scan_with(
 
 /// The source and straightening a Source reports once a page is ready, after its own window was shown. A driver
 /// that cannot say which source it scans from, when it may have a feeder, gives an error: its pages cannot be named.
+#[cfg(test)]
 fn effective_settings(d: &mut impl Negotiate, asked: Settings) -> Result<(Source, Deskew), ScanError> {
+    let source = effective_source(d, asked)?;
+    Ok((source, effective_deskew(d, asked, source)?))
+}
+
+/// The source a Source reports once a page is ready: see [`effective_settings`].
+fn effective_source(d: &mut impl Negotiate, asked: Settings) -> Result<Source, ScanError> {
     let unknown = || {
         ScanError::new(
             ErrorKind::Unsupported,
@@ -1144,8 +1164,13 @@ fn effective_settings(d: &mut impl Negotiate, asked: Settings) -> Result<(Source
         None if asked.source == Source::Glass => Source::Glass,
         None => return Err(unknown()),
     };
-    // Only a feeder's pages are straightened when asked; a driver without the setting does not straighten.
-    Ok((source, deskew_result(source != Source::Glass && asked.straighten, deskew_on(d)?)))
+    Ok(source)
+}
+
+/// The straightening a Source reports for pages from `source`. Only a feeder's pages are straightened when asked; a
+/// driver without the setting does not straighten.
+fn effective_deskew(d: &mut impl Negotiate, asked: Settings, source: Source) -> Result<Deskew, ScanError> {
+    Ok(deskew_result(source != Source::Glass && asked.straighten, deskew_on(d)?))
 }
 
 /// What a scan says of straightening: whether it was asked for, and whether the driver's setting reads on.
