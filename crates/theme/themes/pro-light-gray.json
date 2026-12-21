@@ -44,7 +44,8 @@
     "photocraft": {
       "light": {
         "line.focus": "#0054b3",
-        "overlay.cursor": "#ffffff"
+        "overlay.cursor": "#ffffff",
+        "surface.canvas": "#6c6c6c"
       }
     },
     "vectorcraft": {
