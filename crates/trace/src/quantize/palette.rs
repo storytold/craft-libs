@@ -106,9 +106,11 @@ pub(super) fn kmeans_1d(hist: &[u64; 256], k: usize) -> Vec<f64> {
     let lo = hist.iter().position(|&n| n > 0).unwrap_or(0) as f64;
     let hi = hist.iter().rposition(|&n| n > 0).unwrap_or(255) as f64;
     let mut levels: Vec<f64> = (0..k).map(|i| if k == 1 { lo } else { lo + (hi - lo) * i as f64 / (k - 1) as f64 }).collect();
+    let mut sum = vec![0.0; k];
+    let mut cnt = vec![0.0; k];
     for _ in 0..20 {
-        let mut sum = vec![0.0; k];
-        let mut cnt = vec![0.0; k];
+        sum.fill(0.0);
+        cnt.fill(0.0);
         for (v, &n) in hist.iter().enumerate() {
             if n > 0 {
                 let j = nearest_1d(&levels, v as f64);
@@ -479,11 +481,15 @@ fn median_cut_apart(used: &[Used], k: usize, spread: f64, apart: f64, least: usi
 /// Lloyd refinement of `centers` over the bins `used`: each bin goes to the centre that looks most
 /// like it (nearest in Oklab), and each centre becomes the mean colour of its bins.
 fn refine(used: &[Used], mut centers: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
-    let bins = labs(&used.iter().map(|u| u.1).collect::<Vec<_>>());
+    let bins: Vec<_> = used.iter().map(|u| oklab(u.1)).collect();
+    let mut center_labs = Vec::with_capacity(centers.len());
+    let mut sum = vec![[0.0; 3]; centers.len()];
+    let mut cnt = vec![0.0; centers.len()];
     for _ in 0..12 {
-        let center_labs = labs(&centers);
-        let mut sum = vec![[0.0; 3]; centers.len()];
-        let mut cnt = vec![0.0; centers.len()];
+        center_labs.clear();
+        center_labs.extend(centers.iter().map(|c| oklab(*c)));
+        sum.fill([0.0; 3]);
+        cnt.fill(0.0);
         for ((_, c, n), lab) in used.iter().zip(&bins) {
             let j = nearest_lab(&center_labs, *lab);
             for ch in 0..3 {
