@@ -83,13 +83,15 @@ fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
 }
 
-/// `spellings` of `x` as typed, then of `x` without the dictionary's `IGNORE` characters, as the
-/// dictionary reads it, when that differs. Typed, a spelling keeps what the user dictionary
-/// stores and what `ICONV` converts before the lookup drops those characters; without them, its
-/// letters are next to each other as in the dictionary's entries.
+/// `spellings` of `x` as typed, then of `x` as the dictionary reads it, when that is `x` without
+/// its `IGNORE` characters and nothing else: its letters are then next to each other as in the
+/// dictionary's entries. Typed, a spelling keeps what the user dictionary stores. When `ICONV`
+/// changes the word, only the typed spellings are tried, since the lookup converts them as the
+/// dictionary would.
 fn spellings_of(spellings: fn(&str) -> Vec<String>, d: &AffixDict, x: &str) -> impl Iterator<Item = String> {
     let read = d.without_ignored(x);
-    let read = if read == x { Vec::new() } else { spellings(&read) };
+    let only_ignored = read != x && d.normalize(x) == read && d.normalize(&read) == read;
+    let read = if only_ignored { spellings(&read) } else { Vec::new() };
     spellings(x).into_iter().chain(read)
 }
 

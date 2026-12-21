@@ -231,6 +231,10 @@ mod tests {
             assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
         }
         assert!(!is_correct_with(&d, "ઘરઅો-ફ\u{0ABC}ળ"));
+        // An IGNORE character that ICONV converts first is no ignored character: ફ, nukta, x, ળ
+        // reads as ફ઼તળ, not as ફળ without its nukta.
+        let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\nICONV 1\nICONV x ત\n", "1\nફળ\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}xળ"));
     }
 
     #[test]

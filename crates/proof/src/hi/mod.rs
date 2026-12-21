@@ -179,6 +179,20 @@ mod tests {
             AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nIGNORE x\n", "2\nक\u{093C}\u{0959}ग\u{093C}\n\u{0958}ख\u{093C}ग\u{093C}/F\n", &[])
                 .unwrap();
         assert!(!is_correct_with(&d, "कx\u{093C}ख\u{093C}ग\u{093C}"));
+        // An IGNORE character that ICONV converts first is no ignored character: ज, x, nukta, रा
+        // reads as जग़रा, not as ज़रा.
+        let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\nICONV 1\nICONV x ग\n", "1\nजरा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "जx\u{093C}रा"));
+        // A loan letter with two nuktas is a slip, not the spelling with or without one.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}रा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}\u{093C}रा"));
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nजरा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "\u{095B}\u{093C}रा"));
+        // Above the mixed-forms cap, a forbidden mix keeps the word from the loan-nukta spellings.
+        let ddd = "\u{0921}\u{093C}".repeat(4);
+        let long = format!("2\nज{ddd}\n\u{095B}{ddd}/F\n");
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &long, &[]).unwrap();
+        assert!(!is_correct_with(&d, &format!("ज\u{093C}{ddd}")));
         // A word with more nukta letters than are mixed in every way is still found all one way
         // or all the other.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}\n", &[]).unwrap();

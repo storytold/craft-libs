@@ -95,9 +95,15 @@ pub(crate) fn nukta_forms(w: &str) -> Vec<String> {
 /// The other spellings of `w` a dictionary may list: its nukta letters in the other characters
 /// ([`nukta_forms`]), then, for a word with at most [`MAX_LOAN_LETTERS`] of `क ख ग ज फ`, each
 /// way of writing those with and without the nukta (`ज़मीन` for `जमीन` and the other way round),
-/// each also in those other characters.
+/// each also in those other characters. A word with a loan letter that has two nuktas, or with
+/// more than [`MAX_MIXED_NUKTA_LETTERS`] nukta letters (whose forbidden mixes [`nukta_forms`]
+/// does not all reach), has only the other characters.
 pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
     let mut out: Vec<String> = nukta_forms(w);
+    let nukta_letters = w.chars().filter(|&c| c == NUKTA || NUKTA_LETTERS.iter().any(|&(_, p)| p == c)).count();
+    if nukta_letters > MAX_MIXED_NUKTA_LETTERS || doubled_loan_nukta(w) {
+        return out;
+    }
     let plain: Vec<char> = without_loan_nukta(w).as_deref().unwrap_or(w).chars().collect();
     let loan = plain.iter().filter(|c| LOAN_LETTERS.contains(c)).count();
     if loan == 0 || loan > MAX_LOAN_LETTERS {
@@ -124,9 +130,34 @@ pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
     out
 }
 
+/// Does `w` have a loan letter with two nuktas (two signs, or a precomposed letter and a sign)?
+/// That is a slip, not a loanword spelling.
+fn doubled_loan_nukta(w: &str) -> bool {
+    let mut chars = w.chars().peekable();
+    while let Some(c) = chars.next() {
+        let base = NUKTA_LETTERS.iter().find(|&&(_, p)| p == c).map_or(c, |&(base, _)| base);
+        if !LOAN_LETTERS.contains(&base) {
+            continue;
+        }
+        let mut nuktas = usize::from(base != c);
+        while chars.peek() == Some(&NUKTA) {
+            chars.next();
+            nuktas += 1;
+        }
+        if nuktas > 1 {
+            return true;
+        }
+    }
+    false
+}
+
 /// `w` with the nukta taken off `क ख ग ज फ` (spelled either way), if it has one there: the
-/// spelling of a loanword without its nukta.
+/// spelling of a loanword without its nukta. None for a loan letter with two nuktas
+/// ([`doubled_loan_nukta`]).
 pub(crate) fn without_loan_nukta(w: &str) -> Option<String> {
+    if doubled_loan_nukta(w) {
+        return None;
+    }
     let mut out = String::with_capacity(w.len());
     let mut changed = false;
     let mut chars = w.chars().peekable();

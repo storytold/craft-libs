@@ -263,7 +263,7 @@ impl AffixDict {
     /// `w` after the `ICONV` conversions (at each position the longest match wins) and without
     /// the `IGNORE` characters. Input longer than [`MAX_INPUT_BYTES`] is no word and comes back
     /// unchanged, so the length check after this rejects it without converting it.
-    pub(super) fn normalize<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn normalize<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
         if w.len() > MAX_INPUT_BYTES {
             return std::borrow::Cow::Borrowed(w);
         }
