@@ -41,9 +41,30 @@ pub enum TrailingFace {
     },
     /// A short text in the caption role's semibold face, as wide as it measures (a layer's `fx`).
     Strong(Label),
+    /// A toggle in `ToggleButton`'s icon face: `icon` while off and `on_icon` (else `icon`) while `on`. A press reports
+    /// `RowEvent::Trailing` and the part reads as a toggle to a screen reader.
+    #[non_exhaustive]
+    Toggle {
+        /// The icon while off, and while on when `on_icon` is `None`.
+        icon: IconSpec<'static>,
+        /// The icon while on.
+        on_icon: Option<IconSpec<'static>>,
+        /// Whether the toggle is on.
+        on: bool,
+    },
 }
 
 impl TrailingFace {
+    /// A toggle face showing `icon`, `on` or not.
+    pub const fn toggle(icon: IconSpec<'static>, on: bool) -> Self {
+        TrailingFace::Toggle { icon, on_icon: None, on }
+    }
+
+    /// A toggle face showing `off` while off and `on` while `is_on`.
+    pub fn toggle_icons(off: IconSpec<'static>, on: IconSpec<'static>, is_on: bool) -> Self {
+        TrailingFace::Toggle { icon: off, on_icon: Some(on), on: is_on }
+    }
+
     /// A disclosure face of `open`.
     pub const fn disclosure(open: bool) -> Self {
         TrailingFace::Disclosure { open }
@@ -92,9 +113,10 @@ pub(in crate::list) struct Hosted<'a> {
 
 /// What a trailing item is.
 pub(in crate::list) enum TrailingItem<'a> {
-    /// A caption-role text as wide as it measures, semibold when `strong`; a short mark carries the `name` it stands
-    /// for, its tooltip.
-    Text { text: Label, name: Option<Label>, strong: bool },
+    /// A caption-role text as wide as it measures, semibold when `strong`, in the accent's text ink when `accent`; a
+    /// short mark carries the `name` it stands for, its tooltip. With a `short` icon the row shows that icon, of the
+    /// row's icon size, instead when the label would get narrower than its least width with the full text.
+    Text { text: Label, name: Option<Label>, strong: bool, short: Option<IconSpec<'static>>, accent: bool },
     /// An icon of the row's icon size, named for the screen reader and the tooltip.
     Icon { icon: IconSpec<'static>, name: Label },
     /// A pressable face of the row's icon size; a `revealed` one shows only on a hovered or selected row, while it has
@@ -114,6 +136,12 @@ pub(in crate::list) struct Trailing<'a> {
 /// The run of a trailing text.
 pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
     let span = Span::new(text.as_str()).muted();
+    TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
+}
+
+/// The run of an accent trailing text: `trailing_run`'s face without the muted shade, so the accent ink shows.
+pub(super) fn accent_run(text: &Label, strong: bool) -> TextRun<'_> {
+    let span = Span::new(text.as_str());
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
 }
 

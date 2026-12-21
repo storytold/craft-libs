@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
+use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, UnfocusedEscape};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -22,7 +22,7 @@ use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
 use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
-use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, ViewportId};
+use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
 
 /// The style of a dialog: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -67,6 +67,8 @@ pub enum ButtonPlace {
 ///   accent edge flashes under reduced motion) and changes nothing else.
 /// - A refusal ([`refusal`](Dialog::refusal)) shows as a bad-tone notice under the body, above the footer.
 /// - Escape closes a modal dialog, and a modeless one with a footer; a modeless tool window without one ignores it.
+///   A modeless dialog closes on Escape while the focus is inside it; with [`unfocused_escape`](Dialog::unfocused_escape)
+///   also while nothing has the focus, ahead of the window's commands bound to Escape.
 /// - Focus starts on the body's first text or number field, else on the default button, else nowhere.
 /// - A [`title_note`](Dialog::title_note) runs on after the title in muted text ("· 3 comments selected"), and is
 ///   dropped before the title elides.
@@ -207,7 +209,8 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn viewport(self) -> Self {
         let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport(overlay);
+        // The window opens at the dialog's content size.
+        let mount = Mount::viewport(overlay.window_from_content());
         Dialog { props: self.props.mount(mount), ..self }
     }
 
@@ -243,6 +246,20 @@ impl<'a> Dialog<'a> {
         self.overlay(Overlay::modeless)
     }
 
+    /// Whose an Escape pressed while nothing has the focus is while the dialog is on top: the window's
+    /// ([`UnfocusedEscape::Window`], the default), so a modeless dialog closes on Escape only while the focus is inside
+    /// it, or the dialog's ([`UnfocusedEscape::Layer`]), so it closes ahead of the window's commands bound to Escape
+    /// and of every other reader of the window's Escape. For a modeless dialog on top of the window that the window's
+    /// Escape answers, as one that offers itself at start-up before the user clicked into it. A modal dialog owns that
+    /// Escape either way; a modeless tool window without a footer ignores Escape either way.
+    #[must_use]
+    pub fn unfocused_escape(self, escape: UnfocusedEscape) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.unfocused_escape(escape);
+            overlay
+        })
+    }
+
     /// How much of the dialog stays inside the window when the user moves it by its title band: the whole dialog
     /// ([`DragBounds::Inside`], the default), or only a strip of its title ([`DragBounds::TitleVisible`]), so a dialog
     /// that previews its change in the document behind it moves mostly aside and is taken back by its title.
@@ -264,10 +281,22 @@ impl<'a> Dialog<'a> {
 
     /// Whether edge grips resize the dialog, and the size the user leaves it at is saved. A dialog shown
     /// in the window as a layer, with no size or position from its caller, opens from its content, up to the share of
-    /// the window's height every dialog is capped at; the user may resize it past that.
+    /// the window's height every dialog is capped at; the user may resize it past that. In an OS window of its own
+    /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
+    /// is the least size the user may resize the window to; a size from its caller opens it at that size, with the
+    /// overlay's least size.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
+    }
+
+    /// The size a resizable dialog's body has until the user resizes the dialog, its title and footer around it
+    /// (`Overlay::body_size`): for a body that fills its room (a split area), which gives the dialog no size of its own.
+    /// The size the user leaves it at is saved and wins, as for every resizable dialog.
+    #[must_use]
+    // design: allow[props/point-size](the host's first size for a body that fills its room and has none of its own)
+    pub fn default_body_size(self, size: Vec2) -> Self {
+        self.overlay(|overlay| overlay.body_size(size))
     }
 
     /// What takes the keyboard focus when the dialog opens.
@@ -286,6 +315,18 @@ impl<'a> Dialog<'a> {
     pub fn escape_keeps_typing(self, on: bool) -> Self {
         self.overlay(|overlay| {
             let focus = overlay.focus.escape_keeps_typing(on);
+            overlay.focus(focus)
+        })
+    }
+
+    /// Whether Escape in a focused text field of the dialog leaves the field first: the field reverts its typing and
+    /// gives up the focus, the dialog stays open, and the next Escape closes it. Off (the default), the field keeps the
+    /// focus and an Escape it does not take for its typing closes the dialog. For a tool window whose fields the user
+    /// steps out of by Escape (`FocusPolicy::escape_leaves_fields`).
+    #[must_use]
+    pub fn escape_leaves_fields(self, on: bool) -> Self {
+        self.overlay(|overlay| {
+            let focus = overlay.focus.escape_leaves_fields(on);
             overlay.focus(focus)
         })
     }

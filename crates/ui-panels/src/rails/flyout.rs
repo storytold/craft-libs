@@ -1,6 +1,6 @@
 //! `FlyoutButton`: a rail button that stands for a group of tools and opens them as a flyout.
 
-use super::tool::{RailDensity, RailTool, SlotDrop, SlotId, ToolDrag, ToolDropped, ToolTips};
+use super::tool::{RailDensity, RailTool, SlotDrop, SlotId, ToolDrag, ToolDropped, ToolTips, show_tooltip};
 use super::words::RailWords;
 use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
@@ -478,8 +478,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let any_enabled = laid.resolved.iter().flatten().any(|resolved| resolved.enabled);
         let eligible = self.double_click_opens && any_enabled;
         let double_open = cx.memory::<DoubleOpen>().opens(phase, plain, eligible);
-        let input = crate::runtime::pointer::press_state(&cx.ctx);
-        let down = input.buttons.contains(craft_behavior::Buttons::PRIMARY);
+        // Only a held double-click needs the buttons: the read runs the view again on every press in the window.
+        let down = cx.memory::<DoubleOpen>().click_opening
+            && crate::runtime::pointer::press_state(&cx.ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
         let now = crate::runtime::frame::clock(&cx.ctx);
         let click_opening = cx.memory::<DoubleOpen>().activates_as_click(phase, down, now, TOOL_HOLD);
         let alt = self.has_flyout() && cx.activation().is_some_and(|activation| !activation.by_key && activation.mods.alt);
@@ -614,10 +615,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
                             item = item.automation_key(crate::runtime::access::part_key(owner, key));
                         }
-                        let row = match tips.filter(|tips| tips.has(&tool.id)) {
-                            Some(tips) => item.show_with_tip(ui, |ui| tips.show(&tool.id, ui)),
-                            None => item.show(ui),
-                        };
+                        let row = show_tooltip(item, ui, tips, &tool.id);
                         if marked == Some(at) {
                             TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
                         }

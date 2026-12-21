@@ -469,7 +469,7 @@ pub struct DialogHost {
     opens: u64,
     /// Dialogs [`close_by_id`](DialogHost::close_by_id) asked to close, closed by the next `run`
     /// (which has the `Context` a close needs).
-    closing: Vec<DialogId>,
+    closing: Vec<u64>,
     /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
     kept_actions: Vec<(DialogId, Vec<Value>)>,
     /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
@@ -617,19 +617,30 @@ impl DialogHost {
     /// `Context`, and the dialog shows from the next pass, after the components beneath have read the key.
     pub fn open_unless_open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> Result<DialogId, D> {
         let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
+        let modal = !dialog.modeless();
         let opened = self.opened_from(from, |host| host.open_unless_open(dialog));
         if opened.is_ok() {
             crate::runtime::overlay::take_keys_for_new_dialog(ctx);
+            if modal {
+                crate::runtime::overlay::hold_for_new_modal(ctx);
+            }
         }
         opened
     }
 
     /// [`open`](Self::open) from inside a pass: a popup the dialog shows (a popover) is a child of the layer whose body
     /// is running now, as a popup opened in that body is. A flyout that closes on a press outside or on focus leaving
-    /// stays open while the user works in a popover one of its panels opened.
+    /// stays open while the user works in a popover one of its panels opened. A modal dialog holds the window from this
+    /// pass: the Escape and the AccessKit requests that arrived in it reach nothing beneath it, before its first show.
     pub fn open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> DialogId {
         let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
-        self.opened_from(from, |host| host.open(dialog))
+        let modal = !dialog.modeless();
+        let id = self.opened_from(from, |host| host.open(dialog));
+        if modal {
+            crate::runtime::overlay::take_keys_for_new_dialog(ctx);
+            crate::runtime::overlay::hold_for_new_modal(ctx);
+        }
+        id
     }
 
     /// Runs `f`, with `layer` as the layer that the dialogs `f` opens without a parent dialog are opened from: a popup
@@ -665,8 +676,10 @@ impl DialogHost {
     pub fn run(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.release_replaced(&ctx);
-        for id in std::mem::take(&mut self.closing) {
-            self.cancel_by_id(&ctx, id);
+        for serial in std::mem::take(&mut self.closing) {
+            if let Some(at) = self.open.iter().position(|dialog| dialog.serial == serial) {
+                self.cancel_at(&ctx, at);
+            }
         }
         self.open_next_queued();
         self.finish_hidden_accepted(ui);
@@ -916,10 +929,12 @@ impl DialogHost {
     /// Asks for the open dialog `id` names to close as a cancel, for a caller with no `Context`
     /// (a service that drops the request the dialog answers). The close lands at the next
     /// [`run`](DialogHost::run); asking again before then, or for a dialog that is not open, does
-    /// nothing more.
+    /// nothing more. A later opening with the same id keeps its own lifetime.
     pub fn close_by_id(&mut self, id: DialogId) {
-        if self.position_by_id(id).is_some() && !self.closing.contains(&id) {
-            self.closing.push(id);
+        if let Some(serial) = self.position_by_id(id).map(|at| self.open[at].serial)
+            && !self.closing.contains(&serial)
+        {
+            self.closing.push(serial);
         }
     }
 
