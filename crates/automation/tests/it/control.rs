@@ -464,7 +464,13 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
             break request;
         }
     };
-    std::thread::sleep(pickup * 2);
+    // Wait for a later request on another connection to miss its pickup deadline.
+    // The first request is already in a frame and must still accept its reply.
+    let (mut other, mut other_reader) = authenticated(server.addr);
+    other.write_all(b"{\"id\": 3, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    let withdrawn = read_json(&mut other_reader).expect("the later request expired");
+    assert_eq!(withdrawn, json!({"id": 3, "ok": false, "error": undrawn_error()}));
+    assert!(channel.next_request().is_none(), "the later request was withdrawn");
     slow.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
     let answered = read_json(&mut reader).expect("the reply of the picked-up request");
     assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
