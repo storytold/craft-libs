@@ -445,8 +445,6 @@ pub struct WheelTaker<O> {
     /// vertical scroll requires explicit arming, not keyboard focus. The existing arming lifecycle
     /// disarms on leaving the control, without changing keyboard focus.
     pub directional: bool,
-    /// A field whose normal step requires Alt alone, focus and a vertical scroll under the pointer.
-    pub alt_step: bool,
     /// A scroll region (a scrolling body or collection): Shift turns the vertical wheel sideways over it.
     pub scrolls: bool,
     /// The distance of one wheel line.
@@ -542,7 +540,6 @@ impl<O> WheelTaker<O> {
             zoom: false,
             gated: false,
             directional: false,
-            alt_step: false,
             scrolls: false,
             notch: WheelNotch::DEFAULT,
             room: None,
@@ -600,13 +597,6 @@ impl<O> WheelTaker<O> {
     #[must_use]
     pub const fn zooms_view(mut self, on: bool) -> Self {
         self.zooms_view = on;
-        self
-    }
-
-    /// Require Alt to step by position, without taking the plain wheel by field focus.
-    #[must_use]
-    pub const fn alt_step(mut self, on: bool) -> Self {
-        self.alt_step = on;
         self
     }
 
@@ -824,8 +814,6 @@ pub fn split<O: Copy + PartialEq>(
     let captured = focus
         .captured
         .and_then(|owner| takers.iter().find(|taker| taker.owner == owner && (taker.horizontal || taker.vertical || taker.zoom)))
-        // Alt-step fields always use the actual pointer position, even during a press.
-        .filter(|taker| !taker.alt_step)
         .copied();
     let is_captured = |owner: O| captured.is_some_and(|held| held.owner == owner);
     let released = gesture.owner.is_some_and(|owner| !is_captured(owner) && takers.iter().any(|taker| taker.owner == owner && taker.held_only));
@@ -912,9 +900,7 @@ fn split_at<O: Copy + PartialEq>(
     // A trackpad otherwise steps a value control only while it is focused or armed.
     let fingers = wheel.source.fingers();
     let open = |taker: &WheelTaker<O>| {
-        if taker.alt_step {
-            wheel.mods == Mods::ALT && !horizontal && wheel.source != WheelSource::Momentum && focused == Some(taker.owner)
-        } else if taker.directional {
+        if taker.directional {
             !(wheel.mods.alt || wheel.mods.cmd || wheel.mods.ctrl) && (sideways || armed == Some(taker.owner))
         } else {
             // A field with a `field_area` opens by focus alone: arming outlives the focus (it ends only when the pointer
@@ -1019,9 +1005,6 @@ fn split_at<O: Copy + PartialEq>(
     for (owner, share) in &mut shares {
         if takers.iter().any(|taker| taker.directional && taker.owner == *owner) {
             share.mods = Mods { shift: false, ..share.mods };
-        } else if takers.iter().any(|taker| taker.alt_step && taker.owner == *owner) {
-            // Alt opts into stepping here. It must not also scale this step down to a fine adjustment.
-            share.mods.alt = false;
         }
     }
     shares
@@ -1101,37 +1084,6 @@ mod tests {
             let owner = |mods| share_of(&[view, pane], pos2(10.0, 10.0), Wheel { mods, ..wheel(0.0, 7.0) }, None, None).0;
             assert_eq!((owner(Mods::NONE), owner(Mods::CMD), owner(Mods::ALT)), (plain, command, 1), "{zone:?}");
         }
-    }
-
-    #[test]
-    fn alt_steps_only_the_focused_field_under_the_pointer_and_leaves_plain_scroll_to_the_view() {
-        let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(80.0));
-        let view = WheelTaker::new(1u8, area).vertical(true);
-        let field = WheelTaker::new(2u8, area.shrink(10.0)).vertical(true).value(true).gated(true).alt_step(true);
-        let takers = [view, field];
-        let plain = wheel(0.0, 8.0);
-        let alt = Wheel { mods: Mods::ALT, ..plain };
-        let at = area.center();
-        for input in [
-            plain,
-            Wheel { mods: Mods::SHIFT, ..plain },
-            Wheel { mods: Mods::ALT, ..wheel(12.0, 1.0) },
-            Wheel { source: WheelSource::Momentum, ..alt },
-            Wheel { mods: Mods { cmd: true, ..Mods::ALT }, ..plain },
-        ] {
-            assert_eq!(share_of(&takers, at, input, Some(2), Some(2)).0, 1);
-        }
-        assert_eq!(share_of(&takers, at, alt, None, Some(2)).0, 1);
-        assert_eq!(share_of(&takers, pos2(5.0, 5.0), alt, Some(2), None).0, 1);
-        let (owner, share) = share_of(&takers, at, alt, Some(2), None);
-        assert_eq!(owner, 2);
-        assert_eq!(share.mods, Mods::NONE, "use the normal step");
-
-        // Neither a held press nor a running gesture should bypass the modifier check.
-        let focus = WheelFocus::new(Some(2)).captured(Some(2));
-        let mut gesture = WheelGesture::default();
-        assert_eq!(split(&takers, at, alt, focus, None, &mut gesture, 0.0)[0].0, 2);
-        assert_eq!(split(&takers, at, plain, focus, None, &mut gesture, GESTURE_GAP / 2.0)[0].0, 1);
     }
 
     #[test]

@@ -355,7 +355,7 @@ impl ParagraphDialog {
         self
     }
 
-    /// Word's form: four alignments, At least among the line spacings, and step arrows with optional Alt-scroll editing.
+    /// Word's form: four alignments, At least among the line spacings, and step arrows without wheel editing.
     #[must_use]
     pub fn word(mut self, word: bool) -> Self {
         self.word = word;
@@ -629,7 +629,7 @@ impl ParagraphDialog {
             };
             let number = number.enabled(enabled);
             let out = if self.word {
-                with_env(ui, |set| set.wheel = Some(WheelScope::AltStep), |ui| number.step_arrows(StepArrows::Trailing).show(ui))
+                with_env(ui, |set| set.wheel = Some(WheelScope::Scroll), |ui| number.step_arrows(StepArrows::Trailing).show(ui))
             } else {
                 number.show(ui)
             };

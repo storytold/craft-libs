@@ -153,9 +153,6 @@ pub enum WheelScope {
     /// around them (a develop workspace's column of settings, where a scroll must never move a value). Other takers
     /// are unchanged.
     Scroll,
-    /// A number field steps only with Alt (Option on macOS) over the focused field. Plain scroll stays with
-    /// the surrounding view. Other controls keep their usual behavior.
-    AltStep,
 }
 
 /// Changes to the inherited values for a stretch of code.

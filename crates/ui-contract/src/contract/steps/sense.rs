@@ -21,8 +21,7 @@ use egui::{Id, Rect, Ui};
 /// `WheelScope::Directional` scope, a value control that senses the wheel also takes horizontal intent, and takes
 /// vertical intent only while armed. In a `WheelScope::Bar` scope a value control without a text part is free as in
 /// `Free`, and a field waits for focus and then takes the wheel only with the pointer inside `area`, the scope's. In a
-/// `WheelScope::Scroll` scope a value control takes no wheel at all. In `WheelScope::AltStep`, a field steps
-/// only on Alt-scroll under the pointer while focused.
+/// `WheelScope::Scroll` scope a value control takes no wheel at all.
 pub(crate) fn register_wheel(
     ui: &Ui,
     sensed: Option<craft_behavior::WheelTaker<Id>>,
@@ -36,8 +35,6 @@ pub(crate) fn register_wheel(
         return;
     }
     let field = value_control && text;
-    // Ordinary focused fields take even a distant wheel. Alt-step fields route by position.
-    let alt_step = field && scope == WheelScope::AltStep;
     let free = !taker.gated && (scope == WheelScope::Free || (scope == WheelScope::Bar && !field));
     let directional = value_control && scope == WheelScope::Directional;
     let zone = taker.zooms_view && !(taker.horizontal || taker.vertical || taker.zoom);
@@ -45,8 +42,7 @@ pub(crate) fn register_wheel(
         ui.ctx(),
         taker
             .value(value_control)
-            .field(field && !alt_step)
-            .alt_step(alt_step)
+            .field(field)
             .field_area(if field && scope == WheelScope::Bar { area } else { None })
             .gated(taker.gated || scope == WheelScope::Gated || (value_control && !free && !zone))
             .horizontal(taker.horizontal || directional)

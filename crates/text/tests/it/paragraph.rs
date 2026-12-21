@@ -210,8 +210,9 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_
 }
 
 #[trial]
-fn word_paragraph_spacing_steps_only_on_alt_scroll() {
+fn word_paragraph_spacing_ignores_scroll_and_steps_with_buttons() {
     use craft_ui::testing::pointer::{moved, wheel_lines};
+    use craft_ui::text::NumberField;
 
     let format = ParagraphFormat { space_before: Some(6.0), ..ParagraphFormat::default() };
     let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format).word(true)));
@@ -224,14 +225,22 @@ fn word_paragraph_spacing_steps_only_on_alt_scroll() {
     let spacing = || dialog.borrow().format().space_before.expect("points");
     let before = spacing();
     fixture.click(&field).settle();
-    fixture.frame(vec![moved(field.rect.center())]);
-    fixture.frame(vec![wheel_lines(1.0)]).settle();
-    assert_eq!(spacing(), before, "plain scroll leaves a focused value alone");
-    fixture.advance(craft_behavior::GESTURE_GAP * 2.0);
-    let mut turn = wheel_lines(1.0);
-    if let egui::Event::MouseWheel { modifiers, .. } = &mut turn {
+    let (id, _) = fixture.focused_stop().expect("spacing has focus");
+    fixture.frame(vec![moved(field.center())]);
+    let mut alt = wheel_lines(1.0);
+    if let egui::Event::MouseWheel { modifiers, .. } = &mut alt {
         *modifiers = egui::Modifiers::ALT;
     }
-    fixture.frame(vec![turn]).settle();
-    assert!(spacing() > before, "Alt-scroll steps the focused value");
+    for events in [vec![wheel_lines(1.0)], vec![alt.clone()], vec![alt.clone(), wheel_lines(1.0)], vec![wheel_lines(1.0), alt]] {
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).frame(events).settle();
+        assert_eq!(spacing(), before, "scrolling must leave the focused value alone");
+    }
+
+    let up = fixture.part_rect(id, NumberField::STEP_UP).expect("up button");
+    fixture.click_at(up.center()).settle();
+    let raised = spacing();
+    assert!(raised > before, "the up button increases spacing");
+    let down = fixture.part_rect(id, NumberField::STEP_DOWN).expect("down button");
+    fixture.click_at(down.center()).settle();
+    assert_eq!(spacing(), before, "the down button reverses the step");
 }
