@@ -24,7 +24,7 @@ pub use swatch::{
     SwatchStyle, SwatchWidth, WIDE_WELL, paint_ring, paint_ring_edges,
 };
 pub use swatch_table::{
-    RowMarks, SwatchArrangement, SwatchRoom, SwatchRoomStyle, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle,
+    RowDrawn, RowMarks, SwatchArrangement, SwatchRoom, SwatchRoomStyle, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle,
 };
 
 /// How a check box, radio button or switch track that is on fills. An app sets it once at its root
