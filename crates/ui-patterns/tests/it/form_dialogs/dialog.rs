@@ -9,7 +9,7 @@ use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, Sav
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
-    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamTab, PreviewState,
+    ParamDialog, ParamKind, ParamLayout, ParamResult, ParamRows, ParamTab, PreviewState,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -1640,11 +1640,18 @@ fn tint(fields: &mut DialogFields) -> ParamDialog<'_> {
 
 /// Whether any rectangle of `shapes` is filled with `color`.
 fn paints(shapes: &[egui::Shape], color: egui::Color32) -> bool {
-    shapes.iter().any(|shape| match shape {
-        egui::Shape::Rect(rect) => rect.fill == color,
-        egui::Shape::Vec(inner) => paints(inner, color),
-        _ => false,
-    })
+    paint_count(shapes, color) > 0
+}
+
+fn paint_count(shapes: &[egui::Shape], color: egui::Color32) -> usize {
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            egui::Shape::Rect(rect) => usize::from(rect.fill == color),
+            egui::Shape::Vec(inner) => paint_count(inner, color),
+            _ => 0,
+        })
+        .sum()
 }
 
 // A colour the host previews (a child picker's live colour) shows in its row and leaves the dialog's values alone;
@@ -1674,10 +1681,10 @@ fn a_previewed_colour_shows_in_its_row_and_leaves_the_fields() {
     assert!(paints(&fixture.frame_shapes(), blue.into()), "ending the preview shows the stored colour again");
 }
 
-// The host's drawn color stands in for a colour row's stored and previewed colors, each mapped from the color it
-// stands for, and leaves the dialog's values alone; taking it away draws the stored colour again.
+// The host's drawn color stands in for a color row's stored and previewed colors, each mapped from the color it
+// stands for, and leaves the dialog's values alone; taking it away draws the stored color again.
 #[trial]
-fn a_colour_row_draws_the_hosts_drawn_color() {
+fn a_color_row_draws_the_hosts_drawn_color() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
     let mut fixture = host_fixture(&host, &twice);
     let (red, blue) = (craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0), craft_theme::Srgba::new(0.0, 0.0, 1.0, 1.0));
@@ -1712,13 +1719,80 @@ fn a_colour_row_draws_the_hosts_drawn_color() {
     assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before), "the fields stay as they opened");
 }
 
+// A custom row draws the host's color for each color it passes to `drawn_color`, keeping its opacity, and passes the
+// mapping on to its nested rows; a color it paints without `drawn_color` draws as stored.
+#[trial]
+fn a_custom_row_and_its_nested_rows_draw_the_hosts_drawn_color() {
+    use craft_theme::Srgba;
+
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let blue = Srgba::rgb(0.0, 0.0, 1.0);
+    let green = Srgba::new(0.0, 1.0, 0.0, 0.5);
+    let yellow = Srgba::rgb(1.0, 1.0, 0.0);
+    let magenta = Srgba::new(1.0, 0.0, 1.0, green.a);
+    let initial = DialogFields::from_pairs([
+        ("tint", FieldValue::Color([blue.r, blue.g, blue.b])),
+        ("green", FieldValue::Rgba([green.r, green.g, green.b, green.a])),
+    ]);
+    // Whether the custom row's context held a mapping in its last pass. It starts true, so the first assertion holds
+    // only once a pass without a mapping has run.
+    let mapped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let seen = mapped.clone();
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "custom-tint", initial, move |fields| {
+        let seen = seen.clone();
+        let custom = Param::custom("chips", "Chips", move |ui, fields, cx| {
+            seen.store(cx.drawn_colors().is_some(), std::sync::atomic::Ordering::Relaxed);
+            for key in ["tint", "green"] {
+                let color = Srgba::from_array(fields.rgba(key).expect("the chip has a stored color"));
+                let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from(cx.drawn_color(color)));
+            }
+            // A chip painted without `drawn_color` keeps the stored color.
+            let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, egui::Color32::from(blue));
+            let params = [Param::new("tint", "Tint", ParamKind::color(None))];
+            let mut rows = ParamRows::new("Nested", &params, Bind::given(fields.clone()));
+            if let Some(drawn) = cx.drawn_colors() {
+                rows = rows.drawn_colors(drawn);
+            }
+            rows.show(ui).response
+        })
+        .companions(["tint", "green"])
+        .full_width();
+        ParamDialog::new("custom-tint", "Custom tint", vec![custom]).values(Bind::bound(fields))
+    }));
+    fixture.idle(10);
+    let before = on_dialog(&host, |dialog| dialog.fields().clone()).expect("the dialog is open");
+    let id = dialog_id("custom-tint");
+
+    assert!(!mapped.load(std::sync::atomic::Ordering::Relaxed), "the context holds no mapping before the host gives one");
+
+    host.borrow_mut().drawn_colors(id, Some(inverted()));
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(mapped.load(std::sync::atomic::Ordering::Relaxed), "the context holds the host's mapping");
+    assert_eq!(paint_count(&shapes, yellow.into()), 2, "the chip and nested row both draw yellow");
+    assert_eq!(paint_count(&shapes, blue.into()), 1, "only the chip painted without drawn_color draws the stored blue");
+    assert!(paints(&shapes, magenta.into()), "the translucent chip keeps its opacity");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before.clone()));
+
+    host.borrow_mut().drawn_colors(id, None);
+    fixture.idle(4);
+    let shapes = fixture.frame_shapes();
+    assert!(!mapped.load(std::sync::atomic::Ordering::Relaxed), "the context holds no mapping once the host clears it");
+    assert_eq!(paint_count(&shapes, blue.into()), 3, "both chips and the nested row draw blue again");
+    assert!(paints(&shapes, green.into()), "the translucent chip draws green again");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().clone()), Some(before));
+}
+
 /// The drawn color of a test host: each color's inverse, so a drawn color differs from the color it stands for.
 fn inverted() -> craft_ui::dialog::DrawnColors {
     std::sync::Arc::new(|c: craft_theme::Srgba| craft_theme::Srgba::new(1.0 - c.r, 1.0 - c.g, 1.0 - c.b, 1.0))
 }
 
 // A drawn color the dialog's own build gives shows until the host gives one; the host's `None` then draws the stored
-// colour, over the build's.
+// color, over the build's.
 #[trial]
 fn the_hosts_drawn_color_replaces_the_builds_own() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));

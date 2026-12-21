@@ -17,7 +17,7 @@ use super::stack::{DialogId, DialogStack};
 use crate::contract::{Pattern, PatternKind, PatternProbe};
 use crate::runtime::requests::ColorRequest;
 
-/// The color a colour row draws in place of a color ([`StackDialog::drawn_colors`]).
+/// The color a color row draws in place of a color ([`StackDialog::drawn_colors`]).
 pub type DrawnColors = std::sync::Arc<dyn Fn(craft_theme::Srgba) -> craft_theme::Srgba + Send + Sync>;
 
 /// How a dialog on the [`DialogHost`] finished. `T` is the dialog's own answer type: a struct of
@@ -166,10 +166,10 @@ pub trait StackDialog: Any + Send {
         let _ = (key, color);
     }
 
-    /// The color each colour row draws in place of its own, for a host that previews how a color comes out (its
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
     /// nearest printable one); `None` draws each row's own color. Display only: the values, the color requests and the
     /// accessible values keep the rows' own colors. The hosted parameter and properties dialogs override it; every
-    /// other dialog, one with a colour choice of its own included, ignores it by default.
+    /// other dialog, one with a color choice of its own included, ignores it by default.
     fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
         let _ = drawn;
     }
@@ -935,7 +935,7 @@ impl DialogHost {
         }
     }
 
-    /// Gives the open dialog `id` names the color its colour rows draw ([`StackDialog::drawn_colors`]); does nothing
+    /// Gives the open dialog with this `id` the color its color rows draw ([`StackDialog::drawn_colors`]); does nothing
     /// when no dialog has that id or the dialog does not override it. When several openings share the id, the first
     /// one takes it, as with [`confirm_by_id`](DialogHost::confirm_by_id).
     pub fn drawn_colors(&mut self, id: DialogId, drawn: Option<DrawnColors>) {
