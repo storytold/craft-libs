@@ -231,12 +231,20 @@ pub struct NoteLevels {
     pub bipolar: bool,
     /// The lane's name.
     pub name: Label,
+    prefer_selected_stem: bool,
 }
 
 impl NoteLevels {
     /// A lane named `name`, bipolar or not.
     pub fn new(name: impl Into<Label>, bipolar: bool) -> Self {
-        Self { bipolar, name: name.into() }
+        Self { bipolar, name: name.into(), prefer_selected_stem: false }
+    }
+
+    /// Among overlapping stems, prefer a selected note, then the handle
+    /// nearest the press. By default the first note at a start wins.
+    pub fn prefer_selected_stem(mut self, prefer: bool) -> Self {
+        self.prefer_selected_stem = prefer;
+        self
     }
 }
 
@@ -1052,7 +1060,7 @@ impl<'a> PianoRoll<'a> {
 
     /// The lane's press: the stem nearest the press picks the note, and the press and its drag set that note's level.
     fn press_lane(&mut self, cx: &mut Cx<'_, Self>, seen: &Seen) {
-        let (Some(lane), Some(_)) = (seen.layout.lane, self.levels.as_ref()) else { return };
+        let (Some(lane), Some(levels)) = (seen.layout.lane, self.levels.as_ref()) else { return };
         let axis = &seen.axis;
         let Some(result) = cx.part_if_declared(LANE) else { return };
         let press = result.press;
@@ -1062,15 +1070,26 @@ impl<'a> PianoRoll<'a> {
         let level = |y: f32| ((lane.bottom() - y) / lane.height()).clamp(0.0, 1.0);
         match press.phase {
             PressPhase::Down { start, .. } => {
-                // Of two stems at one start the first wins: one press edits one note.
-                let nearest = self
-                    .notes
-                    .iter()
-                    .map(|note| (note, (axis.x_of(note.start, lane.left()) - start.origin.x).abs()))
-                    .filter(|(_, distance)| *distance <= seen.reach)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(note, _)| (note.id, note.level));
-                let Some((note, before)) = nearest else { return };
+                let stems = self.notes.iter().filter_map(|note| {
+                    let x = axis.x_of(note.start, lane.left());
+                    let distance = (x - start.origin.x).abs();
+                    (distance <= seen.reach).then_some((note, distance))
+                });
+                let Some((nearest, distance)) = stems.clone().min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+                let hit = if levels.prefer_selected_stem {
+                    // A chord's stems can round to the same column. Resolve the
+                    // note once here, so crossing another handle never retargets a drag.
+                    let selected: std::collections::HashSet<_> = self.selection.iter().copied().collect();
+                    let height = |note: &PianoNote| (lane.bottom() - lane.height() * note.level.clamp(0.0, 1.0) - start.origin.y).abs();
+                    stems
+                        .filter(|(_, dx)| *dx <= distance + 0.5)
+                        .map(|(note, _)| note)
+                        .min_by(|a, b| selected.contains(&b.id).cmp(&selected.contains(&a.id)).then_with(|| height(a).total_cmp(&height(b))))
+                        .unwrap_or(nearest)
+                } else {
+                    nearest
+                };
+                let (note, before) = (hit.id, hit.level);
                 let id = next_gesture_id(&cx.response.ctx);
                 *cx.press_slot::<Hold>() = Some(Hold::Level { id, note, before });
                 self.out.level = Some(EditEvent::begin(id, Mixed::Same((note, before)), Arc::from(cx.resolved.label.to_owned()), None));

@@ -62,6 +62,7 @@ struct Setup {
     time_selection: Option<TimeRange>,
     channel: Option<egui::Color32>,
     levels: bool,
+    prefer_selected_stem: bool,
     /// The gutter's keys, when the roll shows one.
     gutter: Option<RangeInclusive<u8>>,
     fit_keyboard: bool,
@@ -202,7 +203,11 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                             Some((mask, root)) => roll.scale(mask).scale_root(root),
                             None => roll,
                         };
-                        let roll = if setup.levels { roll.levels(NoteLevels::new("Velocity", false)) } else { roll };
+                        let roll = if setup.levels {
+                            roll.levels(NoteLevels::new("Velocity", false).prefer_selected_stem(setup.prefer_selected_stem))
+                        } else {
+                            roll
+                        };
                         let roll = if setup.cursor { roll.cursor(Bind::bound(&mut *cursor)).cursor_anchor(Bind::bound(&mut *anchor)) } else { roll };
                         roll.show(ui)
                     };
@@ -541,6 +546,24 @@ fn a_stem_edit_addresses_the_note_at_its_start() {
     let levels = std::mem::take(&mut roll.host.borrow_mut().levels);
     let edited = level_notes(&levels);
     assert!(edited.len() == 1 && [first.id, second.id].contains(&edited[0]), "one of the two notes changes: {levels:?}");
+}
+
+/// A chord can have several stems at the same position. Only the handle
+/// picked at press time follows the drag, even past another chord member.
+#[trial]
+fn a_chord_stem_can_prefer_selection_then_the_closest_handle() {
+    for (prefer, selected, expected) in [(false, None, 11), (true, None, 22), (true, Some(11), 11)] {
+        let notes = vec![PianoNote::new(11, beats(2), BEAT, 61).level(0.2), PianoNote::new(22, beats(2), BEAT, 63).level(0.8)];
+        let mut roll = Roll::new(Setup { notes, levels: true, prefer_selected_stem: prefer, top: 64.0, ..Setup::default() });
+        roll.host.borrow_mut().selection.extend(selected);
+        roll.fixture.idle(2);
+        let lane = roll.part(PartKey::new("lane"));
+        let from = pos2(roll.note(0).left() + 1.0, lane.top() + lane.height() * 0.2);
+        roll.fixture.drag_at(from, vec2(0.0, lane.height() * 0.65));
+        let levels = std::mem::take(&mut roll.host.borrow_mut().levels);
+        assert_eq!(level_notes(&levels), [expected]);
+        assert!(matches!(levels.last(), Some(EditEvent::Commit { .. })));
+    }
 }
 
 /// The notes and change of length of a resize edit.
