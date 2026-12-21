@@ -95,7 +95,8 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly as _};
     use objc2_app_kit::{
-        NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSButtonType, NSColor, NSColorPanel, NSColorSpace, NSControlStateValueOn, NSView,
+        NSAccessibility as _, NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSButtonType, NSColor, NSColorPanel, NSColorSpace,
+        NSControlStateValueOn, NSView,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -132,6 +133,8 @@ mod imp {
             let b = NSButton::initWithFrame(NSButton::alloc(mtm), NSRect::new(NSPoint::new(x, 8.0), NSSize::new(BUTTON, 28.0)));
             b.setButtonType(NSButtonType::PushOnPushOff);
             b.setBezelStyle(NSBezelStyle::Push);
+            // The latch lets us poll for a press, but its default accessibility role is a checkbox.
+            b.setAccessibilityRole(Some(&NSString::from_str("AXButton")));
             b.setTitle(&NSString::from_str(title));
             b.setKeyEquivalent(&NSString::from_str(key));
             b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
