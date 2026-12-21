@@ -30,7 +30,8 @@ pub trait Source {
         None
     }
     /// `el` as text that can be written back into another part: with the namespace
-    /// declarations it needs from the part's root (see [`crate::xmlx::keep_xml`]).
+    /// declarations it needs from the part's root (see [`crate::xmlx::keep_whole`]). Empty when
+    /// it can't be given them all: the readers then keep nothing of it.
     fn keep(&self, el: &El) -> String {
         el.to_xml()
     }

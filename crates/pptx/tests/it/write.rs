@@ -395,6 +395,33 @@ fn a_default_namespace_layout_and_master_keep_their_extensions_in_the_presentati
     }
 }
 
+/// An extension whose prefix is bound to a name too long to copy is left out of the saved slide, so the slide has no
+/// prefix that nothing binds. The extension beside it stays.
+#[test]
+fn an_extension_whose_namespace_cannot_be_kept_is_left_out_whole() {
+    let pptx = craft_pptx::export(&deck(), &Plain).unwrap();
+    let name = "ppt/slides/slide1.xml";
+    let long = "u".repeat(craft_drawingml::xmlx::MAX_NS_VALUE + 1);
+    let ext = |uri: &str, data: &str| format!(r#"<p:ext uri="{uri}">{data}</p:ext>"#);
+    let list = format!("<p:extLst>{}{}</p:extLst>", ext("{1}", r#"<near:data v="1"/>"#), ext("{2}", r#"<far:data v="1"/>"#));
+    let doc = common::rewrite(
+        &pptx,
+        |n, data| {
+            if n != name {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let root = format!(r#"<p:sld xmlns:near="urn:near" xmlns:far="{long}" "#);
+            Some(xml.replacen("<p:sld ", &root, 1).replace("</p:sld>", &format!("{list}</p:sld>")).into_bytes())
+        },
+        &[],
+    );
+    let p = craft_pptx::import(&doc, &Plain).unwrap();
+    let xml = part(&craft_pptx::export(&p, &Plain).unwrap(), name);
+    assert_eq!(namespaces_of(&xml, "data"), ["urn:near"], "{xml}");
+    assert!(!xml.contains("far:"), "{xml}");
+}
+
 #[test]
 fn templates_and_shows_differ_in_the_main_content_type() {
     let p = deck();
