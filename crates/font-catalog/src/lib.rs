@@ -39,11 +39,14 @@ mod segments;
 /// Bounded SFNT face metadata discovery over caller-provided random-access readers.
 pub mod sfnt;
 mod shape;
+mod single_face;
 mod suitcase;
 pub mod system;
 mod visual_order;
 
-pub use catalog::{Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, read_faces};
+pub use catalog::{
+    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, read_faces, read_single_face,
+};
 pub use embedding::{SubsetEmbedding, subset_embedding};
 pub use env::{FontEnv, Os, font_dirs, font_store_dir, office_font_dirs};
 pub use face_data::FaceData;
@@ -59,6 +62,18 @@ pub use scan::{FaceInfo, LocalizedName, Outlines, Source, is_font_file, style_it
 pub use segments::SegmentBoundary;
 pub use shape::{RunGlyph, RunInput, ShapeRunError, shape_run};
 pub use visual_order::{VisualGlyph, visual_order};
+
+/// The font files the platform lists outside its font folders ([`font_dirs`]): the font service's
+/// (with the `system` feature) and, on Windows, the full paths the registry lists. Sorted, without
+/// repeats. For an app that scans the folders with its own catalog; a [`Catalog`] reads these
+/// itself. `refresh` asks the font service again instead of reusing its last list.
+pub fn listed_font_files(refresh: bool) -> Vec<std::path::PathBuf> {
+    let mut files = system::font_files(refresh);
+    files.extend(registry::registered_font_files());
+    files.sort();
+    files.dedup();
+    files
+}
 
 #[cfg(test)]
 mod tests;

@@ -30,7 +30,17 @@ pub(super) fn control_box(c: &CubicBez) -> Rect {
 fn flat(c: &CubicBez) -> bool {
     let chord = c.p3 - c.p0;
     let len = chord.hypot();
-    let off = |p: Point| if len > 1e-12 { chord.cross(p - c.p0).abs() / len } else { p.distance(c.p0) };
+    let off = |p: Point| {
+        if len > 1e-12 {
+            let direction = chord / len;
+            let delta = p - c.p0;
+            let along = delta.dot(direction);
+            let outside = along - along.clamp(0.0, len);
+            delta.cross(direction).hypot(outside)
+        } else {
+            p.distance(c.p0)
+        }
+    };
     off(c.p1) <= FLAT && off(c.p2) <= FLAT
 }
 
@@ -147,8 +157,13 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
         *f = refined(a, b, *f);
     }
     found.sort_by(|x, y| x.0.total_cmp(&y.0));
-    // The same crossing found by neighbouring pieces counts once.
-    found.dedup_by(|x, y| a.eval(x.0).distance(a.eval(y.0)) < SAME && b.eval(x.1).distance(b.eval(y.1)) < SAME);
+    // The same crossing found by neighbouring pieces counts once. Coincident crossings at
+    // distinct visits survive when either curve leaves their neighbourhood between the visits.
+    let nearby = |c: &CubicBez, s: f64, t: f64| {
+        let part = c.subsegment(s.min(t)..s.max(t));
+        [part.p1, part.p2, part.p3].iter().all(|p| p.distance(part.p0) < SAME)
+    };
+    found.dedup_by(|x, y| nearby(a, x.0, y.0) && nearby(b, x.1, y.1));
     Some(found)
 }
 

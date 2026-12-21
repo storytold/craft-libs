@@ -1216,7 +1216,7 @@ fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
 fn home_selected_bar(ui: &mut Ui, row: Rect) {
     let env = Env::of(ui);
     let style = StyleCx::of_env(ui.ctx(), &env);
-    // The accent mark's look: `accent.solid`, `stroke.thick` wide.
+    // The accent mark's look: `accent.indicator`, `stroke.thick` wide.
     let look = style.rule(RuleKind::DropMark);
     let scale = ui.ctx().pixels_per_point();
     let bar = Rect::from_center_size(row.center(), vec2(row.width(), env.tokens.size.icon.md.min(row.height())));

@@ -508,6 +508,7 @@ impl<'a> HueSaturationEditor<'a> {
                     let row = ThumbRow::new(Bind::given(Mixed::each(displayed)), 0.0..=TURN)
                         .step(1.0)
                         .anchor(Anchor::new(0, MAX_SPAN))
+                        .access_wrap_offset(origin)
                         .thumbs(thumbs)
                         .off_thumbs(OffThumbs::Ignore)
                         .spans(&RANGE_SPANS)

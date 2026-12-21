@@ -3,7 +3,9 @@
 //! One host (`host`) creates the egui layer through `runtime::egui::areas` and applies rank, backdrop, fit, scroll,
 //! dismissal and the focus scope. `OverlayUi::show` and the tooltip and toast hosts run it.
 
-pub use crate::runtime::egui::areas::{LayerKey, layer_above_background_at};
+/// An egui layer, as an inspected region's record names the layer its rects are in.
+pub use crate::runtime::egui::areas::LayerKey;
+pub use crate::runtime::egui::areas::layer_above_background_at;
 pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, family, is_open, request_close, top};
 
 pub(crate) mod container_open;
@@ -30,7 +32,7 @@ pub(crate) use placement::{measuring_room, region_for, resolve_anchor, screen_fo
 pub(crate) use popups::dwell;
 pub use popups::{HOLD, Overlays, PopupHandle};
 pub(crate) use popups::{apply_closes, begin_owner, note_layer_closed, open_map, popup_layer_open, popup_shown, popups_shown, write_open};
-pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, PlacementKind};
+pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, PlacementKind, UnfocusedEscape};
 pub(crate) use toggles::{ToggleDecl, drive_toggles, has_toggle_nodes};
 pub(crate) use ui::OverlayOwner;
 pub use ui::OverlayUi;

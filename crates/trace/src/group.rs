@@ -12,6 +12,8 @@ const NEAR: f64 = 0.5;
 struct Outer {
     pts: Vec<Point>,
     bbox: Rect,
+    /// Conservative painted bounds for checking stacking order, including stroke caps.
+    painted: Rect,
     /// A closed, filled contour: something can lie inside it.
     holds: bool,
     /// Where something can: for each pixel row from `bbox.y0 - NEAR` down, the edges (each from
@@ -62,7 +64,13 @@ fn outer(tp: &TracedPath, budget: &mut usize) -> Option<Outer> {
     } else if holds {
         every = (0..pts.len() as u32).collect();
     }
-    Some(Outer { pts, bbox, holds, rows, every })
+    let painted = if let Some(width) = tp.stroke {
+        let reach = width * 0.5 * if tp.square_caps { std::f64::consts::SQRT_2 } else { 1.0 };
+        tp.path.bounds().unwrap_or(bbox).inflate(reach, reach)
+    } else {
+        bbox
+    };
+    Some(Outer { pts, bbox, painted, holds, rows, every })
 }
 
 /// Whether `p` lies inside the closed outline of `o`, or within [`NEAR`] of its edge.
@@ -128,7 +136,7 @@ pub(crate) fn parents(paths: &[TracedPath], w: usize, h: usize, stacked: bool) -
         .collect();
     // Where paths can overlap, every path with its box, bottom-most first.
     let below_boxes: Vec<(usize, Rect)> =
-        if stacked { outers.iter().enumerate().filter_map(|(y, oy)| Some((y, oy.as_ref()?.bbox))).collect() } else { vec![] };
+        if stacked { outers.iter().enumerate().filter_map(|(y, oy)| Some((y, oy.as_ref()?.painted))).collect() } else { vec![] };
     let grid = Grid::new(w, h, holder_boxes.iter().chain(&below_boxes).map(|&(_, r)| r));
     // For each cell, the paths in those lists whose box reaches it, in the same order.
     let holders_at = grid.lists(&holder_boxes);
@@ -151,14 +159,14 @@ pub(crate) fn parents(paths: &[TracedPath], w: usize, h: usize, stacked: bool) -
                 let overlap = |y: usize| {
                     #[cfg(test)]
                     BOX_TESTS.with(|n| n.set(n.get() + 1));
-                    outers.get(y).and_then(Option::as_ref).map(|oy| oy.bbox.intersect(ox.bbox)).filter(|r| r.area() > 0.0)
+                    outers.get(y).and_then(Option::as_ref).map(|oy| oy.painted.intersect(ox.painted)).filter(|r| r.area() > 0.0)
                 };
                 // The paths below `x` in each cell its box reaches, unless that is more paths to
                 // look at than there are below it.
                 let mut lists = vec![];
                 let mut count = 0;
-                let few = grid.reach(ox.bbox) <= x
-                    && grid.cells(ox.bbox).all(|c| {
+                let few = grid.reach(ox.painted) <= x
+                    && grid.cells(ox.painted).all(|c| {
                         let list = below_at.get(c).map_or(&[][..], |list| list.get(..list.partition_point(|&y| y < x)).unwrap_or_default());
                         count += list.len();
                         lists.push((c, list));
@@ -314,6 +322,29 @@ mod tests {
         assert_eq!(parents(&paths, 100, 100, false), [None, None, Some(0)]);
     }
 
+    #[test]
+    fn stacked_paths_respect_the_painted_width_of_a_stroke() {
+        let stroke = |y| {
+            let mut path = kurbo::BezPath::new();
+            path.move_to((10.0, y));
+            path.line_to((70.0, y));
+            TracedPath {
+                path: PathData::from_bezpath(&path),
+                color: [100; 3],
+                pixels: 1,
+                stroke: Some(8.0),
+                shape: None,
+                gradient: None,
+                square_caps: false,
+            }
+        };
+        for (y, expected) in [(44.0, None), (38.0, Some(0))] {
+            let paths = [disc((30.0, 50.0), 20.0, 0), stroke(y), disc((35.0, 50.0), 3.0, 200)];
+            assert_eq!(parents(&paths, 100, 100, true), [None, None, expected]);
+            assert_eq!(parents_by_pairs(&paths, 100, 100, true), [None, None, expected]);
+        }
+    }
+
     /// Smooth noise: a value per 3 px lattice point, blended between them.
     fn noise(w: u32, h: u32) -> crate::Raster {
         let at = |x: u32, y: u32| {
@@ -401,7 +432,7 @@ mod tests {
                     (0..x)
                         .filter(|&y| {
                             BOX_TESTS.with(|n| n.set(n.get() + 1));
-                            outers.get(y).and_then(Option::as_ref).is_some_and(|oy| oy.bbox.intersect(ox.bbox).area() > 0.0)
+                            outers.get(y).and_then(Option::as_ref).is_some_and(|oy| oy.painted.intersect(ox.painted).area() > 0.0)
                         })
                         .collect::<Vec<_>>()
                 })
