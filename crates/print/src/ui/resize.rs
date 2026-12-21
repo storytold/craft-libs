@@ -89,6 +89,11 @@ struct ResizeMemory {
     drag: Option<Drag>,
 }
 
+pub(super) fn cancel(cx: &mut Cx<'_, PrintPreview<'_>>) -> Option<PrintResize> {
+    let drag = cx.memory::<ResizeMemory>().drag.take()?;
+    Some(PrintResize { image: drag.image, corner: drag.corner, delta: Vec2::ZERO, finished: true, cancelled: true })
+}
+
 pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image: Rect) -> Option<PrintResize> {
     for corner in PrintCorner::ALL {
         let Some(result) = cx.part_if_declared(corner.key()) else { continue };
@@ -106,8 +111,7 @@ pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, place: Placement, image:
         let drag = cx.memory::<ResizeMemory>().drag.filter(|drag| drag.corner == corner);
         if let Some(drag) = drag {
             if drag.place != place || matches!(phase, PressPhase::Cancel { .. } | PressPhase::Idle | PressPhase::Hover) {
-                cx.memory::<ResizeMemory>().drag = None;
-                return Some(PrintResize { image: drag.image, corner, delta: Vec2::ZERO, finished: true, cancelled: true });
+                return cancel(cx);
             } else if let PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } =
                 phase
                 && start.button == PointerButton::Primary

@@ -20,12 +20,15 @@ const HANDLES: [(PrintCorner, &str, CursorIcon); 4] = [
 struct Preview {
     fixture: Fixture,
     image: Rc<Cell<Rect>>,
+    enabled: Rc<Cell<bool>>,
     proposals: Rc<RefCell<Vec<PrintResize>>>,
     moves: Rc<Cell<usize>>,
 }
 
 fn preview(enabled: bool, initial: Rect) -> Preview {
     let image = Rc::new(Cell::new(initial));
+    let enabled = Rc::new(Cell::new(enabled));
+    let handles = enabled.clone();
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let moves = Rc::new(Cell::new(0));
     let (shown, record, record_moves) = (image.clone(), proposals.clone(), moves.clone());
@@ -33,7 +36,7 @@ fn preview(enabled: bool, initial: Rect) -> Preview {
     host.open(HostedPrint::new(State::default(), DialogFields::default(), vec![]).layout(PrintLayout::Panes));
     let mut fixture = Fixture::new(move |ui| {
         let texture = SizedTexture::new(egui::TextureId::default(), vec2(10.0, 10.0));
-        let sheet = PrintSheet::new(vec2(612.0, 792.0), shown.get(), texture, "Image size".into()).resize_handles(enabled);
+        let sheet = PrintSheet::new(vec2(612.0, 792.0), shown.get(), texture, "Image size".into()).resize_handles(handles.get());
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
             dialog.set_sheet(sheet);
         }
@@ -44,7 +47,7 @@ fn preview(enabled: bool, initial: Rect) -> Preview {
         }
     });
     fixture.room(vec2(1400.0, 1000.0)).settle();
-    Preview { fixture, image, proposals, moves }
+    Preview { fixture, image, enabled, proposals, moves }
 }
 
 #[trial]
@@ -177,4 +180,37 @@ fn a_small_image_keeps_a_movable_centre_between_the_handles() {
     p.fixture.drag_at(from, vec2(32.0, 20.0)).settle();
     assert!(p.moves.get() > 0);
     assert!(p.proposals.borrow().is_empty());
+}
+
+#[trial]
+fn losing_resize_handles_ends_the_gesture_once() {
+    for hide_image in [false, true] {
+        let mut p = preview(true, IMAGE);
+        let from = p.fixture.by_label("Resize from bottom right").unwrap().center();
+        let delta = vec2(50.0, 20.0);
+        p.fixture.drag_hold_at(from, delta);
+        assert!(!p.proposals.borrow().last().expect("the gesture started").finished);
+
+        if hide_image {
+            p.image.set(Rect::ZERO);
+        } else {
+            p.enabled.set(false);
+        }
+        p.fixture.settle();
+        assert!(
+            p.fixture.by_label("Resize from bottom right").is_none(),
+            "handle still in accessibility tree after loss: hide_image={hide_image}; proposals={:?}",
+            *p.proposals.borrow()
+        );
+        let cancelled = *p.proposals.borrow().last().unwrap();
+        assert!(cancelled.finished && cancelled.cancelled, "handle loss must end the active drag immediately");
+        assert_eq!(cancelled.image, IMAGE);
+        assert_eq!(cancelled.delta, egui::Vec2::ZERO);
+
+        p.fixture.release_at(from + delta);
+        p.image.set(IMAGE);
+        p.enabled.set(true);
+        p.fixture.settle();
+        assert_eq!(p.proposals.borrow().iter().filter(|proposal| proposal.finished).count(), 1);
+    }
 }

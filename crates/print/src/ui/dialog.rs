@@ -247,6 +247,11 @@ impl PrintSheet {
         }
     }
 
+    /// The preview declares, exposes and paints the same four handles.
+    fn shows_resize_handles(&self, frame: Rect) -> bool {
+        self.resize_image && frame.is_finite() && frame.width() > 0.0 && frame.height() > 0.0
+    }
+
     /// The image box of an `Image` sheet; none for pages or a message.
     pub(super) fn image_box(&self) -> Option<Rect> {
         match &self.content {
@@ -617,7 +622,7 @@ impl Component for PrintPreview<'_> {
         let frame = place.rect(image);
         let part = cx.part(IMAGE, frame).sense(Sense::DRAG).pointer_only("the Position and Size rows place the image");
         part.cursor(CursorIcon::Move);
-        if self.sheet.resize_image && frame.is_finite() && frame.is_positive() {
+        if self.sheet.shows_resize_handles(frame) {
             // Keep the full hit target but shift it outwards on small previews so the centre still moves the image.
             let target = Vec2::splat(cx.style.handle_hit);
             let centres = frame.expand2((target * 0.5 - frame.size() * 0.25).max(Vec2::ZERO));
@@ -638,12 +643,17 @@ impl Component for PrintPreview<'_> {
     /// reads both, keeping nothing across passes. Only a running drag takes the release: a part that senses no click
     /// reports `click: false` within the slop too.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(place) = self.place(cx.rect) else { return };
-        if self.sheet.resize_image
-            && let Some(image) = self.sheet.image_box().filter(|image| image.is_finite() && image.is_positive())
+        let place = self.place(cx.rect);
+        self.resized = if let Some(place) = place
+            && let Some(image) = self.sheet.image_box()
+            && self.sheet.shows_resize_handles(place.rect(image))
         {
-            self.resized = resize::update(cx, place, image);
-        }
+            resize::update(cx, place, image)
+        } else {
+            // A held corner must terminate when the host stops showing its handles.
+            resize::cancel(cx)
+        };
+        let Some(place) = place else { return };
         let Some(result) = cx.part_if_declared(IMAGE) else { return };
         let phase = result.press.phase;
         let moved = |cx: &Cx<'_, Self>, start: craft_behavior::PressStart, pos: Pos2| match cx.gesture_before()? {
@@ -677,13 +687,11 @@ impl Component for PrintPreview<'_> {
             node.bounds(cx.rect);
             return;
         }
-        if self.sheet.image_box().is_none() {
-            return;
-        }
+        let Some(image) = self.sheet.image_box() else { return };
         let words = cx.words::<PrintDialogWords>();
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
-        if self.sheet.resize_image {
+        if self.place(cx.rect).is_some_and(|place| self.sheet.shows_resize_handles(place.rect(image))) {
             let words = cx.words::<PrintResizeWords>();
             for (corner, name) in PrintCorner::ALL.into_iter().zip([
                 words.resize_top_left.clone(),
@@ -779,7 +787,7 @@ impl Component for PrintPreview<'_> {
         let Some(image) = marked else { return };
         if sheet.image_box().is_some() {
             outline(RuleKind::DropMark, image);
-            if sheet.resize_image && image.is_finite() && image.is_positive() {
+            if sheet.shows_resize_handles(image) {
                 for corner in PrintCorner::ALL {
                     let handle = Rect::from_center_size(corner.point(image), Vec2::splat(style.handle_side));
                     painter.data_shapes([
