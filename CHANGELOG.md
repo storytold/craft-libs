@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: Send to Back takes a row into a last layer that shows its effects
+
+- Where rows may not lie at the top level, Send to Back takes a row into the last top-level layer when that layer is empty or closed and shows its effects rows. The key did nothing there before.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
