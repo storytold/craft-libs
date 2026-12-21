@@ -45,8 +45,11 @@ no `unsafe`, builds for `wasm32-unknown-unknown`).
 - **In-loop filters:** the deblocking filter is on (the encoder deblocks its own reconstruction, so
   references match the decoder); SAO is disabled.
 - **Rate control:** `ConstantQp(qp)` or `Bitrate { kbps }`, a per-picture QP from a bits-x-Qstep
-  model per picture type (I pictures get roughly 4x the bits of a P picture) with a buffer that
-  spreads over- and undershoot over the following pictures.
+  model per picture type. Intervals of 2 through 26 pictures retain the 4:1 IDR to P target
+  and charge actual excess immediately. At longer intervals, periodic IDRs use the estimated
+  intra cost at recent inter quality, capped at 12 average frame budgets. The following P
+  pictures repay the premium evenly, each contributing at most a tenth of its budget.
+  A separate buffer spreads prediction errors across pictures.
 
 Not implemented: B pictures / reordering, multiple references, TMVP, AMP and other inter partition
 shapes, residual quadtree splits, transform skip, scaling lists, PCM, SAO, RDOQ, cu_qp_delta /

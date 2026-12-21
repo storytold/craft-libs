@@ -2018,6 +2018,83 @@ fn a_palette_drops_its_level_while_the_app_is_inactive() {
     assert_eq!(frame(true, false), on_top, "the frame after the main window took focus again");
 }
 
+/// With the main window reporting focus throughout, the palette drops when the system reports the app inactive and
+/// rises when the system reports it active again. The root schedules a delayed repaint to poll the system while the
+/// palette is on top and the system reports the app active, or while the system reports the app inactive and the main
+/// window still reports focus. The root schedules no repaint when the platform reports no activity status, when the
+/// app is inactive and all windows are unfocused, or when the palette is hidden or closed.
+#[trial]
+fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
+    use craft_ui::runtime::egui::repaint::NEXT_FRAME;
+
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+    let (minimized, focused) = (Cell::new(false), Cell::new(true));
+    let focus = || ViewportInfo { focused: Some(focused.get()), minimized: Some(minimized.get()), ..ViewportInfo::default() };
+    let frame = || {
+        windows.root_info(focus());
+        let out = windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        });
+        (builder_titled(&out, "tool").1.window_level, out.root_repaint)
+    };
+    let settled = |frame: &dyn Fn() -> (Option<egui::WindowLevel>, std::time::Duration)| {
+        for _ in 0..8 {
+            frame();
+        }
+        frame()
+    };
+    let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+    let inactive = Some(egui::WindowLevel::AlwaysOnBottom);
+    let none = std::time::Duration::MAX;
+
+    let (level, untold) = settled(&frame);
+    assert_eq!(level, on_top, "the main window has focus and the system tells nothing");
+    assert_eq!(untold, none, "a platform that does not tell whether the app is active is not asked again");
+
+    system.set_app_active(Some(true));
+    let (level, polling) = settled(&frame);
+    assert_eq!(level, on_top, "the system reports the app active");
+    assert!(polling > NEXT_FRAME && polling < none, "the root asks for a later pass to ask the system again");
+
+    system.set_app_active(Some(false));
+    let (level, after) = settled(&frame);
+    assert_eq!(level, inactive, "the system reports the app inactive while the main window still reports focus");
+    assert!(after > NEXT_FRAME && after < none, "the root asks for a later pass when focus and system activity disagree");
+
+    system.set_app_active(Some(true));
+    assert_eq!(settled(&frame).0, on_top, "the system reports the app active again without a focus change");
+
+    // The main window minimized hides the palette on Windows: a hidden palette covers no other app.
+    minimized.set(true);
+    assert_eq!(settled(&frame).1, none, "an active app whose palette is hidden asks for no pass");
+    minimized.set(false);
+    let (_, polling) = settled(&frame);
+    assert!(polling > NEXT_FRAME && polling < none, "the root asks for a later pass when the palette is shown again");
+
+    // With the palette closed and an ordinary window open, no window stands above the others, and nothing is kept
+    // current.
+    let ordinary = || {
+        windows.root_info(focus());
+        let out = windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new("dialog", Some(WindowSpec::dialog())).show(ui, |_, _| {});
+        });
+        (builder_titled(&out, "dialog").1.window_level, out.root_repaint)
+    };
+    let (level, idle) = settled(&ordinary);
+    assert_ne!(level, on_top, "the ordinary window does not stand on top");
+    assert_eq!(idle, none, "an active app whose only other window is an ordinary one asks for no pass");
+
+    system.set_app_active(Some(false));
+    focused.set(false);
+    let (level, idle) = settled(&frame);
+    assert_eq!(level, inactive, "every window reports no focus");
+    assert_eq!(idle, none, "an inactive app whose windows agree waits for the next input");
+}
+
 /// A palette stands as an ordinary window while an app-modal layer in the main window blocks it, so the modal is never
 /// behind a palette: the frame after the modal opens builds the palette's window at the ordinary level, a later frame
 /// raises the main window above it once, by its level (egui ignores `Focus` for a window that has focus), and the
@@ -2059,6 +2136,54 @@ fn a_palette_stands_behind_the_window_that_holds_a_modal() {
     );
     frame(false);
     assert_eq!(frame(false), (on_top, vec![]), "the modal closed: the palette stands above again");
+}
+
+/// A dialog opened from the body of another dialog's own window comes in front of that window as it appears, after
+/// whatever the opener's window was told about its level: no window has an owner the window system keeps it above,
+/// and Windows left such a dialog hidden behind its opener.
+#[trial]
+fn a_dialog_opened_from_a_dialogs_window_comes_in_front_of_it() {
+    let windows = Windows::new();
+    let place = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(300.0)));
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+    let dialog = || ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+    let frame = |nested: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Modal { common: Common::new(), props: dialog() }.label("opener").id_salt("opener").show(ui, |ui, _| {
+                if nested {
+                    Modal { common: Common::new(), props: dialog() }.label("nested").id_salt("nested").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    for _ in 0..10 {
+        frame(false);
+    }
+    // What the two windows are told about their levels, whether they show and their focus, in order.
+    let mut told = Vec::new();
+    for _ in 0..30 {
+        let out = frame(true);
+        let named = |id: ViewportId| {
+            let title = out.builders.iter().find(|(own, _)| *own == id).and_then(|(_, builder)| builder.title.clone())?;
+            ["opener", "nested"].into_iter().find(|name| *name == title)
+        };
+        told.extend(out.commands.iter().filter_map(|(id, command)| {
+            let shown = matches!(command, ViewportCommand::WindowLevel(_) | ViewportCommand::Visible(_) | ViewportCommand::Focus);
+            shown.then(|| named(*id).map(|name| (name, command.clone()))).flatten()
+        }));
+    }
+    let raised = told
+        .iter()
+        .position(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
+        .unwrap_or_else(|| panic!("the nested dialog's window comes in front: {told:?}"));
+    assert!(
+        told.iter().position(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
+        "the nested dialog's window comes in front once it shows: {told:?}"
+    );
+    assert!(
+        told.iter().rposition(|(name, _)| *name == "opener").is_none_or(|last| last < raised),
+        "the nested dialog's window comes in front after the opener's window was last told anything: {told:?}"
+    );
 }
 
 /// A dialog that opens in a window of its own stands above a palette within the frames the app asks for, so an idle app
@@ -2816,7 +2941,7 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
     });
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            Palette::full_window("Workspace").show(ui, |_, _| {});
+            Palette::full_window_with("Workspace", WindowSpec::dialog().chrome(WindowChrome::Native)).show(ui, |_, _| {});
         })
     };
     frame();
@@ -5307,7 +5432,7 @@ fn files_over_a_root_menu_above_a_palette_paint_its_drop_mark() {
     let bed = MenuUnderPalette::open();
     bed.windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
     let window = bed.window();
-    let color = craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of_root(&bed.windows.ctx).tokens.color.accent.solid);
+    let color = craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of_root(&bed.windows.ctx).tokens.color.accent.indicator);
     let marks = |out: &Out, viewport: ViewportId| {
         out.shapes
             .iter()

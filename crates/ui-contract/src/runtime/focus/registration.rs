@@ -1,7 +1,7 @@
 //! The registrations of the focus service: a stop and a roving group. The types are `pub` so the testing kit can
 //! name them; the module is crate-private, so no other path reaches them.
 
-use super::{FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
+use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
 use craft_behavior::{KeyRole, PartRef};
@@ -77,6 +77,12 @@ impl Stop {
     /// The table role of the stop.
     pub fn role(mut self, role: KeyRole) -> Self {
         self.role = role;
+        self
+    }
+
+    /// The keys that activate the stop, in place of its component's.
+    pub fn activate(mut self, activate: ActivateKeys) -> Self {
+        self.keys = self.keys.with_activate(activate);
         self
     }
 

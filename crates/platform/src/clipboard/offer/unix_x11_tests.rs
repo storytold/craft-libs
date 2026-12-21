@@ -443,6 +443,44 @@ fn a_long_list_is_cut_at_the_limit() {
     assert!(cut);
 }
 
+// Text an X11 owner lists, or may hold because its list is missing or cut, is left to a deferred read; an owner that
+// lists its whole offer without text, and a clipboard nobody owns, hold none.
+#[test]
+fn text_may_be_held_unless_the_whole_offer_lacks_it() {
+    use super::{Offered, may_hold_unlisted};
+    use crate::clipboard::types::{HTML, TEXT};
+    let may_hold = |probe: &Probe<Fake>| {
+        let (formats, whole) = probe.offered_and_whole();
+        let offered = Offered { formats, data_device: false, wayland: false, whole };
+        [TEXT, HTML].map(|mime| may_hold_unlisted(&offered, mime))
+    };
+    let (shared, probe) = probe();
+    assert_eq!(may_hold(&probe), [false, false], "only image/png is on offer");
+    shared.holds(&(1000..1000 + super::MAX_TYPES as Atom + 5).collect::<Vec<_>>());
+    assert_eq!(may_hold(&probe), [true, true], "the list is cut");
+    for (answers, held) in [(Owner::Refuses, true), (Owner::Silent, true), (Owner::Absent, false)] {
+        shared.answers.set(answers);
+        assert_eq!(may_hold(&probe), [held, held]);
+    }
+    shared.owner.set(None);
+    assert_eq!(may_hold(&probe), [false, false], "nobody owns the clipboard");
+}
+
+// Wayland's data control gives arboard's text read any type that counts as text, so one on offer may give text; the
+// `wl_data_device` reader takes only the plain-text names.
+#[test]
+fn text_on_wayland_may_be_held_under_another_text_type() {
+    use super::{MAX_TYPES, limit_types, may_hold_unlisted, wayland_offered};
+    use crate::clipboard::types::{HTML, TEXT};
+    let may_hold = |name: &str, data_device: bool, mime: &str| may_hold_unlisted(&wayland_offered(vec![name.to_owned()], data_device), mime);
+    let long = limit_types((0..=MAX_TYPES).map(|index| format!("application/x-{index}")).collect());
+    assert!(may_hold_unlisted(&wayland_offered(long, true), HTML), "the list is cut");
+    assert!(may_hold("text/markdown", false, TEXT));
+    assert!(!may_hold("text/markdown", true, TEXT));
+    assert!(!may_hold("text/markdown", false, HTML));
+    assert!(!may_hold("image/png", false, TEXT));
+}
+
 #[test]
 fn a_broken_connection_loses_the_request() {
     let (shared, probe) = probe();
@@ -1128,14 +1166,18 @@ fn native_x11_formats_and_grab_recovery() {
         "a file offer must fail while setup is blocked"
     );
     conn.ungrab_server().unwrap().check().unwrap();
+    assert_eq!(
+        conn.get_selection_owner(clipboard).unwrap().reply().unwrap().owner,
+        window,
+        "a copy that runs out of time before asking for the selection must leave the previous owner"
+    );
     assert!(
         reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
         "the same cache must retire the timed-out connection"
     );
-    let mut handle = arboard::Clipboard::new().unwrap();
     let flavors = [crate::clipboard::Flavor::new(crate::clipboard::TEXT, b"our text".to_vec())];
     let plan = super::Plan::new(&flavors, None);
-    assert_eq!(super::write_arboard(&mut handle, &mut cached, &plan), Ok(0));
+    assert_eq!(super::write_x11(&mut cached, &plan), Ok(0));
     assert_eq!(super::owns(&mut cached, b"our marker"), Some(true));
     let selection = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
@@ -1174,7 +1216,198 @@ fn native_x11_formats_and_grab_recovery() {
     assert_eq!(reader.read(&[crate::clipboard::PDF], 100), Ok(None), "a repeated failed target must retain its retry wait");
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
+    native_app_type_is_served();
+    native_unanswered_text_is_left_to_the_closure();
     native_concurrent_publication();
+    native_late_answer_keeps_the_selection();
+    native_owner_answers_timestamp_and_multiple();
+}
+
+/// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between
+/// before and after the copy, and answers each pair of a `MULTIPLE` request, listed as `ATOM_PAIR` or `ATOM`; a pair it
+/// can't answer gets no property. A request for a time before the copy is refused.
+fn native_owner_answers_timestamp_and_multiple() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let [clipboard, targets, timestamp, multiple, atom_pair, utf8, svg, first, second, third, answer] = [
+        &b"CLIPBOARD"[..],
+        b"TARGETS",
+        b"TIMESTAMP",
+        b"MULTIPLE",
+        b"ATOM_PAIR",
+        b"UTF8_STRING",
+        crate::clipboard::SVG.as_bytes(),
+        b"CRAFT_TEST_FIRST",
+        b"CRAFT_TEST_SECOND",
+        b"CRAFT_TEST_THIRD",
+        b"CRAFT_TEST_ANSWER",
+    ]
+    .map(atom);
+    let next_event = |wanted: &dyn Fn(&Event) -> bool| {
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            match conn.poll_for_event().unwrap() {
+                Some(event) if wanted(&event) => return event,
+                Some(_) => {}
+                None if Instant::now() >= end => panic!("no answer from the X server"),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    };
+    let server_time = || {
+        conn.change_property8(PropMode::APPEND, window, answer, AtomEnum::STRING, &[]).unwrap();
+        conn.flush().unwrap();
+        let Event::PropertyNotify(event) = next_event(&|event| matches!(event, Event::PropertyNotify(e) if e.window == window && e.atom == answer))
+        else {
+            panic!("the X server sent another event");
+        };
+        event.time
+    };
+    let convert_at = |target: Atom, property: Atom, time: u32| {
+        conn.convert_selection(window, clipboard, target, property, time).unwrap();
+        conn.flush().unwrap();
+        let Event::SelectionNotify(event) =
+            next_event(&|event| matches!(event, Event::SelectionNotify(e) if e.requestor == window && e.target == target))
+        else {
+            panic!("the X server sent another event");
+        };
+        event.property
+    };
+    let convert = |target: Atom, property: Atom| convert_at(target, property, x11rb::CURRENT_TIME);
+    let take = |property: Atom| conn.get_property(true, window, property, AtomEnum::ANY, 0, 1024).unwrap().reply().unwrap();
+
+    let before = server_time();
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"text".to_vec())]).unwrap();
+    let after = server_time();
+
+    assert_eq!(convert(targets, answer), answer);
+    let listed: Vec<Atom> = take(answer).value32().unwrap().collect();
+    assert!(listed.contains(&timestamp) && listed.contains(&multiple) && listed.contains(&utf8));
+
+    assert_eq!(convert(timestamp, answer), answer);
+    let taken: Vec<u32> = take(answer).value32().unwrap().collect();
+    assert!(taken.len() == 1 && before <= taken[0] && taken[0] <= after, "{before} <= {taken:?} <= {after}");
+
+    conn.change_property32(PropMode::REPLACE, window, answer, atom_pair, &[utf8, first, svg, second, multiple, third]).unwrap();
+    assert_eq!(convert(multiple, answer), answer);
+    let pairs: Vec<Atom> = take(answer).value32().unwrap().collect();
+    assert_eq!(pairs, [utf8, first, svg, x11rb::NONE, multiple, x11rb::NONE]);
+    assert_eq!(take(first).value, b"text");
+
+    conn.change_property32(PropMode::REPLACE, window, answer, AtomEnum::ATOM, &[utf8, second]).unwrap();
+    assert_eq!(convert(multiple, answer), answer);
+    let listed = take(answer);
+    assert_eq!(listed.type_, u32::from(AtomEnum::ATOM));
+    assert_eq!(listed.value32().unwrap().collect::<Vec<_>>(), [utf8, second]);
+    assert_eq!(take(second).value, b"text");
+
+    assert_eq!(convert_at(utf8, answer, taken[0].wrapping_sub(1)), x11rb::NONE);
+    assert_eq!(convert_at(utf8, answer, taken[0]), answer);
+    assert_eq!(take(answer).value, b"text");
+}
+
+/// A copy of an app type alone is offered by the native owner under its MIME type and read back by another handle,
+/// now and off the calling thread.
+fn native_app_type_is_served() {
+    use crate::clipboard::{CRAFT_OBJECTS, Clipboard, SystemClipboard, Written};
+
+    let mut app = Clipboard::new(SystemClipboard::new());
+    assert_eq!(app.write(&[CRAFT_OBJECTS.flavor(b"objects".to_vec())]), Ok(Written::Written));
+    assert!(app.holds_ours());
+    let mut reader = Clipboard::new(SystemClipboard::new());
+    assert!(reader.formats().iter().any(|mime| mime == CRAFT_OBJECTS.mime));
+    assert!(reader.has(&[CRAFT_OBJECTS.mime]));
+    assert_eq!(reader.read(&[CRAFT_OBJECTS.mime]).unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
+    let make = reader.try_read_later(&[CRAFT_OBJECTS.mime]).unwrap().expect("a deferred read");
+    assert_eq!(std::thread::spawn(make).join().unwrap().unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
+}
+
+/// A paste of text from an owner that answers nothing yet: the call asks it only for its formats and gives a read
+/// for another thread, which asks for the text and takes the answer once the owner sends it.
+fn native_unanswered_text_is_left_to_the_closure() {
+    use crate::clipboard::{Clipboard, SystemClipboard, TEXT};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let window = conn.generate_id().unwrap();
+    let root = conn.setup().roots[screen].root;
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let [clipboard, targets, utf8] =
+        [b"CLIPBOARD".as_slice(), b"TARGETS", b"UTF8_STRING"].map(|name| conn.intern_atom(false, name).unwrap().reply().unwrap().atom);
+    conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+
+    let make = Clipboard::new(SystemClipboard::new()).try_read_later(&[TEXT]).unwrap().expect("a read for another thread");
+    // A reply from the server puts every request sent before it in the queue.
+    conn.get_input_focus().unwrap().reply().unwrap();
+    while let Some(event) = conn.poll_for_event().unwrap() {
+        if let Event::SelectionRequest(request) = event {
+            assert_eq!(request.target, targets, "the owner was asked for the text before the closure ran");
+        }
+    }
+    let paste = std::thread::spawn(make);
+    let request = loop {
+        if let Event::SelectionRequest(request) = conn.wait_for_event().unwrap()
+            && request.target == utf8
+        {
+            break request;
+        }
+    };
+    conn.change_property8(PropMode::REPLACE, request.requestor, request.property, utf8, b"words").unwrap();
+    let answer = SelectionNotifyEvent {
+        response_type: 31,
+        sequence: 0,
+        time: request.time,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property: request.property,
+    };
+    conn.send_event(false, request.requestor, EventMask::NO_EVENT, answer).unwrap();
+    conn.flush().unwrap();
+    assert_eq!(paste.join().unwrap().unwrap().map(|flavor| flavor.data), Some(b"words".to_vec()));
+
+    conn.set_selection_owner(x11rb::NONE, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    assert!(Clipboard::new(SystemClipboard::new()).try_read_later(&[TEXT]).unwrap().is_none(), "nothing copied");
 }
 
 fn native_concurrent_publication() {
@@ -1182,7 +1415,7 @@ fn native_concurrent_publication() {
     let (paused, pause) = mpsc::sync_channel(1);
     let (release, resume) = mpsc::sync_channel(1);
     let older = std::thread::spawn(move || {
-        super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], || {
+        super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], move || {
             paused.send(()).unwrap();
             resume.recv_timeout(Duration::from_secs(5)).unwrap();
         })
@@ -1209,6 +1442,17 @@ fn native_concurrent_publication() {
     let mut reader = Reopen::new(&LOGGED);
     let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
     assert_eq!(bytes, b"newer", "the newer owner must remain readable after both writers return");
+}
+
+/// An owner thread whose answer comes after the copy's deadline, once it has asked for the selection, keeps serving
+/// it and the copy succeeds: the previous owner has lost the selection, so giving it up would leave the clipboard empty.
+fn native_late_answer_keeps_the_selection() {
+    super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"late".to_vec())], || std::thread::sleep(ANSWER_WAIT))
+        .expect("a copy that has asked for the selection must hold it");
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut reader = Reopen::new(&LOGGED);
+    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    assert_eq!(bytes, b"late", "the late owner must serve its offer");
 }
 
 fn native_manager_handoff() {
@@ -1346,9 +1590,8 @@ fn native_prepared_paths_and_complete_mismatch() {
     );
 
     let mut state = super::State::new();
-    let mut writer = arboard::Clipboard::new().unwrap();
     let text = [Flavor::text("ab")];
-    assert_eq!(super::write_arboard(&mut writer, &mut state, &super::Plan::new(&text, None)), Ok(0));
+    assert_eq!(super::write_x11(&mut state, &super::Plan::new(&text, None)), Ok(0));
     assert_eq!(super::owns(&mut state, b"marker"), Some(true));
     super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"abc".to_vec())]).unwrap();
     assert_eq!(super::owns(&mut state, b"marker"), Some(false));
@@ -1500,10 +1743,33 @@ fn native_file_preparation_survives_removal_and_incremental_reads() {
 }
 
 #[test]
+fn a_request_time_before_the_selection_counts_across_the_wrap() {
+    use super::x11_write::earlier;
+    assert!(earlier(99, 100) && earlier(u32::MAX, 3));
+    assert!(!earlier(100, 100) && !earlier(101, 100) && !earlier(3, u32::MAX) && !earlier(x11rb::CURRENT_TIME, 100));
+}
+
+/// A `MULTIPLE` list with an odd number of atoms, with more than the property read holds, or with more pairs than the
+/// owner answers is refused whole; an even list within the limit is kept as it came.
+#[test]
+fn a_multiple_list_that_is_not_whole_pairs_is_refused() {
+    use super::x11_write::pair_list;
+    let pairs: Vec<u32> = (1..=6).collect();
+    assert_eq!(pair_list(pairs.iter().copied(), 0), Some(pairs.clone()));
+    assert_eq!(pair_list(std::iter::empty(), 0), Some(Vec::new()));
+    assert_eq!(pair_list([1, 2, 3].into_iter(), 0), None);
+    assert_eq!(pair_list([7].into_iter(), 0), None);
+    assert_eq!(pair_list(pairs.iter().copied(), 4), None);
+    assert_eq!(pair_list(1..=128, 0).map(|list| list.len()), Some(128));
+    assert_eq!(pair_list(1..=130, 0), None);
+    assert_eq!(pair_list(1.., 0), None);
+}
+
+#[test]
 fn an_expired_ordered_read_does_not_open_a_content_connection() {
     let mut state = super::State::new();
     state.read_end = Some(Instant::now() - Duration::from_secs(1));
-    assert_eq!(state.read_content(crate::clipboard::SVG, 100, Duration::from_secs(2)), Ok(None));
+    assert_eq!(state.read_content(crate::clipboard::SVG, 100), Ok(None));
     assert!(!state.content.failed(), "the expired read must not try to connect");
     assert!(state.content.opened().is_none());
     state.end_read();
@@ -1643,7 +1909,7 @@ fn native_in_progress_transfer_survives_new_copy() {
 fn native_write_limits() -> crate::clipboard::Clipboard {
     use crate::clipboard::{Clipboard, ClipboardImage, ClipboardLimits, Flavor, SystemClipboard, URI_LIST};
     let dir = crate::temp::TempDir::new("craft-x11-content").unwrap();
-    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1 });
+    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1, app_bytes: 1 });
     assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
     let unchanged_text = app.holds_ours();
     assert_eq!(app.read_text(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
@@ -1668,4 +1934,55 @@ fn native_write_limits() -> crate::clipboard::Clipboard {
     assert!(unchanged_image, "an unchanged image write can exceed the ordinary read limit");
     assert!(unchanged_files, "copied paths must compare independently of URI-list comments and ordinary read limits");
     app
+}
+
+// The fingerprint of an X11 bitmap copy is of the PNG bytes the offer serves when the caller gave a PNG first, and of
+// the pixels when the PNG is encoded from them because the pixels come first.
+#[test]
+fn a_given_png_is_fingerprinted_by_its_bytes() {
+    use super::super::{Content, Part, Picture, Plan};
+    let pixels = crate::clipboard::types::ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 4] };
+    let png = b"not decoded".as_slice();
+    let plan = |png| Plan { parts: vec![Part { index: 0, content: Content::Picture(Picture { pixels: Some((0, pixels.clone())), png }) }] };
+    let given = super::X11Content::written(&plan(Some((0, png))), 0, None).unwrap();
+    assert!(matches!(&given, super::X11Content::Bytes { target, .. } if target == "image/png"));
+    assert!(given.accepts(png));
+    assert!(matches!(super::X11Content::written(&plan(None), 0, None), Some(super::X11Content::Image { .. })));
+    assert!(matches!(super::X11Content::written(&plan(Some((1, png))), 0, None), Some(super::X11Content::Image { .. })));
+}
+
+// A copy is told by its first part and by its text and HTML, so another app's copy of the same text with other HTML,
+// or of the same SVG with other text, isn't ours.
+#[test]
+fn an_x11_copy_with_html_is_told_by_its_html_too() {
+    use super::super::Plan;
+    use crate::clipboard::types::{Flavor, HTML};
+    let flavors = [Flavor::text("x"), Flavor::new(HTML, b"<b>x</b>".to_vec())];
+    let marks = super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap();
+    assert!(matches!(&marks[..], [super::X11Content::Bytes { target: text, .. }, super::X11Content::Bytes { target: html, .. }]
+        if text == "UTF8_STRING" && html == HTML));
+    assert!(marks[1].accepts(b"<b>x</b>") && !marks[1].accepts(b"<i>x</i>"));
+    let flavors = [Flavor::new(HTML, b"<b>x</b>".to_vec()), Flavor::text("x")];
+    assert_eq!(super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap().len(), 2, "the HTML first, and the text");
+    let flavors = [Flavor::new(crate::clipboard::types::SVG, b"<svg/>".to_vec()), Flavor::text("old")];
+    let marks = super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap();
+    assert!(matches!(&marks[..], [_, super::X11Content::Bytes { target, .. }] if target == "UTF8_STRING"), "an SVG copy is told by its text too");
+    assert!(marks[1].accepts(b"old") && !marks[1].accepts(b"new"));
+}
+
+// Text that isn't UTF-8 goes out under the UTF-8 names with replacement characters, on Wayland and X11, and the X11
+// fingerprint is of those bytes, so the copy still reads back as ours.
+#[test]
+fn text_that_isnt_utf8_is_offered_as_utf8() {
+    use super::super::Plan;
+    use crate::clipboard::types::{Flavor, TEXT};
+    let flavors = [Flavor::new(TEXT, b"caf\xE9".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    let utf8 = "caf\u{FFFD}".as_bytes();
+    let (_, offer) = super::wayland_offer(&plan, b"owner").unwrap().expect("a Wayland offer");
+    assert!(offer.iter().any(|(name, data)| *name == "text/plain;charset=utf-8" && data == utf8));
+    let (_, offer, _) = super::x11_offer(&plan).unwrap();
+    assert!(offer.iter().any(|(name, data)| *name == "UTF8_STRING" && data == utf8));
+    let marks = super::X11Content::fingerprints(&plan, 0, None).unwrap();
+    assert!(marks[0].accepts(utf8));
 }
