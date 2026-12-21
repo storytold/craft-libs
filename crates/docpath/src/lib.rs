@@ -382,14 +382,21 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
         if value.chars().any(is_bad_char) { Err(Refused::Invalid) } else { Ok(value) }
     }
 
+    fn valid_share(share: &str) -> bool {
+        !share.is_empty() && !share.chars().any(is_sep)
+    }
+
+    fn valid_host(host: &str) -> bool {
+        valid_share(host) && !host.contains(':') && !matches!(host, "." | ".." | "?")
+    }
+
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let source = if preserve_network { Cow::Borrowed(rest) } else { Cow::Owned(percent_decode(rest, false)?) };
     if source.is_empty() {
         return Err(Refused::Invalid);
     }
-    let unc_body = |text: &str| text.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)).is_some();
     let mut chars = source.chars();
-    let (path, explicit_unc) = match (chars.next(), chars.next()) {
+    let (path, raw_unc) = match (chars.next(), chars.next()) {
         (Some(a), Some(b)) if is_sep(a) && is_sep(b) => {
             let after = chars.as_str();
             let (host, raw_path) = match after.find(is_sep) {
@@ -412,8 +419,8 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
                 if !preserve_network {
                     return Err(Refused::Network);
                 }
-                let share = path.strip_prefix(is_sep).and_then(|tail| tail.split(is_sep).next());
-                if host.contains(':') || share.is_none_or(str::is_empty) {
+                let raw_share = raw_path.strip_prefix(is_sep).and_then(|tail| tail.split(is_sep).next()).unwrap_or_default();
+                if !valid_host(&host) || !valid_share(&component(raw_share, true)?) {
                     return Err(Refused::Invalid);
                 }
                 return Ok(format!("\\\\{host}{}", path.replace('/', "\\")));
@@ -421,28 +428,27 @@ fn decode_file_url_path(rest: &str, preserve_network: bool) -> Result<String, Re
             if path.is_empty() {
                 return Err(Refused::Invalid);
             }
-            (path, unc_body(raw_path))
+            (path, raw_path.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)))
         }
-        _ => (component(&source, preserve_network)?, false),
+        _ => (component(&source, preserve_network)?, None),
     };
     if preserve_network && let Some(body) = path.strip_prefix(is_sep).and_then(|tail| tail.strip_prefix(is_sep)) {
         let body = body.trim_start_matches(is_sep);
-        if !explicit_unc || body.is_empty() {
-            return Err(Refused::Invalid);
-        }
-        let mut parts = body.split(is_sep);
-        let valid = match parts.next() {
-            Some("?") => match parts.next() {
-                Some(prefix) if prefix.eq_ignore_ascii_case("UNC") => {
-                    let host = parts.next().is_some_and(|host| !host.is_empty() && !host.contains(':'));
-                    let share = parts.next().is_some_and(|share| !share.is_empty());
-                    host && share
-                }
-                Some(prefix) => !prefix.is_empty(),
-                None => false,
-            },
-            Some(host) => !host.contains(':') && parts.next().is_some_and(|share| !share.is_empty()),
-            None => false,
+        let raw_body = raw_unc.ok_or(Refused::Invalid)?;
+        let mut parts = raw_body.trim_start_matches(is_sep).split(is_sep);
+        let first = component(parts.next().unwrap_or_default(), true)?;
+        let valid = if first == "?" {
+            let prefix = component(parts.next().unwrap_or_default(), true)?;
+            if prefix.eq_ignore_ascii_case("UNC") {
+                let host = component(parts.next().unwrap_or_default(), true)?;
+                let share = component(parts.next().unwrap_or_default(), true)?;
+                valid_host(&host) && valid_share(&share)
+            } else {
+                valid_share(&prefix)
+            }
+        } else {
+            let share = component(parts.next().unwrap_or_default(), true)?;
+            valid_host(&first) && valid_share(&share)
         };
         if !valid {
             return Err(Refused::Invalid);
