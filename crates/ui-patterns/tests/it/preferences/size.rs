@@ -92,3 +92,38 @@ fn the_window_dims_the_app_unless_the_host_asks_for_no_backdrop() {
     assert!(dims_the_app(Some(Backdrop::Scrim)));
     assert!(!dims_the_app(Some(Backdrop::None)), "no backdrop paints no scrim");
 }
+
+#[trial]
+fn mac_preferences_stays_above_the_editor_when_the_editor_is_pressed() {
+    use craft_host::target::{Caps, Os, ShellInfo};
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::testing::windows::FakeSystem;
+    use craft_ui_test_kit::windows::Windows;
+    use egui::{Event, PointerButton, ViewportId, ViewportInfo, WindowLevel};
+    use std::sync::Arc;
+
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let mut state = PreferencesState::default();
+    let mut frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            let _ = PreferencesWindow::new(Bind::bound(&mut state)).show(ui, &mut Model);
+        })
+    };
+    windows.child_info(ViewportInfo { focused: Some(true), ..Default::default() });
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    let before = frame(vec![]);
+    windows.child_info(ViewportInfo { focused: Some(false), ..Default::default() });
+    windows.root_info(ViewportInfo { focused: Some(true), ..Default::default() });
+    let pos = egui::pos2(5.0, 5.0);
+    let press = Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() };
+    let clicked = frame(vec![Event::WindowFocused(true), Event::PointerMoved(pos), press]);
+    for out in [before, clicked, frame(vec![])] {
+        let (_, builder) = out.builders.iter().find(|(id, _)| *id != ViewportId::ROOT).expect("Preferences stays open");
+        assert_eq!(builder.window_level, Some(WindowLevel::AlwaysOnTop));
+        assert_eq!(builder.decorations, Some(true));
+        assert_eq!((builder.minimize_button, builder.maximize_button), (Some(false), Some(false)));
+    }
+}
