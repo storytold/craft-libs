@@ -1372,7 +1372,8 @@ Breaking (migrate as shown):
   resolved there is refused before the scan starts; a size
   the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
   itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
-  is refused when the job is prepared; the scan then reports them as unconfirmed, with its source as the device's
+  is refused when the job is prepared, as is a source, colour or sides the job sets that the driver does not keep;
+  the scan then reports them as unconfirmed, with its source as the device's
   default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
   device on its own; a driver that fails after saying the feeder is out of documents still reports that failure with
   the pages it kept, and with no page that failure is the scan's error, not an empty feeder an automatic scan would
@@ -1404,7 +1405,9 @@ Breaking (migrate as shown):
   had open as the stop was asked for is read again once the job has stopped; a final list that names fewer files
   than Windows counted no longer costs the completed files still in the scan folder, which are kept in their places
   with a warning; a link put in a scan file's place is refused, not followed; a page saved before a stop keeps its
-  place when the final list can be read only in part; and a settings change is refused
+  place when the final list can be read only in part; a final list that fails with no page read gives its own
+  kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
+  says so in its warning; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
@@ -1417,7 +1420,8 @@ Breaking (migrate as shown):
   a hostname route for one advertised address connects to that address, also when a lookup of the name would return
   only another of the host's addresses; the document size limit holds for the PDF an inspector returns as well; and
   discovery counts the services and hosts it remembers for each link, so one network's records cannot keep another
-  network's scanners out.
+  network's scanners out; and a scanner whose host name has a backslash in it, or is as long as DNS allows, is
+  listed.
 
 ## v0.1.0 — 2026-10-12
 

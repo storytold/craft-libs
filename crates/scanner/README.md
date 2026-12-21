@@ -103,8 +103,9 @@ process. A folder left to be removed once its driver stops, which then cannot be
   to read, and a scan is given no warning for that alone.
   Pages kept after a stop, a lost job or such a list are the files Windows counted as completed,
   taken in the order they were created. Microsoft does not document that files complete in that
-  order: a driver that finished a later file first could leave an unfinished page among those kept,
-  so look at the pages of a scan that returns with a warning.
+  order: a driver that finished a later file first could leave an unfinished page among those kept.
+  The count names no file, so `warning` says when a scan's pages rest on it alone; a final list that
+  names every kept page confirms them, and nothing is said then.
   Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
   the paper has stopped moving. Check the actual source before giving device guidance.
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten

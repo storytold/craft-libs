@@ -1442,6 +1442,17 @@ fn a_target_dns_allows_and_a_url_host_does_not_keeps_its_numeric_route() {
     add_service(&mut c, SERVICES[0], "Desk", "scan_room.local", 80, &[]);
     feed(&mut c, answer("scan_room.local", A, &[192, 168, 1, 8]));
     assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL#mdns-link=1"]);
+    // DNS's limits are on the labels, not on the text that escapes them: a label of 32 backslashes and the longest
+    // name DNS allows are targets too.
+    let name = |fourth: usize| format!("{}.local", [63, 63, 63, fourth].map(|n| "a".repeat(n)).join("."));
+    for host in [format!("{}.local", r"\\".repeat(32)), name(56)] {
+        let mut c = Catalog::default();
+        add_service(&mut c, SERVICES[0], "Desk", &host, 80, &[]);
+        feed(&mut c, answer(&host, A, &[192, 168, 1, 8]));
+        assert!(c.devices()[0].addresses.iter().any(|address| address.starts_with("http://192.168.1.8/")), "{host}");
+    }
+    // One byte more is past the limit, and a dot inside a label does not put a name in `.local`.
+    assert!(!dns_target(&name(57)) && !dns_target(r"scan\.local"));
 }
 
 #[test]

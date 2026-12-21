@@ -351,6 +351,18 @@ impl SaneScanner {
                         )));
                     }
                 }
+                // What the job sets is read back too: a driver may move one selection when a later option is set. Only
+                // a value the listing gives counts against it.
+                for (option, sent) in job.iter().filter_map(|operand| operand.split_once('=')) {
+                    if ["--source", "--mode", "--duplex", "--adf-mode"].contains(&option)
+                        && Options(&listing).current(option).is_some_and(|kept| !kept.eq_ignore_ascii_case(sent))
+                    {
+                        return Ok(Err(ScanError::new(
+                            ErrorKind::Unsupported,
+                            "The Linux scanner driver did not keep the chosen source, colour or sides, so it would not scan as chosen.",
+                        )));
+                    }
+                }
                 let mut moved = false;
                 for &(flag, index, wanted, most) in &sizes {
                     if m.pixels_per_inch.is_some() {
@@ -864,6 +876,25 @@ mod geometry_tests {
         };
         assert!(prepare("300").is_ok());
         let refused = prepare("299.9").err().expect("a resolution the driver changed is refused");
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    }
+
+    #[test]
+    fn a_source_the_driver_does_not_keep_is_refused() {
+        // The fake driver reads the feeder the job sets back as `kept`, as one whose later option moved it would.
+        let prepare = |kept: &'static str| {
+            let scanner = desk_with("");
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--source Flatbed|ADF [{kept}]\n--resolution 300dpi [300]\n")
+                } else {
+                    String::new()
+                })
+            };
+            scanner.prepare_with(Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
+        };
+        assert!(prepare("ADF").is_ok());
+        let refused = prepare("Flatbed").err().expect("a source the driver changed is refused");
         assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
     }
 

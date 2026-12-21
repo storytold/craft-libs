@@ -341,6 +341,8 @@ pub struct WindowsScan {
     pub windows_code: Option<i32>,
     /// The kind of the first failure, which a scan with no file reports.
     failure: Option<ErrorKind>,
+    /// Whether a page is kept on Windows' count of completed files alone, with no list naming it: see [`COUNTED`].
+    counted: bool,
 }
 
 /// Every profile the probes of a scanner's sources gave. With none, the first probe's fault, if one failed, is the
@@ -997,6 +999,7 @@ fn read_each(paths: Vec<std::path::PathBuf>, root: &Path, scan: &mut WindowsScan
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             names.insert(name.clone());
             scan.files.push((name, data));
+            scan.counted = true;
             Ok(())
         })();
         if let Err(error) = read {
@@ -1086,15 +1089,24 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, ScanErr
         // The list is then not the whole scan, which the caller is told, so it clears no stop on the list's word.
         return Err("Windows' list of the scan's files left out a page saved before the scan stopped.".into());
     }
+    if result.is_ok() {
+        // The list named every page kept so far, so none rests on the count alone any more.
+        scan.counted = false;
+    }
     result
 }
 
+/// Said of a scan that keeps a page on Windows' count of completed files alone. The count names no file, so the pages
+/// kept are the first ones created, and that those are the completed ones is assumed (see `completed_paths`).
+const COUNTED: &str = "Windows counted the completed pages without naming them, so the pages kept are the first files the scanner created: check that each page is whole.";
+
 impl WindowsScan {
-    /// The driver's file list could not be read in full. A file over the limit with nothing read before it is the
-    /// scan's error, so the caller learns it hit the limit; otherwise the pages already read are kept, with the reason
-    /// as a warning, and Windows' code for it unless an earlier failure is the scan's own.
+    /// The driver's file list could not be read in full. With nothing read before it, that is the scan's error, so
+    /// the caller learns its kind (the limit it hit, a busy device) unless an earlier failure is the scan's own;
+    /// otherwise the pages already read are kept, with the reason as a warning, and Windows' code for it unless an
+    /// earlier failure is the scan's own.
     fn listing_failed(&mut self, error: &ScanError) {
-        if error.kind() == ErrorKind::Limit && self.files.is_empty() {
+        if self.files.is_empty() {
             self.fail(error);
         } else {
             if self.failure.is_none() && self.windows_code.is_none() {
@@ -1250,13 +1262,16 @@ impl WindowsScan {
         }
     }
 
-    fn finish(self) -> Result<Self, ScanError> {
+    fn finish(mut self) -> Result<Self, ScanError> {
         if self.files.is_empty() {
             let message = self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into());
             Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message)
                 .with_stop(self.source, self.stop)
                 .with_windows_code(self.windows_code))
         } else {
+            if self.counted {
+                self.warn(COUNTED);
+            }
             Ok(self)
         }
     }
@@ -1841,6 +1856,7 @@ impl OpenDevice {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e)))?;
         let requested = Instant::now();
@@ -1976,6 +1992,7 @@ impl OpenDevice {
                     stop: None,
                     windows_code: None,
                     failure: None,
+                    counted: false,
                 };
                 hand_over(&mut abandoned, folder.hand_over(), lease, release_on_completion, watch);
             },
@@ -2262,6 +2279,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let mut feeder = scan(Source::Feeder);
         feeder.nothing_delivered(0);
@@ -2450,6 +2468,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let key = format!("windows-test-{}", line!());
         let mut lease = Some((guard::lease(&key).unwrap(), None));
@@ -2618,6 +2637,7 @@ mod tests {
                 stop: None,
                 windows_code: None,
                 failure: None,
+                counted: false,
             };
             let report = |event: ScanEvent| assert!(matches!(event, ScanEvent::Scanning), "the host's progress callback failed");
             while_active(
@@ -3024,6 +3044,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let key = format!("windows-test-{}", line!());
         let mut lease = Some((guard::lease(&key).unwrap(), None));
@@ -3062,6 +3083,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
         let dir = tempfile::tempdir().unwrap();
@@ -3168,6 +3190,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         // A volume without hard links, and a driver that removes its file once cancelled.
         let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
@@ -3200,6 +3223,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         // As a driver may once cancelled: its completed file goes.
         let removing = || {
@@ -3226,6 +3250,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
         // completes a second page.
@@ -3260,6 +3285,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
         // completes a second page.
@@ -3302,6 +3328,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         }
     }
 
@@ -3594,6 +3621,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let detail = || Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
         for reason in ["The scanner is not connected or is turned off.", "The scanner is not connected or is turned off"] {
@@ -3618,6 +3646,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         assert!(read_files([Err("final list unavailable".into())], &root, &mut scan).is_err());
         assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
@@ -3647,7 +3676,7 @@ mod tests {
         listed_none.keep_unreturned(&root, 2);
         let kept = listed_none.finish().expect("the completed pages are kept");
         assert_eq!(kept.files, [page(1), page(2)]);
-        assert!(kept.warning.is_some(), "pages the list did not name were returned as a clean scan");
+        assert!(kept.warning.is_some_and(|w| w.contains(COUNTED)), "pages kept on the count alone were returned as confirmed");
         // A page saved before a stop, which the driver has since removed, is counted and not looked for again.
         fs::remove_file(root.join(page(1).0)).unwrap();
         let mut stopped = WindowsScan { files: vec![page(1)], ..feeder_scan() };
@@ -3715,10 +3744,12 @@ mod tests {
         let mut between = saved();
         assert!(read_files(listed(&[1, 3]), &root, &mut between).is_err());
         assert_eq!(between.files, [page(1), page(2), page(3)]);
-        // A list that names every saved page is the whole scan, in the list's order.
-        let mut whole = saved();
+        // A list that names every saved page is the whole scan, in the list's order, and confirms pages that were kept
+        // on the count alone: nothing more is said of them.
+        let mut whole = WindowsScan { counted: true, ..saved() };
         read_files(listed(&[3, 1, 2]), &root, &mut whole).expect("every saved page is listed");
         assert_eq!(whole.files, [page(3), page(1), page(2)]);
+        assert!(whole.finish().is_ok_and(|scan| scan.warning.is_none()), "pages the list named were still said to rest on the count");
     }
 
     #[test]
@@ -3736,6 +3767,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         // Windows completed two files, both still in the spool, and its list cannot give the entry of the first.
         fs::write(root.join("page-1.png"), [1]).unwrap();
@@ -3760,10 +3792,11 @@ mod tests {
         reordered.keep_unlisted(&root, 3, &error);
         let names: Vec<_> = reordered.finish().expect("all three files are kept").files.into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["page-1.png", "page-3.png", "page-2.png"], "the pages the list named lost its order");
-        // With no file at all, the error carries the code too.
+        // With no file at all, the error carries the code too, and the kind Windows' code stands for.
         let mut none = scan();
         none.listing_failed(&entry_failed);
-        assert_eq!(none.finish().err().and_then(|e| e.windows_code()), entry_failed.windows_code());
+        let error = none.finish().err().expect("no file was kept");
+        assert_eq!((error.kind(), error.windows_code()), (entry_failed.kind(), entry_failed.windows_code()));
         // An earlier failure of the scan keeps its own code.
         let mut jammed = scan();
         let jam = describe(&windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_PAPER_JAM));
@@ -3786,6 +3819,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         fs::write(root.join("page-2.png"), [2]).unwrap();
         let partial = [Err("one entry is unavailable".into()), Ok(root.join("page-2.png")), Err("the rest of the list is unavailable".into())];
@@ -3818,6 +3852,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         held.read(&mut scan).expect("the held bytes are read");
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
@@ -3859,6 +3894,7 @@ mod tests {
                 stop: None,
                 windows_code: None,
                 failure: None,
+                counted: false,
             };
             held.read(&mut scan).expect("the held bytes are read");
             let names: Vec<_> = scan.files.iter().map(|(name, _)| name.as_str()).collect();
@@ -3883,6 +3919,7 @@ mod tests {
             stop: None,
             windows_code: None,
             failure: None,
+            counted: false,
         };
         let mut only = scan(Vec::new());
         let error = read_files([Ok(big.clone())], &root, &mut only).expect_err("the file is over the limit");
