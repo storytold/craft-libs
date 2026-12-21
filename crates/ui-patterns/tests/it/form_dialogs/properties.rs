@@ -437,6 +437,13 @@ fn properties_forms_can_scroll_the_last_field_above_the_footer() {
             PropertiesDialog::new("options", "Options", tabs, Bind::bound(&mut fields)).collection_body(false).hold_ok(hold_ok).show(ui);
         });
         fixture.window(Vec2::new(800.0, 500.0)).idle(6);
+        let viewport = fixture.ctx().viewport_rect();
+        let initial_ok = fixture.by_label("OK").expect("footer button before scrolling").rect;
+        assert!(viewport.contains_rect(initial_ok), "held={hold_ok}: the footer starts inside {viewport:?}");
+        assert!(
+            fixture.by_label("Option 23").is_none_or(|last| !viewport.contains_rect(last.rect) || last.rect.bottom() > initial_ok.top()),
+            "held={hold_ok}: the last option must start outside the visible body"
+        );
         let first = fixture.by_label("Option 0").expect("first option").rect;
         fixture.frame(vec![craft_ui::testing::pointer::moved(first.center())]);
         for _ in 0..12 {
@@ -445,6 +452,10 @@ fn properties_forms_can_scroll_the_last_field_above_the_footer() {
         fixture.settle();
         let last = fixture.by_label("Option 23").expect("last option").rect;
         let ok = fixture.by_label("OK").expect("footer button").rect;
-        assert!(last.top() >= 0.0 && last.bottom() <= ok.top(), "held={hold_ok}: last option {last:?} must be above the footer {ok:?}");
+        assert!(viewport.contains_rect(ok), "held={hold_ok}: footer {ok:?} must stay inside {viewport:?}");
+        assert!(
+            viewport.contains_rect(last) && last.bottom() <= ok.top(),
+            "held={hold_ok}: last option {last:?} must be visible above footer {ok:?}"
+        );
     }
 }
