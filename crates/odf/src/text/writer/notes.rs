@@ -18,7 +18,8 @@ pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::Hash
                             Inline::CommentEnd(id) => {
                                 ends.insert(*id);
                             }
-                            Inline::Note { blocks, .. } => walk(blocks, depth + 1, ends),
+                            // The writer restarts each note body at depth 1 (see `Writer::note`).
+                            Inline::Note { blocks, .. } => walk(blocks, 1, ends),
                             _ => {}
                         }
                     }
@@ -48,6 +49,7 @@ impl Writer {
     /// end as separate comments).
     pub(in crate::text) fn push_comment(&mut self, id: u32, c: &model::FComment, out: &mut String, prev_space: &mut bool) {
         let Some(p) = c.parent else {
+            self.started_comments.insert(id);
             self.comment(id, c, out);
             *prev_space = false;
             return;

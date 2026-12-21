@@ -212,6 +212,8 @@ pub(super) struct Writer {
     pub(super) comment_ends: std::collections::HashSet<u32>,
     /// Comments whose `office:annotation-end` has already been written.
     ended_comments: std::collections::HashSet<u32>,
+    /// Root comments written from the model (not kept XML), so matching ends regenerate too.
+    started_comments: std::collections::HashSet<u32>,
     /// Thread root id for each reply seen so far, so replies to replies resolve to the root.
     comment_roots: HashMap<u32, u32>,
     /// Replies held until their parent thread's `office:annotation-end` is written.
@@ -705,11 +707,17 @@ impl Writer {
         }
     }
 
+    /// Whether `p` closes a root comment written from the model (so its retained end markup would
+    /// mismatch the regenerated start name and skip flushing pending replies).
+    fn has_started_comment_end(&self, p: &Para) -> bool {
+        p.inlines.iter().any(|i| matches!(i, Inline::CommentEnd(id) if self.started_comments.contains(id) || self.pending_replies.contains_key(id)))
+    }
+
     /// Paragraph `p` as it was read, when it still is and what it refers to was kept too (see
     /// `super::kept`); false when it is written from the model.
     fn kept_para(&mut self, p: &Para, out: &mut String) -> bool {
         let Some(xml) = &p.kept else { return false };
-        if !self.group_whole(p) {
+        if !self.group_whole(p) || self.has_started_comment_end(p) {
             return false;
         }
         self.kept_markup(xml, out)
@@ -737,9 +745,12 @@ impl Writer {
         true
     }
 
-    /// The definitions markup kept as read names, added to those written; false when one of
-    /// them can't be written as read.
-    fn kept_defs_of(&mut self, xml: &str) -> bool {
+    /// Whether `xml`'s kept tracked changes and style/font definitions can be written as read.
+    pub(super) fn can_keep_defs(&self, xml: &str) -> bool {
+        self.resolve_kept_defs(xml).is_some()
+    }
+
+    fn resolve_kept_defs(&self, xml: &str) -> Option<(Vec<(String, std::sync::Arc<str>)>, super::kept::Needed)> {
         // The tracked changes it marks, as read, and those their deleted content marks (text
         // inserted, then deleted); with the styles they name. Not one without its date, which
         // ODF requires (§4.3.2.10 in `office:change-info`): it is written from the model, dated.
@@ -754,14 +765,21 @@ impl Writer {
                     todo.extend(super::kept::changes(r));
                     regions.push((id, r.clone()));
                 }
-                _ => return false,
+                _ => return None,
             }
         }
         let mut names = super::kept::names(xml);
         for (_, r) in &regions {
             names.extend(super::kept::names(r));
         }
-        let Some((auto, common, fonts)) = super::kept::needed(&self.kept_defs, names, self.kept_pages) else { return false };
+        let needed = super::kept::needed(&self.kept_defs, names, self.kept_pages)?;
+        Some((regions, needed))
+    }
+
+    /// The definitions markup kept as read names, added to those written; false when one of
+    /// them can't be written as read.
+    fn kept_defs_of(&mut self, xml: &str) -> bool {
+        let Some((regions, (auto, common, fonts))) = self.resolve_kept_defs(xml) else { return false };
         // Those their content marks first, as a reader meets them (and as the file had them).
         for (id, r) in regions.into_iter().rev() {
             self.kept_changes.insert(id);
@@ -853,7 +871,7 @@ impl Writer {
         let ix = p.index.as_deref()?;
         // Its paragraphs' groups whole (one tied to a paragraph since edited writes it anew).
         let run = blocks.get(i..i + ix.1.max(1)).unwrap_or(&[]);
-        if !run.iter().all(|b| !matches!(b, FBlock::Para(q) if !self.group_whole(q))) {
+        if !run.iter().all(|b| !matches!(b, FBlock::Para(q) if !self.group_whole(q) || self.has_started_comment_end(q))) {
             return None;
         }
         if !(self.master.is_none() || self.kept_pages) {
