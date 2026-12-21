@@ -423,8 +423,7 @@ impl StackDialog for HostedCanvasSize {
         Some(serde_json::Value::Object(fields))
     }
 
-    /// Sets a field through the setter its row calls. `extension` takes one the list offers, and refuses as
-    /// inactive for a document with no background (the list is off).
+    /// The extension accepts the named choices and any custom RGB in range, only with a background.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         let values = &mut self.values;
         if let Some(done) = set_size_json(&mut values.size, field, &value) {
@@ -439,7 +438,13 @@ impl StackDialog for HostedCanvasSize {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
                 let extension = serde_json::from_value::<CanvasExtension>(value.clone()).map_err(|_| rejects())?;
-                if !CanvasExtension::offered(&values.extension, true).contains(&extension) {
+                // Other in the menu carries only the current swatch. A refused batch must also be
+                // able to replay a previously picked colour after a named choice replaced it.
+                let valid = match &extension {
+                    CanvasExtension::Other(rgb) => rgb.iter().all(|channel| (0.0..=1.0).contains(channel)),
+                    _ => CanvasExtension::offered(&values.extension, true).contains(&extension),
+                };
+                if !valid {
                     return Err(rejects());
                 }
                 values.extension = extension;

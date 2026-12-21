@@ -137,6 +137,7 @@ fn no_background_disables_both_controls_and_preserves_transparent_result() {
     assert!(host.borrow_mut().take_color_request().is_none());
     let id = host.borrow().get::<HostedCanvasSize>().unwrap().id();
     assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "extension", json!("gray")).is_err());
+    assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "extension", json!({"other": [1.0, 0.25, 0.0]})).is_err());
     assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
     let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed form") };
     assert_eq!(result.extension, CanvasExtension::Transparent);
@@ -244,4 +245,31 @@ fn committing_a_named_proposal_replaces_other_without_requesting_a_picker() {
     assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
     let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed form") };
     assert_eq!(result.extension, CanvasExtension::Gray);
+}
+
+#[trial]
+fn a_refused_canvas_size_batch_restores_the_picker_colour() {
+    let (mut fixture, host) = open(true);
+    let (id, colour) = custom_colour(&mut fixture, &host);
+    let batch = [("extension".into(), json!("gray")), ("anchor".into(), json!("invalid"))];
+    let error = host.borrow_mut().set_json_fields(fixture.ctx(), id, &batch).unwrap_err();
+    assert!(error.contains("anchor"), "{error}");
+    fixture.idle(3);
+    assert_eq!(extension(&host), json!({"other": [colour.r, colour.g, colour.b]}));
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+    let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed form") };
+    assert_eq!(result.extension, CanvasExtension::Other([colour.r, colour.g, colour.b]));
+}
+
+#[trial]
+fn canvas_size_automation_accepts_custom_rgb_independently_of_the_menu_swatch() {
+    let (fixture, host) = open(true);
+    let id = host.borrow().get::<HostedCanvasSize>().unwrap().id();
+    let orange = json!({"other": [1.0, 0.25, 0.0]});
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "extension", orange.clone()).unwrap();
+    assert_eq!(extension(&host), orange);
+    for invalid in [json!({"other": [-0.1, 0, 0]}), json!({"other": [0, 0, 1.1]}), json!({"other": [0, 0]}), json!("transparent")] {
+        assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "extension", invalid).is_err());
+        assert_eq!(extension(&host), orange);
+    }
 }
