@@ -5,12 +5,17 @@ use crate::xml::El;
 /// Largest absolute length we accept, points (beyond any real page: 200 inches).
 pub const MAX_LEN_PT: f32 = 14_400.0;
 
+/// Longest number text we parse. Generators write lengths converted from millimetres with every
+/// digit of a double (`w:w="11905.511811023621703498065471649169921875"`, 46 characters, an A4
+/// page Word reads as A4); a bound still keeps hostile values cheap.
+const MAX_NUMBER_LEN: usize = 128;
+
 /// Parse a number, accepting decimals and ISO 29500 universal measures (`1in`, `2.5cm`, `12pt`,
 /// `3mm`, `1pc`, `1pi`). `per_pt` is how many file units make a point when there's no unit
 /// suffix (20 for twips, 2 for half-points, 8 for eighths, 12700 for EMU). Returns points.
 pub fn measure(s: &str, per_pt: f32) -> Option<f32> {
     let t = s.trim();
-    if t.is_empty() || t.len() > 40 {
+    if t.is_empty() || t.len() > MAX_NUMBER_LEN {
         return None;
     }
     let bytes = t.as_bytes();
@@ -78,7 +83,7 @@ pub fn line_multiple(s: &str) -> Option<f32> {
 /// Plain integer (accepts decimals, rounds; clamps into i64 range).
 pub fn int(s: &str) -> Option<i64> {
     let t = s.trim();
-    if t.is_empty() || t.len() > 40 {
+    if t.is_empty() || t.len() > MAX_NUMBER_LEN {
         return None;
     }
     if let Ok(v) = t.parse::<i64>() {
@@ -92,7 +97,7 @@ pub fn int(s: &str) -> Option<i64> {
 /// (`19661f` is 0.3) or a plain decimal (`0.3`). None for anything else or non-finite.
 pub fn vml_number(s: &str) -> Option<f64> {
     let t = s.trim();
-    if t.is_empty() || t.len() > 40 {
+    if t.is_empty() || t.len() > MAX_NUMBER_LEN {
         return None;
     }
     let v = match t.strip_suffix('f') {
@@ -194,6 +199,15 @@ mod tests {
         assert_eq!(u("65535"), Some(3276.75));
         assert_eq!(u("12pt"), Some(12.0));
         assert_eq!(u("-20"), Some(-1.0));
+    }
+
+    /// A page width with all of a double's digits is read, not dropped for the default size:
+    /// such a file's A4 page stayed Letter. Past the bound, a number is refused.
+    #[test]
+    fn long_decimals_are_read() {
+        let a4 = measure("11905.511811023621703498065471649169921875", 20.0).expect("long decimal");
+        assert!((a4 - 595.2756).abs() < 1e-3, "{a4}");
+        assert_eq!(measure(&"1".repeat(MAX_NUMBER_LEN + 1), 20.0), None);
     }
 
     #[test]
