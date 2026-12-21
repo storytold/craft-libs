@@ -97,12 +97,17 @@ fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
                 cx.unparsed(unparsed.load(Ordering::Relaxed));
                 ui.label("Shared value")
             });
-            let shared_toggle = Param::new("shared-toggle", "Show Shared Options", ParamKind::bool(false)).in_footer("Hide Shared Options");
+            let shared_toggle = Param::new("shared-toggle", "Show Shared Options", ParamKind::bool(false))
+                .visible_when("allow-toggle", true)
+                .on_change(|values| values.set("shared-size", 8.0))
+                .in_footer("Hide Shared Options");
             let out = PropertiesDialog::new("properties", "Properties", tabs(), Bind::bound(&mut *shown.borrow_mut()))
                 .tab_layout(TabLayout::List)
                 .shared(vec![
                     PropertyRow::field(Param::number("shared-size", "Shared Size", 6.0, 1.0, 0)),
                     PropertyRow::field(shared_text),
+                    PropertyRow::field(Param::new("allow-toggle", "Allow Toggle", ParamKind::bool(false))),
+                    PropertyRow::field(Param::new("hidden-toggle", "Hidden Toggle", ParamKind::bool(false)).shown(false).in_footer("Still Hidden")),
                     PropertyRow::field(shared_toggle),
                 ])
                 .shared_rows(shared_rows)
@@ -119,9 +124,20 @@ fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
         fixture.settle();
         assert_eq!(fields.borrow().number("shared-size"), Some(6.0));
         assert!(fixture.by_label("Shared Size").is_some());
+        assert!(fixture.by_label("Hidden Toggle").is_none());
+        assert!(fixture.by_label("Show Shared Options").is_none());
+        fields.borrow_mut().set("allow-toggle", true);
+        fixture.settle();
+        assert!(fixture.by_label("Show Shared Options").is_some());
+        fields.borrow_mut().set("allow-toggle", false);
+        fixture.settle();
+        assert!(fixture.by_label("Show Shared Options").is_none());
+        fields.borrow_mut().set("allow-toggle", true);
+        fixture.settle();
         let toggle = fixture.by_label("Show Shared Options").expect("the shared toggle is available in the footer");
         fixture.click(&toggle).settle();
         assert_eq!(fields.borrow().bool("shared-toggle"), Some(true));
+        assert_eq!(fields.borrow().number("shared-size"), Some(8.0));
         assert!(fixture.by_label("Hide Shared Options").is_some());
         let refresh = fixture.by_label("Refresh Items").expect("the form shows the extra button");
         fixture.click(&refresh).settle();
@@ -182,7 +198,10 @@ fn a_hosted_properties_form_reports_footer_actions_and_accepts_shared_fields() {
                 }
                 ui.label("Shared action")
             });
-            let tabs = vec![PropertiesTab::new("Character", Vec::new())];
+            let tabs = vec![
+                PropertiesTab::new("Character", Vec::new()),
+                PropertiesTab::new("Details", vec![PropertyRow::field(Param::number("fixed-size", "Fixed Size", 4.0, 1.0, 0))]).read_only(None),
+            ];
             PropertiesDialog::new("properties", "Properties", tabs, fields)
                 .tab_layout(layout)
                 .shared(vec![
@@ -196,6 +215,8 @@ fn a_hosted_properties_form_reports_footer_actions_and_accepts_shared_fields() {
         fixture.settle();
         host.borrow_mut().set_json_field(fixture.ctx(), id, "shared-size", json!(9.0)).unwrap();
         assert_eq!(listed(&host, id)["shared-size"], json!(9.0));
+        assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "fixed-size", json!(14.0)).is_err());
+        assert_eq!(listed(&host, id)["fixed-size"], json!(4.0));
         let refresh = fixture.by_label("Refresh Items").expect("the hosted dialog shows the extra button");
         fixture.click(&refresh).settle();
         assert_eq!(host.borrow_mut().take_actions(id), [json!("refresh")]);

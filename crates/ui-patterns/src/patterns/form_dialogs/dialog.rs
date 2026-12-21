@@ -1191,10 +1191,12 @@ impl FooterToggles {
         if !rows.is_empty()
             && !crate::runtime::measure::active(ctx)
             && let Some(flip) = footer_flips(ctx, |flips| flips.ready.remove(&owner))
-            && rows.iter().any(|param| param.key == flip && param.enabled(values))
+            && let Some(param) = rows.iter().find(|param| param.key == flip && param.visible(values) && param.enabled(values))
         {
+            let before = values.get(&flip).cloned();
             let on = values.bool(&flip).unwrap_or(false);
             values.set(flip, FieldValue::Bool(!on));
+            param.changed(before.as_ref(), values);
         }
     }
 
@@ -1203,7 +1205,10 @@ impl FooterToggles {
             owner: Some(owner),
             buttons: rows
                 .iter()
-                .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
+                .map(|param| {
+                    let toggle = footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values)).shown(param.visible(values));
+                    (param.key.clone(), toggle)
+                })
                 .collect(),
         }
     }

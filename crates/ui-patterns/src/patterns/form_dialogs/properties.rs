@@ -384,7 +384,8 @@ impl<'a> PropertiesDialog<'a> {
         let words = env.words::<PropertiesWords>();
         let per_tab: Vec<Vec<Param>> = tabs.iter().enumerate().map(|(at, tab)| tab.params(at)).collect();
         let shared = params(&shared, "properties.shared");
-        let footer_rows: Vec<_> = shared.iter().filter(|param| !read_only && param.footer_on().is_some()).collect();
+        let footer_rows: Vec<_> = if read_only { Vec::new() } else { shared.iter().filter(|param| param.footer_on().is_some()).collect() };
+        let footer_buttons = footer_rows.iter().map(|param| footer_toggle(param, false, true));
         let footer_owner = crate::runtime::overlay::running_dialog(ui.ctx()).unwrap_or_else(|| ui.scope_id());
         let footer_owner = unique(("paramDialog.footer.owner", footer_owner, key.as_str()));
         let hold = hold_ok && !read_only;
@@ -402,7 +403,7 @@ impl<'a> PropertiesDialog<'a> {
             .ok_enabled(ok_enabled)
             .accept_stays_open(hold)
             .answers(answers)
-            .extra_buttons(fallback_buttons.iter().cloned().chain(footer_rows.iter().map(|param| footer_toggle(param, false, true))));
+            .extra_buttons(fallback_buttons.iter().cloned().chain(footer_buttons));
         if let Some(reason) = ok_reason {
             dialog = dialog.ok_reason(reason);
         }
@@ -453,9 +454,10 @@ impl<'a> PropertiesDialog<'a> {
             if let Some(canvas) = canvas {
                 form.keep_view_open(canvas);
             }
-            let mut show_group = |ui: &mut Ui, params: &[Param]| {
-                let mut group =
-                    ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).after_slider(AfterSlider::FocusNumber);
+            let mut show_group = |ui: &mut Ui, params: &[Param], group_read_only: bool| {
+                let mut group = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields))
+                    .read_only(group_read_only)
+                    .after_slider(AfterSlider::FocusNumber);
                 if let Some(canvas) = canvas {
                     group = group.canvas(canvas);
                 }
@@ -472,14 +474,14 @@ impl<'a> PropertiesDialog<'a> {
             };
             let shared_scope = |scope: &mut crate::runtime::env::Overrides| scope.id_salt = Some(unique("properties.shared"));
             if shared_rows == SharedRows::Above && !shared.is_empty() {
-                with_env(ui, shared_scope, |ui| show_group(ui, &shared));
+                with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only));
             }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    show_group(ui, params);
+                    show_group(ui, params, read_only || tabs[current].read_only);
                 }
                 if shared_rows == SharedRows::Below && !shared.is_empty() {
-                    with_env(ui, shared_scope, |ui| show_group(ui, &shared));
+                    with_env(ui, shared_scope, |ui| show_group(ui, &shared, read_only));
                 }
             };
             let titles = Titles(&tabs);
@@ -634,10 +636,14 @@ impl HostedPropertiesDialog {
     /// The shared params and the params of every tab, for the rows `set_json_field` may set.
     fn params(&self) -> (bool, Vec<Param>) {
         let dialog = (self.build)(Bind::given(self.fields.clone()));
-        let params = params(&dialog.shared, "properties.shared")
-            .into_iter()
-            .chain(dialog.tabs.iter().enumerate().flat_map(|(at, tab)| tab.params(at)))
-            .collect();
+        let mut params = params(&dialog.shared, "properties.shared");
+        params.extend(
+            dialog
+                .tabs
+                .iter()
+                .enumerate()
+                .flat_map(|(at, tab)| tab.params(at).into_iter().map(|param| if tab.read_only { param.disabled() } else { param })),
+        );
         (dialog.read_only, params)
     }
 
