@@ -136,15 +136,22 @@ type PixelBox = (usize, usize, usize, usize);
 /// `traced` (`labels` with Ignore Color's background [`TRANSPARENT`]). A layer is traced within its
 /// box, so a color whose background is left out is traced within the box of its remaining areas.
 pub(crate) fn label_extents(labels: &[u16], traced: &[u16], w: usize, n: usize) -> (Vec<usize>, Vec<Option<PixelBox>>) {
+    let same_labels = std::ptr::eq(labels, traced);
     let mut counts = vec![0usize; n];
-    for &l in labels {
-        if let Some(c) = counts.get_mut(l as usize) {
-            *c += 1;
+    if !same_labels {
+        for &l in labels {
+            if let Some(c) = counts.get_mut(l as usize) {
+                *c += 1;
+            }
         }
     }
     let mut boxes: Vec<Option<PixelBox>> = vec![None; n];
     for (i, &l) in traced.iter().enumerate() {
         if let Some(b) = boxes.get_mut(l as usize) {
+            // Without a separate cleared image, this same pass also counts the original labels.
+            if same_labels {
+                counts[l as usize] += 1;
+            }
             let (x, y) = (i % w, i / w);
             *b = Some(b.map_or((x, y, x + 1, y + 1), |b| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1))));
         }
