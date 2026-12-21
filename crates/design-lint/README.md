@@ -161,7 +161,7 @@ The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the serve
 
 ## Structure checks
 
-`craft-design-lint structure [--root DIR] [--config design-lint.toml]` runs the repository-wide checks of spec chapter 24 from `cargo metadata --no-deps` and the files under `design/`. Every file starts with `config_version = 1`. Findings are rustc-style lines; exit code 1 on any error.
+`craft-design-lint structure [--root DIR] [--config design-lint.toml]` runs the repository-wide checks of spec chapter 24 from `cargo metadata --no-deps` and the files under `design/`. Without `--config`, the repository's `design-lint.toml` supplies exemption sites when it exists. With `--config`, the command also runs the workspace check described above. Every file starts with `config_version = 1`. Findings are rustc-style lines; exit code 1 on any error.
 
 | Rule | Reports |
 |---|---|

@@ -52,6 +52,33 @@ fn without_resampling_a_physical_size_changes_the_resolution() {
     assert!((size.height() - 800.0 / 150.0).abs() < 1e-9);
 }
 
+/// A physical edit outside the resolution range cannot be replayed as an accepted size.
+#[trial]
+fn a_resolution_clamp_does_not_report_an_accepted_physical_edit() {
+    let mut size = document();
+    size.resampling(false);
+    assert!(size.set_unit(UnitKind::Inches));
+    size.set_height(1000.0);
+    assert_eq!(pixels(&size), (1200, 800));
+    assert_eq!(size.pixels_per_inch(), 1.0);
+    assert!(close(size.height(), 1000.0), "the field retains the typed value");
+    assert_eq!(size.accepted_typed(), None);
+    // The legacy field API continues to retain the entered value.
+    assert_eq!(size.typed().map(|t| t.value), Some(1000.0));
+    size.lock(false);
+    assert_eq!(size.accepted_typed(), None, "changing the link cannot accept a clamped edit");
+    size.lock(true);
+    assert_eq!(size.accepted_typed(), None);
+
+    size.set_height(400.0);
+    assert_eq!(size.pixels_per_inch(), 2.0);
+    assert_eq!(size.accepted_typed().map(|t| (t.width, t.value, t.unit, t.constrained)), Some((false, 400.0, UnitKind::Inches, false)));
+
+    size.set_width(0.001);
+    assert_eq!(size.pixels_per_inch(), 30_000.0);
+    assert_eq!(size.accepted_typed(), None, "the upper resolution limit also clamps");
+}
+
 /// PhotoCraft #9260: a document above the resolution range opens clamped, and the clamped value counts as the opening
 /// one, so the app keeps the document's own resolution until the user edits the resolution.
 #[trial]
@@ -273,6 +300,39 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     assert_eq!(typed(&size), None, "the typed height no longer describes the clamped size");
     size.set_height(400.0);
     assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
+}
+
+/// A recorded single-side edit is constrained only when its edit was accepted with Resample and the link on.
+#[trial]
+fn a_typed_side_remembers_whether_its_edit_was_constrained() {
+    let mut size = document();
+    size.set_width(600.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(true));
+
+    // The accepted size still exposes the current link separately. Toggling it later does not rewrite the history
+    // of the accepted width, and turning it back on cannot make an unlocked edit constrained retroactively.
+    size.lock(false);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(true));
+    size.set_width(500.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(false));
+    size.lock(true);
+    assert!(size.is_linked());
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(false));
+
+    size.set_height(400.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(false), "explicit edits to both sides remain a two-value answer");
+
+    size.reset();
+    size.set_height(400.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(true), "Reset starts a new dimension-edit sequence");
+
+    // Seeded sizes and edits made while Resample is off do not represent a constrained pixel-size edit.
+    assert_eq!(document().accepted_typed(), None);
+    let mut fixed = document();
+    fixed.resampling(false);
+    fixed.set_unit(UnitKind::Inches);
+    fixed.set_width(5.0);
+    assert_eq!(fixed.accepted_typed().map(|typed| typed.constrained), Some(false));
 }
 
 /// craft-libs #8894: a dialog reports the typed side together with `is_linked()`, and a recorded step replays the

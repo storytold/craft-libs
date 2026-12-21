@@ -34,7 +34,9 @@ pub struct KeyRole {
     pub reorder_axis: Axis,
     /// A collection with `CollectionProps.rename`.
     pub rename: bool,
-    /// `FocusPolicy.pages`: Ctrl+Tab switches pages.
+    /// A collection of pages (`CollectionProps.pages`): Ctrl+Tab and Ctrl+Shift+Tab switch pages, as do Cmd+Shift+] and
+    /// Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, except on a [`document`](Self::document)
+    /// canvas. They switch no pages on any other role.
     pub pages: bool,
     /// The component reads arrow nudges: arrows are not moves. One that deletes (a canvas control) takes only the
     /// plain Delete and Backspace; with a modifier held they are the app's.
@@ -134,7 +136,7 @@ impl KeyRole {
         self
     }
 
-    /// Ctrl+Tab switches pages.
+    /// The page-switch keys switch pages (see [`KeyRole::pages`](field@KeyRole::pages)).
     pub const fn pages(mut self, on: bool) -> Self {
         self.pages = on;
         self
@@ -344,10 +346,12 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         // stack's Move Up and Move Down), and a tree row closes on Left and its layer on Escape.
         Key::Down if only(Mods::ALT) && !role.stacked => return Some(Intent::Open),
         Key::Up if only(Mods::ALT) && !role.stacked => return Some(Intent::Close),
-        Key::PageUp if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
-        Key::PageDown if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
-        Key::OpenBracket | Key::OpenCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
-        Key::CloseBracket | Key::CloseCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
+        // Only a collection of pages reads a page switch: any other stop takes none, so Cmd+Shift+] stays free for an
+        // app's Bring to Front.
+        Key::PageUp if !mac && role.pages && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
+        Key::PageDown if !mac && role.pages && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
+        Key::OpenBracket | Key::OpenCurlyBracket if mac && role.pages && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
+        Key::CloseBracket | Key::CloseCurlyBracket if mac && role.pages && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
         Key::Tab if role.pages => {
             let ctrl = Mods::CTRL.effective(os);
             if only(ctrl) {

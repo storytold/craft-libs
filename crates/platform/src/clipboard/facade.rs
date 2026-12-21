@@ -244,7 +244,9 @@ impl Clipboard {
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (a busy clipboard, an OS
     /// error), and a flavour over its limit, found only once the closure has made it, is
     /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
-    /// decoded in the closure.
+    /// decoded in the closure, and so are text and HTML read everywhere but Windows, where this call reads them. The
+    /// closure reads what the clipboard holds when it runs, and gives `Ok(None)` when that is none of `mimes`. On
+    /// X11 a text or HTML read whose owner never answers is [`ClipboardError::TimedOut`].
     pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
         let Some(make) = self.backend.try_read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let limits = self.limits;

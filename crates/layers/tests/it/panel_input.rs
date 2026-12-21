@@ -239,6 +239,27 @@ fn drop_zones_into_before_and_after_the_last_row() {
     assert_eq!(dropped(&mut fixture, &app, from, below), Some((vec![8], 9, LayerPosition::After, false)), "the space below the last row");
 }
 
+/// The empty space below the rows is the bottom of the top level, at any indent, even when an open group ends the list;
+/// only the lower part of the group's last row lands inside the group (the reference application does both).
+#[trial]
+fn a_drop_below_the_rows_lands_at_the_bottom_of_the_top_level() {
+    let mut tree = FakeLayers::default();
+    let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let inner = tree.add(Some(group), LayerInfo::new("Inner", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Top").center();
+    let last = row(&fixture, "Inner").rect;
+    for x in [last.left() + 2.0, last.center().x, last.right() - 2.0] {
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, Pos2::new(x, last.bottom() + 20.0));
+        let Some(DropMark::Line { from: start, .. }) = mark else { panic!("a line below the rows at {x}: {mark:?}") };
+        assert!(start.x < last.left() + 1.0, "the line at {x} spans the top level's indent, from {start:?}");
+        assert_eq!(landed, Some((vec![top], group, LayerPosition::After, false)), "below the rows at {x}");
+    }
+    let to = Pos2::new(last.center().x, last.bottom() - 2.0);
+    assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![top], inner, LayerPosition::After, false)), "the lower edge of Inner");
+}
+
 #[trial]
 fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     let mut tree = FakeLayers::default();
