@@ -247,7 +247,8 @@ fn builder_from_gaps_impl(
     let regions = match filled {
         // The filled areas, then the gaps.
         Some(mut regions) => {
-            regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
+            // A face with no interior sample also has no sources. It is not a confirmed gap.
+            regions.extend(faces.into_iter().filter(|f| f.sources.is_empty() && interior_point(&f.path).is_some()));
             regions
         }
         // Open paths and bridges cut the filled areas.
@@ -262,17 +263,22 @@ fn builder_from_gaps_impl(
     (arrangement, false, false)
 }
 
-/// The regions of the shapes' filled areas. A shape that fills nothing (open paths that enclose no
-/// area, such as cutting lines) is left out, so a flood of them cannot push the arrangement past its
-/// size budget and take the filled shapes down with it; the regions keep the original indices.
+/// The regions of the shapes' filled areas. Open cutting edges are left out, including those
+/// belonging to an input with closed contours, and the regions keep the original indices.
 /// There are none when the sweep cuts the filled shapes into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces.
 fn filled_regions(shapes: &[Shape], precision: f64) -> Vec<crate::Region> {
-    let fills = |s: &Shape| s.path.subpaths.iter().any(|sp| sp.closed || encloses_area(sp));
-    let keep: Vec<usize> = (0..shapes.len()).filter(|&i| shapes.get(i).is_some_and(fills)).collect();
-    if keep.len() == shapes.len() {
+    if shapes.iter().all(|s| s.path.subpaths.iter().all(|sp| sp.closed)) {
         return crate::pathfinder::regions_capped(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or_default();
     }
-    let kept: Vec<Shape> = keep.iter().filter_map(|&i| shapes.get(i).cloned()).collect();
+    let mut keep = Vec::new();
+    let mut kept = Vec::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        let closed: Vec<_> = shape.path.subpaths.iter().filter(|sp| sp.closed).cloned().collect();
+        if !closed.is_empty() {
+            keep.push(i);
+            kept.push(Shape::new(PathData::new(closed), shape.rule, shape.key));
+        }
+    }
     crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
         .unwrap_or_default()
         .into_iter()
@@ -281,6 +287,19 @@ fn filled_regions(shapes: &[Shape], precision: f64) -> Vec<crate::Region> {
             r
         })
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn filled_regions_omit_open_contours_and_keep_source_indices() {
+    let open = SubPath::polyline(&[Point::new(20.0, 0.0), Point::new(30.0, 0.0), Point::new(25.0, 10.0)], false);
+    let closed = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 10.0), Point::new(0.0, 10.0)], true);
+    let shapes =
+        [Shape::new(PathData::single(open.clone()), FillRule::NonZero, 0), Shape::new(PathData::new(vec![closed, open]), FillRule::NonZero, 1)];
+    let regions = filled_regions(&shapes, DEFAULT_PRECISION);
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].sources, vec![1]);
+    assert_eq!(regions[0].path.bounds(), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
 }
 
 /// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the
