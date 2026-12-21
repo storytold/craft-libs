@@ -1,16 +1,16 @@
 //! The shape cells: the arrowhead rows behind the popover and the Shape panel, the panel's rows by shape, and the
 //! Rectangle's gear.
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_color_ui::ui::Paint;
 use craft_draw::ui::{
     Arrowheads, ArrowheadsPopover, BoxConstraint, BoxConstraints, BoxConstraintsPopover, LiveShape, ShapeAppearance, ShapeBar, ShapeChange,
     ShapeKind, ShapePanel, ShapeToolSettings,
 };
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::{Bind, ShowContainer as _};
-use craft_ui::runtime::env::Env;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, Ui, vec2};
 use std::cell::{Cell, RefCell};
@@ -347,6 +347,128 @@ fn the_triangle_radius_is_saved_with_the_tool_settings() {
     assert_eq!((old.corner_radius, old.triangle_corner_radius), (4.0, 0.0));
 }
 
+/// A Shape bar whose stroke width and Radius each keep the unit the host stores, at 300 px/in.
+struct UnitHost {
+    settings: ShapeToolSettings,
+    look: ShapeAppearance,
+    /// The stroke width's and the Radius's units.
+    units: (UnitKind, UnitKind),
+}
+
+#[allow(clippy::field_reassign_with_default, reason = "ShapeToolSettings is non_exhaustive: no struct literal outside its crate")]
+fn unit_bar(radius: f64, stroke_width: f64) -> (Fixture, Rc<RefCell<UnitHost>>) {
+    let mut settings = ShapeToolSettings::default();
+    settings.corner_radius = radius;
+    let look = ShapeAppearance::new(Paint::None, Paint::None, stroke_width);
+    let host = Rc::new(RefCell::new(UnitHost { settings, look, units: (UnitKind::Pixels, UnitKind::Pixels) }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let UnitHost { settings, look, units } = &mut *held;
+        let bar = |ui: &mut egui::Ui| ShapeBar::new(ShapeKind::Rectangle, settings, look, 300.0).length_units(units.0, units.1).show(ui);
+        let Some(out) = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| bar(ui)).inner else { return };
+        for event in &out.events {
+            match event.value() {
+                Some(ShapeChange::CornerRadius(radius)) => settings.corner_radius = *radius,
+                Some(ShapeChange::StrokeWidth(width)) => look.stroke_width = *width,
+                _ => {}
+            }
+        }
+        units.0 = out.stroke_width_unit.unwrap_or(units.0);
+        units.1 = out.radius_unit.unwrap_or(units.1);
+    });
+    fixture.room(vec2(1400.0, 80.0)).settle();
+    (fixture, host)
+}
+
+fn right_click(fixture: &mut Fixture, label: &str) {
+    let at = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field")).center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+}
+
+/// The open menu's rows, top to bottom: name, checked, target.
+fn menu_rows(fixture: &Fixture) -> Vec<(String, bool, Target)> {
+    let roles = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO];
+    let mut rows: Vec<Target> = roles.into_iter().flat_map(|role| fixture.by_role(role)).collect();
+    rows.sort_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
+    let tree = fixture.tree();
+    rows.into_iter()
+        .map(|row| {
+            let checked = tree.toggled_of(row.node) == Some(Mixed::Same(true));
+            (tree.name_of(row.node).unwrap_or_default().to_owned(), checked, row)
+        })
+        .collect()
+}
+
+fn pick_unit(fixture: &mut Fixture, label: &str, unit: &str) {
+    right_click(fixture, label);
+    let rows = menu_rows(fixture);
+    let names: Vec<&str> = rows.iter().map(|(name, ..)| name.as_str()).collect();
+    let row = rows.iter().find(|(name, ..)| name == unit).map(|(.., row)| *row);
+    let row = row.unwrap_or_else(|| panic!("{unit} is in the units menu of {label}: {names:?}"));
+    fixture.click(&row).settle();
+}
+
+fn shown_value(fixture: &Fixture, label: &str) -> String {
+    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+    // The decimal separator follows the test machine's locale.
+    fixture.tree().value_of(field.node).unwrap_or_default().replace(',', ".")
+}
+
+/// storytold/photocraft#16812: a right click on the stroke width or the Radius opens a units menu of six lengths
+/// (no Columns) with the field's unit checked; a pick shows that field alone in the unit and keeps the length, and a
+/// length typed in another unit switches the field to it.
+#[trial]
+fn the_stroke_width_and_radius_units_menus_convert_one_field_and_keep_the_length() {
+    let (mut fixture, host) = unit_bar(300.0, 6.0);
+    right_click(&mut fixture, "Radius");
+    let rows = menu_rows(&fixture);
+    let names: Vec<&str> = rows.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(names.len(), 6, "six lengths: {names:?}");
+    assert_eq!((names.first().copied(), names.last().copied()), (Some("Pixels"), Some("Picas")), "{names:?}");
+    assert!(!names.contains(&"Columns"), "{names:?}");
+    let checked: Vec<&str> = rows.iter().filter(|(_, checked, _)| *checked).map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(checked, ["Pixels"], "the field's unit is checked");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    pick_unit(&mut fixture, "Radius", "Centimetres");
+    assert_eq!(host.borrow().units, (UnitKind::Pixels, UnitKind::Centimetres), "the Radius alone takes the unit");
+    assert_eq!(host.borrow().settings.corner_radius, 300.0, "the radius keeps its length");
+    let radius = shown_value(&fixture, "Radius");
+    assert!(radius.starts_with("2.54"), "300 px at 300 px/in is 2.54 cm: {radius:?}");
+
+    type_into(&mut fixture, "Radius", "100 px");
+    assert_eq!(host.borrow().settings.corner_radius, 100.0);
+    assert_eq!(host.borrow().units.1, UnitKind::Pixels, "a typed unit becomes the field's");
+
+    type_into(&mut fixture, "Stroke width", "0.5 in");
+    assert_eq!(host.borrow().look.stroke_width, 150.0, "half an inch at 300 px/in");
+    assert_eq!(host.borrow().units, (UnitKind::Inches, UnitKind::Pixels), "the stroke width takes the typed unit, the Radius keeps its own");
+    let width = shown_value(&fixture, "Stroke width");
+    assert!(width.starts_with("0.5"), "the width shows in inches: {width:?}");
+}
+
+/// storytold/photocraft#16814: over a Shape bar field the pointer is the text cursor and a drag selects, never
+/// changing the value; a drag on the Radius caption still scrubs.
+#[trial]
+fn a_drag_on_a_shape_bar_field_leaves_the_value_and_its_caption_scrubs() {
+    let (mut fixture, host) = unit_bar(10.0, 6.0);
+    for label in ["Radius", "Stroke width"] {
+        let body = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.frame(vec![pointer::moved(body.center())]).settle();
+        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Text, "{label}: the text cursor over the field");
+        fixture.drag_at(body.center(), vec2(30.0, 0.0)).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
+    assert_eq!((host.borrow().settings.corner_radius, host.borrow().look.stroke_width), (10.0, 6.0), "a drag on a field changes nothing");
+    let caption = fixture.texts().iter().find(|text| text.text == "Radius").expect("the Radius caption").rect;
+    fixture.drag_at(caption.center(), vec2(20.0, 0.0)).settle();
+    assert!(host.borrow().settings.corner_radius > 10.0, "a drag on the caption scrubs: {}", host.borrow().settings.corner_radius);
+}
+
 struct SidesHost {
     settings: ShapeToolSettings,
     alerts: Vec<RangeAlert>,
@@ -405,6 +527,7 @@ struct WeightHost {
 }
 
 /// A fixture with the Line tool's options bar over a weight of `weight`.
+#[allow(clippy::field_reassign_with_default, reason = "ShapeToolSettings is non_exhaustive: no struct literal outside its crate")]
 fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
     let host = Rc::new(RefCell::new(WeightHost { weight, look: ShapeAppearance::new(Paint::None, Paint::None, 2.0), alerts: Vec::new() }));
     let shown = Rc::clone(&host);
@@ -412,7 +535,8 @@ fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
         let mut held = shown.borrow_mut();
         let WeightHost { weight, look, alerts } = &mut *held;
         note_mark(ui);
-        let settings = ShapeToolSettings { line_weight: *weight, ..Default::default() };
+        let mut settings = ShapeToolSettings::default();
+        settings.line_weight = *weight;
         let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(ShapeKind::Line, &settings, look, 72.0).show(ui)).inner;
         let Some(out) = out else { return };
         if let Some(ShapeChange::Weight(next)) = out.events.iter().rev().find_map(|event| event.value()) {

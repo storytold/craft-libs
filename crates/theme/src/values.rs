@@ -11,7 +11,7 @@ use Bg::{HaloOver, Token};
 use ColorToken as T;
 
 /// Control derivation selected by an app section, without changing other apps' pinned palettes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum ControlDerivation {
     /// Filled controls share the hover fill and standard contrast preserves pins.
     #[default]
@@ -20,7 +20,6 @@ pub enum ControlDerivation {
     Distinct,
 }
 
-// PLAN: unowned crates/theme/src/lib.rs should re-export ControlDerivation for programmatic app overrides.
 impl ControlDerivation {
     /// An absent app section keeps the default derivation.
     pub(super) fn for_app(theme: &crate::ThemeDef, app: Option<&crate::AppId>) -> Self {
@@ -142,6 +141,14 @@ pub enum ColorSource {
     },
     /// White or black, whichever has the higher lowest contrast on all of these tokens.
     OnSolid(&'static [ColorToken]),
+    /// Another token's value, its pin included: a role that refines another (`surface.primary` of `accent.fill`)
+    /// and is that token until the theme sets the role. Where the theme pins the other token, this one holds the pin
+    /// too; otherwise it starts from the other token's value where the contrast pass reaches its own rule, which then
+    /// moves it as the other token's rule moves that one.
+    Follows(ColorToken),
+    /// A disabled solid fill: another token dimmed towards `state.disabled_fill`, the way a disabled solid variant's
+    /// fill dims.
+    DisabledSolid(ColorToken),
 }
 
 /// Converts an alpha in 0..=1 to a channel value.
@@ -172,30 +179,26 @@ const STATUS_SOLIDS: &[ColorToken] = &[
     T::StatusInfoSolidPressed,
 ];
 
-/// The ramp step of a solid fill under the pointer (`accent.hover`, `status.<s>.solid_hover`).
+/// The ramp step of a solid fill under the pointer (`accent.indicator_hover`, `status.<s>.solid_hover`).
 const SOLID_HOVER: usize = 10;
-/// A pressed solid fill: step `.0` moved `.2` of the way toward step `.1` (`accent.pressed`,
+/// A pressed solid fill: step `.0` moved `.2` of the way toward step `.1` (`accent.indicator_pressed`,
 /// `status.<s>.solid_pressed`).
 const SOLID_PRESSED: (usize, usize, f64) = (10, 11, 0.5);
 
-/// The least OKLCH lightness a hovered `accent.strong` moves from rest, and a pressed one. The
+/// The least OKLCH lightness a hovered `accent.fill` moves from rest, and a pressed one. The
 /// dark ramp's steps 9 and 10 lie 0.01 apart for a light seed, which hides the hover.
-const STRONG_HOVER_MIN: f64 = 0.06;
-const STRONG_PRESSED_MIN: f64 = 0.10;
+const FILL_HOVER_MIN: f64 = 0.06;
+const FILL_PRESSED_MIN: f64 = 0.10;
 
-/// How far a bevel's lit edge (`edge.light`) lies above `surface.panel` in OKLCH lightness, in
+/// How far a bevel's lit edge (`bevel.light`) lies above `surface.panel` in OKLCH lightness, in
 /// either mode. Windows 2000's #d4d0c8 face (L 0.86) has a white lit edge.
 pub const BEVEL_LIT: f64 = 0.15;
-/// How far a bevel's shaded edge (`edge.dark`) lies below `surface.panel` in OKLCH lightness, in
-/// either mode: Windows 2000's #808080 shade of its #d4d0c8 face.
+/// How far a bevel's shadow tone (`bevel.shadow`) lies below `surface.panel` in OKLCH lightness, in
+/// either mode: Windows 2000's #808080 shadow of its #d4d0c8 face.
 pub const BEVEL_SHADED: f64 = 0.26;
-
-/// The alpha (0..=255) of the pressed close button against `caption.close_hover`: Windows 11 draws
-/// the pressed close red at 90 % over the bar.
-const CAPTION_CLOSE_PRESSED_ALPHA: u8 = 0xe6;
-/// The alpha (0..=255) of the resting disc of a round caption button against `text.normal`
-/// (Adwaita: 10 %).
-const CAPTION_DISC_ALPHA: u8 = 26;
+/// How far a bevel's darkest tone (`bevel.dark`) lies below `surface.panel` in OKLCH lightness, in
+/// either mode: Windows 2000's #404040 dark shadow of its #d4d0c8 face.
+pub const BEVEL_DARK: f64 = 0.49;
 
 /// The neutral step of `surface.panel` in `mode`: the step every [`ColorSource::Anchored`] token
 /// keeps its distance from.
@@ -211,9 +214,12 @@ pub(super) fn panel_step(mode: Mode) -> usize {
 pub(super) fn follows_accent(token: ColorToken, mode: Mode) -> bool {
     match source(token, mode) {
         ColorSource::Accent(_) | ColorSource::AccentMix { .. } => true,
-        ColorSource::Same(other) | ColorSource::Faded(other, _) | ColorSource::SolidFrom(other) | ColorSource::ShiftedFrom { base: other, .. } => {
-            follows_accent(other, mode)
-        }
+        ColorSource::Same(other)
+        | ColorSource::Faded(other, _)
+        | ColorSource::SolidFrom(other)
+        | ColorSource::ShiftedFrom { base: other, .. }
+        | ColorSource::Follows(other)
+        | ColorSource::DisabledSolid(other) => follows_accent(other, mode),
         ColorSource::OnSolid(solids) => solids.iter().any(|&solid| follows_accent(solid, mode)),
         _ => false,
     }
@@ -222,7 +228,8 @@ pub(super) fn follows_accent(token: ColorToken, mode: Mode) -> bool {
 /// The default source of `token` in `mode`.
 pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
     use ColorSource::{
-        Accent, AccentMix, Anchored, Faded, Fixed, Lighting, Neutral, Oklch, OnSolid, Same, ShiftedFrom, SolidFrom, StateVariant, Status, StatusMix,
+        Accent, AccentMix, Anchored, DisabledSolid, Faded, Fixed, Follows, Lighting, Neutral, Oklch, OnSolid, Same, ShiftedFrom, SolidFrom,
+        StateVariant, Status, StatusMix,
     };
     use StatusKind::{Bad, Good, Info, Warn};
     let dark = mode == Mode::Dark;
@@ -245,6 +252,24 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
         T::SurfaceControl => Same(T::StateHover),
+        T::SurfacePrimary => Follows(T::AccentFill),
+        // The rule `accent.fill_hover` and `accent.fill_pressed` take, on the primary fill and its text: unpinned,
+        // the inputs and so the values are theirs.
+        T::SurfacePrimaryHover => ShiftedFrom {
+            base: T::SurfacePrimary,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorHover,
+            away_from: T::TextOnPrimary,
+            min: FILL_HOVER_MIN,
+        },
+        T::SurfacePrimaryPressed => ShiftedFrom {
+            base: T::SurfacePrimary,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorPressed,
+            away_from: T::TextOnPrimary,
+            min: FILL_PRESSED_MIN,
+        },
+        T::SurfacePrimaryDisabled => DisabledSolid(T::SurfacePrimary),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A
         // knob face is not a background grey, so it stays on the curve.
         T::SurfaceKnob => Neutral(pick(12, 1)),
@@ -257,8 +282,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::TextMuted => Neutral(11),
         T::TextFaint => Neutral(10),
         T::TextDisabled => Neutral(9),
-        T::TextOnAccent => OnSolid(&[T::AccentSolid]),
-        T::TextOnStrong => Fixed(Rgba::WHITE),
+        T::TextOnAccentIndicator => OnSolid(&[T::AccentIndicator]),
+        T::TextOnAccentFill => Fixed(Rgba::WHITE),
+        T::TextOnPicture => Fixed(Rgba::WHITE),
+        T::TextOnPrimary => Follows(T::TextOnAccentFill),
         T::TextOnStatus => OnSolid(STATUS_SOLIDS),
         // `text.normal`'s step, so neutral selections look like the rest of the text.
         T::TextOnSelected => Neutral(12),
@@ -267,7 +294,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineDivider => Anchored(6),
         T::LineBorder => Anchored(7),
         T::LineControlEdge => Anchored(8),
-        T::LineOutline => Same(T::TextMuted),
+        T::LineButtonEdge => Same(T::TextMuted),
         // A light knob needs an outline on a light panel (PhotoCraft's `text_dim`); on a dark one
         // its face is the edge. The Pro themes pin PhotoCraft's dark ring.
         T::LineKnobEdge => {
@@ -294,44 +321,54 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineFocus => Accent(9),
         // Half strength over whatever it stands on, as FilmCraft's ganged view outline.
         T::LineFocusWeak => Faded(T::LineFocus, 0x80),
-        T::AccentSolid => Accent(9),
-        T::AccentHover => Accent(SOLID_HOVER),
-        T::AccentPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
-        T::AccentStrong => SolidFrom(T::AccentSolid),
-        T::AccentStrongHover => {
-            ShiftedFrom { base: T::AccentStrong, from: T::AccentSolid, to: T::AccentHover, away_from: T::TextOnStrong, min: STRONG_HOVER_MIN }
-        }
-        T::AccentStrongPressed => {
-            ShiftedFrom { base: T::AccentStrong, from: T::AccentSolid, to: T::AccentPressed, away_from: T::TextOnStrong, min: STRONG_PRESSED_MIN }
-        }
+        // No ring unless the theme draws one; a clear ring draws nothing.
+        T::LineDefaultEdge => Fixed(Rgba::TRANSPARENT),
+        T::AccentIndicator => Accent(9),
+        T::AccentIndicatorHover => Accent(SOLID_HOVER),
+        T::AccentIndicatorPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
+        T::AccentFill => SolidFrom(T::AccentIndicator),
+        T::AccentFillHover => ShiftedFrom {
+            base: T::AccentFill,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorHover,
+            away_from: T::TextOnAccentFill,
+            min: FILL_HOVER_MIN,
+        },
+        T::AccentFillPressed => ShiftedFrom {
+            base: T::AccentFill,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorPressed,
+            away_from: T::TextOnAccentFill,
+            min: FILL_PRESSED_MIN,
+        },
         T::AccentSoft => Accent(pick(4, 3)),
-        T::AccentBorder => Same(T::AccentSolid),
+        T::AccentBorder => Same(T::AccentIndicator),
         T::AccentText => Accent(11),
         T::AccentOnSoft => Same(T::AccentText),
-        T::StatusGoodFg => Status(Good, 11),
-        T::StatusGoodOnNeutral => Same(T::StatusGoodFg),
-        T::StatusGoodBg => Status(Good, 3),
+        T::StatusGoodText => Status(Good, 11),
+        T::StatusGoodOnNeutral => Same(T::StatusGoodText),
+        T::StatusGoodSoft => Status(Good, 3),
         T::StatusGoodBorder => Status(Good, 7),
         T::StatusGoodSolid => Status(Good, 9),
         T::StatusGoodSolidHover => Status(Good, SOLID_HOVER),
         T::StatusGoodSolidPressed => pressed(Good),
-        T::StatusWarnFg => Status(Warn, 11),
-        T::StatusWarnOnNeutral => Same(T::StatusWarnFg),
-        T::StatusWarnBg => Status(Warn, 3),
+        T::StatusWarnText => Status(Warn, 11),
+        T::StatusWarnOnNeutral => Same(T::StatusWarnText),
+        T::StatusWarnSoft => Status(Warn, 3),
         T::StatusWarnBorder => Status(Warn, 7),
         T::StatusWarnSolid => Status(Warn, 9),
         T::StatusWarnSolidHover => Status(Warn, SOLID_HOVER),
         T::StatusWarnSolidPressed => pressed(Warn),
-        T::StatusBadFg => Status(Bad, 11),
-        T::StatusBadOnNeutral => Same(T::StatusBadFg),
-        T::StatusBadBg => Status(Bad, 3),
+        T::StatusBadText => Status(Bad, 11),
+        T::StatusBadOnNeutral => Same(T::StatusBadText),
+        T::StatusBadSoft => Status(Bad, 3),
         T::StatusBadBorder => Status(Bad, 7),
         T::StatusBadSolid => Status(Bad, 9),
         T::StatusBadSolidHover => Status(Bad, SOLID_HOVER),
         T::StatusBadSolidPressed => pressed(Bad),
-        T::StatusInfoFg => Status(Info, 11),
-        T::StatusInfoOnNeutral => Same(T::StatusInfoFg),
-        T::StatusInfoBg => Status(Info, 3),
+        T::StatusInfoText => Status(Info, 11),
+        T::StatusInfoOnNeutral => Same(T::StatusInfoText),
+        T::StatusInfoSoft => Status(Info, 3),
         T::StatusInfoBorder => Status(Info, 7),
         T::StatusInfoSolid => Status(Info, 9),
         T::StatusInfoSolidHover => Status(Info, SOLID_HOVER),
@@ -342,31 +379,26 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::StateSelected => Anchored(pick(6, 5)),
         T::StateSelectedHover => StateVariant { base: T::StateSelected, step: pick(7, 6) },
         T::StateDisabledFill => Same(T::SurfacePanel),
-        T::StateTextSelection => Faded(T::AccentSolid, 0x46),
+        T::StateTextSelection => Faded(T::AccentIndicator, 0x46),
         T::StateTextSelectionInk => Same(T::TextNormal),
         T::StateMatch => Faded(T::DataYellow, 0x5a),
         T::StateMatchCurrent => Faded(T::StatusWarnSolid, 0x6e),
         T::StateStripe => Faded(T::StateHover, 0x40),
         T::OverlayStroke => Accent(9),
         T::OverlayCursor => Same(T::OverlayStroke),
-        T::OverlayLine => Same(T::AccentSolid),
+        T::OverlayLine => Same(T::AccentIndicator),
         T::OverlayGhost => Same(T::OverlayLine),
         T::OverlayCaret => Same(T::OverlayStroke),
         T::OverlayHalo => Fixed(Rgba::BLACK.with_alpha(alpha(0.6))),
         T::OverlayHandleFill => Fixed(Rgba::WHITE),
-        T::OverlayHandleStroke => Same(T::AccentSolid),
+        T::OverlayHandleStroke => Same(T::AccentIndicator),
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
-        // The live line of a guide drag is dark grey in both modes, as in PhotoCraft (photocraft#19591).
-        T::OverlayGuideDrag => Fixed(Rgba::rgb(0x33, 0x33, 0x33)),
-        // A selected guide is pure blue in both modes, as in PhotoCraft, not the theme's accent (photocraft#19592).
-        T::OverlayGuideSelected => Fixed(Rgba::rgb(0x00, 0x00, 0xff)),
         // Drawn over the document, not the panel, so one colour in both modes (PhotoCraft's default).
         T::OverlayGrid => Fixed(Rgba::rgb(0x8c, 0x8c, 0x8c)),
         T::OverlayCheckerLight => Fixed(Rgba::rgb(0xfa, 0xfa, 0xfa)),
         T::OverlayCheckerDark => Fixed(Rgba::rgb(0xd6, 0xd6, 0xd6)),
-        T::OverlayTrail => Faded(T::AccentSolid, 0x6e),
         T::DataSeries0 => series(0),
         T::DataSeries1 => series(1),
         T::DataSeries2 => series(2),
@@ -384,26 +416,13 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::DataMagenta => Fixed(Rgba::rgb(230, 0, 160)),
         T::DataYellow => Fixed(Rgba::rgb(240, 220, 0)),
         T::DataScope => Fixed(Rgba::rgb(0x28, 0x28, 0x28)),
-        T::DataBackdrop => Faded(T::TextMuted, 0x80),
-        T::DataSelection => Faded(T::AccentSolid, 0x59),
-        // A muted lavender under light caption text, the same in every theme and mode: a clip body is data, not chrome.
-        T::DataClipCaption => Fixed(Rgba::rgb(0x6b, 0x4f, 0x8f)),
-        T::DataClipCaptionSelected => Fixed(Rgba::rgb(0x8c, 0x6c, 0xb4)),
-        T::DataClipNeutral => Same(T::SurfaceRaised),
-        T::DataPaneGap => Fixed(Rgba::BLACK),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
-        T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
-        // A dialog's close square is a clear red in every theme, lighter than the window caption's.
-        T::CaptionDialogClose => Fixed(Rgba::rgb(0xe7, 0x3b, 0x3b)),
-        T::CaptionDialogClosePressed => Faded(T::CaptionDialogClose, CAPTION_CLOSE_PRESSED_ALPHA),
-        // White on the close red in every theme; the contrast pass keeps it at 3:1 on a pinned red.
-        T::CaptionDialogCloseText => Fixed(Rgba::WHITE),
-        T::CaptionDisc => Faded(T::TextNormal, CAPTION_DISC_ALPHA),
-        T::CaptionInactive => Same(T::TextFaint),
-        T::CaptionPressed => Same(T::TextMuted),
-        T::EdgeLight => Lighting(BEVEL_LIT),
-        T::EdgeDark => Lighting(-BEVEL_SHADED),
+        T::BevelLight => Lighting(BEVEL_LIT),
+        // Windows 2000's 3DLIGHT is its face colour; a theme with a lighter one (Windows 98's) pins it.
+        T::BevelMidlight => Same(T::SurfacePanel),
+        T::BevelShadow => Lighting(-BEVEL_SHADED),
+        T::BevelDark => Lighting(-BEVEL_DARK),
     }
 }
 
@@ -472,12 +491,12 @@ const MARK_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token
 const HALO_BGS: &[Bg] = &[HaloOver(Rgba::BLACK), HaloOver(Rgba::WHITE)];
 
 /// Every contrast pair, in the order the contrast pass fixes them: fills that serve as
-/// backgrounds later (state fills, `accent.solid`) come before the text drawn on them.
+/// backgrounds later (state fills, `accent.indicator`) come before the text drawn on them.
 pub(super) const RULES: &[PairRule] = &[
     rule(&[T::LineFocus], FOCUS_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
-    rule(&[T::AccentSolid], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    rule(&[T::AccentIndicator], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     // The outline of a selected or on control is a state cue: Standard keeps PhotoCraft's translucent
-    // one. Unpinned, it is the final `accent.solid`.
+    // one. Unpinned, it is the final `accent.indicator`.
     rule(&[T::AccentBorder], CONTROL_BGS, STATE_CUE_MIN.0, STATE_CUE_MIN.1),
     rule(&[T::LineMark], MARK_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
@@ -485,26 +504,37 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextOnSelected], SELECTED_BGS, TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::TextOnInverse], &[Token(T::SurfaceInverse)], TEXT_MIN.0, TEXT_MIN.1),
-    // The close x of a flat dialog title is a control's glyph on the close red.
-    rule(&[T::CaptionDialogCloseText], &[Token(T::CaptionDialogClose)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::AccentText], CONTROL_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // After `accent.text`, which it starts from.
     rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], TEXT_MIN.0, TEXT_MIN.1),
     // High contrast only: where the text reaches no further than white, the soft fill moves.
     PairRule { on_solid: true, ..rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], 0.0, TEXT_MIN.1) },
     rule(&[T::StatusGoodOnNeutral, T::StatusWarnOnNeutral, T::StatusBadOnNeutral, T::StatusInfoOnNeutral], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
-    rule(&[T::StatusGoodFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusGoodBg)], TEXT_MIN.0, TEXT_MIN.1),
-    rule(&[T::StatusWarnFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusWarnBg)], TEXT_MIN.0, TEXT_MIN.1),
-    rule(&[T::StatusBadFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusBadBg)], TEXT_MIN.0, TEXT_MIN.1),
-    rule(&[T::StatusInfoFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusInfoBg)], TEXT_MIN.0, TEXT_MIN.1),
+    rule(&[T::StatusGoodText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusGoodSoft)], TEXT_MIN.0, TEXT_MIN.1),
+    rule(&[T::StatusWarnText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusWarnSoft)], TEXT_MIN.0, TEXT_MIN.1),
+    rule(&[T::StatusBadText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusBadSoft)], TEXT_MIN.0, TEXT_MIN.1),
+    rule(&[T::StatusInfoText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusInfoSoft)], TEXT_MIN.0, TEXT_MIN.1),
+    // The check, dash and dot marks are graphics, not text: the non-text minimum.
     PairRule {
         on_solid: true,
-        ..rule(&[T::TextOnAccent], &[Token(T::AccentSolid), Token(T::AccentHover), Token(T::AccentPressed)], TEXT_MIN.0, TEXT_MIN.1)
+        ..rule(
+            &[T::TextOnAccentIndicator],
+            &[Token(T::AccentIndicator), Token(T::AccentIndicatorHover), Token(T::AccentIndicatorPressed)],
+            NON_TEXT_MIN.0,
+            NON_TEXT_MIN.1,
+        )
     },
-    // After every rule that moves `accent.solid`, which `accent.strong` starts from.
-    PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrong)], TEXT_MIN.0, TEXT_MIN.1) },
-    // After the rule on `accent.strong`, which the variants start from.
-    PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrongHover), Token(T::AccentStrongPressed)], TEXT_MIN.0, TEXT_MIN.1) },
+    // After every rule that moves `accent.indicator`, which `accent.fill` starts from.
+    PairRule { on_solid: true, ..rule(&[T::TextOnAccentFill], &[Token(T::AccentFill)], TEXT_MIN.0, TEXT_MIN.1) },
+    // After the rule on `accent.fill`, which the variants start from.
+    PairRule { on_solid: true, ..rule(&[T::TextOnAccentFill], &[Token(T::AccentFillHover), Token(T::AccentFillPressed)], TEXT_MIN.0, TEXT_MIN.1) },
+    // The primary pair after the fill pair it follows, in the same two steps, so a theme that sets no primary role
+    // gets the fill pair's values.
+    PairRule { on_solid: true, ..rule(&[T::TextOnPrimary], &[Token(T::SurfacePrimary)], TEXT_MIN.0, TEXT_MIN.1) },
+    PairRule {
+        on_solid: true,
+        ..rule(&[T::TextOnPrimary], &[Token(T::SurfacePrimaryHover), Token(T::SurfacePrimaryPressed)], TEXT_MIN.0, TEXT_MIN.1)
+    },
     PairRule {
         on_solid: true,
         ..rule(

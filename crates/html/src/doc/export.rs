@@ -340,29 +340,40 @@ fn spacing_css(s: &Spacing) -> Vec<String> {
     css
 }
 
-/// A paragraph's ` style="…"` attribute (empty when it has nothing to say): its alignment, with
-/// `spaced` its spacing and indents, a page break before it and its shading.
-fn para_attrs(p: &Para, spaced: bool) -> String {
+/// A full page keeps the direct left indent of an ordinary body paragraph. A fragment
+/// carries all its paragraph spacing.
+fn block_paragraph_spacing(p: &Para, depth: usize, spaced: bool) -> Option<Spacing> {
+    match (spaced, depth, p.kind) {
+        (true, _, _) => Some(p.spacing),
+        (false, 0, Kind::Normal) => Some(Spacing { left: p.spacing.left, ..Spacing::default() }),
+        _ => None,
+    }
+}
+
+/// A paragraph's ` style="…"` attribute: alignment, selected spacing, page break and shading.
+fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
     let mut css: Vec<String> = Vec::new();
     if let Some(a) = align_css(p.align) {
         css.push(a.to_string());
     }
-    if spaced {
-        css.extend(spacing_css(&p.spacing));
+    if let Some(spacing) = spacing {
+        css.extend(spacing_css(spacing));
     }
     if p.page_break {
         css.push("break-before:page;page-break-before:always".to_string());
     }
     if let Some(bg) = p.extra.as_ref().and_then(|x| x.shading) {
         css.push(format!("background-color:#{}", bg.hex()));
+    } else if p.extra.as_ref().is_some_and(|x| x.shading_auto) {
+        css.push("background-color:transparent".to_string());
     }
     if css.is_empty() { String::new() } else { format!(" style=\"{}\"", css.join(";")) }
 }
 
-/// A paragraph, heading or rule as HTML, with `spaced` keeping its spacing and indents.
-fn para_html(p: &Para, spaced: bool) -> String {
+/// A paragraph, heading or rule as HTML.
+fn para_html(p: &Para, spacing: Option<&Spacing>) -> String {
     let body = inlines_html(&p.inlines);
-    let attrs = para_attrs(p, spaced);
+    let attrs = para_attrs(p, spacing);
     match p.kind {
         Kind::Heading(n) => format!("<h{n}{attrs}>{body}</h{n}>", n = n.clamp(1, 6)),
         Kind::Title => format!("<h1{attrs}>{body}</h1>"),
@@ -526,7 +537,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.2) {
                             break;
                         }
-                        out.push_str(&para_html(q, false));
+                        out.push_str(&para_html(q, None));
                         i += 1;
                         continue;
                     };
@@ -558,7 +569,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         top.2 = true;
                     }
                     let body = inlines_html(&q.inlines);
-                    let attrs = para_attrs(q, false);
+                    let attrs = para_attrs(q, None);
                     out.push_str(&format!("<li{attrs}>{body}"));
                     i += 1;
                 }
@@ -570,11 +581,11 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
             FBlock::Para(p) if p.kind == Kind::Code => {
                 // One `<pre>` per run of code paragraphs whose attributes match: they share the
                 // `<pre>`'s shading, so a different background starts a new block.
-                let attrs = para_attrs(p, false);
+                let attrs = para_attrs(p, None);
                 out.push_str(&format!("<pre{attrs}><code>"));
                 let mut first = true;
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
-                    if q.kind != Kind::Code || q.list.is_some() || para_attrs(q, false) != attrs {
+                    if q.kind != Kind::Code || q.list.is_some() || para_attrs(q, None) != attrs {
                         break;
                     }
                     if !first {
@@ -592,14 +603,15 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                     if q.kind != Kind::Quote || q.list.is_some() {
                         break;
                     }
-                    out.push_str(&para_html(&Para { kind: Kind::Normal, ..q.clone() }, false));
+                    out.push_str(&para_html(&Para { kind: Kind::Normal, ..q.clone() }, None));
                     out.push('\n');
                     i += 1;
                 }
                 out.push_str("</blockquote>\n");
             }
             FBlock::Para(p) => {
-                out.push_str(&para_html(p, spaced));
+                let spacing = block_paragraph_spacing(p, depth, spaced);
+                out.push_str(&para_html(p, spacing.as_ref()));
                 out.push('\n');
                 i += 1;
             }
@@ -656,4 +668,46 @@ pub fn export_flow(flow: &Flow, lang: &str) -> String {
     blocks_html(&flow.blocks, &mut out, 0, false);
     out.push_str("</body>\n</html>\n");
     out
+}
+
+#[cfg(test)]
+mod paragraph_shading {
+    use super::*;
+    use craft_wordmodel::Rgb;
+    use craft_wordmodel::props::ParaProps;
+
+    fn paragraph(text: &str, kind: Kind, shading: Option<Rgb>, shading_auto: bool) -> FBlock {
+        FBlock::Para(Para {
+            kind,
+            inlines: vec![Inline::Text(text.into(), Fmt::default())],
+            extra: Some(Box::new(ParaProps { shading, shading_auto, ..Default::default() })),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn paragraph_no_fill_overrides_code_background_without_merging_neighbors() {
+        // Original public-model input; no rendered document or application oracle.
+        let color = Rgb(0x24, 0x8a, 0xb6);
+        let ordinary = Flow { blocks: vec![paragraph("ordinary", Kind::Code, None, false)], ..Default::default() };
+        assert!(export_flow(&ordinary, "en").contains("<pre><code>ordinary</code></pre>"));
+        let fixed = Flow { blocks: vec![paragraph("fixed", Kind::Code, Some(color), true)], ..Default::default() };
+        assert!(export_flow(&fixed, "en").contains(&format!("<pre style=\"background-color:#{}\"><code>fixed</code></pre>", color.hex())));
+        let flow = Flow {
+            blocks: vec![
+                paragraph("before", Kind::Code, None, false),
+                paragraph("clear one", Kind::Code, None, true),
+                paragraph("clear two", Kind::Code, None, true),
+                paragraph("fixed", Kind::Code, Some(color), true),
+                paragraph("after", Kind::Code, None, false),
+                paragraph("plain clear", Kind::Normal, None, true),
+            ],
+            ..Default::default()
+        };
+        let out = export_flow(&flow, "en");
+        assert!(out.contains("<pre style=\"background-color:transparent\"><code>clear one\nclear two</code></pre>"), "{out}");
+        assert!(out.contains("<pre><code>before</code></pre>") && out.contains("<pre><code>after</code></pre>"), "{out}");
+        assert_eq!(out.matches("<pre").count(), 4, "only matching paragraph backgrounds share a pre: {out}");
+        assert!(out.contains("<p style=\"background-color:transparent\">plain clear</p>"), "{out}");
+    }
 }

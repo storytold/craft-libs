@@ -150,6 +150,7 @@ fn refused_host_batch_restores_the_whole_form_including_hidden_noise() {
             ("resample".to_owned(), json!(Resample::PreserveDetails)),
             ("noise".to_owned(), json!(50)),
             ("width".to_owned(), json!(320)),
+            ("unit".to_owned(), json!("centimetres")),
             ("unknown".to_owned(), json!(true)),
         ];
         assert!(host.borrow_mut().set_json_fields(fixture.ctx(), id, &changes).is_err());
@@ -158,6 +159,9 @@ fn refused_host_batch_restores_the_whole_form_including_hidden_noise() {
         host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::PreserveDetails)).unwrap();
         fixture.settle();
         assert_eq!(fields(&host, id)["noise"], 10, "the inactive pre-batch draft also rolls back");
+        let resample = fixture.by_label("Resample").expect("the Resample checkbox");
+        fixture.click(&resample).settle();
+        assert_eq!(fields(&host, id)["unit"], "inches", "the refused unit must not become the last physical unit");
     }
 }
 
