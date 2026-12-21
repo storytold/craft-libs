@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: A hovered value row leaves an arrow to a command scoped around the focus
+
+- A slider or value field that takes Up and Down by hover (`ScalarKeyTrigger::HoveredOrFocused`) no longer takes them from an enabled command bound to the key in a scope around the focused control.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

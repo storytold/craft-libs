@@ -529,7 +529,8 @@ pub(crate) fn focus_in_modal_dialog(ctx: &Context) -> bool {
 
 /// Routes each plain or Shift Up and Down press of the batch to the scalar row the router chooses (`scalar::choose`):
 /// the row takes it as a scalar move, and no other route sees it. Interest comes from real components in last pass's
-/// draw order, never from a synthetic focus stop. Returns which presses the row took; empty when no row was declared.
+/// draw order, never from a synthetic focus stop. A row chosen by hover leaves a press to the enabled command a scope
+/// around the focus binds it to. Returns which presses the row took; empty when no row was declared.
 fn route_scalar_rows(
     ctx: &Context,
     rows: &[scalar::ScalarRow],
@@ -541,13 +542,18 @@ fn route_scalar_rows(
 ) -> Vec<bool> {
     let mut owned = if rows.is_empty() { Vec::new() } else { vec![false; batch.presses.len()] };
     let Some(row) = scalar::choose(ctx, rows, target, press_captured) else { return owned };
+    let hovered = !scalar::is_focused(&row, target);
     for (at, press) in batch.presses.iter().enumerate() {
         let movement = match press.key {
             Key::Up => NavMove::Up,
             Key::Down => NavMove::Down,
             _ => continue,
         };
-        if press.canvas || !(press.mods.is_none() || press.mods == Mods::SHIFT) || batch.claimed.contains(&Chord::new(press.mods, press.key)) {
+        let chord = Chord::new(press.mods, press.key);
+        if press.canvas || !(press.mods.is_none() || press.mods == Mods::SHIFT) || batch.claimed.contains(&chord) {
+            continue;
+        }
+        if hovered && commands::binds_scoped(ctx, &chord) {
             continue;
         }
         let modifiers = MoveMods::new(press.mods == Mods::SHIFT, false, MoveMods::PLAIN.by);
