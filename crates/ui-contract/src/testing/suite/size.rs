@@ -53,7 +53,8 @@ impl Shot {
 
     /// The text run at `run` stays in its part: it lies in what the story shows, or a scroll region's view cuts it. A
     /// run in a scroll region's content shows through the region's view, so it stays in its part when the whole run
-    /// lies in the content, which scrolls, and what the view shows of it in what the story shows. A run painted under
+    /// lies in the content, which scrolls, and what the view shows of it in what the story shows; the region is the one
+    /// whose view holds the run's clip. A run painted under
     /// an empty clip is not shown at all (a bar member its view cuts moves to the overflow menu), so it cuts nothing.
     fn keeps(&self, run: Rect, clip: Rect) -> bool {
         !clip.is_positive()
@@ -61,7 +62,9 @@ impl Shot {
             || self
                 .scrolls
                 .iter()
-                .filter(|region| region.content.intersects(run))
+                // The run's own region: its content holds the run and its view holds the clip the run was painted
+                // under, so a body run scrolled under a header does not count against the header's strip region.
+                .filter(|region| region.content.intersects(run) && inside(clip, region.view))
                 .min_by(|a, b| a.content.area().total_cmp(&b.content.area()))
                 .is_some_and(|region| {
                     let seen = run.intersect(region.view);

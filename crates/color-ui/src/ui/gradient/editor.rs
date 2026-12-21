@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::ui::{ColorPicker, ScreenPickGesture};
+use crate::ui::{ColorPicker, ScreenPickGesture, ShownSpace};
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
@@ -64,6 +64,10 @@ pub struct GradientEditorOutput<P = ()> {
     pub screen_pick: Option<ScreenPickGesture>,
     /// The selection after this pass.
     pub selected: Option<StopRef>,
+    /// The space the user switched the popover picker to this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched the popover picker to this pass.
+    pub model: Option<&'static str>,
 }
 
 impl<P> Outcome for GradientEditorOutput<P> {
@@ -318,6 +322,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             let mut now_selected = bar.select.unwrap_or(held);
             let mut color_requested = bar.color_requested;
             let mut screen_pick = None;
+            let (mut space, mut model) = (None, None);
             if let Some(now) = stops.reborrow().read(cx).and_then(|stops| stops.same().cloned()) {
                 let mut row = Row {
                     words: &words,
@@ -337,6 +342,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 let report = row.show(ui, cx, &now, now_selected, &edit.response);
                 color_requested = report.color_requested;
                 screen_pick = report.screen_pick;
+                (space, model) = (report.space, report.model);
                 if let Some(select) = report.select {
                     now_selected = select;
                 }
@@ -359,16 +365,20 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     None => cx.memory::<Selection>().0 = now_selected,
                 }
             }
-            (edit, bar.dropped, screen_pick, now_selected)
+            (edit, bar.dropped, screen_pick, now_selected, space, model)
         });
         match shown.inner {
-            Some((edit, dropped, screen_pick, selected)) => GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected },
+            Some((edit, dropped, screen_pick, selected, space, model)) => {
+                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space, model }
+            }
             None => GradientEditorOutput {
                 edit: EditResponse::lifted(shown.output, EditEvents::new(), None),
                 color_requested: None,
                 dropped: None,
                 screen_pick: None,
                 selected: None,
+                space: None,
+                model: None,
             },
         }
     }
