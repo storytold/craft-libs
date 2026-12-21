@@ -1214,6 +1214,9 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         }
     }
     w.close_ins(&mut body);
+    if w.has_pending_replies() {
+        return Err("ODT: pending comment replies were not serialized".into());
+    }
     let tracked = if w.regions.is_empty() && !doc.settings.track_changes {
         String::new()
     } else {

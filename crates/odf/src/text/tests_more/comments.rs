@@ -277,3 +277,107 @@ fn cross_paragraph_comment_writes_replies_after_end_paragraph() {
     assert_eq!(got[1].4.as_deref(), Some("Across"));
     assert_eq!(got[1].5, "After end");
 }
+
+#[test]
+fn comment_ending_in_covered_cell_preserves_replies() {
+    use craft_wordmodel::props::{CellProps, VMerge};
+    use craft_wordmodel::table::{Cell, Row, Table};
+
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Merged root");
+    let r_part = comment_part(&mut d, &mut next_part, "Merged reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let t1 = format!("Start {OBJ}here");
+    let p1 = Paragraph {
+        runs: vec![Run { len: t1.len(), props: Default::default() }],
+        text: t1,
+        objects: vec![InlineObject::CommentStart { id: 0 }],
+        ..Default::default()
+    };
+    let t2 = format!("hidden{OBJ}");
+    let p2 = Paragraph {
+        runs: vec![Run { len: t2.len(), props: Default::default() }],
+        text: t2,
+        objects: vec![InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    let table = Table {
+        grid: vec![200.0],
+        rows: vec![
+            Row {
+                cells: vec![Cell {
+                    props: CellProps { span: 1, vmerge: VMerge::Restart, ..Default::default() },
+                    blocks: vec![Arc::new(Block::Para(p1))],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Row {
+                cells: vec![Cell {
+                    props: CellProps { span: 1, vmerge: VMerge::Continue, ..Default::default() },
+                    blocks: vec![Arc::new(Block::Para(p2))],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Table(table)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    assert!(xml.contains("Merged root"), "{xml}");
+    assert!(xml.contains("Merged reply"), "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].4.as_deref(), Some("Merged root"));
+    assert_eq!(got[1].5, "Merged reply");
+}
+
+#[test]
+fn table_cell_comment_writes_replies_after_parent_end() {
+    use craft_wordmodel::props::CellProps;
+    use craft_wordmodel::table::{Cell, Row, Table};
+
+    let mut d = Document::default();
+    let mut next_part = 1;
+    let p_part = comment_part(&mut d, &mut next_part, "Cell root");
+    let r_part = comment_part(&mut d, &mut next_part, "Cell reply");
+    d.comments.insert(0, Comment { author: "Alice".into(), part: p_part, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Bob".into(), parent: Some(0), part: r_part, ..Default::default() });
+
+    let txt = format!("In {OBJ}cell{OBJ}.");
+    let p = Paragraph {
+        runs: vec![Run { len: txt.len(), props: Default::default() }],
+        text: txt,
+        objects: vec![InlineObject::CommentStart { id: 0 }, InlineObject::CommentEnd { id: 0 }],
+        ..Default::default()
+    };
+    let table = Table {
+        grid: vec![200.0],
+        rows: vec![Row {
+            cells: vec![Cell { props: CellProps { span: 1, ..Default::default() }, blocks: vec![Arc::new(Block::Para(p))], ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    d.body.push(Arc::new(Block::Table(table)));
+
+    let odt = export(&d).unwrap();
+    let xml = entry(&odt, "content.xml");
+    let end = xml.find(r#"<office:annotation-end office:name="__Annotation__0"/>"#).unwrap();
+    let reply = xml.find("Cell reply").unwrap();
+    assert!(end < reply, "{xml}");
+
+    let back = import(&odt).unwrap();
+    let got = comments(&back);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].4.as_deref(), Some("Cell root"));
+    assert_eq!(got[1].5, "Cell reply");
+}

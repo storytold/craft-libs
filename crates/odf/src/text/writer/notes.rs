@@ -3,7 +3,8 @@
 
 use super::{FBlock, Fmt, Inline, Writer, model, x};
 
-/// Comments in `blocks` that have an `Inline::CommentEnd` (body paragraphs and table cells).
+/// Comments in `blocks` that have an `Inline::CommentEnd` (body paragraphs, notes, and emitted
+/// table cells, skipping covered cells of merged tables).
 pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::HashSet<u32> {
     fn walk(blocks: &[FBlock], depth: usize, ends: &mut std::collections::HashSet<u32>) {
         if depth > model::MAX_DEPTH {
@@ -13,16 +14,21 @@ pub(in crate::text) fn comment_ends(blocks: &[FBlock]) -> std::collections::Hash
             match b {
                 FBlock::Para(p) => {
                     for i in &p.inlines {
-                        if let Inline::CommentEnd(id) = i {
-                            ends.insert(*id);
+                        match i {
+                            Inline::CommentEnd(id) => {
+                                ends.insert(*id);
+                            }
+                            Inline::Note { blocks, .. } => walk(blocks, depth + 1, ends),
+                            _ => {}
                         }
                     }
                 }
-                FBlock::Table(t) => {
-                    for c in t.rows.iter().flatten() {
+                FBlock::Table(t) if depth < model::MAX_DEPTH => {
+                    for c in t.rows.iter().flatten().filter(|c| !c.covered) {
                         walk(&c.blocks, depth + 1, ends);
                     }
                 }
+                FBlock::Table(_) => {}
             }
         }
     }
@@ -55,6 +61,10 @@ impl Writer {
         }
         self.comment(id, &reply, out);
         *prev_space = false;
+    }
+
+    pub(in crate::text) fn has_pending_replies(&self) -> bool {
+        !self.pending_replies.is_empty()
     }
 
     /// Write `<office:annotation-end>` for `id` and flush any replies held for its thread.
