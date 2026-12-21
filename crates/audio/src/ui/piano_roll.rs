@@ -27,9 +27,9 @@ use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse, NudgeMods};
 use craft_ui::style::{ComponentStyle, DataColor, RuleKind, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
+use egui::{CornerRadius, Pos2, Rangef, Rect, Response, Vec2, pos2};
 
-use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, is_black, note_name};
+use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, is_black, note_name, row_edge};
 
 /// The most cells a Paint drag places in one pass, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
@@ -254,6 +254,8 @@ struct Rows {
     lo: u8,
     /// The highest key.
     hi: u8,
+    /// Whether the gutter's range takes the entire height of the pitch grid.
+    fitted: bool,
 }
 
 impl Rows {
@@ -267,6 +269,17 @@ impl Rows {
     fn key_at(&self, y: f32) -> u8 {
         let key = (self.top_key - (y - self.top) / self.height).ceil();
         if key.is_finite() { key.clamp(f32::from(self.lo), f32::from(self.hi)) as u8 } else { self.hi }
+    }
+
+    /// The visible portion of a key. Check the pitch first in a fitted grid, since a rounded
+    /// edge could otherwise reveal a sliver of the adjacent hidden note.
+    fn span(&self, key: u8, area: Rangef) -> Option<Rangef> {
+        if self.fitted && !(self.lo..=self.hi).contains(&key) {
+            return None;
+        }
+        let top = self.y_of(key);
+        let span = Rangef::new(top.max(area.min), (top + self.height).min(area.max));
+        (span.max > span.min).then_some(span)
     }
 
     /// How many rows `height` points show.
@@ -301,16 +314,12 @@ struct Layout {
 }
 
 impl Layout {
-    /// The rect of `note` on the rows, unclipped.
-    fn note_rect(&self, note: &PianoNote, axis: &TimeAxis) -> Rect {
-        let left = self.grid.left();
-        let top = self.rows.y_of(note.key);
-        Rect::from_min_max(pos2(axis.x_of(note.start, left), top), pos2(axis.x_of(note.start + note.len, left), top + self.rows.height))
-    }
-
     /// The part of `note` that shows in the grid; none for a note out of view.
     fn shown(&self, note: &PianoNote, axis: &TimeAxis) -> Option<Rect> {
-        Some(self.note_rect(note, axis).intersect(self.grid)).filter(|rect| rect.is_positive())
+        let y = self.rows.span(note.key, self.grid.y_range())?;
+        let left = self.grid.left();
+        let rect = Rect::from_min_max(pos2(axis.x_of(note.start, left), y.min), pos2(axis.x_of(note.start + note.len, left), y.max));
+        Some(rect.intersect(self.grid)).filter(|rect| rect.is_positive())
     }
 }
 
@@ -446,6 +455,7 @@ struct Events {
     context: Option<(Option<u64>, Pos2)>,
     activate: Option<(Tick, u8)>,
     key_height: Option<f32>,
+    release_keyboard: bool,
     ruler: Option<TimelineRulerResponse>,
     lane_corner: Option<ButtonOutput>,
 }
@@ -493,6 +503,12 @@ pub struct PianoRoll<'a> {
     /// `size.plot.key_row`.
     #[prop]
     key_height: f32,
+    /// Fit every key in the gutter's range to the grid, even below the ordinary minimum row height.
+    /// The bound top key and `key_height` keep their free-scroll values. On a vertical wheel,
+    /// row zoom or a cursor move beyond the range, resume free scrolling over all MIDI keys when
+    /// [`PianoRollOutput::release_keyboard`] is set.
+    #[prop]
+    fit_keyboard: bool,
     /// The keys of the scale, from C, shaded in the rows.
     #[prop]
     scale: Option<[bool; 12]>,
@@ -575,6 +591,7 @@ impl<'a> PianoRoll<'a> {
             edit_keys: EditKeys::Own,
             cursor_mods: NO_ALT,
             key_height: f32::NAN,
+            fit_keyboard: false,
             scale: None,
             scale_root: None,
             range: None,
@@ -612,10 +629,11 @@ impl<'a> PianoRoll<'a> {
     }
 
     /// Hands the gutter the rows this pass places keys with, so its keys stand level with the notes.
-    fn feed_gutter(&mut self, style: &PianoRollStyle) {
+    fn feed_gutter(&mut self, grid: Rows) {
         let rows = PitchRows {
-            top_key: self.shown_top(),
-            key_height: self.row_height(style),
+            top_key: grid.top_key,
+            key_height: grid.height,
+            fitted: grid.fitted,
             keys: self.key_range(),
             scale: self.scale.filter(|_| self.scale_root.is_some()),
         };
@@ -663,6 +681,12 @@ impl<'a> PianoRoll<'a> {
         if self.key_height.is_nan() { style.row_height } else { self.key_height.clamp(style.row_least, style.row_most.max(style.row_least)) }
     }
 
+    /// The ordinary rows, also used when leaving a temporarily fitted range.
+    fn free_rows(&self, style: &PianoRollStyle) -> Rows {
+        let range = if self.fit_keyboard { 0..=127 } else { self.key_range() };
+        Rows { top: 0.0, top_key: self.shown_top(), height: self.row_height(style), lo: *range.start(), hi: *range.end(), fitted: false }
+    }
+
     fn layout(&self, rect: Rect, style: &PianoRollStyle) -> Layout {
         let lane_height = if self.levels.is_some() { style.lane.min(rect.height()) } else { 0.0 };
         let rows_bottom = rect.bottom() - lane_height;
@@ -673,14 +697,23 @@ impl<'a> PianoRoll<'a> {
         let grid = Rect::from_min_max(pos2(split, rows_top), pos2(rect.right(), rows_bottom));
         let lane = self.levels.as_ref().map(|_| Rect::from_min_max(pos2(split, rows_bottom), pos2(rect.right(), rect.bottom())));
         let corner = self.levels.as_ref().map(|_| Rect::from_min_max(pos2(rect.left(), rows_bottom), pos2(split, rect.bottom())));
-        let range = self.key_range();
-        let rows = Rows { top: grid.top(), top_key: self.shown_top(), height: self.row_height(style), lo: *range.start(), hi: *range.end() };
+        let rows = if self.fit_keyboard {
+            let range = self.key_range();
+            let (lo, hi) = (*range.start(), *range.end());
+            let height = grid.height().max(f32::EPSILON) / (f32::from(hi - lo) + 1.0);
+            Rows { top: grid.top(), top_key: f32::from(hi), height, lo, hi, fitted: true }
+        } else {
+            Rows { top: grid.top(), ..self.free_rows(style) }
+        };
         Layout { ruler, gutter, grid, lane, corner, rows }
     }
 
     /// The top key that answers `show_keys`: the keys centred in the rows, or the highest at the top when they are
     /// more than the rows show; none without a request.
     fn requested_top(&self, layout: &Layout) -> Option<f32> {
+        if self.fit_keyboard {
+            return None;
+        }
         let wanted = self.show_keys.as_ref()?;
         let rows = layout.rows;
         let (lo, hi) = ((*wanted.start()).max(rows.lo), (*wanted.end()).min(rows.hi));
@@ -1062,8 +1095,10 @@ impl<'a> PianoRoll<'a> {
     /// zoom stay the view's. `take_wheel` gives a pass's wheel once, so a pass the frame runs again scrolls nothing.
     fn wheel(&mut self, cx: &mut Cx<'_, Self>, layout: &Layout, style: &PianoRollStyle) {
         let Some(wheel) = cx.take_wheel() else { return };
-        let rows = layout.rows;
-        if wheel.zoom.is_finite() && wheel.zoom > 0.0 && wheel.zoom != 1.0 {
+        let rows = self.free_rows(style);
+        let zooming = wheel.zoom.is_finite() && wheel.zoom > 0.0 && wheel.zoom != 1.0;
+        self.out.release_keyboard = self.fit_keyboard && (zooming || wheel.scroll.y != 0.0);
+        if zooming {
             let next = (rows.height * wheel.zoom).clamp(style.row_least, style.row_most);
             if next != rows.height {
                 self.out.key_height = Some(next);
@@ -1099,7 +1134,8 @@ impl<'a> PianoRoll<'a> {
         let mut anchor = held_anchor;
         let mut at = start;
         // The whole key range, top key first: `Up` steps to the entry before, a higher key.
-        let rows: Vec<u8> = self.key_range().rev().collect();
+        let pitches = if self.fit_keyboard { 0..=127 } else { self.key_range() };
+        let rows: Vec<u8> = pitches.rev().collect();
         let step =
             |from: (Tick, u8), mv: CellMove, times: usize| (0..times).fold(from, |at, _| cell_cursor::step(at.0, at.1, mv, &*divisions, &rows));
         let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
@@ -1177,11 +1213,15 @@ impl<'a> PianoRoll<'a> {
             if let Some(cursor) = self.cursor.as_mut() {
                 let _ = cursor.reborrow().write(cx, &EditEvent::set(Mixed::Same(start), at, Arc::from(""), None));
             }
-            // The least scroll that keeps the cursor's row in view.
-            let rows = layout.rows;
-            let key = f32::from(at.1);
-            let top = rows.top_key.max(key).min(key + rows.visible(layout.grid.height()) - 1.0);
-            self.set_top(cx, top);
+            // In-range moves leave the stored free-scroll position untouched. A step off the
+            // end of a fitted keyboard reveals the new pitch at the ordinary row height.
+            if !self.fit_keyboard || !self.key_range().contains(&at.1) {
+                self.out.release_keyboard |= self.fit_keyboard;
+                let rows = if self.fit_keyboard { self.free_rows(cx.style) } else { layout.rows };
+                let key = f32::from(at.1);
+                let top = rows.top_key.max(key).min(key + rows.visible(layout.grid.height()) - 1.0);
+                self.set_top(cx, top);
+            }
         }
         if anchor != held_anchor
             && let Some(bind) = self.cursor_anchor.as_mut()
@@ -1334,9 +1374,9 @@ impl<'a> PianoRoll<'a> {
                 });
             }
             if self.selection.contains(&note.id) {
-                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
+                draw.stroke(&shape, row_edge(draw, self.fit_keyboard, rect, StrokeWidth::Medium), style.selected);
             } else {
-                draw.stroke(&shape, StrokeWidth::Hairline, style.outline);
+                draw.stroke(&shape, row_edge(draw, self.fit_keyboard, rect, StrokeWidth::Hairline), style.outline);
             }
         }
         // A held resize changes no note yet: each note it holds shows its new length see-through over the note.
@@ -1346,7 +1386,7 @@ impl<'a> PianoRoll<'a> {
                 let Some(rect) = layout.shown(&resized, axis) else { continue };
                 let shape = PaintShape::Rect(rect, square);
                 draw.faded(Opacity::TINT, |draw| draw.fill(&shape, channel.unwrap_or(style.note)));
-                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
+                draw.stroke(&shape, row_edge(draw, self.fit_keyboard, rect, StrokeWidth::Medium), style.selected);
             }
         }
     }
@@ -1473,6 +1513,11 @@ pub struct PianoRollOutput {
     pub activate: Option<(Tick, u8)>,
     /// The row height the Alt zoom wheel asks for, held to the key row's zoom range.
     pub key_height: Option<f32>,
+    /// The vertical wheel, row zoom or keyboard cursor asked to leave the fitted keyboard.
+    /// Show the full MIDI range without `fit_keyboard` on the next pass.
+    pub release_keyboard: bool,
+    rows: Rows,
+    grid_y: Rangef,
     /// What the ruler over the grid reported, when the roll shows one.
     pub ruler: Option<TimelineRulerResponse>,
     /// What the button in the lane's corner reported, when the roll shows one; the host opens its menu from it.
@@ -1480,10 +1525,52 @@ pub struct PianoRollOutput {
 }
 
 impl PianoRollOutput {
-    fn of(response: Response, events: Events) -> Self {
-        let Events { edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height, ruler, lane_corner } =
-            events;
-        Self { response, edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height, ruler, lane_corner }
+    /// The visible vertical extent of a pitch in the note grid in screen points. Notes, the
+    /// gutter and pointer actions use these same rows, excluding the ruler and level lane.
+    pub fn key_row(&self, key: u8) -> Option<Rangef> {
+        self.rows.span(key, self.grid_y)
+    }
+
+    fn of(response: Response, events: Events, layout: Layout) -> Self {
+        let Events {
+            edit,
+            place,
+            select,
+            open,
+            erase,
+            mute,
+            slice,
+            ghost,
+            level,
+            audition,
+            context,
+            activate,
+            key_height,
+            release_keyboard,
+            ruler,
+            lane_corner,
+        } = events;
+        Self {
+            rows: layout.rows,
+            grid_y: layout.grid.y_range(),
+            response,
+            edit,
+            place,
+            select,
+            open,
+            erase,
+            mute,
+            slice,
+            ghost,
+            level,
+            audition,
+            context,
+            activate,
+            key_height,
+            release_keyboard,
+            ruler,
+            lane_corner,
+        }
     }
 }
 
@@ -1565,7 +1652,7 @@ impl Component for PianoRoll<'_> {
     /// The gutter's own width beside a plot's room, the ruler's height over them and the lane under them; the rows
     /// scroll, so the gutter's height asks for nothing.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.feed_gutter(cx.style);
+        self.feed_gutter(self.free_rows(cx.style));
         let gutter = match self.keys.as_mut() {
             Some(keys) => cx.child("keys", keys, Proposal::Ideal),
             None => Vec2::ZERO,
@@ -1591,7 +1678,7 @@ impl Component for PianoRoll<'_> {
     /// The grid, the ghosts a press may pick, each note in view and the lane. A locked ghost declares no part, so a
     /// press over it reaches the note or the grid under it; a note ranks above a ghost and a ghost above the grid.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.feed_gutter(cx.style);
+        self.feed_gutter(self.free_rows(cx.style));
         self.gutter_width = match self.keys.as_mut() {
             Some(keys) => cx.child("keys", keys, Proposal::Ideal).x,
             None => 0.0,
@@ -1617,8 +1704,9 @@ impl Component for PianoRoll<'_> {
         if self.ghosts_pickable {
             for (index, ghost) in self.ghosts.iter().enumerate() {
                 let Some(area) = layout.shown(ghost, &axis) else { continue };
-                cx.part(GHOST.at(index as u64), area)
-                    .sense(Sense::CLICK)
+                let part = cx.part(GHOST.at(index as u64), area);
+                let part = if self.fit_keyboard { part.exact_hit() } else { part };
+                part.sense(Sense::CLICK)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::PointingHand)
                     .pointer_only("a ghost is another clip's note, which that clip's roll edits");
@@ -1626,8 +1714,9 @@ impl Component for PianoRoll<'_> {
         }
         for (index, note) in self.notes.iter().enumerate() {
             let Some(area) = layout.shown(note, &axis) else { continue };
-            let part = cx
-                .part(NOTE.at(index as u64), area)
+            let part = cx.part(NOTE.at(index as u64), area);
+            let part = if self.fit_keyboard { part.exact_hit() } else { part };
+            let part = part
                 .sense(if self.tool.sweeps() { Sense::CONTEXT_CLICK } else { Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS })
                 .priority(HitPriority::new(HitLevel::Body, 2))
                 .cursor(if self.tool.sweeps() { CursorIcon::Crosshair } else { CursorIcon::Grab })
@@ -1731,7 +1820,7 @@ impl Component for PianoRoll<'_> {
             self.out.lane_corner = Some(ui.child("lane_corner", corner, button));
         }
         // The gutter is shown last, with this pass's rows; the names of the keys the access tree names stay.
-        self.feed_gutter(cx.style);
+        self.feed_gutter(layout.rows);
         if let Some(keys) = self.keys.take() {
             let range = keys.range();
             let mut wanted: Vec<u8> = self.cursor.as_ref().and_then(|cursor| cursor.value().copied()).map(|(_, key)| key).into_iter().collect();
@@ -1799,6 +1888,7 @@ impl Component for PianoRoll<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PianoRollOutput {
+        let layout = self.layout(cx.rect, cx.style);
         let mut events = self.out;
         // The pass's last gutter edge decides what sounds: a strike auditions its key, a release stops it.
         match self.gutter_edges.last() {
@@ -1806,6 +1896,6 @@ impl Component for PianoRoll<'_> {
             Some(KeyEdge::Release { .. }) => events.audition = Some(None),
             _ => {}
         }
-        PianoRollOutput::of(cx.response.clone(), events)
+        PianoRollOutput::of(cx.response.clone(), events, layout)
     }
 }

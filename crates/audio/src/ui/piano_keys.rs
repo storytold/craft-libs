@@ -9,7 +9,7 @@ use craft_ui::contract::{
     Access, CollectionResponse, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Role,
 };
-use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
+use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
@@ -280,6 +280,12 @@ impl Outcome for PianoKeysOutput {
     }
 }
 
+/// A keyboard fitted into a small editor can have rows shorter than two ordinary strokes.
+/// Leave at least half of the face visible, for both the key and the note it plays.
+pub(super) fn row_edge(draw: &Draw<'_>, fitted: bool, rect: Rect, width: StrokeWidth) -> DataStrokeWidth {
+    if fitted { DataWidth::points(draw.width(width).min(rect.height() * 0.25)).into() } else { width.into() }
+}
+
 /// The rows a piano roll publishes to the key gutter inside it, so the keys stand level with the roll's rows. The
 /// gutter's top is the rows' top.
 #[derive(Clone, Debug, PartialEq)]
@@ -288,6 +294,8 @@ pub(crate) struct PitchRows {
     pub top_key: f32,
     /// A row's height; 0 means no roll gives rows.
     pub key_height: f32,
+    /// Whether a roll is fitting all rows even in a short viewport.
+    pub fitted: bool,
     /// The keys the rows cover.
     pub keys: RangeInclusive<u8>,
     /// Pitch classes the roll tints on the keys, starting at C.
@@ -297,7 +305,7 @@ pub(crate) struct PitchRows {
 // `RangeInclusive` has no `Default`: the root value is no rows over an empty range.
 impl Default for PitchRows {
     fn default() -> Self {
-        Self { top_key: 0.0, key_height: 0.0, keys: RangeInclusive::new(1, 0), scale: None }
+        Self { top_key: 0.0, key_height: 0.0, fitted: false, keys: RangeInclusive::new(1, 0), scale: None }
     }
 }
 
@@ -451,7 +459,7 @@ impl Component for PianoKeys<'_> {
                     if laid.black && named.is_none() {
                         let base = PaintShape::Rect(row, CornerRadius::ZERO);
                         draw.fill(&base, white);
-                        draw.stroke(&base, StrokeWidth::Thin, style.edge);
+                        draw.stroke(&base, row_edge(&draw, self.rows.fitted, row, StrokeWidth::Thin), style.edge);
                         let fill = if lit { style.lit } else { black };
                         (back, fill, if lit { style.lit_ink } else { black_ink }, None)
                     } else {
@@ -483,11 +491,16 @@ impl Component for PianoKeys<'_> {
             draw.fill(&shape, fill);
             let dark = laid.black && (self.axis == PianoKeysAxis::Horizontal || named.is_none());
             let rim = if dark { style.black_edge } else { style.edge };
-            draw.stroke(&shape, if hovered { StrokeWidth::Medium } else { StrokeWidth::Thin }, if hovered { ink } else { rim });
+            let width = if hovered { StrokeWidth::Medium } else { StrokeWidth::Thin };
+            draw.stroke(&shape, row_edge(&draw, self.rows.fitted, row, width), if hovered { ink } else { rim });
             // Every C and every key a name overrides is named; in a vertical gutter whose rows are tall enough to read,
             // every white key is.
             let tall = self.axis == PianoKeysAxis::Vertical && !laid.black && row.height() >= style.line;
             let Some(room) = name_room.filter(|_| named.is_some() || laid.key % 12 == 0 || tall) else { continue };
+            // Short fitted rows still have spoken names. Keep only octave labels while those fit.
+            if self.rows.fitted && row.height() < style.line && (named.is_some() || row.height() * 12.0 < style.line) {
+                continue;
+            }
             let name = named.unwrap_or_else(|| note_name(laid.key));
             let run = TextRun::new(name.as_str()).role(TypeRole::Caption).color(ink).align(HAlign::Center).wrap(Wrap::Elide);
             draw.text(room.shrink2(vec2(style.gap, 0.0)), &run);

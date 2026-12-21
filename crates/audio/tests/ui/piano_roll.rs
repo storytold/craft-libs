@@ -12,10 +12,10 @@ use craft_behavior::{EditEvent, GestureId, GesturePhase, Mixed, PartKey, PartRef
 use craft_timeline::ui::{TimeKeys, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::CommandSet;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::Commands as _;
-use craft_ui::testing::{Fixture, focus, input, trial};
+use craft_ui::testing::{Fixture, focus, input, pointer, trial};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, pos2, vec2};
 
 /// A quarter note at 120 beats a minute: the snapping cell.
@@ -64,6 +64,7 @@ struct Setup {
     levels: bool,
     /// The gutter's keys, when the roll shows one.
     gutter: Option<RangeInclusive<u8>>,
+    fit_keyboard: bool,
     scale: Option<([bool; 12], u8)>,
     held: Vec<u8>,
     /// Whether a cursor and its anchor are bound.
@@ -87,6 +88,8 @@ struct Host {
     anchor: Option<(Tick, u8)>,
     selection: Vec<u64>,
     roll: Option<Id>,
+    release_keyboard: bool,
+    note_rows: Vec<Option<egui::Rangef>>,
     /// Asks for a second pass in the next frame's first pass.
     rerun: bool,
     edits: Vec<EditEvent<NoteEdit>>,
@@ -174,6 +177,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                     let mut roll = |ui: &mut egui::Ui| {
                         let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
                             .automation_key("roll")
+                            .fit_keyboard(setup.fit_keyboard)
                             .ghosts(&setup.ghosts[..])
                             .ghosts_pickable(setup.ghosts_pickable)
                             .selection(&selection[..])
@@ -188,6 +192,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                             Some(span) => roll.time_selection(span),
                             None => roll,
                         };
+                        let roll = if setup.fit_keyboard { roll.sizing(Sizing::Fill) } else { roll };
                         let roll = if setup.own_rows { roll } else { roll.key_height(0.0) };
                         let roll = match &setup.gutter {
                             Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone()).held(&setup.held)),
@@ -219,6 +224,10 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
             let _ = shown.settle(|_, out| {
                 let Some(out) = out else { return };
                 host.roll = Some(out.response.id);
+                host.release_keyboard |= out.release_keyboard;
+                if setup.fit_keyboard {
+                    host.note_rows = setup.notes.iter().map(|note| out.key_row(note.key)).collect();
+                }
                 host.edits.extend(out.edit.clone());
                 host.places.extend(out.place.iter().copied());
                 host.ghosts.extend(out.ghost);
@@ -865,4 +874,60 @@ fn a_slice_released_in_the_lane_cuts_only_the_rows_shown_in_the_grid() {
     let mut wanted = shown;
     wanted.sort_unstable();
     assert_eq!(slices[0].0, wanted, "the cut takes the rows the grid shows and no hidden one");
+}
+
+/// Both ends of a fitted keyboard remain playable after a resize, including when the ordinary
+/// minimum zoom would hide the last pitch. A box ending in the level lane hits no hidden key.
+#[trial]
+fn fitting_the_keyboard_aligns_end_notes_and_excludes_hidden_rows() {
+    let notes = [108, 21, 20, 109].into_iter().map(|key| PianoNote::new(u64::from(key), beats(1), BEAT, key)).collect();
+    let mut roll =
+        Roll::new(Setup { notes, tool: NoteTool::Select, gutter: Some(21..=108), levels: true, fit_keyboard: true, top: 65.0, ..Setup::default() });
+    let previous = roll.note(1);
+    roll.fixture.window(vec2(640.0, 360.0)).settle();
+    let grid = roll.part(PartKey::new("grid"));
+    let (upper, lower) = (roll.note(0), roll.note(1));
+    assert!(lower.height() < previous.height(), "the keyboard fits again when the roll shrinks");
+    assert!(upper.y_range().contains(grid.top() + grid.height() / 176.0));
+    assert!(lower.y_range().contains(grid.bottom() - grid.height() / 176.0));
+    {
+        let host = roll.host.borrow();
+        let gutter = roll.id().with("keys");
+        for (index, key, note) in [(0, 108, upper), (1, 21, lower)] {
+            let row = roll.fixture.part_rect(gutter, PartKey::new("key").at(key)).expect("the end key is playable");
+            assert!(note.y_range().contains(row.center().y));
+            assert!(host.note_rows[index].is_some_and(|shown| shown.contains(row.center().y)));
+        }
+        assert!(host.note_rows[2..].iter().all(Option::is_none), "the pitches just beyond the ends have no target");
+        assert_eq!(host.top, 65.0, "fitting preserves the free top");
+    }
+    let start = lower.left_center() - vec2(lower.width() / 2.0, lower.height());
+    let end = pos2(lower.right() + lower.width() / 2.0, roll.part(PartKey::new("lane")).center().y);
+    roll.fixture.drag_at(start, end - start);
+    assert_eq!(roll.host.borrow().selection, [21]);
+}
+
+/// A free-scroll request uses the stored row size and top, while ordinary cursor moves leave them intact.
+#[trial]
+fn the_wheel_or_a_step_past_an_end_requests_free_rows() {
+    let setup = Setup { gutter: Some(21..=61), cursor: true, fit_keyboard: true, own_rows: true, top: 84.0, ..Setup::default() };
+    let mut roll = Roll::new(setup.clone());
+    let grid = roll.part(PartKey::new("grid"));
+    roll.fixture.click_at(grid.center());
+    roll.fixture.key(Key::ArrowUp, Modifiers::NONE);
+    {
+        let host = roll.host.borrow();
+        assert_eq!(host.cursor.1, 61);
+        assert!(!host.release_keyboard && host.top == setup.top);
+    }
+    roll.fixture.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(roll.host.borrow().cursor.1, 62);
+    assert!(roll.host.borrow().release_keyboard);
+
+    let mut wheel = Roll::new(setup.clone());
+    let grid = wheel.part(PartKey::new("grid"));
+    wheel.fixture.frame(vec![pointer::moved(grid.center()), pointer::wheel(-12.0)]).settle();
+    let host = wheel.host.borrow();
+    assert!(host.release_keyboard);
+    assert!(host.top < setup.top && host.top > 61.0, "the wheel starts where free scrolling left off");
 }
