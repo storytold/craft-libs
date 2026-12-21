@@ -497,7 +497,7 @@ impl Default for CanvasRulers {
 }
 
 /// The presses that reached the canvas background in a pass: ones no canvas control claimed. A middle-button press
-/// pans and is never one.
+/// pans and is never one, unless the canvas leaves the middle button to its tool ([`MiddlePress::Tool`](super::MiddlePress::Tool)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct BackgroundPress {
@@ -560,6 +560,8 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
 struct InCanvas(Option<CanvasSpace>);
 
 impl EnvValue for InCanvas {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InCanvas(None)
     }

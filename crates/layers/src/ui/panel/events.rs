@@ -56,7 +56,9 @@ pub enum LayersEvent<K> {
     /// view change: no undo step.
     Open(OpenChange<K>),
     /// A layer's effects and Smart Filter rows asked to open or close: the `fx` disclosure, or the
-    /// effects commands on the lead; `all` (Alt) for every layer.
+    /// effects commands on the lead; `all` (Alt) for every layer. A stack thumbnail's badge
+    /// ([`LayerInfo::stack_thumbs`](crate::ui::tree::LayerInfo::stack_thumbs)) sends none: its activation arrives as
+    /// the thumbnail's click, and the host opens or closes that thumbnail's group.
     #[non_exhaustive]
     FxOpen {
         /// The layer.
@@ -69,8 +71,8 @@ pub enum LayersEvent<K> {
     /// A rename committed: never empty after trimming, never the unchanged name.
     #[non_exhaustive]
     Rename {
-        /// The layer.
-        layer: K,
+        /// The renamed row: a layer or a renamable sub-row.
+        row: LayerRowKey<K>,
         /// The new name, trimmed.
         text: String,
     },
@@ -212,9 +214,9 @@ impl<K> LayersEvent<K> {
         Self::Activate { row, on }
     }
 
-    /// A committed rename of `layer` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
-    pub fn rename(layer: K, text: impl Into<String>) -> Self {
-        Self::Rename { layer, text: text.into() }
+    /// A committed rename of `row` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
+    pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
+        Self::Rename { row, text: text.into() }
     }
 
     /// A layer's effects and Smart Filter rows asked to open or close.
