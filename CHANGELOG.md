@@ -1407,7 +1407,8 @@ Breaking (migrate as shown):
   with a warning; a link put in a scan file's place is refused, not followed; a page saved before a stop keeps its
   place when the final list can be read only in part; a final list that fails with no page read gives its own
   kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
-  says so in its warning; and a settings change is refused
+  says so in its warning; a page saved before a stop that the final list names is read again from its file, so
+  bytes saved while the driver was still writing it are not returned; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
@@ -1420,8 +1421,11 @@ Breaking (migrate as shown):
   a hostname route for one advertised address connects to that address, also when a lookup of the name would return
   only another of the host's addresses; the document size limit holds for the PDF an inspector returns as well; and
   discovery counts the services and hosts it remembers for each link, so one network's records cannot keep another
-  network's scanners out; and a scanner whose host name has a backslash in it, or is as long as DNS allows, is
-  listed.
+  network's scanners out; a scanner whose host name has a backslash in it, or is as long as DNS allows, is
+  listed; and an eSCL scanner known to count pages whose count is larger than the documents received, with no PDF
+  inspector to count their pages, returns its PDFs with a `warning` that the scan could not be confirmed complete.
+- A Linux scanner driver that a signal ends while it scans, with no stop asked for, leaves the device waiting for
+  its check (`check_before_retry`), as a driver killed here does.
 
 ## v0.1.0 — 2026-10-12
 

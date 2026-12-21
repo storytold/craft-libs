@@ -173,7 +173,8 @@ milestone and admission exception await maintainer confirmation. No exception to
 - `with_pdf_inspector` lets the caller check each delivered PDF before it counts as complete. Scanners count a
   finished job's images as pages or as documents. When `ScannerOptions::image_count` does not say which, a count
   that one reading confirms and the other leaves a document short keeps the PDFs, with a `warning` that the
-  scan could not be confirmed complete. A count of pages needs the inspector's page counts; a count of
+  scan could not be confirmed complete. A count of pages needs the inspector's page counts: without them, a
+  count larger than the documents received gets the same `warning`. A count of
   documents (`ImageCount::Documents`) is checked against the documents received, with or without it.
 - Linux pixel geometry needs a known coordinate scale. The umax_pp Astra 610 uses its
   300-pixel-per-inch sensor grid independently of the output resolution. For `Paper::Full`, the maximum reported

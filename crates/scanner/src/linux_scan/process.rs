@@ -504,6 +504,18 @@ impl Driver<'_> {
         if !matches!(seen, Ok(None)) {
             return;
         }
+        self.leave_check();
+    }
+
+    /// A signal this scan did not send ended the scanning driver, as when the system kills it: that shows no more of
+    /// the scanner's job than a kill made here, so it leaves the same check with the device's lease.
+    pub(super) fn ended_by_signal(&mut self) {
+        if self.scanning && self.unconfirmed.is_none() {
+            self.leave_check();
+        }
+    }
+
+    fn leave_check(&mut self) {
         let check = crate::DeviceCheck::pending();
         if let Some(lease) = self.lease.as_deref_mut().and_then(Option::as_mut) {
             lease.submitting(&check);

@@ -154,14 +154,19 @@ mod tests {
 
     /// The loopback interface, where this system lets this process hold a socket to one. A system that keeps that for
     /// privileged processes, or has no such option, is supported (discovery reports `Unsupported` there and a scanner's
-    /// address still works), so it has no held socket for these tests to check. Any other refusal fails the test.
+    /// address still works), so it has no held socket for these tests to check: they skip through the test kit, which
+    /// fails them where `CRAFT_TEST_REQUIRED` is 1. That discovery refuses there has tests of its own. Any other refusal
+    /// fails the test.
     fn loopback() -> Option<u32> {
         let name = if cfg!(target_os = "macos") { "lo0" } else { "lo" };
         let link = nix::net::if_::if_nametoindex(name).unwrap();
         match socket(SocketAddr::from(([127, 0, 0, 1], 0)), link) {
             Ok(_) => Some(link),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(nix::errno::Errno::ENOPROTOOPT as i32) => {
-                eprintln!("skipped: this system does not let this process hold a socket to an interface");
+                let _ = craft_testkit::skip::skip(
+                    "this system does not let this process hold a socket to an interface",
+                    craft_testkit::skip::REQUIRED_VAR,
+                );
                 None
             }
             Err(e) => panic!("the loopback interface took no socket: {e}"),
@@ -235,7 +240,14 @@ mod tests {
         let Some(link) = loopback() else { return };
         for addr in ["127.0.0.1:0", "[::1]:0"] {
             let addr: SocketAddr = addr.parse().unwrap();
-            let bound = socket(addr, link).unwrap();
+            let bound = match socket(addr, link) {
+                // A system without IPv6 has no such socket to hold: the IPv4 half above is still checked.
+                Err(e) if addr.is_ipv6() && e.raw_os_error() == Some(nix::errno::Errno::EAFNOSUPPORT as i32) => {
+                    let _ = craft_testkit::skip::skip("this system has no IPv6", craft_testkit::skip::REQUIRED_VAR);
+                    continue;
+                }
+                bound => bound.unwrap(),
+            };
             let selected = if addr.is_ipv4() { bound.device_index_v4() } else { bound.device_index_v6() };
             assert_eq!(selected.unwrap(), NonZeroU32::new(link));
             assert!(socket(addr, 0).is_err());
