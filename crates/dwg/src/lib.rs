@@ -2011,12 +2011,12 @@ mod native {
 
     /// Whether acadrust reads the text of an R2000 DXF that declares `code_page` (a `$DWGCODEPAGE`
     /// value) in that code page, so the DWG bridge can write it there. A name acadrust doesn't
-    /// know (`DOS737`, `ISO8859_2` spelt with `_`, `MACINTOSH`) it reads as Windows-1252, and in
-    /// `DOS864` byte 25 is `٪` to CADCraft but `%` to acadrust; for those the bridge writes every
-    /// other character as a `\U+XXXX` escape, which acadrust reads whatever the code page.
+    /// know (`DOS737`, `ISO8859_2` spelt with `_`, `MACINTOSH`, any name with spaces around it) it
+    /// reads as Windows-1252, and in `DOS864` byte 25 is `٪` to CADCraft but `%` to acadrust; for
+    /// those the bridge writes every other character as a `\U+XXXX` escape, which acadrust reads
+    /// whatever the code page.
     pub fn reads_code_page(code_page: &str) -> bool {
-        let name = code_page.trim();
-        !name.eq_ignore_ascii_case("DOS864") && acadrust::io::dxf::code_page::try_encoding_from_code_page(name).is_some()
+        !code_page.eq_ignore_ascii_case("DOS864") && acadrust::io::dxf::code_page::try_encoding_from_code_page(code_page).is_some()
     }
 
     /// Convert DXF bytes into a DWG file of `version`, a code from [`super::VERSIONS`] ("AC1032"),
@@ -5136,10 +5136,24 @@ mod tests {
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn the_bridge_writes_only_code_pages_acadrust_reads() {
-        for cp in ["ANSI_1252", "ansi_1251", " ANSI_932 ", "DOS437", "DOS866", "DOS869", "JOHAB", "ISO8859-2"] {
+        for cp in ["ANSI_1252", "ansi_1251", "ANSI_932", "DOS437", "DOS866", "DOS869", "JOHAB", "ISO8859-2"] {
             assert!(reads_code_page(cp), "{cp}");
         }
-        for cp in ["DOS720", "DOS737", "DOS775", "DOS864", "dos864", "ISO8859_2", "ISO8859_15", "MACINTOSH", "ANSI_1361", "UTF8", "", "NO_SUCH_CP"] {
+        for cp in [
+            "DOS720",
+            "DOS737",
+            "DOS775",
+            "DOS864",
+            "dos864",
+            "ISO8859_2",
+            "ISO8859_15",
+            "MACINTOSH",
+            "ANSI_1361",
+            "UTF8",
+            "",
+            "NO_SUCH_CP",
+            " ANSI_932 ",
+        ] {
             assert!(!reads_code_page(cp), "{cp}");
         }
     }
