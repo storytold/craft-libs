@@ -132,7 +132,7 @@ The isolated implementation used these descriptions of the wire format.
 Hashes identify the downloaded bytes, including HTML for the second item.
 
 - [The .xz File Format 1.2.1](https://tukaani.org/xz/xz-file-format-1.2.1.txt),
-  sections 1.2, 2–4 and 5.3.1–5.3.3. These define the integer encoding,
+  sections 1.2, 2-4 and 5.3.1-5.3.3. These define the integer encoding,
   streams, Blocks, Index, padding and filter metadata.
   SHA-256 `acc324b995261e6d9d5793c6a504639a6dfe97f2ccaf3cf8667f20a2486fc85b`.
 - [LZMA2 packet format, revision 1375472761](https://en.wikipedia.org/w/index.php?oldid=1375472761#LZMA2_format).
