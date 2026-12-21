@@ -33,9 +33,17 @@ impl DockPanels<usize> for Body {
     }
 }
 
-/// A dock whose only column is collapsed to icons, showing `PANEL`, with the config given; returns the workspace, the
-/// events the dock reported and the fixture with the panel's flyout open.
-fn open_flyout(config: DockConfig) -> (Rc<RefCell<Arc<Workspace<usize>>>>, Rc<RefCell<Vec<DockEvent<usize>>>>, Fixture) {
+/// A dock whose only column is collapsed to icons, showing `PANEL`, with its flyout open.
+struct Opened {
+    /// The dock's workspace, as the dock last wrote it.
+    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
+    /// The events the dock reported.
+    events: Rc<RefCell<Vec<DockEvent<usize>>>>,
+    fixture: Fixture,
+}
+
+/// Shows the dock with `config` and opens `PANEL`'s flyout from its icon.
+fn open_flyout(config: DockConfig) -> Opened {
     let mut iconic = Column::new(vec![Group::new(vec![PANEL], 0)]).with_width(240.0);
     iconic.iconic = true;
     let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new());
@@ -51,13 +59,13 @@ fn open_flyout(config: DockConfig) -> (Rc<RefCell<Arc<Workspace<usize>>>>, Rc<Re
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
     let icon = fixture.by_label(&format!("Panel {PANEL}")).expect("the iconic column's icon").rect.center();
     fixture.click_at(icon).settle();
-    (workspace, events, fixture)
+    Opened { workspace, events, fixture }
 }
 
 /// The flyout's Float button floats the shown panel in a window over the room the flyout took, and the flyout closes.
 #[trial]
 fn the_flyouts_float_button_floats_the_panel_where_the_flyout_was() {
-    let (workspace, events, mut fixture) = open_flyout(DockConfig::default().flyout_float_button(true));
+    let Opened { workspace, events, mut fixture } = open_flyout(DockConfig::default().flyout_float_button(true));
 
     let float = fixture.by_label("Float").expect("the flyout's header shows the Float button").rect;
     let inside = fixture.by_label("Inside").expect("the flyout shows the panel").rect;
@@ -75,7 +83,7 @@ fn the_flyouts_float_button_floats_the_panel_where_the_flyout_was() {
 /// A dock that leaves the setting off shows the flyout's header without a Float button.
 #[trial]
 fn a_flyout_has_no_float_button_by_default() {
-    let (_, _, fixture) = open_flyout(DockConfig::default());
+    let Opened { fixture, .. } = open_flyout(DockConfig::default());
     assert!(fixture.by_label("Inside").is_some(), "the flyout shows the panel");
     assert!(fixture.by_label("Float").is_none(), "the flyout's header shows no Float button");
 }
