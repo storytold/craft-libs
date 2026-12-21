@@ -196,7 +196,7 @@ fn detached_records_use_the_exact_companion_and_skip_prefixes() {
     let data = [99, 100, 0, 1, 101, 102, 2, 3];
     let digest = Sha256::digest(data).into();
     let read = |s: &str, n: &str, b: &[u8]| decode_detached(s.as_bytes(), n, b, &digest, Limits::default()).map(|im| im.raster().to_vec());
-    for pointer in ["\"SKY.IMG\"", "(\"SKY.IMG\", 1)", "(\"SKY.IMG\", 1 <BYTES>)"] {
+    for pointer in ["\"SKY.IMG\" /* data */", "\"SKY.IMG\"", "(\"SKY.IMG\", 1)", "(\"SKY.IMG\", 1 <BYTES>)"] {
         let text = label.replace("(\"SKY.IMG\", 1)", pointer);
         let name = companion_name(text.as_bytes()).unwrap();
         assert_eq!(name, "SKY.IMG");
@@ -338,10 +338,7 @@ fn detector_rows_cannot_become_image_samples() {
     }
 }
 
-#[test]
-fn voyager_requires_consistent_camera_identifiers_and_all_line_numbers() {
-    use craft_image_codecs::pds3::decode_detached;
-    use sha2::{Digest, Sha256};
+fn voyager_raw() -> (&'static str, Vec<u8>) {
     let label = r#"PDS_VERSION_ID = PDS3
 RECORD_TYPE = FIXED_LENGTH
 RECORD_BYTES = 1024
@@ -384,6 +381,14 @@ END
         row[220..224].copy_from_slice(&[1, 0, 32, 3]);
         row[224..].fill(i as u8);
     }
+    (label, file)
+}
+
+#[test]
+fn voyager_requires_consistent_camera_identifiers_and_all_line_numbers() {
+    use craft_image_codecs::pds3::decode_detached;
+    use sha2::{Digest, Sha256};
+    let (label, mut file) = voyager_raw();
     let read = |l: &str, b: &[u8]| {
         decode_detached(l.as_bytes(), "C1234506_RAW.IMG", b, &Sha256::digest(b).into(), Limits::default()).map(|im| {
             assert_eq!(im.image_offset, 3072);
@@ -398,7 +403,8 @@ END
     for (from, to) in [(",2)", ",3)"), ("12345.06", "12345.07"), ("VG1\n", "VG2\n"), (",804)", ",803)"), ("IMQ", "IMG"), ("804\n", "803\n")] {
         assert!(read(&label.replace(from, to), &file).is_err(), "{from}");
     }
-    for i in [0, header.windows(5).position(|b| b == b"NLB=2").unwrap() + 4, 802 * 1024 + 120, 803 * 1024, 3072 + 223] {
+    let nlb = file.windows(5).position(|b| b == b"NLB=2").unwrap() + 4;
+    for i in [0, nlb, 802 * 1024 + 120, 803 * 1024, 3072 + 223] {
         file[i] ^= 8;
         assert!(read(label, &file).is_err());
         file[i] ^= 8;
@@ -624,4 +630,80 @@ fn voyager_verified_missing_instrument_preserves_the_label_and_checks_scope() {
     let end = pos(b"ITEMS = 256");
     nested[begin..end].rotate_left(next - begin);
     assert!(verified(&nested).is_err());
+}
+
+#[test]
+fn assignment_comments_preserve_the_label_and_raster_offset() {
+    let plain = product("MSB_INTEGER", &[]);
+    let b =
+        product("MSB_INTEGER", &[("FIXED_LENGTH", "FIXED_LENGTH /* ' = ( */"), ("request", "/* text */ request"), ("130\n", "130 /* pointer */\n")]);
+    let image = decode(&b, Limits::default()).unwrap();
+    assert!(image.label.contains("/* ' = ( */"));
+    assert!(image.label.contains("/* text */ request"));
+    assert_eq!(image.image_offset, 516);
+    let end = product("MSB_INTEGER", &[("END_OBJECT = IMAGE\nEND\n", "END_OBJECT = IMAGE\nEND /* done */\n")]);
+    assert!(decode(&end, Limits::default()).unwrap().label.ends_with("END /* done */\n"));
+    assert_eq!(image.raster(), decode(&plain, Limits::default()).unwrap().raster());
+    for invalid in ["FIXED_LENGTH /* open", "OTHER /* FIXED_LENGTH */", "FIXED_LENGTH\nRECORD_TYPE = FIXED_LENGTH /* duplicate */"] {
+        assert!(decode(&product("MSB_INTEGER", &[("FIXED_LENGTH", invalid)]), Limits::default()).is_err());
+    }
+}
+
+#[test]
+fn imq_comments_keep_the_original_records_and_quoted_note() {
+    use craft_image_codecs::pds3::imq;
+    use sha2::{Digest, Sha256};
+    let (mut b, _, _) = exposure_with_metadata(83, [1, 0, 32, 3], 285, "NOTE = \"first /* text\nlast */\" /* note */");
+    // Grow just the variable-length RECORD_TYPE record. Keep its alignment.
+    let first = u16::from_le_bytes([b[0], b[1]]) as usize;
+    let p = 2 + first.next_multiple_of(2);
+    let old = u16::from_le_bytes([b[p], b[p + 1]]) as usize;
+    let value = b"RECORD_TYPE = VARIABLE_LENGTH /* records */";
+    let mut record = (value.len() as u16).to_le_bytes().to_vec();
+    record.extend_from_slice(value);
+    record.resize(record.len().next_multiple_of(2), 0);
+    b.splice(p..p + 2 + old.next_multiple_of(2), record);
+    let frame = imq::decode(&b, Limits::default()).unwrap();
+    assert!(frame.label.contains("VARIABLE_LENGTH /* records */"));
+    assert!(frame.label.contains("first /* text\nlast */\" /* note */"));
+    assert_eq!(frame.pixels, imq::decode_verified(&b, &Sha256::digest(&b).into(), Limits::default()).unwrap().pixels);
+    assert!(imq::decode_verified(&b, &[0; 32], Limits::default()).is_err());
+    // Voyager also used the record boundary to terminate a comment.
+    b[p + value.len()..p + 2 + value.len()].fill(b' ');
+    assert_eq!(imq::decode(&b, Limits::default()).unwrap().pixels, frame.pixels);
+}
+
+fn voyager_with_header(from: &str, to: &str) -> bool {
+    use craft_image_codecs::pds3::decode_detached;
+    use sha2::{Digest, Sha256};
+    let (label, mut file) = voyager_raw();
+    let header = std::str::from_utf8(&file[..1024]).unwrap().trim_end_matches('\0');
+    assert!(header.contains(from));
+    let modified = header.replace(from, to);
+    file[..1024].fill(0);
+    file[..modified.len()].copy_from_slice(modified.as_bytes());
+    decode_detached(label.as_bytes(), "C1234506_RAW.IMG", &file, &Sha256::digest(&file).into(), Limits::default()).is_ok()
+}
+
+#[test]
+fn voyager_continuation_flag_is_a_system_item() {
+    for fake in ["EOL=0 NOTE=' EOL=1 '", "EOL=0 PROPERTY='DATA' EOL=1", "EOL=1 EOL=0", "NOTE=' EOL=1 '"] {
+        assert!(!voyager_with_header("EOL=1", fake), "{fake}");
+    }
+    assert!(voyager_with_header("EOL=1", "NOTE=' TASK=other ' EOL = 1"));
+}
+
+#[test]
+fn voyager_clock_must_come_from_the_history_item() {
+    let field = "LAB02='VGR-1   FDS 12345.06   '";
+    for fake in [
+        "LAB02='VGR-2   FDS 54321.00   ' NOT_LAB02='VGR-1   FDS 12345.06   '",
+        "NOTE=' LAB02=''VGR-1   FDS 12345.06   '' '",
+        "LAB02='VGR-1   FDS 12345.06   ' LAB02='VGR-2   FDS 54321.00   '",
+        "LAB02='VGR-1   FDS 12345.067 '",
+    ] {
+        assert!(!voyager_with_header(field, fake), "{fake}");
+    }
+    assert!(!voyager_with_header("TASK='TEST'", "PROPERTY='TEST'"));
+    assert!(voyager_with_header(field, "LAB02 = 'VGR-1   FDS 12345.06   '"));
 }

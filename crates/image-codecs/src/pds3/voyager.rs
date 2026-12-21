@@ -60,11 +60,10 @@ pub(super) fn check(fields: &Fields<'_>, name: &str, file: &[u8], declared: u64)
             return Err(bad());
         }
     }
-    crate::pds_vicar::check(&file[..1024], 800, 800, 1, None, None, (224, 2))?;
-    let first = std::str::from_utf8(&file[..1024]).map_err(|_| bad())?;
-    let system = first.split_once("TASK=").ok_or_else(bad)?.0;
-    if !system.split_ascii_whitespace().any(|s| s == "EOL=1")
-        || !first.contains(&format!("LAB02='VGR-{camera}   FDS {id} "))
+    let header = crate::pds_vicar::check(&file[..1024], 800, 800, 1, None, None, (224, 2))?;
+    let prefix = format!("VGR-{camera}   FDS {id} ");
+    if header.eol != Some(1)
+        || !header.history_item("LAB02")?.is_some_and(|s| s.starts_with(&prefix))
         || !file[803 * 1024..].starts_with(b"LBLSIZE=1024 ")
     {
         return Err(bad());

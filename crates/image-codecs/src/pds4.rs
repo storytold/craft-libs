@@ -457,7 +457,7 @@ fn direction(el: &El) -> Result<DisplayDirection, CodecError> {
     Ok(DisplayDirection { transpose, flip_horizontal, flip_vertical })
 }
 
-fn display_settings(root: &El, images: &mut [Image]) -> Result<(), CodecError> {
+fn display_settings(root: &El, images: &mut [Image], excluded: &BTreeSet<String>) -> Result<(), CodecError> {
     let Some(observation) = optional(root, "p:Observation_Area")? else {
         return Ok(());
     };
@@ -465,18 +465,33 @@ fn display_settings(root: &El, images: &mut [Image]) -> Result<(), CodecError> {
         return Ok(());
     };
     for settings in area.children("d:Display_Settings") {
-        let color = optional(present(settings)?, "d:Color_Display_Settings")?;
-        let display = optional(settings, "d:Display_Direction")?.map(direction).transpose()?;
+        let mut targets = Vec::new();
         let mut referenced = false;
-        for reference in settings.children("p:Local_Internal_Reference") {
+        for reference in present(settings)?.children("p:Local_Internal_Reference") {
             if field(present(reference)?, "p:local_reference_type")? != "display_settings_to_array" {
                 continue;
             }
             let id = field(reference, "p:local_identifier_reference")?;
-            let Some(image) = images.iter_mut().find(|i| i.local_identifier() == Some(id.as_str())) else {
-                return Err(invalid("unresolved display reference"));
-            };
             referenced = true;
+            if excluded.contains(&id) {
+                continue;
+            }
+            let index =
+                images.iter().position(|i| i.local_identifier() == Some(id.as_str())).ok_or_else(|| invalid("unresolved display reference"))?;
+            targets.push(index);
+        }
+        // A spectrum may legitimately use Wavelength rather than Sample.
+        // Only interpret spatial axes and RGB bands for images we return.
+        if referenced && targets.is_empty() {
+            continue;
+        }
+        let color = optional(settings, "d:Color_Display_Settings")?;
+        let display = optional(settings, "d:Display_Direction")?.map(direction).transpose()?;
+        if !referenced && (display.is_some() || color.is_some()) {
+            return Err(invalid("missing display reference"));
+        }
+        for index in targets {
+            let image = &mut images[index];
             if let Some(d) = display
                 && image.direction.replace(d).is_some()
             {
@@ -491,9 +506,6 @@ fn display_settings(root: &El, images: &mut [Image]) -> Result<(), CodecError> {
             let band =
                 |key| field(color, key)?.parse::<u32>().ok().filter(|b| (1..=image.bands).contains(b)).ok_or_else(|| invalid("invalid display band"));
             image.rgb = Some([band("d:red_channel_band")?, band("d:green_channel_band")?, band("d:blue_channel_band")?]);
-        }
-        if !referenced && (display.is_some() || color.is_some()) {
-            return Err(invalid("missing display reference"));
         }
     }
     Ok(())
@@ -544,7 +556,21 @@ pub fn images(label: &[u8], limits: Limits) -> Result<Vec<Image>, CodecError> {
     let mut images = Vec::new();
     let mut files = BTreeSet::new();
     let mut ids = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
     for area in root.children("p:File_Area_Observational") {
+        // Remember non-spatial display targets even in a different file
+        // area. Headers, tables and foreign elements are not array targets.
+        for obj in area.elements() {
+            if matches!(obj.name.as_str(), "p:Array_2D" | "p:Array_3D" | "p:Array_2D_Spectrum" | "p:Array_3D_Spectrum" | "p:Array_3D_Movie")
+                && !image_object(obj)
+                && let Some(id) = optional(obj, "p:local_identifier")?.map(scalar).transpose()?
+            {
+                if !ids.insert(id.clone()) {
+                    return Err(invalid("duplicate object identifier"));
+                }
+                excluded.insert(id);
+            }
+        }
         if !area.elements().any(image_object) {
             continue;
         }
@@ -666,6 +692,6 @@ pub fn images(label: &[u8], limits: Limits) -> Result<Vec<Image>, CodecError> {
     if images.is_empty() {
         return Err(invalid("no observational image array"));
     }
-    display_settings(&root, &mut images)?;
+    display_settings(&root, &mut images, &excluded)?;
     Ok(images)
 }

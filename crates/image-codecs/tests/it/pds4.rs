@@ -431,3 +431,92 @@ fn spatial_arrays_keep_their_class_and_never_infer_axes_from_shape() {
         refuse(&xml.replace("Sample", "Wavelength"));
     }
 }
+
+#[test]
+fn non_spatial_display_settings_do_not_hide_other_images() {
+    let reference = |id: &str| {
+        format!(
+            "<Local_Internal_Reference><local_identifier_reference>{id}</local_identifier_reference><local_reference_type>display_settings_to_array</local_reference_type></Local_Internal_Reference>"
+        )
+    };
+    let settings = |refs: &str, axis: &str| {
+        format!(
+            r#"<d:Display_Settings xmlns:d="http://pds.nasa.gov/pds4/disp/v1">{refs}
+        <d:Display_Direction><d:horizontal_display_axis>{axis}</d:horizontal_display_axis>
+        <d:horizontal_display_direction>Right to Left</d:horizontal_display_direction>
+        <d:vertical_display_axis>Line</d:vertical_display_axis><d:vertical_display_direction>Top to Bottom</d:vertical_display_direction>
+        </d:Display_Direction></d:Display_Settings>"#
+        )
+    };
+    let sky_array = array("sky", 0, "UnsignedByte");
+    let spectrum = array("spec", 6, "UnsignedByte").replace("Array_2D_Image", "Array_2D_Spectrum").replace("Sample", "Wavelength");
+    let with_settings =
+        |display: &str, data: &str| product(&format!("<Observation_Area><Discipline_Area>{display}</Discipline_Area></Observation_Area>{data}"));
+    let separate = area("sky.img", &sky_array) + &area("spec.img", &spectrum);
+    let xml = |display: &str| with_settings(display, &separate);
+    let spec = settings(&reference("spec"), "Wavelength");
+    let sky = settings(&reference("sky"), "Sample");
+    let mixed = xml(&format!("{spec}{sky}"));
+    let parsed = images(mixed.as_bytes(), Limits::default()).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(parsed[0].display_direction().unwrap().flip_horizontal);
+    let together = with_settings(&spec, &area("sky.img", &(sky_array + &spectrum)));
+    assert_eq!(images(together.as_bytes(), Limits::default()).unwrap().len(), 1);
+    refuse(&mixed.replace("Array_2D_Spectrum", "Table_Binary"));
+    let both = reference("spec") + &reference("sky");
+    assert!(images(xml(&settings(&both, "Sample")).as_bytes(), Limits::default()).unwrap()[0].display_direction().is_some());
+    refuse(&xml(&settings(&both, "Wavelength")));
+    refuse(&xml(&settings(&reference("missing"), "Sample")));
+    refuse(&mixed.replace(">spec<", ">sky<"));
+}
+
+#[test]
+fn fits_extension_must_follow_complete_data_units() {
+    fn block(cards: &[&str]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for s in cards.iter().copied().chain(["END"]) {
+            bytes.extend_from_slice(format!("{s:<80}").as_bytes());
+        }
+        bytes.resize(2880, b' ');
+        bytes
+    }
+    let image = block(&["XTENSION= 'IMAGE   '", "BITPIX  = 8", "NAXIS   = 2", "NAXIS1  = 3", "NAXIS2  = 2", "PCOUNT  = 0", "GCOUNT  = 1"]);
+    let empty = block(&["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 0", "EXTEND  = T"]);
+    let pixels = block(&["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 1", "NAXIS1  = 5760", "EXTEND  = T"]);
+    let read = |mut bytes: Vec<u8>| {
+        let offset = bytes.len();
+        let header = format!(
+            r#"<Header><offset unit="byte">{offset}</offset><object_length unit="byte">2880</object_length><parsing_standard_id>FITS 4.0</parsing_standard_id></Header>"#
+        );
+        let img = array("sky", offset + 2880, "UnsignedByte").replace("<scaling_factor>2</scaling_factor>", "");
+        let xml = product(&area("sky.fits", &format!("{header}{img}")));
+        let list = images(xml.as_bytes(), Limits::default()).unwrap();
+        bytes.extend_from_slice(&image);
+        bytes.extend_from_slice(b"123456");
+        bytes.resize(offset + 5760, 0);
+        use sha2::{Digest, Sha256};
+        let verified = list[0].read_verified("sky.fits", &bytes, Some(&Sha256::digest(&bytes).into()));
+        let plain = list[0].read("sky.fits", &bytes);
+        assert_eq!(verified.is_ok(), plain.is_ok());
+        plain.map(|r| r.bytes().to_vec())
+    };
+    // Same alignment and identical extension cards, but here both blocks are primary pixels.
+    assert!(read(pixels.clone()).is_err());
+    assert_eq!(read(empty.clone()).unwrap(), b"123456");
+    let short = block(&["SIMPLE  = T", "BITPIX  = 16", "NAXIS   = 1", "NAXIS1  = 1", "EXTEND  = T"]);
+    assert_eq!(read([short, vec![0; 2880]].concat()).unwrap(), b"123456");
+    assert_eq!(read([pixels, vec![0; 5760]].concat()).unwrap(), b"123456");
+    let table = block(&["XTENSION= 'BINTABLE'", "BITPIX  = 8", "NAXIS   = 2", "NAXIS1  = 8", "NAXIS2  = 360", "PCOUNT  = 1", "GCOUNT  = 1"]);
+    let mut file = [empty, table, vec![0; 2880]].concat();
+    assert!(read(file.clone()).is_err());
+    file.extend([0; 2880]);
+    assert_eq!(read(file).unwrap(), b"123456");
+    for bad in [
+        &["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 1", "NAXIS1  = 0", "NAXIS1  = 10"][..],
+        &["SIMPLE  = T", "BITPIX  = 16", "NAXIS   = 2", "NAXIS1  = 0", "NAXIS2  = 5", "GROUPS  = T", "PCOUNT  = 0", "GCOUNT  = 1"],
+        &["SIMPLE  = T", "BITPIX  = 64", "NAXIS   = 2", "NAXIS1  = 9223372036854775807", "NAXIS2  = 2"],
+        &["XTENSION= 'IMAGE'", "BITPIX  = 8", "NAXIS   = 0"],
+    ] {
+        assert!(read(block(bad)).is_err());
+    }
+}

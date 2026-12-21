@@ -43,18 +43,39 @@ fn item(input: &str) -> Result<(&str, &str, &str), CodecError> {
     Ok((name, value, tail[end..].trim_start()))
 }
 
+pub(crate) struct CameraHeader<'a> {
+    pub(crate) eol: Option<u64>,
+    history: &'a str,
+}
+
+impl<'a> CameraHeader<'a> {
+    /// Find an exact, unambiguous field in the task history only.
+    pub(crate) fn history_item(&self, key: &str) -> Result<Option<&'a str>, CodecError> {
+        let mut rest = self.history;
+        let mut found = None;
+        while !rest.is_empty() {
+            let (name, value, tail) = item(rest)?;
+            if name == "PROPERTY" || (name == key && found.replace(value).is_some()) {
+                return Err(invalid());
+            }
+            rest = tail;
+        }
+        Ok(found)
+    }
+}
+
 /// Check band-sequential camera data, including any line prefix and binary header records.
 /// The expected order is
 /// absent for unsigned bytes, which do not depend on integer byte order.
-pub(crate) fn check(
-    header: &[u8],
+pub(crate) fn check<'a>(
+    header: &'a [u8],
     width: u32,
     height: u32,
     bands: u32,
     order: Option<&str>,
     product: Option<&str>,
     binary: (u32, u32),
-) -> Result<(), CodecError> {
+) -> Result<CameraHeader<'a>, CodecError> {
     if header.len() > 1 << 20 || !header.starts_with(b"LBLSIZE") {
         return Err(invalid());
     }
@@ -64,13 +85,17 @@ pub(crate) fn check(
     }
     let mut text = std::str::from_utf8(&header[..end]).map_err(|_| invalid())?;
     let mut system = BTreeMap::new();
+    let mut history = "";
     let mut group = None;
     let mut id = None;
     while !text.is_empty() {
         let (name, value, rest) = item(text)?;
         text = rest;
         match name {
-            "TASK" => break,
+            "TASK" => {
+                history = rest;
+                break;
+            }
             "PROPERTY" => group = Some(value),
             "PRODUCT_ID" if group == Some("IDENTIFICATION") => {
                 if id.replace(value).is_some() {
@@ -109,5 +134,5 @@ pub(crate) fn check(
             return Err(invalid());
         }
     }
-    Ok(())
+    Ok(CameraHeader { eol: number("EOL"), history })
 }

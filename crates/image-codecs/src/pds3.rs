@@ -416,23 +416,39 @@ fn read_image<'a>(label: &'a str, fields: Fields<'a>, bytes: &'a [u8], name: Opt
     })
 }
 
-// Read one assignment at a time. A quoted description or list may span lines
-// and contain text that looks like a structural keyword.
-fn value_end(input: &str) -> Result<usize, CodecError> {
-    let mut quote = None;
-    let mut brackets = [0; 16];
-    let mut depth = 0;
-    let mut started = false;
-    for (i, b) in input.bytes().enumerate() {
+// Opening quotes count as part of a value. Delimiters and newlines inside
+// them are data, even when an IMQ note continues in another record.
+fn unquoted(text: &str, mut quote: Option<u8>) -> impl Iterator<Item = (usize, u8)> {
+    text.bytes().enumerate().filter(move |&(_, b)| {
         if let Some(q) = quote {
             if q == b {
                 quote = None;
             }
-            continue;
+            return false;
         }
+        if matches!(b, b'"' | b'\'') {
+            quote = Some(b);
+        }
+        true
+    })
+}
+
+// ODL 12.4.1: a comment ends on the same line. Preserve the entire
+// original label, including comments, for offsets and provenance.
+fn assignment(input: &str) -> Result<(&str, &str), CodecError> {
+    let mut brackets = [0; 16];
+    let mut depth = 0;
+    let mut started = false;
+    for (i, b) in unquoted(input, None) {
         match b {
-            b'\n' if started && depth == 0 => return Ok(i),
-            b'"' | b'\'' => quote = Some(b),
+            b'\n' if started && depth == 0 => return Ok((input[..i].trim(), &input[i + 1..])),
+            b'/' if input.as_bytes().get(i + 1) == Some(&b'*') => {
+                let (comment, tail) = input[i + 2..].split_once('\n').ok_or_else(|| invalid("incomplete label comment"))?;
+                if !started || depth != 0 || !comment.contains("*/") {
+                    return Err(invalid("expected a complete value and trailing comment"));
+                }
+                return Ok((input[..i].trim(), tail));
+            }
             b'(' | b'{' if depth < brackets.len() => {
                 brackets[depth] = b;
                 depth += 1;
@@ -473,8 +489,10 @@ fn parse_label(bytes: &[u8], detached: bool) -> Result<(&str, Fields<'_>), Codec
     let mut in_file = false;
     loop {
         let (line, tail) = rest.split_once('\n').ok_or_else(|| invalid("incomplete or oversized label"))?;
-        let line = line.trim();
-        if line.is_empty() || (line.starts_with("/*") && line.find("*/") == Some(line.len() - 2)) {
+        // Only classify blank lines and END here. Scan the original
+        // assignment below so quotes and offsets remain intact.
+        let line = line.split_once("/*").filter(|(_, comment)| comment.contains("*/")).map_or(line, |(head, _)| head).trim();
+        if line.is_empty() {
             rest = tail;
             continue;
         }
@@ -493,9 +511,8 @@ fn parse_label(bytes: &[u8], detached: bool) -> Result<(&str, Fields<'_>), Codec
             return Err(invalid("unsupported keyword syntax"));
         }
 
-        let end = value_end(input)?;
-        let value = input[..end].trim();
-        rest = &input[end + 1..];
+        let (value, remaining) = assignment(input)?;
+        rest = remaining;
         if fields.is_empty() && (key, value) != ("PDS_VERSION_ID", "PDS3") {
             return Err(CodecError::UnknownFormat);
         }

@@ -64,7 +64,10 @@ fn read_label(input: &mut &[u8], verified: bool) -> Result<(String, u8), CodecEr
         let line = std::str::from_utf8(line).map_err(|_| malformed())?;
         label.push_str(line);
         label.push('\n');
-        let line = line.trim();
+        // Some Voyager volumes omit the closing delimiter at record
+        // boundaries. Only the parsed view loses the trailing comment.
+        let comment = super::unquoted(line, note.then_some(b'"')).find(|&(i, b)| b == b'/' && line.as_bytes().get(i + 1) == Some(&b'*'));
+        let line = comment.map_or(line, |(i, _)| &line[..i]).trim();
         if count == 1 && !line.starts_with("CCSD3ZF0000100000001NJPL3IF0PDS2") && !line.starts_with("NJPL1I00PDS100000000 ") {
             return Err(CodecError::UnknownFormat);
         }
@@ -78,7 +81,7 @@ fn read_label(input: &mut &[u8], verified: bool) -> Result<(String, u8), CodecEr
         if line == "END" && section.is_none() {
             break;
         }
-        if line.starts_with("/*") {
+        if line.is_empty() && comment.is_some() {
             continue;
         }
         if line == "END_OBJECT" {
