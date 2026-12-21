@@ -7,7 +7,7 @@ use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Pane
 use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -106,4 +106,24 @@ fn a_double_click_on_a_tab_minimizes_and_restores_its_group() {
         double_click_tab(&mut plain, name);
     }
     assert!(!state(&workspace, 0).1 && !state(&workspace, 5).1, "without the option a tab's double click minimizes nothing");
+}
+
+/// The pointer counts a click after any press as a second click, so a click on the tab that slid under the pointer
+/// right after a middle click closed the tab there is no double click on it: the group stays open. Guards the rapid
+/// closing of tabs, whose next click would otherwise minimize the group.
+#[trial]
+fn a_click_on_the_tab_that_slid_under_a_closed_one_does_not_minimize() {
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true).tab_close_buttons(true));
+    let at = fixture.by_label("Panel 4").expect("Panel 4's tab shows").rect.center();
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::middle(at, true)]);
+    fixture.frame(vec![pointer::middle(at, false)]);
+    fixture.idle(2);
+    assert!(workspace.borrow().layout().place(&4).is_none(), "the middle click closes Panel 4");
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect;
+    assert!(five.contains(at), "Panel 5's tab slid under the pointer");
+    fixture.click_at(at).idle(3);
+    let (_, minimized, shown) = state(&workspace, 5);
+    assert!(shown && !minimized, "the click shows Panel 5 and leaves its group open");
 }

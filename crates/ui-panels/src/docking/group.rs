@@ -282,11 +282,14 @@ struct ShowHidden(bool);
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
-/// Whether the group was minimized when a tab was last picked. The first click of a double click on a tab picks it, and
-/// the host restores a minimized group to show a tab that was not in front, so the second press aims for the other
-/// state from the one the first click found, not a toggle of what that click left.
+/// The tab last picked, whether the group was minimized then, and the clock at the pick. The first click of a double
+/// click on a tab picks it, and the host restores a minimized group to show a tab that was not in front, so the second
+/// press aims for the other state from the one the first click found, not a toggle of what that click left. The
+/// pointer counts a second click after any press, so a second press counts only on the tab its first click picked,
+/// within the double-click time: after a press that picked nothing (a tab's close button, a middle click, the empty
+/// room) or another tab, the tab that slid under the pointer is only picked.
 #[derive(Clone, Copy, Default)]
-struct MinimizedAtPick(Option<bool>);
+struct TabPick(Option<(PanelKey, bool, f64)>);
 
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
@@ -1313,12 +1316,19 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // right click on it does.
         let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let minimized = self.minimized;
-        // A pick in this pass has changed nothing yet: it is the baseline, even beside the double press.
-        let at_pick = if sent.iter().any(|event| matches!(event, TabEvent::Picked(_))) {
-            cx.memory::<MinimizedAtPick>().0 = Some(minimized);
-            Some(minimized)
+        let last_pick = if self.tab_double_click_minimizes {
+            let now = crate::runtime::frame::clock(ui.ctx());
+            // A pick in this pass has changed nothing yet: it is the baseline, even beside the double press.
+            if let Some(key) = sent.iter().rev().find_map(|event| if let TabEvent::Picked(key) = event { Some(*key) } else { None }) {
+                cx.memory::<TabPick>().0 = Some((key, minimized, now));
+            }
+            let pick = cx.memory::<TabPick>().0;
+            if sent.iter().any(|event| matches!(event, TabEvent::TabDouble(_))) {
+                cx.memory::<TabPick>().0 = None;
+            }
+            pick.filter(|(_, _, at)| now - at <= craft_behavior::press::MULTI_CLICK_TIME)
         } else {
-            cx.memory::<MinimizedAtPick>().0
+            None
         };
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
@@ -1343,7 +1353,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 TabEvent::EmptyDrag => reported.empty_drag = true,
                 TabEvent::EmptyDouble => reported.toggle_minimized = true,
                 // The first click already restored the group when it showed a tab from behind: the double click is done.
-                TabEvent::TabDouble => reported.toggle_minimized |= at_pick.is_none_or(|was| was == minimized),
+                TabEvent::TabDouble(key) => {
+                    reported.toggle_minimized |= last_pick.is_some_and(|(picked, was, _)| picked == key && was == minimized);
+                }
                 // The tab's drag records the arrangement it started on and the group's size, which only the group reads:
                 // the tab row's measuring runs see no size.
                 TabEvent::DragStarted => {
@@ -1383,7 +1395,7 @@ enum TabEvent {
     /// A double click on the strip's empty room.
     EmptyDouble,
     /// A double click on a panel's tab that minimizes the group ([`DockGroup::tab_double_click_minimizes`]).
-    TabDouble,
+    TabDouble(PanelKey),
     /// A tab's drag started.
     DragStarted,
 }
@@ -1583,7 +1595,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
                     && strip.response.activation_clicks == 2
                     && panels.iter().any(|panel| panel.key == key && panel.tab_double_click_minimizes) =>
             {
-                row.sent.send(TabEvent::TabDouble);
+                row.sent.send(TabEvent::TabDouble(key));
             }
             _ => {}
         }
