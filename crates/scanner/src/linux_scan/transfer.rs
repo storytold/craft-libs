@@ -803,6 +803,8 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
 
 /// Only the files from this job describe its effective hardware resolution.
 /// A new driver process could report settings for a different scan.
+/// The density is the one the driver wrote into each page: a driver that writes every page with the resolution it
+/// read when the job started would not show a change made at the scanner between sheets, which nothing here sees.
 fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: bool) -> SaneScan {
     if cancelled && scan.warning.as_deref() != Some(ScanError::cancelled().message()) {
         scan.warn(ScanError::cancelled().message().to_owned());
