@@ -442,7 +442,9 @@ impl Scratch {
                 (pa[i], pb[i]) = if inv > 0.0 {
                     let (mg, mc) = (sums[0][i] * inv, sums[1][i] * inv);
                     let a = ((sums[3][i] * inv - mg * mc + LAMBDA) / (sums[2][i] * inv - mg * mg + LAMBDA)).max(0.0);
-                    (a, mc - a * mg)
+                    let b = mc - a * mg;
+                    // huge samples can overflow the sums; then fall back to C ≈ G, as with no samples
+                    if a.is_finite() && b.is_finite() { (a, b) } else { (1.0, 0.0) }
                 } else {
                     (1.0, 0.0)
                 };
@@ -656,5 +658,16 @@ mod tests {
         assert!(demosaic(&mosaic(&small), None).is_none());
         let short = Mosaic { w: 40, h: 30, data: &n.data[..100], cfa: &cfa };
         assert!(demosaic(&short, None).is_none());
+    }
+
+    #[test]
+    fn huge_finite_samples_give_finite_output() {
+        // red and blue at 3e22 against green near 1e16: each g·c product is finite, but their window sum overflows
+        let cfa = Cfa::xtrans();
+        let rgb = scene(40, 30);
+        let big = Rgb32f::from_fn(40, 30, |x, y| [3e22, rgb.get(x, y)[1] * 1e16, 3e22]);
+        let n = mosaic_from_rgb(&big, &cfa);
+        let out = demosaic(&mosaic(&n), None).unwrap();
+        assert!(out.data.iter().flatten().all(|v| v.is_finite()));
     }
 }

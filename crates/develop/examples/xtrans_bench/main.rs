@@ -77,8 +77,9 @@ fn srgb(v: f32) -> f64 {
     if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
-/// (CPSNR dB, chroma RMSE in 8-bit levels), both on sRGB-encoded values; NaN truth pixels are skipped.
-fn score(out: &Rgb32f, truth: &Rgb32f) -> (f64, f64) {
+/// (CPSNR dB, chroma RMSE in 8-bit levels), both on sRGB-encoded values; NaN truth pixels are skipped. `None` when no
+/// pixel is left to score.
+fn score(out: &Rgb32f, truth: &Rgb32f) -> Option<(f64, f64)> {
     let (mut se, mut ce, mut n) = (0.0f64, 0.0f64, 0usize);
     for y in BORDER..truth.height - BORDER {
         for x in BORDER..truth.width - BORDER {
@@ -95,8 +96,11 @@ fn score(out: &Rgb32f, truth: &Rgb32f) -> (f64, f64) {
             n += 1;
         }
     }
+    if n == 0 {
+        return None;
+    }
     // capped: an exact result (an oracle on an achromatic scene) would make every mean infinite
-    ((10.0 * (3.0 * n as f64 / se).log10()).min(60.0), 255.0 * (ce / (2 * n) as f64).sqrt())
+    Some(((10.0 * (3.0 * n as f64 / se).log10()).min(60.0), 255.0 * (ce / (2 * n) as f64).sqrt()))
 }
 
 /// Deterministic Gaussian (Box–Muller over an LCG).
@@ -380,7 +384,7 @@ fn main() {
                         height: out.height,
                         data: out.data.iter().map(|p| [p[0] * gain[0], p[1] * gain[1], p[2] * gain[2]]).collect(),
                     };
-                    let (ps, ch) = score(&shown, truth);
+                    let Some((ps, ch)) = score(&shown, truth) else { continue };
                     csv.push_str(&format!("{scene},{iname},{nname},{},{ps:.3},{ch:.3},{ms:.1}\n", v.name));
                     let t = &mut tot[(group * NOISE.len() + ni) * variants.len() + vi];
                     t[0] += ps;
@@ -497,6 +501,8 @@ fn train_filters(train: &[PathBuf], cfa: &Cfa, variants: &[&Variant], aug: usize
 
 /// What `RawDevelopExt::develop_balanced` does around the demosaic: white-balance the mosaic by the gains `wb`
 /// (except for bilinear, which demosaics the camera mosaic), demosaic, and divide the gains back out (camera RGB).
+/// It leaves out that path's clip guard (directional output near clipped samples): this scores the demosaic itself, and
+/// the truth marks blocks with a clipped sample invalid.
 fn demosaic_balanced(n: &Normalized, method: Method, wb: [f32; 3]) -> Rgb32f {
     let Some(cfa) = n.cfa.as_ref().filter(|_| method != Method::Bilinear && wb.iter().all(|v| v.is_finite() && *v > 0.0)) else {
         return demosaic(n, method);

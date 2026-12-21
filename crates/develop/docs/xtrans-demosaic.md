@@ -89,7 +89,8 @@ is small (+0.5 dB) but false colour still falls by 30 %.
 
 Time to demosaic a 40 MP RAF (X-H2, 7728 × 5152) on 20 threads, white balancing included: bilinear 75 ms,
 directional 410 ms, this method 695 ms. `xtrans_raf_bench` measures it and writes full-size JPEGs of each variant for
-visual comparison.
+visual comparison. Neither bench applies the clip guard: a frame with clipped samples also runs the directional
+interpolation, about 410 ms more.
 
 ## What was tried and dropped
 

@@ -137,6 +137,8 @@ fn main() {
 
 /// What `RawDevelopExt::develop_balanced` does around the demosaic: white-balance the mosaic by the gains `wb`
 /// (except for bilinear, which demosaics the camera mosaic), demosaic, and divide the gains back out (camera RGB).
+/// It leaves out that path's clip guard (directional output near clipped samples), so the timings and JPEGs are the
+/// demosaic's alone.
 fn demosaic_balanced(n: &Normalized, method: Method, wb: [f32; 3]) -> Rgb32f {
     let Some(cfa) = n.cfa.as_ref().filter(|_| method != Method::Bilinear && wb.iter().all(|v| v.is_finite() && *v > 0.0)) else {
         return demosaic(n, method);
