@@ -7,8 +7,14 @@
 //! - [`Method::Ppg`] — Patterned Pixel Grouping (Chuan-kai Lin): gradient-selected green, colour-difference R/B.
 //! - [`Method::Ahd`] — Adaptive Homogeneity-Directed (Hirakawa & Parks, IEEE TIP 2005): horizontal/vertical
 //!   candidates chosen per pixel by CIELab homogeneity. The quality default for Bayer sensors.
-//! - Non-Bayer patterns (X-Trans, …) always use `xtrans::directional`, our own edge-weighted colour-difference
-//!   interpolation.
+//!
+//! X-Trans (and other non-Bayer patterns):
+//! - [`Method::Ahd`] → `xtrans_ri`: a classified linear (LMMSE) green trained on real X-Trans raws, then red and
+//!   blue by residual interpolation. Best on the white-balanced mosaic (`RawImage::develop_balanced`). X-Trans in
+//!   any phase, at least 24 × 24; otherwise `xtrans::directional`.
+//! - [`Method::Ppg`] and [`Method::Malvar`] → `xtrans::directional`: our own edge-weighted colour-difference
+//!   interpolation (faster).
+//! - [`Method::Bilinear`] → bilinear.
 //!
 //! Every method reproduces a constant-colour mosaic exactly.
 
@@ -17,6 +23,8 @@ pub(super) mod bilinear;
 pub(super) mod malvar;
 mod ppg;
 mod xtrans;
+mod xtrans_ri;
+mod xtrans_taps;
 
 use super::{Cfa, Normalized, Rect, Rgb32f};
 use serde::{Deserialize, Serialize};
@@ -106,6 +114,7 @@ pub fn demosaic(n: &Normalized, method: Method) -> Rgb32f {
             let m = Mosaic { w, h, data: &n.data, cfa };
             match mosaic_method(cfa, w, h, method) {
                 Method::Bilinear => bilinear::bilinear(&m),
+                Method::Ahd if !cfa.is_bayer() => xtrans_ri::demosaic(&m, None).unwrap_or_else(|| xtrans::directional(&m)),
                 _ if !cfa.is_bayer() => xtrans::directional(&m),
                 Method::Ppg => ppg::ppg(&m),
                 Method::Ahd => ahd::ahd(&m),
@@ -113,6 +122,68 @@ pub fn demosaic(n: &Normalized, method: Method) -> Rgb32f {
             }
         }
     }
+}
+
+/// How far (in pixels) a sample reaches into the X-Trans [`Method::Ahd`] result: its green filters read 3 pixels
+/// around a pixel, and red and blue fit their local model over 3 more and average it over 3 more.
+const RI_REACH: usize = 9;
+
+/// The samples of `n` at or above `clip`, before white balance (for [`demosaic_clipped`]); `None` unless `n` is a
+/// non-Bayer mosaic demosaiced with [`Method::Ahd`] and some sample is clipped.
+pub(crate) fn clipped_samples(n: &Normalized, method: Method, clip: f32) -> Option<Vec<bool>> {
+    let cfa = n.cfa.as_ref().filter(|c| n.cpp == 1 && !c.is_bayer())?;
+    if mosaic_method(cfa, n.width, n.height, method) != Method::Ahd || !clip.is_finite() {
+        return None;
+    }
+    let flags: Vec<bool> = n.data.iter().map(|&v| v >= clip).collect();
+    flags.contains(&true).then_some(flags)
+}
+
+/// [`demosaic`], except that within [`RI_REACH`] of a `clipped` sample X-Trans takes the directional interpolation:
+/// the trained green filters and the residual model assume unclipped samples and overshoot beside a clipped one,
+/// leaving coloured rims that highlight reconstruction can't tell from real colour.
+pub(crate) fn demosaic_clipped(n: &Normalized, method: Method, clipped: &[bool]) -> Rgb32f {
+    let mut out = demosaic(n, method);
+    let (w, h) = (n.width, n.height);
+    let Some(cfa) = n.cfa.as_ref().filter(|_| out.width == w && out.height == h && clipped.len() == w * h && n.data.len() == w * h) else {
+        return out;
+    };
+    let near = dilate(clipped, w, h, RI_REACH);
+    let directional = xtrans::directional(&Mosaic { w, h, data: &n.data, cfa });
+    for ((p, d), near) in out.data.iter_mut().zip(&directional.data).zip(&near) {
+        if *near {
+            *p = *d;
+        }
+    }
+    out
+}
+
+/// `flags` grown by `r` pixels in every direction (a square window), `w × h` row-major.
+fn dilate(flags: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
+    // any flag within `r` along one axis, by a running count over the window
+    let grow = |get: &dyn Fn(usize) -> bool, n: usize, out: &mut dyn FnMut(usize, bool)| {
+        let mut count = (0..r.min(n)).filter(|&i| get(i)).count();
+        for i in 0..n {
+            if i + r < n && get(i + r) {
+                count += 1;
+            }
+            out(i, count > 0);
+            if i >= r && get(i - r) {
+                count -= 1;
+            }
+        }
+    };
+    let mut rows = vec![false; w * h];
+    for y in 0..h {
+        let row = &flags[y * w..(y + 1) * w];
+        let dst = &mut rows[y * w..(y + 1) * w];
+        grow(&|x| row[x], w, &mut |x, v| dst[x] = v);
+    }
+    let mut out = vec![false; w * h];
+    for x in 0..w {
+        grow(&|y| rows[y * w + x], h, &mut |y, v| out[y * w + x] = v);
+    }
+    out
 }
 
 /// [`demosaic`] with [`Method::Ahd`] of the window `r` alone, for Bayer mosaics (`None` for any other data, or a
