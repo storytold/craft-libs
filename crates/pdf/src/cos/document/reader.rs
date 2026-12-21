@@ -5,13 +5,15 @@ use super::xref::{
     MAX_COMPACT_XREF_BYTES, MAX_COMPACT_XREF_ROWS, Revision, XrefEntry, XrefIndex, XrefRange, XrefRevisionSection, XrefSection, XrefSectionData,
 };
 use super::{Arc, BTreeMap, CosError, Dict, Document, HashMap, HashSet, Lexer, ObjRef, Object, is_whitespace, parse_indirect, parse_indirect_shared};
+use crate::cos::object::Stream;
 use crate::cos::writer::collect_refs;
+use crate::filters::FilterError;
 
 impl Document {
     #[allow(clippy::type_complexity)]
     pub(super) fn read_xref_chain(&self, log: &mut Vec<String>) -> Result<(XrefIndex, Dict, Vec<Revision>, Vec<(u64, u32)>), CosError> {
         let mut compact_log = Vec::new();
-        if let Ok(Some((index, trailer, revisions))) = self.read_compact_xref_chain(&mut compact_log) {
+        if let Ok(Some((index, trailer, revisions))) = self.read_compact_xref_chain(&mut compact_log, ChainDecode::new(MAX_COMPACT_XREF_ROWS)) {
             let size = trailer.int(b"Size").unwrap_or(0).max(0);
             if size > 0 && size <= i64::from(u32::MAX) && u64::from(index.max_num()) < size as u64 {
                 log.extend(compact_log);
@@ -23,7 +25,13 @@ impl Document {
         Ok((XrefIndex::Materialized(Arc::new(entries), Arc::new(generation_repairs)), trailer, revisions, oddities))
     }
 
-    fn read_compact_xref_chain(&self, log: &mut Vec<String>) -> Result<Option<(XrefIndex, Dict, Vec<Revision>)>, CosError> {
+    /// Read the chain without a map of its entries, or `None` when it has something only
+    /// [`Self::read_xref_chain_materialized`] reads, or its streams decode past `decode`.
+    pub(super) fn read_compact_xref_chain(
+        &self,
+        log: &mut Vec<String>,
+        mut decode: ChainDecode,
+    ) -> Result<Option<(XrefIndex, Dict, Vec<Revision>)>, CosError> {
         let data = &self.data;
         let tail_start = data.len().saturating_sub(4096);
         let sx = rfind(data, b"startxref", tail_start).ok_or(CosError::Syntax { offset: data.len(), detail: "no startxref".into() })?;
@@ -44,12 +52,12 @@ impl Document {
                 log.push(format!("cross-reference chain loops at offset {off}; stopped"));
                 break;
             }
-            let ((primary, sect_trailer, is_stream), header_relative) = match self.read_compact_section(off as usize) {
+            let ((primary, sect_trailer, is_stream), header_relative) = match self.read_compact_section(off as usize, &mut decode) {
                 Ok(Some(v)) => (v, false),
                 Ok(None) => return Ok(None),
                 Err(e) if self.header_offset > 0 => {
                     log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
-                    match self.read_compact_section(off as usize + self.header_offset)? {
+                    match self.read_compact_section(off as usize + self.header_offset, &mut decode)? {
                         Some(v) => (v, true),
                         None => return Ok(None),
                     }
@@ -69,7 +77,7 @@ impl Document {
             retained_rows = rows;
             retained_bytes = bytes;
             let hybrid = if let Some(x) = sect_trailer.int(b"XRefStm").filter(|x| *x >= 0) {
-                match self.read_compact_section(x as usize) {
+                match self.read_compact_section(x as usize, &mut decode) {
                     Ok(Some((section, _, _))) => {
                         let Some(rows) = retained_rows.checked_add(section.row_count).filter(|rows| *rows <= MAX_COMPACT_XREF_ROWS) else {
                             return Ok(None);
@@ -91,6 +99,9 @@ impl Document {
             } else {
                 None
             };
+            if decode.spent() {
+                return Ok(None);
+            }
             if let Some(hybrid) = &hybrid {
                 // A hybrid entry that disagrees with the table is set aside by the materialized reader.
                 let mut numbers = Vec::new();
@@ -126,7 +137,7 @@ impl Document {
         Ok(Some((XrefIndex::Compact { revisions: sections, max_num, has_entries }, trailer, revisions)))
     }
 
-    fn read_compact_section(&self, off: usize) -> Result<Option<(XrefSection, Dict, bool)>, CosError> {
+    fn read_compact_section(&self, off: usize, decode: &mut ChainDecode) -> Result<Option<(XrefSection, Dict, bool)>, CosError> {
         let data = &self.data;
         let mut lx = Lexer::new(data, off);
         if lx.eat_keyword(b"xref") {
@@ -268,7 +279,7 @@ impl Document {
         if requested_rows.checked_mul(row).is_none_or(|bytes| bytes > MAX_COMPACT_XREF_BYTES) {
             return Ok(None);
         }
-        let raw = stream.decoded_within(MAX_XREF_OBJECTS.saturating_mul(row).min(self.stream_limit).min(MAX_COMPACT_XREF_BYTES))?;
+        let raw = decode.stream(&stream, MAX_XREF_OBJECTS.saturating_mul(row).min(self.stream_limit).min(MAX_COMPACT_XREF_BYTES))?;
         if raw.capacity() > MAX_COMPACT_XREF_BYTES {
             return Ok(None);
         }
@@ -323,7 +334,8 @@ impl Document {
 
     /// Read the cross-reference chain from `startxref` into one map of entries, newer sections
     /// winning, with the trailer, the revisions oldest first and the set-aside entries. A chain
-    /// that lists more than [`MAX_XREF_OBJECTS`] rows in all is refused with
+    /// that lists more than [`MAX_XREF_OBJECTS`] rows in all, or whose streams decode more than
+    /// that many can take ([`ChainDecode`]), is refused with
     /// [`CosError::Syntax`], and the caller rebuilds the file from object headers (#5082).
     #[allow(clippy::type_complexity)]
     pub(super) fn read_xref_chain_materialized(
@@ -366,6 +378,7 @@ impl Document {
         // Every row the sections (and their hybrid streams) list, counted by `read_section` as it
         // reads them, before any are merged or deduplicated.
         let mut merged_rows = 0usize;
+        let mut decode = ChainDecode::new(row_limit);
         let mut next = Some(first);
         while let Some(off) = next.take() {
             if !visited.insert(off) || visited.len() > 10_000 {
@@ -377,14 +390,15 @@ impl Document {
             // Object numbers whose entry in this section was set aside ([`Self::xref_oddities`]).
             let mut odd = Vec::new();
             let rows_before = merged_rows;
-            let ((sect_trailer, is_stream), header_relative) = match self.read_section(off as usize, &mut sect, &mut odd, &mut merged_rows, log) {
+            let read = self.read_section(off as usize, &mut sect, &mut odd, &mut merged_rows, &mut decode, log);
+            let ((sect_trailer, is_stream), header_relative) = match read {
                 Ok(v) => (v, false),
                 Err(e) if self.header_offset > 0 => {
                     log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
                     sect.clear();
                     odd.clear();
                     merged_rows = rows_before;
-                    (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, log)?, true)
+                    (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, &mut decode, log)?, true)
                 }
                 Err(e) => {
                     // An unreadable older section loses every object only it locates (the page
@@ -419,7 +433,7 @@ impl Document {
                 }
             } else if let Some(x) = hybrid {
                 let mut stm = BTreeMap::new();
-                let read = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, log) {
+                let read = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, &mut decode, log) {
                     Ok(_) => {
                         for (&num, &entry) in &stm {
                             if !diagnose {
@@ -466,6 +480,14 @@ impl Document {
                     detail: format!("cross-reference chain lists more than {row_limit} entries"),
                 });
             }
+            // A stream can decode far more than the rows its `/Index` lists, and an unreadable hybrid
+            // stream lists none.
+            if decode.spent() {
+                return Err(CosError::Syntax {
+                    offset: usize::try_from(off).unwrap_or(usize::MAX),
+                    detail: format!("cross-reference chain decodes more data than {row_limit} entries can take"),
+                });
+            }
             oddities.extend(odd.into_iter().map(|num| (off, num)));
             for (num, e) in sect {
                 entries.entry(num).or_insert(e);
@@ -485,13 +507,15 @@ impl Document {
 
     /// Read one section at `off`, adding entries not already known (newer sections win). `odd`
     /// collects the object numbers whose entry here is set aside ([`Self::xref_oddities`]), and
-    /// `counted` grows by every row read, repeated and set-aside rows included (#5082).
+    /// `counted` grows by every row read, repeated and set-aside rows included (#5082). A
+    /// cross-reference stream is decoded within what is left in `decode`.
     fn read_section(
         &self,
         off: usize,
         entries: &mut BTreeMap<u32, XrefEntry>,
         odd: &mut Vec<u32>,
         counted: &mut usize,
+        decode: &mut ChainDecode,
         log: &mut Vec<String>,
     ) -> Result<(Dict, bool), CosError> {
         #[cfg(test)]
@@ -574,7 +598,7 @@ impl Document {
         // One row per object, and a document has at most 8,388,607 indirect objects (the classic
         // implementation limit): decoding more than that (about 200 MB at the widest rows) is a
         // decompression bomb, not cross-reference data. The section is then reconstructed.
-        let raw = s.decoded_within(MAX_XREF_OBJECTS.saturating_mul(row).min(self.stream_limit))?;
+        let raw = decode.stream(&s, MAX_XREF_OBJECTS.saturating_mul(row).min(self.stream_limit))?;
         let field = |r: &[u8], from: usize, len: usize, default: u64| -> u64 {
             if len == 0 {
                 return default;
@@ -1125,3 +1149,41 @@ fn valid_xref_range(start: i64, count: i64) -> bool {
 /// The most indirect objects a document can have (the classic implementation limit, ISO
 /// 32000-1 Annex C): it bounds how much data a cross-reference stream can hold.
 const MAX_XREF_OBJECTS: usize = 8_388_607;
+
+/// The widest row of a cross-reference stream: three fields of at most 8 bytes.
+const MAX_XREF_ROW: usize = 24;
+
+/// The bytes the cross-reference streams of one chain may still decode, every filter stage
+/// counted, so that a chain of sections can't each decode up to the limit of one stream.
+pub(super) struct ChainDecode {
+    left: usize,
+}
+
+impl ChainDecode {
+    /// Enough for `rows` rows of the widest kind, twice: a predictor's or a second filter's output
+    /// counts as well.
+    pub(super) fn new(rows: usize) -> Self {
+        ChainDecode { left: rows.saturating_mul(2 * MAX_XREF_ROW) }
+    }
+
+    /// Whether the chain has decoded all it may.
+    fn spent(&self) -> bool {
+        self.left == 0
+    }
+
+    /// The decoded data of `stream`, of which no filter stage may make more than `max` bytes.
+    fn stream(&mut self, stream: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
+        match stream.decoded_within_each_counted(max, self.left) {
+            Ok((raw, _, work)) => {
+                self.left = self.left.saturating_sub(work);
+                Ok(raw)
+            }
+            Err((e, work)) => {
+                // A stage stopped at its limit decoded up to it to find out.
+                let stopped = if matches!(e, FilterError::LimitExceeded(_)) { max } else { 0 };
+                self.left = self.left.saturating_sub(work.max(stopped));
+                Err(CosError::Filter(if self.spent() { "the cross-reference chain decodes past its limit".into() } else { e.to_string() }))
+            }
+        }
+    }
+}
