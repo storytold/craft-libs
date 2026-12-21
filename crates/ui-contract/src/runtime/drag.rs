@@ -918,8 +918,8 @@ pub(crate) fn runs_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The pointer in `viewport` for a drag that started in another window: the desktop pointer mapped into this
-/// window, when it lies inside and no other window of the app stands over this one there ([`foreign_point`]). `None`
-/// without a session, in the source window, outside this window, or under such a window.
+/// window, when it lies inside and no palette window covers this one there ([`foreign_point`]). `None` without a
+/// session, in the source window, outside this window, or under such a palette.
 #[doc(hidden)]
 pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
     runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).desktop_pointer().and_then(|desktop| foreign_point(ctx, viewport, desktop))).flatten()
@@ -939,7 +939,8 @@ fn foreign_point(ctx: &Context, viewport: ViewportId, desktop: Pos2) -> Option<P
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a
 /// payload, where the button went up in the pass of its release (`PointerFrame::pick_pos`); for an OS drop, where the
 /// files were dropped in the pass that takes it; for a release a target in another window holds, where the button went
-/// up, mapped into that window (`None` when it lies outside). `None` without a session or a pointer.
+/// up, mapped into that window (`None` when it lies outside, or where a palette covers it: [`foreign_point`]). `None`
+/// without a session or a pointer.
 pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
