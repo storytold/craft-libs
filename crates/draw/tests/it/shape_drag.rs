@@ -681,6 +681,37 @@ fn the_preview_of_a_thin_star_stays_near_the_star() {
     assert!(farthest <= 2.0 + 1e-3, "the preview reaches {farthest} line widths past the star");
 }
 
+/// Hosts that gate clicks on supports and construct the original words table keep their existing API.
+#[trial]
+fn custom_click_requires_an_explicit_host_choice() {
+    use craft_draw::ui::shape_drag::CreateShapeWords;
+    assert!(!CreateShapeDialog::supports(ShapeKind::Custom));
+    assert!(!CreateShapeDialog::supports(ShapeKind::Line));
+    assert!(CreateShapeDialog::supports(ShapeKind::Rectangle));
+    let old = CreateShapeWords::default();
+    let _words = CreateShapeWords {
+        rectangle: old.rectangle,
+        rounded_rectangle: old.rounded_rectangle,
+        ellipse: old.ellipse,
+        triangle: old.triangle,
+        polygon: old.polygon,
+        star: old.star,
+        width: old.width,
+        height: old.height,
+        radius: old.radius,
+        top_left: old.top_left,
+        top_right: old.top_right,
+        bottom_right: old.bottom_right,
+        bottom_left: old.bottom_left,
+        link_radii: old.link_radii,
+        sides: old.sides,
+        star_ratio: old.star_ratio,
+        from_center: old.from_center,
+        bad_position: old.bad_position,
+        bad_size: old.bad_size,
+    };
+}
+
 /// Custom size is a requested box, independent of the preset's original bounds. Proportions use
 /// those native dimensions, including an empty answer, rather than the preceding edited box.
 #[trial]
@@ -843,9 +874,13 @@ fn custom_click_positive_sub_thousandth_partner_survives_confirmation() {
 /// the same invariant holds when the other side reaches the size limit.
 #[trial]
 fn custom_click_coupled_geometry_keeps_native_ratio_independent_of_display_precision() {
-    for (width, height, axis, value) in
-        [(3.0, 1.0, "width", 0.002), (1.0, 3.0, "height", 0.002), (2.7, 1.0, "height", 2000.0), (1.0, 2.7, "width", 2000.0)]
-    {
+    for (width, height, axis, value) in [
+        (23.0, 40.0, "width", 1725.0),
+        (3.0, 1.0, "width", 0.002),
+        (1.0, 3.0, "height", 0.002),
+        (2.7, 1.0, "height", 2000.0),
+        (1.0, 2.7, "width", 2000.0),
+    ] {
         let ctx = egui::Context::default();
         let mut host = DialogHost::new();
         let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(width, height);

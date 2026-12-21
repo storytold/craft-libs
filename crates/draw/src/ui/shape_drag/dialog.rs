@@ -14,7 +14,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{FormDialog, GuideUnits};
 use craft_ui::pickers::UnitSelect;
-use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::sections::DialogRole;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout, NumberField, RangeAlert};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::ShapeKind;
-use super::words::CreateShapeWords;
+use super::words::{CreateCustomShapeWords, CreateShapeWords};
 use crate::geometry::shape::{SIDES, ShapeGeometry};
 use crate::ui::shape::RADIUS_RANGE;
 
@@ -222,7 +222,8 @@ fn shown_places(value: f64, unit: UnitKind) -> f64 {
 }
 
 /// The shape the fields describe at the click, or why not: the error text under the fields.
-fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Result<CreatedShape, String> {
+fn answer(o: &CreateShapeOptions, env: &Env) -> Result<CreatedShape, String> {
+    let words = env.words::<CreateShapeWords>();
     // pc: crates/ui-egui/src/dialogs/shape_dialog.rs:102-138 `geometry` (from the fields: at the
     // rounded `__at`, centred with From Center, radii, sides, star ratio), :42 `valid`, :19 `MAX_PX`.
     let custom = o.kind == ShapeKind::Custom;
@@ -231,8 +232,12 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
         if value.is_finite() && (range.contains(&value) || (zero && value == 0.0)) {
             return Ok(value);
         }
-        let max = units.number(*range.end(), 0..=0);
-        Err(if custom { words.bad_custom_size.fill(&[("field", caption)]) } else { words.bad_size.fill(&[("field", caption), ("max", &max)]) })
+        let max = env.units().number(*range.end(), 0..=0);
+        Err(if custom {
+            env.words::<CreateCustomShapeWords>().bad_custom_size.fill(&[("field", caption)])
+        } else {
+            words.bad_size.fill(&[("field", caption), ("max", &max)])
+        })
     };
     let (w, h) = (side(o.size.0, words.width.as_str(), o.zero_width)?, side(o.size.1, words.height.as_str(), false)?);
     let at = Point::new(o.at.x.round(), o.at.y.round());
@@ -267,14 +272,15 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
 }
 
 /// The dialog's title for `kind`.
-fn title_of(kind: ShapeKind, words: &CreateShapeWords) -> Label {
+fn title_of(kind: ShapeKind, env: &Env) -> Label {
+    let words = env.words::<CreateShapeWords>();
     let title = match kind {
         ShapeKind::RoundedRectangle => &words.rounded_rectangle,
         ShapeKind::Ellipse => &words.ellipse,
         ShapeKind::Triangle => &words.triangle,
         ShapeKind::Polygon => &words.polygon,
         ShapeKind::Star => &words.star,
-        ShapeKind::Custom => &words.custom,
+        ShapeKind::Custom => return Label::from(env.words::<CreateCustomShapeWords>().custom.as_str().to_owned()),
         ShapeKind::Rectangle | ShapeKind::Line => &words.rectangle,
     };
     Label::from(title.as_str().to_owned())
@@ -353,7 +359,7 @@ impl CreateShapeDialog {
     /// size field raises one, and after it was taken.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (alert, env) = self.range_alert.take()?;
-        let title = self.alert_title.clone().unwrap_or_else(|| title_of(self.options.kind, &env.words::<CreateShapeWords>()));
+        let title = self.alert_title.clone().unwrap_or_else(|| title_of(self.options.kind, &env));
         Some(Alert::range(title, &alert, &env))
     }
 
@@ -367,9 +373,11 @@ impl CreateShapeDialog {
         recalled(&mut self.options, &memory);
     }
 
-    /// Whether `kind` has a Create dialog; Line Segment uses its own dialog.
+    /// Whether a host can open the standard Create dialog without preset information.
+    /// Line Segment has its own dialog. To opt in to Custom clicks, handle [`ShapeKind::Custom`]
+    /// separately and pass [`CreateShapeOptions::custom_size`] with the preset dimensions to [`Self::new`].
     pub fn supports(kind: ShapeKind) -> bool {
-        kind != ShapeKind::Line
+        !matches!(kind, ShapeKind::Line | ShapeKind::Custom)
     }
 
     /// The values as the fields show them now.
@@ -473,7 +481,8 @@ fn preserve_custom_size(options: &mut CreateShapeOptions, axis: usize) {
     };
     // These are coupled geometry values, not display text. Rounding either side independently
     // changes the native aspect (and can erase a positive side); field formatting stays separate.
-    options.size = (width, height);
+    // Floating-point arithmetic can put a coupled side just above the inclusive limit.
+    options.size = (width.min(3000.0), height.min(3000.0));
 }
 
 /// The units a shape's size is entered in: pixels, a percentage of the document and the physical lengths. Percent
@@ -497,15 +506,16 @@ fn body(
     ui: &mut Ui,
     values: &mut CreateShapeOptions,
     units: &mut [UnitKind; 2],
-    words: &CreateShapeWords,
-    numbers: &Units,
+    env: &Env,
     latest: &RefCell<Option<Memory>>,
     typed: &mut Option<RangeAlert>,
 ) -> bool {
+    let words = env.words::<CreateShapeWords>();
+    let numbers = env.units();
     let document = values.units.unwrap_or_else(pixels_only);
     let entries: Vec<Entry<UnitKind>> = length_units(values).map(|kind| Entry::new(kind, numbers.name(kind))).collect();
     let kind = values.kind;
-    FieldGroup::new(title_of(kind, words)).show(ui, |ui, _| {
+    FieldGroup::new(title_of(kind, env)).show(ui, |ui, _| {
         let (width, height) = (Label::from(words.width.as_str().to_owned()), Label::from(words.height.as_str().to_owned()));
         for (axis, caption) in [(0, &width), (1, &height)] {
             Field::new(caption.clone()).show(ui, |ui, _| {
@@ -591,14 +601,16 @@ fn body(
             values.from_center = on;
         }
         if kind == ShapeKind::Custom {
-            let preserve = Checkbox::new(Bind::given(values.preserve_proportions)).label(words.preserve_proportions.as_str().to_owned()).show(ui);
+            let preserve = Checkbox::new(Bind::given(values.preserve_proportions))
+                .label(env.words::<CreateCustomShapeWords>().preserve_proportions.as_str().to_owned())
+                .show(ui);
             if let Some(on) = preserve.value().copied() {
                 values.preserve_proportions = on;
                 preserve_custom_size(values, 0);
             }
         }
     });
-    match answer(values, words, numbers) {
+    match answer(values, env) {
         Ok(shape) => {
             *latest.borrow_mut() = Some(remembered(values, &shape));
             true
@@ -705,7 +717,7 @@ impl StackDialog for CreateShapeDialog {
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
         self.recall(ctx);
         let env = Env::of_root(ctx);
-        let shape = answer(&self.options, &env.words::<CreateShapeWords>(), &env.units()).ok()?;
+        let shape = answer(&self.options, &env).ok()?;
         let key = save_key(self.options.kind);
         set_saved_value::<Memory>(ctx, &key, remembered(&self.options, &shape));
         Some(shape)
@@ -717,9 +729,7 @@ impl StackDialog for CreateShapeDialog {
 
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<CreatedShape>> {
         let env = Env::of(ui);
-        let words = env.words::<CreateShapeWords>();
-        let numbers = env.units();
-        let title = title_of(self.options.kind, &words);
+        let title = title_of(self.options.kind, &env);
         self.recall(ui.ctx());
         let write_key = save_key(self.options.kind);
         let latest = Rc::new(RefCell::new(None::<Memory>));
@@ -738,12 +748,12 @@ impl StackDialog for CreateShapeDialog {
                     }
                 })
             })
-            .show(ui, |ui, _, values| body(ui, values, units, &words, &numbers, &latest, &mut typed));
+            .show(ui, |ui, _, values| body(ui, values, units, &env, &latest, &mut typed));
         if let Some(alert) = typed {
             *range_alert = Some((alert, env.clone()));
         }
         match (shown.accepted, shown.closed) {
-            (Some(values), _) => answer(&values, &words, &numbers).ok().map(DialogResult::Ok),
+            (Some(values), _) => answer(&values, &env).ok().map(DialogResult::Ok),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }

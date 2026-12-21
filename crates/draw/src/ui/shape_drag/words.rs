@@ -31,9 +31,6 @@ craft_ui::words! {
         triangle: "createShape.triangle" = "Create Triangle";
         polygon: "createShape.polygon" = "Create Polygon";
         star: "createShape.star" = "Create Star";
-        custom: "createShape.custom" = "Create Custom Shape";
-        preserve_proportions: "createShape.preserveProportions" = "Preserve Proportions";
-        bad_custom_size: template "createShape.badCustomSize" = "{field} must be between 0 and 3000 pixels";
         width: "createShape.width" = "Width";
         height: "createShape.height" = "Height";
         radius: "createShape.radius" = "Radius";
@@ -49,5 +46,14 @@ craft_ui::words! {
         bad_position: "createShape.badPosition" = "The shape's position is out of range";
         /// A width or height outside 1–300,000 px; `{field}` is the field's label, `{max}` the limit.
         bad_size: template "createShape.badSize" = "{field} must be between 1 and {max} pixels";
+    }
+}
+
+craft_ui::words! {
+    /// Labels used only by hosts that open the Custom Shape dialog.
+    pub struct CreateCustomShapeWords {
+        custom: "createShape.custom" = "Create Custom Shape";
+        preserve_proportions: "createShape.preserveProportions" = "Preserve Proportions";
+        bad_custom_size: template "createShape.badCustomSize" = "{field} must be between 0 and 3000 pixels";
     }
 }
