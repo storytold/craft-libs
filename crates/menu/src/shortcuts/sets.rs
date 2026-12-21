@@ -195,7 +195,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
         if let SetFormKind::New { based_on } = &mut form.kind {
             Text::new(based_label.clone()).show(ui);
             let mut entries = vec![Entry::new(None, current.clone())];
-            entries.extend(names.iter().map(|n| Entry::new(Some(n.clone()), n.clone())));
+            entries.extend(names.iter().map(|n| Entry::new(Some(n.clone()), env.set_label(n))));
             Select::new(based_label.clone(), Bind::bound(based_on), &entries).show(ui);
         }
         let valid = set_name(&form.name).is_some();
