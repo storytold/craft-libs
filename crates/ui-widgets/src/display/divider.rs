@@ -131,7 +131,7 @@ impl Component for Divider {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rect = cx.rect;
-        // Never inset past the middle: a short box keeps a dot of line rather than none.
+        // Never inset past the middle, so that the ends never cross.
         let inset = match self.axis {
             Axis::Horizontal => cx.style.inset.min(rect.width() / 2.0),
             Axis::Vertical => cx.style.inset.min(rect.height() / 2.0),
