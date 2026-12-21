@@ -507,10 +507,12 @@ impl<'a> SwatchesPanel<'a> {
                             | PresetEvent::Reorder { .. }
                     ))
                 .then(|| event.clone());
-                // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics
-                // if translating it into an edit fails. Validation and its selection updates still run in one place.
-                let attempted_rename =
-                    (report_invalid_renames && matches!(&event, PresetEvent::Rename { key, .. } if rows.has(key))).then(|| event.clone());
+                // A displayed label can differ from the stored name. An attempt to keep the stored name is not
+                // invalid; keep only genuinely changed names for diagnostics when translating them into edits fails.
+                let attempted_rename = (report_invalid_renames
+                    && matches!(&event, PresetEvent::Rename { key: key @ (SwatchKey::Group(name) | SwatchKey::Swatch(name)), text, .. }
+                        if rows.has(key) && name.as_str() != text.trim()))
+                .then(|| event.clone());
                 let resolved = event_edits(&rows, &mut st, event, foreground, &words, bulk_reorder_at);
                 if resolved.is_empty() {
                     events.extend(attempted_rename);
