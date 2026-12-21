@@ -214,7 +214,7 @@ fn builtin_set_labels_keep_the_profile_key() {
     let mut rig = Rig::new(keymap(Platform::Mac), options, Some(profiles));
     assert_eq!(rig.active_set().as_deref(), Some("Fixture Defaults"));
     rig.action("Summarize…");
-    assert!(rig.outcomes().iter().any(|outcome| matches!(outcome, Outcome::Summary { name, text, html } if
+    assert!(rig.outcomes().iter().any(|outcome| matches!(outcome, Outcome::Summary { name, text, html, .. } if
         name == "Fixture Defaults" && text.contains("Translated Defaults") && html.contains("Translated Defaults"))));
     rig.action("New Set…");
     rig.click("Create");
