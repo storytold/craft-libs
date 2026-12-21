@@ -16,10 +16,10 @@ const OPENER: &str = "Brush";
 const POPOVER: &str = "Brush presets";
 
 fn rig() -> Fixture {
-    rig_with_minimum(None)
+    rig_with_minimum(None, true)
 }
 
-fn rig_with_minimum(minimum: Option<Rc<Cell<Vec2>>>) -> Fixture {
+fn rig_with_minimum(minimum: Option<Rc<Cell<Vec2>>>, resize_from_start: bool) -> Fixture {
     let open = Rc::new(Cell::new(false));
     let mut fixture = Fixture::new(move |ui| {
         ui.horizontal(|ui| {
@@ -36,7 +36,7 @@ fn rig_with_minimum(minimum: Option<Rc<Cell<Vec2>>>) -> Fixture {
                         Place::Anchored { anchor, .. } => overlay
                             .place(Place::anchored(anchor, Side::Below, Align::Center))
                             .opening_size(Vec2::new(200.0, 160.0))
-                            .resize_from_start(true),
+                            .resize_from_start(resize_from_start),
                         _ => overlay,
                     };
                     if let Some(minimum) = &minimum { overlay.min_size(minimum.get()).fit_saved_layer_size_to_room(true) } else { overlay }
@@ -112,7 +112,7 @@ fn a_clipped_popover_resizes_inward_from_its_displayed_edge() {
 #[trial]
 fn a_remembered_anchored_popup_fits_a_new_minimum_without_overwriting_its_size() {
     let minimum = Rc::new(Cell::new(Vec2::new(100.0, 100.0)));
-    let mut fixture = rig_with_minimum(Some(minimum.clone()));
+    let mut fixture = rig_with_minimum(Some(minimum.clone()), true);
     open(&mut fixture);
     let start = rect_of(&fixture, POPOVER);
     fixture.drag_at(start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(60.0, 0.0));
@@ -129,4 +129,27 @@ fn a_remembered_anchored_popup_fits_a_new_minimum_without_overwriting_its_size()
     open(&mut fixture);
     let restored = rect_of(&fixture, POPOVER);
     assert!((restored.size() - saved.size()).length() < 2.0, "the remembered user size returns: {saved:?} -> {restored:?}");
+}
+
+/// A fitted anchored popup that keeps following its anchor still resizes from the visible edge,
+/// even without the resize-from-start option.
+#[trial]
+fn a_fitted_anchored_popup_resizes_from_its_visible_width() {
+    let minimum = Rc::new(Cell::new(Vec2::new(100.0, 100.0)));
+    let mut fixture = rig_with_minimum(Some(minimum.clone()), false);
+    open(&mut fixture);
+    let start = rect_of(&fixture, POPOVER);
+    fixture.drag_at(start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(40.0, 0.0));
+    fixture.idle(3);
+    let saved = rect_of(&fixture, POPOVER);
+    assert!(saved.width() > start.width() + 20.0);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    minimum.set(Vec2::new(saved.width() + 80.0, saved.height()));
+    open(&mut fixture);
+    let fitted = rect_of(&fixture, POPOVER);
+    assert!(fitted.width() > saved.width() + 60.0);
+    fixture.drag_at(fitted.right_center() - Vec2::new(1.0, 0.0), Vec2::new(24.0, 0.0));
+    fixture.idle(3);
+    let wider = rect_of(&fixture, POPOVER);
+    assert!(wider.width() > fitted.width() + 12.0, "the first outward drag widens the visible width: {fitted:?} -> {wider:?}");
 }
