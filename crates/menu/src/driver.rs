@@ -591,7 +591,7 @@ impl NativeMenu {
 /// recorder.
 pub(crate) fn chosen_event(command: &CommandRef, chord: Option<&Chord>, layout_shortcut: bool, held: Option<Mods>, gate: Gate) -> Event {
     let recording = gate.recording_shortcut;
-    let runs_as_click = !recording && (gate.no_window || layout_shortcut || matches!(Builtin::of(command), Some(Builtin::Minimize | Builtin::Quit)));
+    let runs_as_click = !recording && (layout_shortcut || matches!(Builtin::of(command), Some(Builtin::Minimize | Builtin::Quit)));
     let Some(held) = held else {
         return match chord {
             Some(c) if !recording && gate.text_editing && text_editing_key(c) => Event::Tap(*c),
@@ -603,6 +603,8 @@ pub(crate) fn chosen_event(command: &CommandRef, chord: Option<&Chord>, layout_s
         .map(|c| Chord::new(held, c.key))
         .filter(|c| recording || !gate.text_editing || text_editing_key(c));
     match pressed {
+        // AppKit sometimes picks a row with the wrong Shift modifier.
+        Some(key) if gate.no_window && !recording && Some(&key) == chord => Event::Click(command.clone()),
         Some(chord) => Event::Key(chord),
         None => Event::Click(command.clone()),
     }
