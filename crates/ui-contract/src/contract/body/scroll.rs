@@ -13,7 +13,7 @@ use crate::runtime::egui::{repaint, sizing};
 use crate::runtime::env::Env;
 use crate::runtime::lazy;
 use crate::runtime::pass_state;
-use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
+use crate::style::{ScrollBarPlace, ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
@@ -378,7 +378,7 @@ impl BodyHooks<'_> {
             use crate::contract::Pointer as _;
             let core = pass.core();
             let overlay = scroll_of(props).is_some_and(|scroll| scroll.overlay_hides_at_rest());
-            for (bar, span) in self.scroll_geometry(props, view, rtl, tokens) {
+            for (bar, span) in self.scroll_geometry(props, view, rtl, tokens, env.get()) {
                 let overflow = span.content.end - span.content.start > span.visible.end - span.visible.start;
                 // An overlay bar shows while the pointer is over the container, or keeps the press that drags it, unless
                 // it shows at rest.
@@ -497,7 +497,14 @@ impl<'b> BodyHooks<'b> {
         view_within(scroll, Vec2::new(self.last_extent.0, self.last_extent.1), at, self.strip)
     }
 
-    pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
+    pub(super) fn scroll_geometry(
+        &self,
+        props: &ContainerProps,
+        view: Rect,
+        rtl: bool,
+        tokens: &UiTokens,
+        place: ScrollBarPlace,
+    ) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
         // While the strips show, only their arrows are painted. An invisible track would compete for their hover.
         if self.strips(scroll, view).is_some() {
@@ -512,6 +519,11 @@ impl<'b> BodyHooks<'b> {
         past.x -= scroll.clear.max(0.0).min(past.x);
         let mut bars = Vec::new();
         if v_on && !scroll.has_strips() {
+            let (thickness, past) = if place == ScrollBarPlace::Edge && !scroll.has_overlay() {
+                (thickness - tokens.stroke.thin, self.pads(props, tokens))
+            } else {
+                (thickness, past)
+            };
             let track = if rtl {
                 let outer = view.min.x - past.x;
                 Rect::from_min_max(Pos2::new(outer, view.min.y), Pos2::new(outer + thickness, view.max.y))

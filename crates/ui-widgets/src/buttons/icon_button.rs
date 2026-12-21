@@ -140,6 +140,9 @@ pub enum IconButtonShape {
     /// Fully rounded corners: a circle on a square button, such as a title row's bare close x, and a capsule on a wider
     /// one.
     Round,
+    /// No fill under the pointer or while pressed: the glyph rests in the faint ink, or in its tone, and brightens to
+    /// the normal ink. A button that is on keeps its plate.
+    Bare,
 }
 
 /// How an icon button's pointer press affects the focused control.
@@ -265,6 +268,15 @@ impl Component for IconButton<'_> {
         }
         if key.shape == IconButtonShape::Round {
             surface = surface.radius(UiTokens::corner(craft_theme::Radius::Full.px()));
+        }
+        if key.shape == IconButtonShape::Bare {
+            let (clear, lit) = (cx.color(craft_theme::Rgba::TRANSPARENT), cx.color(cx.tokens.color.text.normal));
+            let rest = match cx.variant {
+                Variant::Look { tone: Tone::Neutral, .. } => cx.color(cx.tokens.color.text.faint),
+                _ => glyph.color.off.rest,
+            };
+            surface.fill.off = States::new(clear, clear, clear, clear);
+            glyph.color.off = States::new(rest, lit, lit, glyph.color.off.disabled);
         }
         let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
         let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);
