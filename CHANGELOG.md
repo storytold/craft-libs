@@ -1453,7 +1453,8 @@ Breaking (migrate as shown):
   place when the final list can be read only in part; a final list that fails with no page read gives its own
   kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
   says so in its warning; a page saved before a stop that the final list names is read again from its file, so
-  bytes saved while the driver was still writing it are not returned; and a settings change is refused
+  bytes saved while the driver was still writing it are not returned, also when a later entry of the list cannot
+  be read; and a settings change is refused
   with `CheckRequired` while a job that may still be running waits for its check.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
 - eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
