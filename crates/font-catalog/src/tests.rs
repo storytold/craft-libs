@@ -1848,6 +1848,18 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
 const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
 
 #[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
+
+#[test]
 fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
     use skrifa::MetadataProvider as _;
     use skrifa::raw::TableProvider as _;
