@@ -29,11 +29,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let text = self.rename_name(comp, at);
         let proposal = comp.rename_draft(&key);
         let proposed = proposal.as_ref().is_some_and(|draft| text.as_ref() != Some(draft));
-        let draft = proposal.or(text).unwrap_or_default();
+        let draft = proposal.or_else(|| text.clone()).unwrap_or_default();
         let gesture = crate::runtime::edit::next_gesture_id(&cx.core.ctx);
         let before = Rename { key: key.clone(), name: draft.clone() };
         self.events.push(CollectionEvent::Rename(EditEvent::begin(gesture, Mixed::Same(before), cx.core.label_arc(), None)));
-        self.renaming = Renaming { key: Some(key), draft, gesture, focused: false, held: false, proposed };
+        self.renaming = Renaming { key: Some(key), draft, original: text, gesture, focused: false, held: false, proposed };
     }
 
     /// A rename requested from outside (`request_rename`): the lead moves to the item, the item is revealed and its
@@ -58,7 +58,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if request::take_commit_rename::<C::Key>(&cx.core.ctx, cx.core.id)
             && let Some(key) = self.renaming.key.take()
         {
-            let name = self.index_of(&key).and_then(|at| self.rename_name(comp, at));
+            let name = self.renaming.original.take();
             let draft = std::mem::take(&mut self.renaming.draft);
             if self.renaming.proposed || name.as_deref() != Some(draft.as_str()) {
                 let before = Mixed::Same(Rename { key: key.clone(), name: name.unwrap_or_default() });

@@ -1519,6 +1519,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Goes on renaming after a Shift+Enter commit: the field holds the applied name `name`, selected whole when focus
     /// is requested again, and the next commit is its own undo step.
     fn continue_rename(&mut self, ctx: &Context, name: String) {
+        self.renaming.original = Some(name.clone());
         self.renaming.draft = name;
         self.renaming.focused = false;
         self.renaming.proposed = false;
@@ -1555,7 +1556,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(editor) = editor {
             let gesture = self.renaming.gesture;
             let shifted = editor.submitted && editor.submit_mods.shift;
-            let before = Mixed::Same(Rename { key: key.clone(), name: name.clone() });
+            let before = Mixed::Same(Rename { key: key.clone(), name: self.renaming.original.clone().unwrap_or_default() });
             let (end, escaped) = rename_input(ctx, &editor, rtl, &mut self.renaming.focused, &mut self.refocus);
             // A pass that only measures keeps no focus, so it neither opens nor ends the hold.
             let real = !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx);
