@@ -117,7 +117,8 @@ fn image_fit_to_open_preview_escape_preserves_the_full_hosted_state() {
         assert_eq!(fixture.tree().focused_key(), fit.node, "the real selector holds focus before raw keyboard input");
         fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
         assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Alt+Down opens the actual selector list");
-        fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+        // The open list includes the Auto Resolution action between Original Size and the first pixel preset.
         let preview = fixture.by_label("960 × 640 px 144 ppi").unwrap();
         assert_eq!(fixture.tree().selected_of(preview.node), Some(true), "the open selector really previews the first pixel preset");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
@@ -141,7 +142,12 @@ fn image_fit_to_open_commits_and_named_playback_still_apply_the_selected_preset(
             fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
             assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
             if route == "keyboard" {
-                fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+                fixture
+                    .key(Key::Home, Modifiers::NONE)
+                    .key(Key::ArrowDown, Modifiers::NONE)
+                    .key(Key::ArrowDown, Modifiers::NONE)
+                    .key(Key::Enter, Modifiers::NONE)
+                    .settle();
             } else {
                 let choice = fixture.by_label("960 × 640 px 144 ppi").unwrap();
                 fixture.click(&choice).settle();
