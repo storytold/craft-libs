@@ -555,6 +555,8 @@ pub struct ClipLook {
     bracket_inset: f32,
     /// The height of the band the name is drawn in: a caption line with a tight gap above and below.
     name_band: f32,
+    /// A bend handle's inside radius on a clip, allowing for its outline.
+    bend_inset: f32,
     /// The spacing of the locked stripes.
     hatch_step: f32,
     /// The side of the menu arrow in a clip's name band: a small icon's.
@@ -604,7 +606,23 @@ pub enum LockedClips {
     Pickable,
 }
 
+/// The active value range, shared by scale labels, curve drawing and gestures.
+fn value_band(mut body: Rect, name: f32, least: f32, glyph: f32, inset: f32) -> Rect {
+    if body.height() >= split_height(name, least) {
+        body.min.y += name;
+    }
+    // Short lanes keep at least a glyph of travel if they have that much room.
+    let inset = inset.max(0.0).min((body.height() - glyph).max(0.0) * 0.5);
+    body.shrink2(vec2(0.0, inset))
+}
+
 impl ClipLook {
+    /// The level range for a host drawing steps on a clip with inset lines.
+    /// Pass the full row rectangle before scrolling clips it.
+    pub fn inset_clip_band(&self, body: Rect) -> Rect {
+        value_band(body, self.name_band, self.zones.edge, self.lines.glyph(), self.bend_inset)
+    }
+
     /// The preview and the contrast calculation for its curve must use the same background.
     pub(super) fn music_preview(cx: &StyleCx<'_>) -> (craft_theme::Rgba, f32) {
         let surface = &cx.tokens.color.surface;
@@ -627,6 +645,7 @@ impl ClipLook {
         let (base, tint) = Self::music_preview(cx);
         ClipLook {
             name_band: caption_line + 2.0 * tokens.space.gap.tight,
+            bend_inset: (tokens.size.handle.sm - tokens.stroke.thin).max(0.0) / 2.0,
             ripple: cx.color(tokens.color.status.bad.solid),
             trim: cx.color(tokens.color.status.warn.solid),
             gap: cx.color(tokens.color.state.selected),
@@ -637,7 +656,7 @@ impl ClipLook {
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             scale_ink: cx.color(tokens.color.text.faint),
-            scale_rule: cx.color(tokens.color.line.mark),
+            scale_rule: cx.color(if music { tokens.color.line.divider } else { tokens.color.line.mark }),
             // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
             outline: cx.color(if video {
                 tokens.color.text.on_picture
@@ -1167,6 +1186,10 @@ pub struct ClipLane<'a> {
     in_out: Option<TimeRange>,
     clip_line: Option<&'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>>,
     track_line: Option<ValueLineInfo<'a>>,
+    /// Keep the extreme levels clear of the next lane. A clip leaves room for its
+    /// bend handle and a track for half a scale label above and below the line.
+    #[prop]
+    inset_lines: bool,
     /// The transitions over the lane's cuts, run by [`TransitionSpans`] with the lane's snap targets.
     #[prop]
     transitions: &'a [TransitionInfo],
@@ -1306,6 +1329,7 @@ impl<'a> ClipLane<'a> {
             in_out: None,
             clip_line: None,
             track_line: None,
+            inset_lines: false,
             transitions: &[],
             through_edits: &[],
             panel_key: None,
@@ -1356,8 +1380,7 @@ impl<'a> ClipLane<'a> {
     fn paint_scale(&self, ui: &mut PaintUi<'_>, rect: Rect, time: Rect, look: &ClipLook, cx: &Cx<'_, Self>) {
         let Some(levels) = level_scale(&cx.env).filter(|_| self.track_line.is_some() && time.left() > rect.left()) else { return };
         // The track line's band (`value_lines`): under the name band where the lane is tall enough for both.
-        let top = if time.height() >= split_height(look.name_band, look.zones.edge) { time.top() + look.name_band } else { time.top() };
-        let band = Rect::from_min_max(pos2(time.left(), top), time.max);
+        let band = value_band(time, look.name_band, look.zones.edge, look.lines.glyph(), self.line_inset(look));
         let gutter = Rect::from_min_max(rect.min, pos2(time.left(), rect.bottom()));
         let draw = ui.draw();
         for (level, name) in levels.iter() {
@@ -1394,6 +1417,16 @@ impl<'a> ClipLane<'a> {
         self
     }
 
+    fn line_inset(&self, look: &ClipLook) -> f32 {
+        if !self.inset_lines {
+            0.0
+        } else if self.track_line.is_some() {
+            look.name_band / 2.0
+        } else {
+            look.bend_inset
+        }
+    }
+
     fn geometry<'g>(&'g self, axis: &'g TimeAxis, lane: Rect, look: &ClipLook) -> Lane<'g> {
         Lane {
             clips: &self.clips,
@@ -1408,6 +1441,7 @@ impl<'a> ClipLane<'a> {
             tolerance: look.snap_reach,
             name_band: look.name_band,
             least_picture: look.zones.edge,
+            line_inset: self.line_inset(look),
             glyph: look.lines.glyph(),
             title_room: if look.music && self.fill == ClipFill::Label { look.name_band } else { 0.0 },
             arrow: self.menu_live(look).then_some(look.menu_arrow),
@@ -1441,8 +1475,8 @@ impl<'a> ClipLane<'a> {
         // A line measures its times from its band's left, so a band is the lane's width over the height under the name
         // band (the whole height where it is too short for both), so a press on a clip's name is the clip's.
         let band = |body: Rect| {
-            let top = if geometry.splits(body.height()) { body.top() + geometry.name_band } else { body.top() };
-            Rect::from_min_max(pos2(geometry.lane.left(), top), pos2(geometry.lane.right(), body.bottom()))
+            let rect = Rect::from_min_max(pos2(geometry.lane.left(), body.top()), pos2(geometry.lane.right(), body.bottom()));
+            value_band(rect, geometry.name_band, geometry.least_picture, geometry.glyph, geometry.line_inset)
         };
         if let Some(info) = &self.track_line {
             return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), band(geometry.lane))]).unwrap_or_default();
@@ -2786,6 +2820,8 @@ struct Lane<'a> {
     /// The least height left under the name band for a picture of its own: a hit target, so the value line drawn there
     /// can be pressed clear of the row's edge.
     least_picture: f32,
+    /// Vertical margin for the extreme levels.
+    line_inset: f32,
     /// The side of a handle's square: a value line key's glyph.
     glyph: f32,
     /// The side of the menu arrow in a clip's name band; `None` when the clips carry none.

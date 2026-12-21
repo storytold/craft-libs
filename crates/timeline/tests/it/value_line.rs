@@ -597,6 +597,7 @@ const LANE_END: f64 = 7.0;
 /// edits and selection changes.
 #[derive(Default)]
 struct ToolSeen {
+    inset: bool,
     tool: ValueTool,
     selected: Vec<usize>,
     edits: Vec<EditEvent<ValueLineEdit>>,
@@ -632,7 +633,7 @@ fn tool_lane() -> (Fixture, Rc<RefCell<ToolSeen>>) {
         let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
         let out = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
             .strip()
-            .show(ui, |ui, _| ClipLane::new(std::slice::from_ref(&clip)).lines(&line_of, None).line_tool(tool).show(ui));
+            .show(ui, |ui, _| ClipLane::new(std::slice::from_ref(&clip)).lines(&line_of, None).inset_lines(seen.inset).line_tool(tool).show(ui));
         let Some(out) = out.inner else { return };
         seen.edits.extend(out.events.line.map(|(_, edit)| edit));
         if let Some((_, change)) = out.events.line_select {
@@ -653,6 +654,32 @@ fn tool_lane() -> (Fixture, Rc<RefCell<ToolSeen>>) {
 fn on_surface(surface: Rect, at: f64, position: f32) -> Pos2 {
     let share = ((at - LANE_START) / (LANE_END - LANE_START)) as f32;
     pos2(surface.left() + share * surface.width(), surface.bottom() - position * surface.height())
+}
+
+/// The visible line surface and the level under the pointer use the same vertical insets.
+#[trial]
+fn a_value_line_inset_keeps_the_whole_scale_inside_the_lane() {
+    let (mut fixture, seen) = tool_lane();
+    seen.borrow_mut().tool = ValueTool::Line;
+    fixture.settle();
+    let full = fixture.by_label("Volume").unwrap().rect;
+    seen.borrow_mut().inset = true;
+    fixture.settle();
+    let inner = fixture.by_label("Volume").unwrap().rect;
+    assert!(inner.top() > full.top() && inner.bottom() < full.bottom());
+    let from = on_surface(inner, 2.0, 0.9);
+    let to = on_surface(inner, 4.0, 0.1);
+    fixture.drag_at(from, to - from);
+    let seen = seen.borrow();
+    let stroke = seen
+        .edits
+        .iter()
+        .find_map(|event| match event {
+            EditEvent::Commit { after: ValueLineEdit::Stroke { points, .. }, .. } => Some(points),
+            _ => None,
+        })
+        .expect("the line took the drag");
+    assert!(stroke.first().is_some_and(|(_, start)| *start > 0.85) && stroke.last().is_some_and(|(_, end)| *end < 0.15));
 }
 
 /// The Line tool's drag is one gesture whose every update and commit hold two points, the press point and the
