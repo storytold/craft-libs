@@ -229,6 +229,10 @@ impl<'a> MenuBarUi<'a> {
     /// Only the rows of the open menu are asked, in every pass it is open, so they follow the app's state as it
     /// changes; with no menu open `state` is never asked. The rows of a closed submenu are not asked either, so a
     /// submenu row is greyed by the model alone: one whose rows `state` disables still opens and shows them greyed.
+    ///
+    /// A title replaces the label except on the items whose label the layout writes (About, Settings, Quit). What else
+    /// reads the model sees neither the titles nor the state: the Help menu's search lists the model's labels, and the
+    /// macOS layout gives ⌘, to the first item of a Settings submenu that the model enables.
     pub fn state(mut self, state: &'a dyn Fn(&craft_keymap::CommandRef) -> ItemState) -> MenuBarUi<'a> {
         self.state = Some(state);
         self

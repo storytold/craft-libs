@@ -19,7 +19,7 @@ use egui::{Ui, ViewportId};
 
 use crate::bar::keymap_platform;
 use crate::keymap::ItemState;
-use crate::layout::Target;
+use crate::layout::{Target, writes_label};
 use crate::model::{Builtin, Document, Item, ItemKind, Node};
 
 /// What draws the body of a submenu the app draws: it gets the submenu's content key ([`Node::custom_content`]) and the body's `Ui`.
@@ -52,11 +52,16 @@ pub fn rows_with_icons(ui: &mut Ui, nodes: &[Node], icon: fn(&Item) -> Option<Ic
 /// [`rows`], with each item's state asked of `state` as its row is drawn, for an app that keeps no state in the
 /// model ([`crate::apply_state`]). The state's enabled, checked and title combine with the item as `apply_state`
 /// combines them: `checked` makes a plain item a check item and selects or clears a radio item, a mixed item keeps its
-/// dash, and a title replaces the label. The built-in items are not asked.
+/// dash, and a title replaces the label, except on the items whose label the layout writes (About, Settings, Quit). The
+/// built-in items are not asked.
 ///
-/// Only the rows drawn are asked, each time it is drawn. The rows of a closed submenu are not, so a submenu row is
+/// Only the rows drawn are asked, each time they are drawn. The rows of a closed submenu are not, so a submenu row is
 /// greyed by the model alone (its own `enabled` and the items the model disables): a submenu whose rows `state`
 /// disables still opens, and shows them greyed.
+///
+/// Called inside a memoized view of the app's own (a `MemoView`), a pass that replays the view shows the state of
+/// its last run: such a view must run in every pass while the menu is open, as [`crate::MenuBarUi::state`] makes the
+/// bar do.
 pub fn rows_with_state(ui: &mut Ui, nodes: &[Node], state: &dyn Fn(&CommandRef) -> ItemState) {
     let env = Env::of(ui);
     let rows = Rows::new(Target::of_shell(env.view().shell())).cjk(cjk(&env)).state(Some(state));
@@ -276,8 +281,16 @@ impl<'a> Rows<'a> {
             None => Vec::new(),
         };
         // A title changes the level's text as a changed label would: the mnemonic letters are assigned again over the
-        // siblings, as the text `apply_state` leaves in the model would be.
-        let titles: Vec<Option<&str>> = states.iter().map(|state| state.as_ref().and_then(|state| state.title.as_deref())).collect();
+        // siblings, as the text `apply_state` leaves in the model would be. The labels the layout writes stay, as they
+        // do over the titles `apply_state` sets before the layout.
+        let titles: Vec<Option<&str>> = nodes
+            .iter()
+            .zip(states.iter().map(Option::as_ref).chain(std::iter::repeat(None)))
+            .map(|(node, state)| match (node, state) {
+                (Node::Item(item), Some(state)) if !writes_label(item) => state.title.as_deref(),
+                _ => None,
+            })
+            .collect();
         let titled = titles.iter().any(Option::is_some).then(|| self.node_labels_titled(nodes, &titles));
         for (at, (node, text)) in nodes.iter().zip(&labels.rows).enumerate() {
             let label = titled.as_ref().and_then(|titled| titled.get(at)).unwrap_or(&text.label).clone();
@@ -393,8 +406,9 @@ fn tooltip<'a>(row: MenuItem<'a>, item: &Item, enabled: impl FnOnce() -> bool) -
     }
 }
 
-/// The command row of `item`, enabled while `enabled` and the command allow and showing `kind`: the label and mnemonic
-/// come from the model, the state from the command.
+/// The command row of `item`, enabled while `enabled` and the command allow and showing `kind`. `label` is the model's
+/// label, or the title of the app's state ([`rows_with_state`]), with its mnemonic; the state of the command itself
+/// also greys the row and sets a check item's mark.
 fn command_row<'a>(ui: &Ui, item: &Item, enabled: bool, kind: ItemKind, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
     // The alternate swaps the command only; the label, kind, shortcut, tint and tooltip stay the
     // item's. The salt is the item's own command, so hover and focus stay on the row through the swap.

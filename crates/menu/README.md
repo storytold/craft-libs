@@ -121,11 +121,15 @@ its revision (the key of the in-window bar's kept labels and of `sync_with`) mov
 An app whose state is costly to work out for every item can leave it out of the model and give the in-window menus a
 function that is asked as rows are drawn: `MenuBarUi::new(&bar).state(&|command| item_state(app, command))`, and
 `context::rows_with_state(ui, &nodes, &state)` for a context menu. The state combines with the item as `apply_state`
-combines it (radio stays radio, a mixed item keeps its dash, a title replaces the label), and the built-in items and the
-open documents are not asked. Only the drawn rows of an open menu are asked, in every pass while it is open, so they
-follow the app's state; with no menu open nothing is asked. The rows of a closed submenu are not asked, so a submenu
-row is greyed by the model alone: one whose rows the function disables still opens, and shows them greyed. The native
-macOS menu asks no such function; it shows the model's state, which `apply_state` sets.
+combines it (radio stays radio, a mixed item keeps its dash, a title replaces the label but not the label the layout
+writes on About, Settings and Quit). The built-in items are not asked, and in the bar neither are the open documents.
+Only the drawn rows of an open menu are asked, in every pass while it is open, so they follow the app's state; with no
+menu open nothing is asked. The rows of a closed submenu are not asked, so a submenu row is greyed by the model alone:
+one whose rows the function disables still opens, and shows them greyed. What else reads the model sees neither the
+titles nor the state: the Help menu's search lists the model's labels, and the macOS layout gives ⌘, to the first item
+of a Settings submenu that the model enables. Context rows drawn inside a memoized view of the app's own show the state
+of the view's last run when it replays, so that view must run in every pass while the menu is open. The native macOS
+menu asks no such function; it shows the model's state, which `apply_state` sets.
 
 ## Keyboard Shortcuts dialog
 
