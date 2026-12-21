@@ -1252,6 +1252,10 @@ impl Scanner {
                         pdf = checked;
                         pages = counted;
                     }
+                    // What the inspector returns is what is kept, so the document limit holds for it too.
+                    if pdf.len() as u64 > limits.pdf_bytes {
+                        return Err(ScanError::new(ErrorKind::Limit, "The inspected PDF exceeds the document size limit."));
+                    }
                     if pdf.len() as u64 > limits.job_bytes - stored_bytes {
                         return Err(ScanError::new(ErrorKind::Limit, "The inspected PDF exceeds the remaining job size limit."));
                     }
@@ -2131,7 +2135,10 @@ mod transfer_tests {
             pdf.truncate(4);
             Ok((pdf, 1))
         };
-        for (inspect, requests, retained) in [(expand, 2, 1), (shrink, 3, 2)] {
+        // The last case: one document's own limit holds for what the inspector returns, with room left in the job.
+        let job = || TransferLimits { job_bytes: 12, ..Default::default() };
+        let document = TransferLimits { pdf_bytes: 6, ..Default::default() };
+        for (inspect, requests, retained, limits) in [(expand, 2, 1, job()), (shrink, 3, 2, job()), (expand, 1, 0, document)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(inspect);
             let job = scanner.job_location("one").unwrap();
@@ -2147,8 +2154,7 @@ mod transfer_tests {
                 }
             });
             let mut output = Acquisition::default();
-            let result =
-                scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits { job_bytes: 12, ..Default::default() });
+            let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
             assert_eq!(result.unwrap_err().kind(), ErrorKind::Limit);
             assert_eq!(output.documents.len(), retained);
             worker.join().unwrap();

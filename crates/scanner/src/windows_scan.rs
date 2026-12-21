@@ -1105,24 +1105,29 @@ impl WindowsScan {
     /// that the spool lists after it, or last. The list's failure is the warning, and a recovery that failed is said
     /// too.
     fn keep_unlisted(&mut self, root: &Path, completed: u32, error: &ScanError) {
-        let kept: Vec<std::ffi::OsString> = self.files.iter().map(|(name, _)| name.into()).collect();
-        let recovery = spool_listing(root).map_err(ScanError::from).and_then(|listing| {
-            let order: Vec<_> = listing.iter().filter_map(|(_, path)| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
-            let place = |name: &str| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name));
-            let more = completed_after(|| Ok(listing.clone()), &kept, &kept, completed)?;
-            let read = read_each(more, root, self);
-            for (name, data) in self.files.split_off(kept.len()) {
-                let position = place(&name);
-                let after = |(other, _): &(String, Vec<u8>)| position.is_some() && place(other) > position;
-                let at = self.files.iter().position(after).unwrap_or(self.files.len());
-                self.files.insert(at, (name, data));
-            }
-            read
-        });
+        let recovery = self.read_unkept(root, completed);
         self.listing_failed(error);
         if let Err(detail) = recovery {
             self.warn(detail.message());
         }
+    }
+
+    /// Read the spool's `completed` files not kept yet, each put before the first kept file the spool lists after it,
+    /// or last.
+    fn read_unkept(&mut self, root: &Path, completed: u32) -> Result<(), ScanError> {
+        let kept: Vec<std::ffi::OsString> = self.files.iter().map(|(name, _)| name.into()).collect();
+        let listing = spool_listing(root)?;
+        let order: Vec<_> = listing.iter().filter_map(|(_, path)| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
+        let place = |name: &str| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name));
+        let more = completed_after(|| Ok(listing.clone()), &kept, &kept, completed)?;
+        let read = read_each(more, root, self);
+        for (name, data) in self.files.split_off(kept.len()) {
+            let position = place(&name);
+            let after = |(other, _): &(String, Vec<u8>)| position.is_some() && place(other) > position;
+            let at = self.files.iter().position(after).unwrap_or(self.files.len());
+            self.files.insert(at, (name, data));
+        }
+        read
     }
 
     fn fail(&mut self, error: &ScanError) {
@@ -1161,22 +1166,25 @@ impl WindowsScan {
         }
     }
 
-    /// The final list named no file, though Windows counted `transferred` completed ones: those still in the spool at
-    /// `root` and not kept yet are read before the spool is removed, as when the list cannot be read. The warning
-    /// says where the pages came from, and a recovery that failed is said too.
-    fn keep_unreturned(&mut self, root: &Path, transferred: u32) {
-        let kept: Vec<std::ffi::OsString> = self.files.iter().map(|(name, _)| name.into()).collect();
-        if transferred as usize <= kept.len() {
-            return;
+    /// The final list, read in full, named fewer files than the `transferred` ones Windows counted as completed, or
+    /// none: those still in the spool at `root` and not kept yet are read before the spool is removed, as when the
+    /// list cannot be read, each in its place among the pages the list named. A counted file the driver has removed
+    /// is not there to read, and that alone is said of no scan. Returns whether anything was said: the warning says
+    /// where the pages came from, and a recovery that failed is said too.
+    fn keep_unreturned(&mut self, root: &Path, transferred: u32) -> bool {
+        let kept = self.files.len();
+        if transferred as usize <= kept {
+            return false;
         }
-        let recovery =
-            completed_after(|| spool_listing(root), &kept, &kept, transferred).map_err(ScanError::from).and_then(|more| read_each(more, root, self));
-        if self.files.len() > kept.len() {
-            self.warn("Windows' list of the scan's files was empty: completed pages were read from the scan folder.");
+        let recovery = self.read_unkept(root, transferred);
+        let read = self.files.len() > kept;
+        if read {
+            self.warn("Windows' list of the scan's files left out completed pages: they were read from the scan folder.");
         }
-        if let Err(detail) = recovery {
+        if let Err(detail) = &recovery {
             self.warn(detail.message());
         }
+        read || recovery.is_err()
     }
 
     /// Keep the `completed` pages already in the spool at `root`, with `error` as the scan's reason and warning.
@@ -2001,6 +2009,9 @@ impl OpenDevice {
                         } else {
                             scan.listing_failed(&error);
                         }
+                    } else if scan.keep_unreturned(&root, files.load(Ordering::Acquire)) {
+                        // A list read in full is not the last word either on the files Windows counted as completed
+                        // and left in the spool: it named fewer, and they are kept with a warning.
                     } else if !limited
                         && status == AsyncStatus::Completed
                         && arrived_before_cancel.as_ref().is_some_and(|names| scan.all_files_arrived(names))
@@ -3640,6 +3651,28 @@ mod tests {
         empty.nothing_delivered(0);
         empty.keep_unreturned(&root, 0);
         assert_eq!(empty.finish().err().map(|e| e.kind()), Some(ErrorKind::FeederEmpty));
+    }
+
+    #[test]
+    fn a_final_list_that_names_only_some_completed_files_does_not_cost_the_others_still_in_the_scan_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let page = |number: u8| (format!("page-{number}.png"), vec![number]);
+        for number in [1, 2, 3] {
+            spool_file(&root, &page(number).0, &[number], 0, u64::from(number));
+        }
+        // Windows counted three completed files, and its list, read in full, names only the second.
+        let mut scan = feeder_scan();
+        read_files([Ok(root.join(page(2).0))], &root, &mut scan).unwrap();
+        assert!(scan.keep_unreturned(&root, 3));
+        assert_eq!(scan.files, [page(1), page(2), page(3)], "the pages the list left out are not in their places");
+        assert!(scan.warning.is_some(), "pages the list did not name were returned as a clean scan");
+        // A counted file the driver removed is not there to read: the list is the whole scan, and nothing is said.
+        fs::remove_file(root.join(page(3).0)).unwrap();
+        let mut whole = feeder_scan();
+        read_files([Ok(root.join(page(1).0)), Ok(root.join(page(2).0))], &root, &mut whole).unwrap();
+        assert!(!whole.keep_unreturned(&root, 3));
+        assert_eq!((whole.files, whole.warning), (vec![page(1), page(2)], None));
     }
 
     #[test]

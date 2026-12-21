@@ -3,10 +3,10 @@ mod options;
 mod process;
 mod transfer;
 
-use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, Settings, Source};
+use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, Settings, Source, guard};
 use options::{Mode, Options};
 pub use process::take_unremoved_scan_folders;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use transfer::Hardware;
 pub use transfer::{SaneJob, SaneScan, scan_folder_from_another_boot, scan_folder_in_use};
@@ -60,10 +60,36 @@ fn latched_cancel(cancelled: impl Fn() -> bool) -> impl Fn() -> bool {
     }
 }
 
-fn options(id: &str, args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, ScanError> {
+fn options(id: &str, args: &[String], cancelled: &dyn Fn() -> bool, probes: &Probes) -> Result<String, ScanError> {
     let mut read = vec![format!("--device-name={id}"), "--all-options".into(), "--format=png".into()];
     read.extend_from_slice(args);
-    process::query(&read, cancelled)
+    probes.query(&read, cancelled)
+}
+
+/// The device's slot for the settings probes of one open or one prepare. Each probe starts a driver that opens the
+/// scanner and sets options on it, so none runs beside a job of the device, or while a job that may still be running
+/// waits for its check: the slot is the one jobs take, under the driver's own name and the device ID the scanner was
+/// given. It is taken before the first probe, and again before a later one when a driver still stopping kept it.
+struct Probes {
+    key: String,
+    also: Option<String>,
+    held: RefCell<Option<guard::Lease>>,
+}
+
+impl Probes {
+    fn hold(id: &str, device: Option<&str>) -> Result<Self, ScanError> {
+        let key = format!("sane:{id}");
+        let held = guard::settings_lease(&key, device)?;
+        Ok(Self { key, also: device.map(str::to_owned), held: RefCell::new(Some(held)) })
+    }
+
+    fn query(&self, args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, ScanError> {
+        let mut held = self.held.borrow_mut();
+        if held.is_none() {
+            *held = Some(guard::settings_lease(&self.key, self.also.as_deref())?);
+        }
+        process::query_holding(args, cancelled, &mut held)
+    }
 }
 
 impl SaneScanner {
@@ -80,7 +106,8 @@ impl SaneScanner {
     }
 
     pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
-        Self::open_with(id, name, cancelled, |args, stop| options(id, args, stop))
+        let probes = Probes::hold(id, None)?;
+        Self::open_with(id, name, cancelled, |args, stop| options(id, args, stop, &probes))
     }
 
     fn open_with(
@@ -180,15 +207,17 @@ impl SaneScanner {
 
     pub fn prepare_until(&self, settings: Settings, cancelled: impl Fn() -> bool) -> Result<SaneJob, ScanError> {
         let cancelled = latched_cancel(cancelled);
+        let probes = Probes::hold(&self.id, self.device.as_deref())?;
+        let query = |args: &[String], stop: &dyn Fn() -> bool| probes.query(args, stop);
         if let Some(feeder) = settings.source.feeder_part() {
             // The driver checks both sources now; the scan runs the glass's only if the feeder has no documents.
-            let mut job = self.prepare_with(settings.with_source(feeder), &cancelled, Instant::now, process::query)?;
-            let glass = self.prepare_with(settings.with_source(Source::Glass), &cancelled, Instant::now, process::query)?;
+            let mut job = self.prepare_with(settings.with_source(feeder), &cancelled, Instant::now, query)?;
+            let glass = self.prepare_with(settings.with_source(Source::Glass), &cancelled, Instant::now, query)?;
             job.glass = Some((glass.args, glass.deskew, glass.hardware));
             job.source = settings.source;
             return Ok(job);
         }
-        self.prepare_with(settings, cancelled, Instant::now, process::query)
+        self.prepare_with(settings, cancelled, Instant::now, query)
     }
 
     fn prepare_with(
@@ -568,6 +597,34 @@ mod geometry_tests {
         assert!(job.args.iter().any(|arg| arg == "--source=FB"));
         assert!(job.args.windows(2).any(|args| args == ["-x", "216"]));
         assert!(job.args.windows(2).any(|args| args == ["-y", "279.4"]));
+    }
+
+    #[test]
+    fn settings_are_not_probed_beside_a_job_of_the_device_or_before_its_check() {
+        let (mut scanner, settings) = geometry_fixture();
+        scanner.id = format!("probe-test-{}", line!());
+        let own = format!("sane:{}", scanner.id);
+        let device = format!("probe-test-device-{}", line!());
+        let scanner = scanner.with_device_id(&device);
+        // A job has the device, under the driver's own name or the ID the scanner was given: no driver is started to
+        // try settings on it.
+        for taken in [&own, &device] {
+            let job = guard::lease(taken).unwrap();
+            assert_eq!(scanner.prepare(settings).err().map(|e| e.kind()), Some(ErrorKind::Busy), "{taken}");
+            job.unused();
+        }
+        // Opening knows only the driver's own name, which every job of the driver holds.
+        let job = guard::lease(&own).unwrap();
+        assert_eq!(SaneScanner::open(&scanner.id, "desk").err().map(|e| e.kind()), Some(ErrorKind::Busy));
+        job.unused();
+        // A job that may still be running waits for its check: the refusal names it.
+        let check = crate::DeviceCheck::pending();
+        let mut job = guard::lease(&device).unwrap();
+        job.submitting(&check);
+        drop(job);
+        let refused = scanner.prepare(settings).err();
+        assert_eq!(refused.as_ref().and_then(ScanError::check_before_retry), Some(&check));
+        check.confirm_idle();
     }
 
     #[test]

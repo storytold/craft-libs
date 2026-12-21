@@ -59,7 +59,7 @@ impl Devices {
     /// Take the device's slot only to change its settings: refused while a job or another change has it, or while a
     /// job that may still be running waits for its check, but not made to wait out a rest, which protects jobs, not
     /// settings.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "linux", test))]
     fn hold(&mut self, key: &str) -> Result<(), ScanError> {
         let device = self.0.entry(key.to_owned()).or_default();
         if device.busy {
@@ -179,6 +179,25 @@ pub(crate) fn lease_with(key: &str, also: Option<&str>) -> Result<Lease, ScanErr
         held.also = Some(also.to_owned());
     }
     Ok(held)
+}
+
+/// Take the device named `key` and, when it has one, its second name `also`, only to read or try its settings, where
+/// that starts a driver: refused while a job or another such read has either name, or while a job that may still be
+/// running waits for its check, but not made to wait out a rest. It sends no job, so it ends as [`Lease::unused`]
+/// does; it is a lease so that a driver still stopping can keep it until it has ended. A refusal of either name holds
+/// neither.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn settings_lease(key: &str, also: Option<&str>) -> Result<Lease, ScanError> {
+    let also = also.filter(|also| *also != key);
+    let mut devices = devices();
+    devices.hold(key)?;
+    if let Some(also) = also
+        && let Err(refused) = devices.hold(also)
+    {
+        devices.release(key);
+        return Err(refused);
+    }
+    Ok(Lease { key: key.to_owned(), also: also.map(str::to_owned), clean: false, unused: true })
 }
 
 /// The device held while its settings change, so a job cannot configure or submit in between; it is no job, so it
@@ -305,6 +324,30 @@ mod tests {
         devices.begin("b", now).expect("another device is not held by the first one's job");
         devices.end("a", true, now);
         devices.begin("a", now).expect("a clean finish frees the device at once");
+    }
+
+    #[test]
+    fn a_settings_lease_takes_both_names_unless_a_job_or_its_check_has_one_and_starts_no_rest() {
+        let (key, also) = (format!("guard-test-{}", line!()), format!("guard-test-device-{}", line!()));
+        let free = |name: &str| lease(name).map(Lease::unused).is_ok();
+        let held = settings_lease(&key, Some(&also)).unwrap();
+        assert!(!free(&key) && !free(&also), "a job could start beside the settings being read");
+        drop(held);
+        assert!(free(&key) && free(&also), "reading the settings left a name taken or resting");
+        // A job has the second name: neither is taken, so the first is still free.
+        let job = lease(&also).unwrap();
+        assert!(settings_lease(&key, Some(&also)).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        assert!(free(&key), "a refused read kept the first name");
+        // The job ends unconfirmed: the rest alone would not stop a read, and the check does.
+        let check = crate::DeviceCheck::pending();
+        let mut job = job;
+        job.submitting(&check);
+        drop(job);
+        let refused = settings_lease(&key, Some(&also)).err();
+        assert_eq!(refused.as_ref().map(ScanError::kind), Some(ErrorKind::CheckRequired));
+        assert_eq!(refused.as_ref().and_then(ScanError::check_before_retry), Some(&check));
+        check.confirm_idle();
+        assert!(settings_lease(&key, Some(&also)).is_ok(), "a rest alone kept the settings from being read");
     }
 
     #[test]
