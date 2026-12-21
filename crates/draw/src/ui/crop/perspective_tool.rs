@@ -1,6 +1,6 @@
 //! [`PerspectiveCropTool`]: the Perspective Crop tool's background presses. A box drag draws an upright quad, and four
 //! clicks place its corners one by one. Once a quad exists, [`PerspectiveCropQuad`](super::PerspectiveCropQuad)
-//! takes the presses on its corners and inside, and a press elsewhere does nothing. The tool is a canvas tool for
+//! takes the presses on its corners, its edge midpoints and inside, and a drag outside turns it. The tool is a canvas tool for
 //! one pass through [`PerspectiveCropPass`].
 
 use std::sync::Arc;
@@ -65,6 +65,8 @@ struct Press {
 ///   the fourth makes the quad, corners put in order. A drag that makes a box clears the clicks; one that makes none
 ///   keeps them.
 /// - Shift makes the box square and Alt draws it from its centre.
+/// - While the canvas snaps to document bounds, the moving end of a new box within eight screen points of a document
+///   edge lands on that edge.
 /// - After two or three clicks a quad to the pointer previews the corners to come.
 /// - Esc drops the pending clicks. Once a quad exists, the quad's control takes Enter, Esc and the arrows
 ///   ([`PerspectiveCropOutput::apply`](super::PerspectiveCropOutput::apply) and
@@ -136,12 +138,22 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
     (x1 > x0 && y1 > y0).then_some([Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)])
 }
 
+/// The kinds a box drag's start snaps to when the host asks for layer edges too: the document bounds and the layer
+/// edges, no centres, guides, grid or selection.
+const START_AND_LAYER_EDGES: SnapKinds = SnapKinds::ALL
+    .without(SnapKind::Guide)
+    .without(SnapKind::Grid)
+    .without(SnapKind::Center)
+    .without(SnapKind::LayerCenter)
+    .without(SnapKind::Selection);
+
 /// Where a box drag pressed at `press` starts. While the canvas snaps to the document bounds
 /// ([`ToolContext::snaps_to_document_bounds`]), a press beyond a document corner (outside on both axes) starts at that
 /// corner, and one within the snap distance of an edge starts on the nearest edge ([`ToolContext::snap_of`]). Any other
-/// press, and every press on a document whose size is negative or not finite, starts where it was. Clicked corners
-/// don't come here: they keep their place.
-fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
+/// press, and every press on a document whose size is negative or not finite, starts where it was. With
+/// `layer_edges` ([`PerspectiveInput::start_snaps_to_layer_edges`]) the host's layer-edge targets pull the start too.
+/// Clicked corners don't come here: they keep their place.
+fn drag_start(press: Point, cx: &ToolContext<'_>, layer_edges: bool) -> Point {
     let document = cx.space().and_then(|space| space.document_bounds());
     // A size that is negative or not finite has no bounds to start on (and would make `clamp` panic): no snap at all.
     if document.is_some_and(|document| !(document.is_finite() && document.x0 <= document.x1 && document.y0 <= document.y1)) {
@@ -154,7 +166,7 @@ fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
     {
         return Point::new(press.x.clamp(document.x0, document.x1), press.y.clamp(document.y0, document.y1));
     }
-    cx.snap_of(press, SnapKinds::only(SnapKind::Bounds))
+    cx.snap_of(press, if layer_edges { START_AND_LAYER_EDGES } else { SnapKinds::only(SnapKind::Bounds) })
 }
 
 /// What the host hands the perspective crop pass each frame.
@@ -168,6 +180,9 @@ pub struct PerspectiveInput<'a> {
     pub show_grid: bool,
     /// The shield over the area outside the quad; `None` shows none.
     pub shield: Option<&'a CropShield>,
+    /// Whether a box drag's start also snaps to the canvas snap's layer-edge targets, besides the document bounds. The
+    /// host decides which edges those are (PhotoCraft: the artboards' while this tool draws).
+    pub start_snaps_to_layer_edges: bool,
 }
 
 /// This pass's perspective crop tool for the host, borrowing its input; it is the canvas tool while the pass lives.
@@ -184,6 +199,18 @@ impl PerspectiveCropTool {
 }
 
 impl PerspectiveCropPass<'_> {
+    fn place_drag_box(&mut self, press: Press, pointer: &ToolPointer, space: &craft_ui::canvas::CanvasSpace, cx: &ToolContext<'_>) {
+        let end = space.view.to_doc(pointer.pos);
+        let end = if cx.snaps_to_document_bounds() { super::perspective_crop::snap_dragged_corner(end, space.document(), &space.view) } else { end };
+        let (a, b) =
+            Constraint::Free.corners(drag_start(press.anchor, cx, self.input.start_snaps_to_layer_edges), end, pointer.mods.shift, pointer.mods.alt);
+        self.tool.quad = boxed(a, b);
+        if self.tool.quad.is_some() {
+            // A drag that makes no box keeps the corners clicked so far.
+            self.tool.clicks.clear();
+        }
+    }
+
     /// Shows the quad over the canvas at `canvas_rect` and reports its edits.
     pub fn show_quad(&mut self, ui: &mut egui::Ui, canvas_rect: egui::Rect) -> PerspectiveCropOutput {
         let label = Env::of(ui).words::<CropWords>().perspective_group.clone();
@@ -233,21 +260,18 @@ impl CanvasTool for PerspectiveCropPass<'_> {
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::begin(press.id, Mixed::Same(press.before), label, None)));
         }
         if press.began {
-            // The snapped start shapes the box from its first move, so the drag shows where its release puts it.
-            let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
-            self.tool.quad = boxed(a, b);
-            if self.tool.quad.is_some() {
-                // A drag that makes no box keeps the corners clicked so far.
-                self.tool.clicks.clear();
-            }
+            self.place_drag_box(press, pointer, &space, cx);
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::update(press.id, self.tool.quad)));
         }
         self.tool.press = Some(press);
     }
 
-    fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(press) = self.tool.press.take() else { return };
         if press.began {
+            if let Some(space) = cx.space() {
+                self.place_drag_box(press, pointer, &space, cx);
+            }
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::commit(press.id, Mixed::Same(press.before), self.tool.quad)));
             return;
         }

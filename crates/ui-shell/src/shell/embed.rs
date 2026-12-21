@@ -41,6 +41,10 @@ pub fn install(ctx: &Context, spec: InstallSpec, fonts: &UiFonts<'_>) -> Result<
 /// commands, announcements, the chrome toggle, and in `open_failures` every open that failed) and gives the coming
 /// passes the input `app` returns (the root env, the command states, the host's services). The app reads the output
 /// first, so the input it returns already reflects it. The output's `opened` is empty: its requests have run.
+///
+/// An app that follows the suite routes `.crafttheme` drops to its follow before its own drop handling: in `app` it
+/// calls `SuiteFollow::take_dropped` on the output before reading it, and `SuiteFollow::frame` on the input it returns,
+/// which claims those drops (`FrameInput::claimed_extensions`) so no drop target sees them.
 pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) {
     let mut output = take_output(ctx);
     for request in std::mem::take(&mut output.opened) {

@@ -104,7 +104,8 @@ pub struct BrushStrokeStripStyle {
 /// The stroke preview strip: the app's rendering of the test stroke, kept as a texture by its [`Revision`]. The
 /// render closure runs only when the revision or the strip's size in pixels changes.
 ///
-/// - **Look.** The field well, the full width it is offered and the large thumbnail side high; the image fills it.
+/// - **Look.** The field well, the full width it is offered and the preview band's height (`size.thumb.band`); the
+///   image fills it.
 /// - **AccessKit.** An image named by the label.
 #[derive(Clone, craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
@@ -130,7 +131,7 @@ impl Component for BrushStrokeStrip<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: BrushStrokeStripStyleKey) -> BrushStrokeStripStyle {
-        BrushStrokeStripStyle { surface: cx.text_well(), metrics: Metrics::new().min_size(Vec2::new(0.0, cx.tokens.size.thumb.lg)) }
+        BrushStrokeStripStyle { surface: cx.text_well(), metrics: Metrics::new().min_size(Vec2::new(0.0, cx.tokens.size.thumb.band)) }
     }
 
     fn fills(&self) -> Option<Axis> {

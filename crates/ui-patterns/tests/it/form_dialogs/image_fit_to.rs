@@ -371,3 +371,37 @@ fn image_fit_to_two_manual_sides_return_to_ordinary_linked_edit_behavior() {
         assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, ordinary.pixels());
     }
 }
+
+#[trial]
+fn a_committed_fit_starts_new_typed_intent_without_carrying_previous_side_edits() {
+    let (fixture, host) = rig(true);
+    set(&fixture, &host, "constrain", json!(false));
+    set(&fixture, &host, "width", json!(500));
+    set(&fixture, &host, "height", json!(350));
+    let previous = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+    assert!(!previous.accepted_typed.unwrap().constrained);
+
+    set(&fixture, &host, "fitTo", json!("a4"));
+    let fitted = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+    assert!(fitted.linked && fitted.typed.is_none() && fitted.accepted_typed.is_none());
+
+    set(&fixture, &host, "width", json!(200.0));
+    let edited = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+    assert!(edited.accepted_typed.unwrap().constrained, "an edit after the fit is not tied to the previous two side edits");
+}
+
+#[trial]
+fn disabling_resample_after_a_pixel_fit_restores_the_last_physical_fit_unit() {
+    let (mut fixture, host) = rig(true);
+    set(&fixture, &host, "fitTo", json!("a4"));
+    set(&fixture, &host, "fitTo", json!("pixels960x640"));
+    fixture.settle();
+    assert_eq!(fields(&host)["unit"], json!(UnitKind::Pixels));
+
+    let on = fixture.by_label("Resample").unwrap();
+    fixture.click(&on).settle();
+    let after = fields(&host);
+    assert_eq!(after["unit"], json!(UnitKind::Millimetres));
+    assert!(after["resample"].is_null());
+    assert_eq!(after["fitTo"], json!("custom"));
+}

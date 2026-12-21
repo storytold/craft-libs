@@ -366,6 +366,10 @@ pub struct Session {
     pub outputs: Vec<OutputPath>,
     pub markers: Vec<MemoryLocation>,
     pub groups: Vec<Group>,
+    /// The attributes a new mix group links, and that a group with [`Group::use_defaults`] follows.
+    /// `None` is the app's built-in set. Not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_attribute_defaults: Option<Vec<String>>,
     /// Clip List › Auto Rename schemes, keyed by the ids in [`Clip::auto_name`]. The clips separated
     /// from one clip share its scheme, so they count up one number sequence.
     #[serde(default)]
@@ -388,6 +392,115 @@ pub struct Session {
     pub folder: Option<std::path::PathBuf>,
 }
 
+/// A [`Session`] as it is written ([`Session::as_saved`]). It writes the same fields, in the same
+/// order and with the same omissions, as `Session`'s derived serialization, with only the
+/// declared version and following groups' attributes changed.
+pub(crate) struct SavedSession<'a>(&'a Session);
+
+impl serde::Serialize for SavedSession<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        // Every field is named, so a field added to `Session` doesn't build until it is written here.
+        let Session {
+            format_version: _,
+            name,
+            sample_rate,
+            bit_depth,
+            frame_rate,
+            timecode_start,
+            tempo,
+            key_signatures,
+            tracks,
+            sources,
+            videos,
+            busses,
+            outputs,
+            markers,
+            groups,
+            group_attribute_defaults,
+            auto_names,
+            edit,
+            next_id,
+            comments,
+            midi_originals,
+            room_tone,
+            pool: _,
+            folder: _,
+        } = self.0;
+        let len = 20 + usize::from(group_attribute_defaults.is_some()) + usize::from(room_tone.is_some());
+        let mut s = serializer.serialize_struct("Session", len)?;
+        s.serialize_field("format_version", &self.0.saved_format_version())?;
+        s.serialize_field("name", name)?;
+        s.serialize_field("sample_rate", sample_rate)?;
+        s.serialize_field("bit_depth", bit_depth)?;
+        s.serialize_field("frame_rate", frame_rate)?;
+        s.serialize_field("timecode_start", timecode_start)?;
+        s.serialize_field("tempo", tempo)?;
+        s.serialize_field("key_signatures", key_signatures)?;
+        s.serialize_field("tracks", tracks)?;
+        s.serialize_field("sources", sources)?;
+        s.serialize_field("videos", videos)?;
+        s.serialize_field("busses", busses)?;
+        s.serialize_field("outputs", outputs)?;
+        s.serialize_field("markers", markers)?;
+        s.serialize_field("groups", &SavedGroups(groups, group_attribute_defaults.as_deref()))?;
+        match group_attribute_defaults {
+            Some(defaults) => s.serialize_field("group_attribute_defaults", defaults)?,
+            None => s.skip_field("group_attribute_defaults")?,
+        }
+        s.serialize_field("auto_names", auto_names)?;
+        s.serialize_field("edit", edit)?;
+        s.serialize_field("next_id", next_id)?;
+        s.serialize_field("comments", comments)?;
+        s.serialize_field("midi_originals", midi_originals)?;
+        match room_tone {
+            Some(room_tone) => s.serialize_field("room_tone", room_tone)?,
+            None => s.skip_field("room_tone")?,
+        }
+        s.end()
+    }
+}
+
+/// The session's groups as written: a group that follows the defaults writes them, borrowed, as its
+/// `attributes`.
+struct SavedGroups<'a>(&'a [Group], Option<&'a [String]>);
+
+impl serde::Serialize for SavedGroups<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|group| SavedGroup(group, self.1)))
+    }
+}
+
+struct SavedGroup<'a>(&'a Group, Option<&'a [String]>);
+
+impl serde::Serialize for SavedGroup<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        // Every field is named, so a field added to `Group` doesn't build until it is written here.
+        let Group { id, name, letter, members, edit, mix, active, color, attributes, use_defaults } = self.0;
+        let attributes = match self.1 {
+            Some(defaults) if *use_defaults => defaults,
+            _ => attributes.as_slice(),
+        };
+        let mut s = serializer.serialize_struct("Group", 9 + usize::from(*use_defaults))?;
+        s.serialize_field("id", id)?;
+        s.serialize_field("name", name)?;
+        s.serialize_field("letter", letter)?;
+        s.serialize_field("members", members)?;
+        s.serialize_field("edit", edit)?;
+        s.serialize_field("mix", mix)?;
+        s.serialize_field("active", active)?;
+        s.serialize_field("color", color)?;
+        s.serialize_field("attributes", attributes)?;
+        if *use_defaults {
+            s.serialize_field("use_defaults", use_defaults)?;
+        } else {
+            s.skip_field("use_defaults")?;
+        }
+        s.end()
+    }
+}
+
 /// Older SoundCraft builds repaired an in-range but invalid sample rate after reading a session.
 /// `craft-time` validates `SampleRate` during serde, so keep that file compatibility at this
 /// domain boundary while retaining strict serde validation for direct `SampleRate` use.
@@ -408,7 +521,7 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = 3;
+    pub const FORMAT_VERSION: u32 = Self::GROUP_DEFAULTS_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -423,6 +536,14 @@ impl Session {
     /// field and would drop it on save, so the file would reopen as managed media the host may
     /// rewrite or move.
     const EXTERNAL_SOURCE_VERSION: u32 = 3;
+
+    /// A basic folder kind is unknown to v1 through v3.
+    const BASIC_FOLDER_FORMAT_VERSION: u32 = 4;
+
+    /// A reader through v3 otherwise drops the group-default relationship when it saves. v4 is
+    /// taken by the basic folder track kind, so these take 5: a v4 reader refuses them by
+    /// version as well.
+    const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 5;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -441,6 +562,7 @@ impl Session {
             outputs: vec![OutputPath { name: "Out 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }],
             markers: Vec::new(),
             groups: Vec::new(),
+            group_attribute_defaults: None,
             auto_names: std::collections::BTreeMap::new(),
             edit: EditState::default(),
             next_id: 1,
@@ -767,22 +889,19 @@ impl Session {
 
     // ---- persistence ---------------------------------------------------------------------
 
+    /// Serialize the session. When the session's default attributes are set, a group that follows
+    /// them is written with those defaults as its `attributes`, so the file lists what each group
+    /// links. The session itself is not changed.
     pub fn to_json(&self) -> Result<String, SessionError> {
-        serde_json::to_string_pretty(&*self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
+        serde_json::to_string_pretty(&self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
     }
 
-    /// This session as it is written: borrowed when it already declares the version
-    /// [`Self::saved_format_version`] picks, otherwise a copy that declares it. Every writer
-    /// serializes this, so the version in the file is the one the content needs.
-    pub(crate) fn as_saved(&self) -> std::borrow::Cow<'_, Session> {
-        let version = self.saved_format_version();
-        if version == self.format_version {
-            std::borrow::Cow::Borrowed(self)
-        } else {
-            let mut session = self.clone();
-            session.format_version = version;
-            std::borrow::Cow::Owned(session)
-        }
+    /// This session as it is written, serialized by reference so saving copies nothing: it
+    /// declares the version [`Self::saved_format_version`] picks, and a group that follows the
+    /// defaults carries them as its `attributes`. Every writer serializes this, so the version in
+    /// the file is the one the content needs.
+    pub(crate) fn as_saved(&self) -> SavedSession<'_> {
+        SavedSession(self)
     }
 
     /// The lowest format version that can read this document back. `Route::Instrument` and
@@ -790,12 +909,21 @@ impl Session {
     /// declares the version that added it: an older reader then refuses it with
     /// `SessionError::Version` rather than a generic parse error. A linked source declares
     /// v3 too: an older reader would read it, but saving from it would drop the link.
+    /// A basic folder declares v4 so older readers reject the version before parsing its kind.
+    /// A session with group default attributes or a group that follows them declares v5: an
+    /// older reader would drop the relationship when it saves.
     /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
         let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
         needs(Self::MXF_SOURCE_VERSION, self.sources.iter().any(|s| s.format == crate::FileFormat::Mxf))
             .max(needs(Self::EXTERNAL_SOURCE_VERSION, self.sources.iter().any(|s| s.reference.external)))
             .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
+            .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
+            .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
+    }
+
+    fn uses_group_attribute_defaults(&self) -> bool {
+        self.group_attribute_defaults.is_some() || self.groups.iter().any(|g| g.use_defaults)
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -922,6 +1050,22 @@ impl Session {
         self.busses.iter_mut().for_each(|b| truncate_chars(&mut b.name, MAX_NAME_CHARS));
         self.outputs.iter_mut().for_each(|o| truncate_chars(&mut o.name, MAX_NAME_CHARS));
         self.groups.iter_mut().for_each(|g| truncate_chars(&mut g.name, MAX_NAME_CHARS));
+        // Saving writes the defaults into every following group, so a file's list is cut to
+        // names that can be drawn, each once, and no more than a group could link.
+        if let Some(defaults) = &mut self.group_attribute_defaults {
+            // Stop at the cap, so a huge list costs no more than the names kept.
+            let mut kept: Vec<String> = Vec::new();
+            for mut a in defaults.drain(..) {
+                if kept.len() == MAX_GROUP_ATTRIBUTE_DEFAULTS {
+                    break;
+                }
+                truncate_chars(&mut a, MAX_NAME_CHARS);
+                if !kept.contains(&a) {
+                    kept.push(a);
+                }
+            }
+            *defaults = kept;
+        }
         self.sources.iter_mut().for_each(|s| truncate_chars(&mut s.name, MAX_NAME_CHARS));
         // A room tone must play part of a source the session still lists.
         self.room_tone = self.room_tone.and_then(|t| self.sources.iter().find(|s| s.id == t.source).and_then(|s| t.sanitized(s.frames)));
@@ -965,6 +1109,9 @@ impl Session {
 pub const MAX_NAME_CHARS: usize = 256;
 /// The most characters kept of a comment read from a file.
 pub const MAX_COMMENT_CHARS: usize = 4096;
+/// The most session default group attributes kept from a file. A group links a handful of named
+/// controls (volume, mute, solo, …), and saving copies the defaults into every following group.
+const MAX_GROUP_ATTRIBUTE_DEFAULTS: usize = 64;
 
 /// Cut `s` to at most `max` characters.
 pub fn truncate_chars(s: &mut String, max: usize) {
@@ -1297,7 +1444,208 @@ mod tests {
         let mut plain = Session::default();
         plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         let head: serde_json::Value = serde_json::from_str(&plain.to_json().unwrap()).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "nothing v2-only stays v1");
+        assert_eq!(head["format_version"], serde_json::json!(1), "nothing v2-only stays v1");
+    }
+
+    /// A mix group linking `attributes`, for the group-defaults tests.
+    fn mix_group(s: &mut Session, attributes: &[&str], use_defaults: bool) -> GroupId {
+        let member = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let id = GroupId(s.alloc());
+        s.groups.push(Group {
+            id,
+            name: "Drums".into(),
+            letter: 'a',
+            members: vec![member],
+            edit: true,
+            mix: true,
+            active: true,
+            color: [0, 0, 0],
+            attributes: attributes.iter().map(|a| a.to_string()).collect(),
+            use_defaults,
+        });
+        id
+    }
+
+    /// A session that uses neither default group attributes nor a following group writes neither
+    /// key, so it saves as it did before they existed.
+    #[test]
+    fn a_session_without_group_defaults_writes_no_new_keys() {
+        let mut s = Session::default();
+        mix_group(&mut s, &["volume", "mute"], false);
+        let v: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+        assert!(v.get("group_attribute_defaults").is_none(), "{v}");
+        assert!(v["groups"][0].get("use_defaults").is_none(), "{}", v["groups"][0]);
+        assert_eq!(v["format_version"], serde_json::json!(1));
+    }
+
+    /// Default group attributes and a group that follows them survive a save and load, and the
+    /// file declares a version above every reader that would drop them.
+    #[test]
+    fn group_attribute_defaults_round_trip_above_older_readers() {
+        let mut s = Session { group_attribute_defaults: Some(vec!["volume".into(), "solo".into()]), ..Session::default() };
+        let following = mix_group(&mut s, &["volume", "solo"], true);
+        let own = mix_group(&mut s, &["mute"], false);
+        let text = s.to_json().unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(head["format_version"], serde_json::json!(5), "readers up to v4 refuse it by version");
+        let back = Session::from_json(&text).unwrap();
+        assert_eq!(back.group_attribute_defaults, s.group_attribute_defaults);
+        let follows = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.use_defaults);
+        assert_eq!((follows(following), follows(own)), (Some(true), Some(false)));
+        // Defaults set to an empty list are kept, not read back as the built-in set.
+        s.group_attribute_defaults = Some(Vec::new());
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(back.group_attribute_defaults, Some(Vec::new()));
+    }
+
+    /// A basic folder is a kind older readers do not know. Its file declares a version above
+    /// every one they read, so they refuse it by version, not with a parse error; this build
+    /// reads it back with the members still inside.
+    #[test]
+    fn a_session_with_a_basic_folder_saves_above_older_readers_and_keeps_its_members() {
+        let mut s = Session::default();
+        let folder = s.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, Some("Drums"));
+        let member = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+        s.track_mut(member).unwrap().folder = Some(folder);
+        s.track_mut(folder).unwrap().folder_open = false;
+        let alone: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+        assert_eq!(alone["format_version"], serde_json::json!(4), "a basic folder alone declares v4");
+        // An instrument route as well must not pull the version back down.
+        let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        s.track_mut(member).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+
+        let text = s.to_json().unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(head["format_version"], serde_json::json!(4), "readers up to v3 refuse it by version");
+
+        let back = Session::from_json(&text).unwrap();
+        assert_eq!(back.track(folder).map(|t| (t.kind, t.folder_open)), Some((TrackKind::BasicFolder, false)));
+        assert_eq!(back.track(member).and_then(|t| t.folder), Some(folder), "the member stays inside");
+    }
+
+    /// The version a file declares is a contract with older readers, so it is checked against
+    /// literal versions, not the constants that produce it.
+    #[test]
+    fn each_feature_declares_the_version_older_readers_expect() {
+        let saved = |s: &Session| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].clone()
+        };
+
+        let mut plain = Session::default();
+        plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        assert_eq!(saved(&plain), serde_json::json!(1), "neither feature");
+
+        let mut routing = Session::default();
+        let bus = routing.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Bus"));
+        let inside = routing.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        routing.track_mut(inside).unwrap().folder = Some(bus);
+        assert_eq!(saved(&routing), serde_json::json!(1), "routing folder only");
+
+        let mut grouped = Session::default();
+        mix_group(&mut grouped, &["volume"], false);
+        assert_eq!(saved(&grouped), serde_json::json!(1), "a group with its own set only");
+
+        let mut instrument = Session::default();
+        let keys = instrument.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let out = instrument.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+        assert_eq!(saved(&instrument), serde_json::json!(2), "instrument route only");
+
+        let mut basic = Session::default();
+        basic.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        assert_eq!(saved(&basic), serde_json::json!(4), "basic folder only");
+
+        let both = instrument.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().folder = Some(both);
+        assert_eq!(saved(&instrument), serde_json::json!(4), "basic folder and instrument route");
+
+        let defaults = Session { group_attribute_defaults: Some(vec!["volume".into()]), ..Session::default() };
+        assert_eq!(saved(&defaults), serde_json::json!(5), "session defaults only");
+
+        let mut following = Session::default();
+        mix_group(&mut following, &["volume"], true);
+        assert_eq!(saved(&following), serde_json::json!(5), "a following group only");
+
+        instrument.group_attribute_defaults = Some(Vec::new());
+        assert_eq!(saved(&instrument), serde_json::json!(5), "defaults and instrument route");
+
+        // Every group counts, not only the first.
+        let mut later = Session::default();
+        mix_group(&mut later, &["mute"], false);
+        mix_group(&mut later, &["volume"], true);
+        assert_eq!(saved(&later), serde_json::json!(5), "a following group after a group of its own");
+    }
+
+    /// A following group is written with the session defaults as its attributes, whatever its
+    /// own list held, so the file lists what each group links. The session is not changed.
+    #[test]
+    fn a_following_group_is_saved_with_the_defaults_as_its_attributes() {
+        let mut s = Session { group_attribute_defaults: Some(vec!["solo".into()]), ..Session::default() };
+        let following = mix_group(&mut s, &["volume"], true);
+        let own = mix_group(&mut s, &["mute"], false);
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        let attributes = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.attributes.clone());
+        assert_eq!(attributes(following), Some(vec!["solo".to_string()]));
+        assert_eq!(attributes(own), Some(vec!["mute".to_string()]), "a group with its own set keeps it");
+        assert_eq!(s.groups[0].attributes, ["volume"], "saving changes no group in the session");
+
+        // A session that is already v5 when read, whose defaults then change, writes the new set.
+        let mut reread = Session::from_json(&s.to_json().unwrap()).unwrap();
+        reread.group_attribute_defaults = Some(vec!["mute".into()]);
+        let again = Session::from_json(&reread.to_json().unwrap()).unwrap();
+        assert_eq!(again.groups.iter().find(|g| g.id == following).map(|g| g.attributes.clone()), Some(vec!["mute".to_string()]));
+        // Empty defaults are written as an empty list, not left at the group's old one.
+        reread.group_attribute_defaults = Some(Vec::new());
+        let empty = Session::from_json(&reread.to_json().unwrap()).unwrap();
+        assert_eq!(empty.groups.iter().find(|g| g.id == following).map(|g| g.attributes.len()), Some(0));
+    }
+
+    /// Defaults read from a file are copied into every following group on save, so an oversized
+    /// list is bounded on load: repeats dropped, names cut, the count capped, order kept.
+    #[test]
+    fn group_attribute_defaults_from_a_file_are_bounded() {
+        let mut s = Session::default();
+        let following = mix_group(&mut s, &["volume"], true);
+        let mut v = serde_json::to_value(&s).unwrap();
+        let long = "x".repeat(MAX_NAME_CHARS * 4);
+        let names: Vec<String> = std::iter::repeat_n("volume".to_string(), 1000).chain((0..1000).map(|i| format!("{i}{long}"))).collect();
+        v["format_version"] = serde_json::json!(5);
+        v["group_attribute_defaults"] = serde_json::json!(names);
+        let text = v.to_string();
+
+        let back = Session::from_json(&text).unwrap();
+        let defaults = back.group_attribute_defaults.clone().unwrap();
+        assert!(!defaults.is_empty() && defaults.len() <= MAX_GROUP_ATTRIBUTE_DEFAULTS, "{} kept", defaults.len());
+        assert_eq!(defaults[0], "volume", "the first name stays first");
+        assert_eq!(defaults.iter().filter(|a| *a == "volume").count(), 1, "a repeated name is kept once");
+        assert!(defaults.iter().all(|a| a.chars().count() <= MAX_NAME_CHARS), "every name is cut");
+
+        let saved = back.to_json().unwrap();
+        assert!(saved.len() < text.len(), "saving the bounded list writes less than the file held");
+        let again = Session::from_json(&saved).unwrap();
+        assert_eq!(again.groups.iter().find(|g| g.id == following).map(|g| &g.attributes), Some(&defaults));
+    }
+
+    /// A track kind this build does not know fails the load; it is never read as another kind.
+    #[test]
+    fn an_unknown_track_kind_is_refused() {
+        let mut s = Session::default();
+        s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["format_version"] = serde_json::json!(Session::FORMAT_VERSION);
+        v["tracks"][0]["kind"] = serde_json::json!("SomeNewerFolder");
+        assert!(matches!(Session::from_json(&v.to_string()), Err(SessionError::Format(m)) if m.contains("SomeNewerFolder")));
+    }
+
+    /// The highest version this build reads is checked against literals, so raising the ceiling
+    /// without a feature that needs it fails here.
+    #[test]
+    fn this_build_reads_up_to_version_5_and_refuses_6() {
+        let mut v = serde_json::to_value(Session::default()).unwrap();
+        v["format_version"] = serde_json::json!(5);
+        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(5));
+        v["format_version"] = serde_json::json!(6);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(6)));
     }
 
     #[test]
@@ -1330,8 +1678,8 @@ mod tests {
             assert_eq!(format(t), want, "{t}");
         }
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for (ver, want) in [(serde_json::json!(Session::FORMAT_VERSION + 1), Session::FORMAT_VERSION + 1), (serde_json::json!(1u64 << 40), u32::MAX)]
-        {
+        let next = Session::FORMAT_VERSION + 1;
+        for (ver, want) in [(serde_json::json!(next), next), (serde_json::json!(1u64 << 40), u32::MAX)] {
             v["format_version"] = ver;
             assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(want)));
         }
@@ -1448,7 +1796,7 @@ mod tests {
         session.sources[0].format = crate::FileFormat::Mxf;
         let text = session.to_json().unwrap();
         assert!(version(&session).as_u64() > before.as_u64(), "an MXF source needs a newer reader");
-        assert_eq!(version(&session), serde_json::json!(Session::FORMAT_VERSION));
+        assert_eq!(version(&session), serde_json::json!(3), "an MXF source alone declares v3");
         assert_eq!(Session::from_json(&text).unwrap().sources, session.sources);
     }
 

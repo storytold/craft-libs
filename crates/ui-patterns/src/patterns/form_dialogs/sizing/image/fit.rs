@@ -125,6 +125,7 @@ impl ImageSizeValues {
             self.size = size.paper_from_fit(fitted);
         }
         self.fit_to = fit;
+        self.note_unit();
         true
     }
 }
