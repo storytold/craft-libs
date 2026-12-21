@@ -429,19 +429,39 @@ pub(crate) fn unexplained_colours(pix: &[Px], w: usize, h: usize, residual: &[f3
 /// Share of solid pixels within a small colour distance of a palette colour (white included).
 /// About 1.0 for flat-colour art; far lower for gradients, shading and photos.
 pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]]) -> f64 {
-    let (mut px, has_opaque_neighbourhood) = solid_pixels(pix, w, h, 60.0);
+    let (px, has_opaque_neighbourhood) = solid_pixels(pix, w, h, 60.0);
+    let mut pal: Vec<[f64; 3]> = palette.iter().map(|c| c.map(f64::from)).collect();
+    pal.push([255.0, 255.0, 255.0]);
+    let matches_palette = |p| pal.iter().any(|q| dist2(p, *q) < 22.0 * 22.0);
     // Thin artwork on transparency may have opaque strokes but no opaque 3×3 neighbourhood.
-    // Score its opaque pixels alone, using the same colour distance as for solid regions.
+    // Require a locally uniform run as well as matching the palette. A gradient can have every
+    // pixel represented by a palette colour without any flat run of ink.
     // A textured or shaded opaque region still needs solid samples to qualify.
-    if px.is_empty() && !has_opaque_neighbourhood {
-        px = pix.iter().filter(|p| p[3] > 0.98).map(rgb255).collect();
+    if !has_opaque_neighbourhood {
+        let (mut opaque, mut flat) = (0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                let Some(p) = pix.get(y * w + x).filter(|p| p[3] > 0.98) else { continue };
+                opaque += 1;
+                let c = rgb255(p);
+                if !matches_palette(c) {
+                    continue;
+                }
+                let mut neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
+                    .flat_map(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |xx| (xx, yy)))
+                    .filter(|&(xx, yy)| (xx, yy) != (x, y))
+                    .filter_map(|(xx, yy)| pix.get(yy * w + xx).filter(|p| p[3] > 0.98));
+                if neighbours.all(|q| dist2(c, rgb255(q)) < 100.0) {
+                    flat += 1;
+                }
+            }
+        }
+        return if opaque > 0 { flat as f64 / opaque as f64 } else { 0.0 };
     }
     if px.is_empty() {
         return 0.0;
     }
-    let mut pal: Vec<[f64; 3]> = palette.iter().map(|c| c.map(f64::from)).collect();
-    pal.push([255.0, 255.0, 255.0]);
-    let near = px.iter().filter(|p| pal.iter().any(|q| dist2(**p, *q) < 22.0 * 22.0)).count();
+    let near = px.iter().filter(|p| matches_palette(**p)).count();
     near as f64 / px.len() as f64
 }
 
@@ -512,6 +532,22 @@ mod tests {
             let pal = auto_palette(&pix, 24, 24, 6);
             assert_eq!(pal, vec![[30, 90, 200]]);
             assert!(flat_fraction(&pix, 24, 24, &pal) > 0.99);
+        }
+    }
+
+    #[test]
+    fn thin_gradients_are_not_flat_even_when_each_colour_is_in_the_palette() {
+        let palette: Vec<[u8; 3]> = (0..8).map(|i| [24 + 24 * i, 80, 160]).collect();
+        for width in [1, 2] {
+            let pix = blocks(24, 24, |x, y| {
+                if (8..16).contains(&x) && (10..10 + width).contains(&y) {
+                    let [r, g, b] = palette[x - 8];
+                    [r, g, b, 255]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            });
+            assert_eq!(flat_fraction(&pix, 24, 24, &palette), 0.0);
         }
     }
 
