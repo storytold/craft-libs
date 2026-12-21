@@ -151,6 +151,37 @@ fn a_rest_on_a_well_or_a_button_shows_its_label() {
     }
 }
 
+#[trial]
+fn the_default_button_shows_the_hosts_colors_and_still_activates() {
+    let front = Srgba::rgb(0.9, 0.1, 0.3);
+    let back = Srgba::rgb(0.1, 0.7, 0.3);
+    let activated = Rc::new(Cell::new(false));
+    let seen = activated.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::WHITE), PairWell::new("Stroke", Srgba::BLACK)];
+        let out = SwatchPair::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            .default_button("Default")
+            .default_button_colors([Some(front), Some(back)])
+            .popover(false)
+            .show(ui);
+        if out.defaults {
+            seen.set(true);
+        }
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let button = fixture.by_label("Default").expect("the Default button");
+    let shapes = flat(fixture.frame_shapes());
+    for color in [front, back] {
+        assert!(
+            shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect)
+            if rect.fill == egui::Color32::from(color) && button.rect.contains_rect(rect.rect))),
+            "the custom color appears inside the default button"
+        );
+    }
+    fixture.click_at(button.rect.center()).settle();
+    assert!(activated.get(), "the default button still reports its command");
+}
+
 /// A popover that opens with the pair as its first stop puts the focus on the active well, as Tab into the pair does:
 /// the arrival makes no other well active (a Color panel opened over the Stroke chip leaves Stroke active).
 #[trial]
