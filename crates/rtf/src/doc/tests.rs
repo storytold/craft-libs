@@ -1,5 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
+use craft_wordmodel::props::CharProps;
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -36,6 +37,47 @@ fn basic_reader() {
     assert!(p.inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "red" && f.color == Some(Rgb(255, 0, 0)))));
     let FBlock::Para(l) = &f.blocks[2] else { panic!() };
     assert!(matches!(&l.inlines[0], Inline::Text(_, f) if f.link.as_deref() == Some("http://a.b")));
+}
+
+#[test]
+fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{PartKind, StoryRef};
+
+    // Original synthetic RTF with one automatic note per anchor.
+    let foot = (r"\pard Foot anchor{\super\chftn}{\footnote{\super\chftn} Copper body\par}\par", "Foot anchor", NoteKind::Footnote, "Copper body");
+    let end = (r"\pard End anchor{\super\chftn}{\footnote\ftnalt{\super\chftn} Quartz body\par}\par", "End anchor", NoteKind::Endnote, "Quartz body");
+    for (notes, orphan) in [(&[foot, end][..], None), (&[foot][..], Some(PartKind::Endnote)), (&[end][..], Some(PartKind::Footnote))] {
+        let body: String = notes.iter().map(|(rtf, _, _, _)| *rtf).collect();
+        let mut doc = import(format!(r"{{\rtf1\ansi {body}}}").as_bytes()).unwrap();
+        if let Some(kind) = orphan {
+            doc.add_part(kind, Vec::new());
+        }
+        let out = export(&doc);
+        assert_eq!(out.matches(r"\fet").count(), usize::from(notes.len() == 2), "{out}");
+        if notes.len() == 2 {
+            assert!(out.contains(r"\fet2\paperw"), "{out}");
+        }
+        assert_eq!(out.matches(r"{\super\chftn}{\footnote").count(), notes.len(), "{out}");
+        assert_eq!(out.matches(r"\footnote\ftnalt").count(), notes.iter().filter(|(_, _, kind, _)| *kind == NoteKind::Endnote).count(), "{out}");
+
+        let reopened = import(out.as_bytes()).unwrap();
+        let bindings: Vec<_> = reopened
+            .body
+            .iter()
+            .filter_map(|block| {
+                let Block::Para(p) = &**block else { return None };
+                p.objects.iter().find_map(|obj| {
+                    let InlineObject::NoteRef { kind, id, .. } = obj else { return None };
+                    Some((p.plain_text(), *kind, reopened.plain_text(StoryRef::Part(*id))))
+                })
+            })
+            .collect();
+        assert_eq!(bindings.len(), notes.len(), "{out}");
+        for ((anchor, kind, text), (_, expected_anchor, expected_kind, expected_text)) in bindings.iter().zip(notes) {
+            assert_eq!((anchor.trim(), kind, text.trim()), (*expected_anchor, expected_kind, *expected_text), "{out}");
+        }
+    }
 }
 
 #[test]
@@ -274,6 +316,42 @@ fn paragraph_borders() {
     let first = back.body.iter().find_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None }).unwrap();
     let b = first.props.borders.unwrap().bottom.unwrap();
     assert_eq!((b.style, b.width, b.color), (craft_wordmodel::props::BorderStyle::Single, 0.5, Some(Rgb(216, 216, 216))));
+}
+
+/// A header or footer belongs to a section, not to a note or comment: inside one it is skipped,
+/// as a note inside a header is. The body keeps its text and the note or comment's reference,
+/// whether the header word shares the note's group or sits in a group of its own
+/// (storytold/wordcraft#6304).
+#[test]
+fn a_header_inside_a_note_or_comment_is_skipped() {
+    use craft_wordmodel::PartKind;
+    let cases: [(&[u8], &str, &str); 4] = [
+        (br"{\rtf1 Body{\footnote\header X}More}", "Footnote:", ""),
+        (br"{\rtf1 Body{\footnote \pard Note{\footerl X}\par}More}", "Footnote:Note", ""),
+        (br"{\rtf1 Body{\*\annotation\header X}More}", "", ""),
+        (br"{\rtf1 Body{\*\annotation \pard Remark{\headerf X}\par}More}", "", "Remark"),
+    ];
+    let story = |bl: &Blocks| bl.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text().trim().to_string()).collect::<Vec<_>>().join("|");
+    for (rtf, note, comment) in cases {
+        let src = String::from_utf8_lossy(rtf);
+        let d = import(rtf).unwrap();
+        let body: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+        assert_eq!(body.len(), 1, "{src}");
+        assert_eq!(body[0].plain_text().trim(), "BodyMore", "{src}");
+        let refs = body[0].objects.iter().filter(|o| matches!(o, InlineObject::NoteRef { .. } | InlineObject::CommentStart { .. })).count();
+        assert_eq!(refs, 1, "{src}");
+        let notes: Vec<String> = d
+            .parts
+            .values()
+            .filter(|p| matches!(p.kind, PartKind::Footnote | PartKind::Endnote))
+            .map(|p| format!("{:?}:{}", p.kind, story(&p.blocks)))
+            .collect();
+        let comments: Vec<String> = d.comments.values().filter_map(|c| d.parts.get(&c.part)).map(|p| story(&p.blocks)).collect();
+        assert_eq!(notes, if note.is_empty() { vec![] } else { vec![note.to_string()] }, "{src}");
+        assert_eq!(comments, if note.is_empty() { vec![comment.to_string()] } else { vec![] }, "{src}");
+        assert!(!d.parts.values().any(|p| matches!(p.kind, PartKind::Header | PartKind::Footer)), "{src}");
+        assert_eq!((d.last_section.headers, d.last_section.footers), Default::default(), "{src}");
+    }
 }
 
 #[test]
@@ -917,6 +995,180 @@ fn unicode_in_info_bookmarks_and_field_instructions() {
     assert_eq!(texts(&f).last().map(String::as_str), Some("Normal:Café"));
 }
 
+/// Bookmark markers at byte offsets in the paragraph text with inline objects removed.
+fn bookmark_edges(para: &Paragraph) -> Vec<(usize, char, &str)> {
+    para.objects_with_offsets()
+        .enumerate()
+        .filter_map(|(i, (offset, object))| {
+            let offset = offset - i * craft_wordmodel::para::OBJ.len_utf8();
+            match object {
+                InlineObject::BookmarkStart { name } => Some((offset, '+', name.as_str())),
+                InlineObject::BookmarkEnd { name } => Some((offset, '-', name.as_str())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn rtf_import_keeps_bookmark_range_and_empty_point() {
+    // Handwritten RTF with a named range and a deliberate empty bookmark.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart Range}willow creek{\*\bkmkend Range} after.\par
+Before {\*\bkmkstart Empty}{\*\bkmkend Empty} after.\par
+{\b Bold control.}\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 3);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before willow creek after.");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Range"), (19, '-', "Range")]);
+    assert_eq!(paras[1].text.replace(craft_wordmodel::para::OBJ, ""), "Before  after.");
+    assert_eq!(bookmark_edges(paras[1]), [(7, '+', "Empty"), (7, '-', "Empty")]);
+    assert_eq!(paras[2].text, "Bold control.");
+    assert_eq!(paras[2].props_at(0).bold, Some(true));
+}
+
+#[test]
+fn rtf_import_keeps_nested_adjacent_and_unicode_bookmark_ranges() {
+    // Handwritten RTF. The outer bookmark crosses the paragraph break and ends exactly where Next starts.
+    let rtf = br"{\rtf1\ansi\uc1
+Before {\*\bkmkstart Outer}one {\*\bkmkstart caf\u233?}two{\*\bkmkend caf\u233\'3f} three\par
+four{\*\bkmkend Outer}{\*\bkmkstart Next}five{\*\bkmkend Next} after.\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 2);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before one two three");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Outer"), (11, '+', "café"), (14, '-', "café")]);
+    assert_eq!(paras[1].text.replace(craft_wordmodel::para::OBJ, ""), "fourfive after.");
+    assert_eq!(bookmark_edges(paras[1]), [(4, '-', "Outer"), (4, '+', "Next"), (8, '-', "Next")]);
+}
+
+#[test]
+fn rtf_import_ignores_orphan_and_duplicate_bookmark_ends() {
+    // Handwritten RTF. An end before its start keeps the existing point fallback.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart Trail}reed{\*\bkmkend Trail} after.\par
+{\*\bkmkend Reverse}Before {\*\bkmkstart Reverse}point.\par
+{\*\bkmkend Orphan}{\*\bkmkend Trail}}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 2, "ignored ends must not add a trailing paragraph");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Trail"), (11, '-', "Trail")]);
+    assert_eq!(bookmark_edges(paras[1]), [(7, '+', "Reverse"), (7, '-', "Reverse")]);
+}
+
+#[test]
+fn rtf_import_keeps_bookmark_matching_within_each_story() {
+    // Handwritten RTF. The orphan in the header must not consume the body's end.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart BodyRange}one{\header Header{\*\bkmkend BodyRange}\par}two{\*\bkmkend BodyRange} after.\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 1);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before onetwo after.");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "BodyRange"), (13, '-', "BodyRange")]);
+}
+
+/// The names of the bookmark ends in `blocks`' paragraphs, in order.
+fn flow_ends(blocks: &[FBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+        .flat_map(|p| p.inlines.iter())
+        .filter_map(|i| if let Inline::AnchorEnd(n) = i { Some(n.clone()) } else { None })
+        .collect()
+}
+
+#[test]
+fn rtf_import_bookmark_end_after_the_last_cell_adds_no_cell() {
+    // Handwritten RTF. The end follows the row's last \cell, before \row.
+    let row = |end: &str| format!(r"{{\rtf1\ansi \trowd\cellx1000\cellx2000 \pard\intbl {{\*\bkmkstart X}}a\cell b\cell {end}\row \pard after\par}}");
+    let with = parse(row(r"{\*\bkmkend X}").as_bytes()).unwrap();
+    let without = parse(row("").as_bytes()).unwrap();
+    let (FBlock::Table(t), FBlock::Table(u)) = (&with.blocks[0], &without.blocks[0]) else { panic!("no table") };
+    assert_eq!(t.rows[0].len(), 2, "the end must not add a cell");
+    assert_eq!(t.widths, u.widths, "the file's column widths must survive");
+    assert_eq!(texts(&with), texts(&without));
+    assert_eq!(flow_ends(&t.rows[0][1].blocks), ["X"]);
+}
+
+#[test]
+fn rtf_import_bookmark_end_in_a_merged_in_cell_moves_to_the_cell_it_joins() {
+    // The end follows the last \cell (before \row), or sits inside the merged-in cell.
+    let head = r"{\rtf1\ansi \trowd\clmgf\cellx1000\clmrg\cellx2000 \pard\intbl {\*\bkmkstart X}a\cell";
+    let without = parse(format!(r"{head}\cell\row}}").as_bytes()).unwrap();
+    for tail in [r"\cell {\*\bkmkend X}\row}", r"{\*\bkmkend X}\cell\row}"] {
+        let with = parse(format!("{head}{tail}").as_bytes()).unwrap();
+        let (FBlock::Table(t), FBlock::Table(u)) = (&with.blocks[0], &without.blocks[0]) else { panic!("no table") };
+        assert_eq!(t.rows[0].len(), 1, "{tail}");
+        assert_eq!(t.rows[0][0].colspan, u.rows[0][0].colspan, "{tail}");
+        assert_eq!(t.widths, u.widths, "{tail}");
+        assert_eq!(texts(&with), texts(&without), "{tail}");
+        assert_eq!(flow_ends(&t.rows[0][0].blocks), ["X"], "{tail}");
+        // The document's retained cell holds the range: the start before "a", the end after it.
+        let table = |d: &Document| {
+            d.body.iter().find_map(|b| if let craft_wordmodel::Block::Table(t) = &**b { Some(t.clone()) } else { None }).expect("no table")
+        };
+        let (dt, du) =
+            (table(&import(format!("{head}{tail}").as_bytes()).unwrap()), table(&import(format!(r"{head}\cell\row}}").as_bytes()).unwrap()));
+        assert_eq!(dt.rows[0].cells.len(), du.rows[0].cells.len(), "{tail}");
+        assert_eq!(dt.grid, du.grid, "{tail}");
+        let edges: Vec<_> = dt.rows[0].cells[0]
+            .blocks
+            .iter()
+            .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None })
+            .flat_map(|p| bookmark_edges(p).into_iter().map(|(o, k, n)| (o, k, n.to_string())).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(edges, [(0, '+', "X".to_string()), (1, '-', "X".to_string())], "{tail}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_after_the_last_par_or_sect_adds_no_block() {
+    for (with, without) in [
+        (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par }"),
+        (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\sect {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\sect }"),
+    ] {
+        let (a, b) = (parse(with.as_bytes()).unwrap(), parse(without.as_bytes()).unwrap());
+        assert_eq!(texts(&a), texts(&b), "{with}");
+        assert_eq!(flow_ends(&a.blocks), ["X"], "{with}");
+        let (da, db) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+        assert_eq!(da.sections().len(), db.sections().len(), "{with}");
+        assert_eq!(doc_paras(&da).len(), doc_paras(&db).len(), "{with}");
+        let last = doc_paras(&da).last().copied().unwrap();
+        assert_eq!(bookmark_edges(last).last().map(|e| (e.1, e.2)), Some(('-', "X")), "{with}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_in_a_rule_keeps_the_rule() {
+    // Handwritten RTF. The bookmark covers "one" and its paragraph mark, so its end opens the rule's paragraph.
+    for border in [r"\brdrb\brdrs\brdrw15\brsp20", r"\brdrb"] {
+        let rtf = |end: &str| format!(r"{{\rtf1\ansi {{\*\bkmkstart X}}one\par \pard{border} {end}\par \pard after\par}}");
+        let (with, without) = (rtf(r"{\*\bkmkend X}"), rtf(""));
+        let kinds = |s: &str| {
+            let f = parse(s.as_bytes()).unwrap();
+            f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.kind) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&with), kinds(&without), "{border}");
+        assert_eq!(kinds(&with).get(1), Some(&Kind::Rule), "{border}");
+        let (da, db) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+        let (a, b) = (doc_paras(&da), doc_paras(&db));
+        assert_eq!(a[1].props.borders, b[1].props.borders, "{border}");
+        assert_eq!(bookmark_edges(a[0]), [(0, '+', "X")], "{border}");
+        assert_eq!(bookmark_edges(a[1]), [(0, '-', "X")], "{border}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_closing_a_header_adds_no_paragraph() {
+    let (with, without) =
+        (r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par {\*\bkmkend X}}one\par}", r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par }one\par}");
+    let (a, b) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+    let blocks = |d: &Document| d.parts.values().map(|p| p.blocks.len()).collect::<Vec<_>>();
+    assert_eq!(blocks(&a), blocks(&b));
+}
+
 /// A hand-written RTF with tracked changes: Alice inserts "added ", Bob deletes "gone", and
 /// "both" is inserted by Alice then deleted by Bob.
 pub(crate) const TRACKED: &[u8] = br"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\*\revtbl {Unknown;}{Alice;}{Bob;}}
@@ -1098,6 +1350,27 @@ fn character_formatting_change_round_trips() {
 }
 
 #[test]
+fn a_tracked_format_change_on_hidden_text_keeps_the_old_style_hidden() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+    // "Secret" was already hidden when Alice made it bold; it stays hidden.
+    let old = CharProps { hidden: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), hidden: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text("Secret", cp)],
+        vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")],
+    );
+    let rtf = export(&doc);
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let p = paras.first().unwrap();
+    let cp = p.props_of_char(0);
+    assert_eq!(cp.hidden, Some(true), "{rtf}");
+    let change = cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.hidden, Some(true), "{rtf}\nold={:?}", change.old);
+}
+
+#[test]
 fn paragraph_formatting_change_round_trips() {
     use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
     use craft_wordmodel::{Align, Revision, RevisionKind};
@@ -1117,6 +1390,29 @@ fn paragraph_formatting_change_round_trips() {
     let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
     assert_eq!(rev_of(&back, Some(change.rev)), Some((RevisionKind::Format, "Bob".into(), "2025-01-02T08:05:00Z".into())));
     assert_eq!(change.old.align, Some(Align::Right));
+}
+
+/// A tracked paragraph formatting change keeps the old formatting's widow control: a paragraph
+/// that had it off keeps it off when the change is rejected, rather than the writer putting
+/// `\widctlpar` in `\oldpprops` and turning it on.
+#[test]
+fn old_paragraph_formatting_keeps_its_widow_control() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    // Bob centred a paragraph whose widow control was off before and after.
+    let mut p = craft_wordmodel::Paragraph::with_text("Centred", CharProps::default());
+    p.props.align = Some(Align::Center);
+    p.props.widow_control = Some(false);
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Right), widow_control: Some(false), ..Default::default() });
+    let doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldpprops"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the paragraph keeps widow control off");
+    let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old formatting keeps widow control off");
+    assert_eq!(change.old.formatting().widow_control, Some(false), "Reject does not turn it on");
 }
 
 #[test]
@@ -1403,7 +1699,9 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
     p.push_text("x", &Fmt { font: Some("Arial".into()), fmt_change: Some(Box::new(FmtChange { mark, old: Fmt::default() })), ..Default::default() });
     let mut w = Writer {
         marks: Vec::new(),
+        notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
+        styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
         base: Fmt::default(),
@@ -1433,7 +1731,9 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
     }
     let mut w = Writer {
         marks: Vec::new(),
+        notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
+        styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
         base: Fmt::default(),
@@ -1983,6 +2283,35 @@ fn column_break_import() {
 }
 
 #[test]
+fn variable_columns_ignore_invalid_indexes_and_story_local_words() {
+    let rtf = br"{\rtf1\ansi
+\sectd\cols2\colsx600\linebetcol\colno1\colw3000\colsr720\colno46\colw500\colsr500\colno2\colw5640
+{\header \colno1\colw9000\colsr50 Head\par}
+{\footer \colno2\colw8000 Foot\par}
+First\column Second\sect
+\sectd\sbknone\cols2\colsx720 Equal left\column Equal right\par}";
+    let imported = import(rtf).unwrap();
+    let sections = imported.sections();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].1.headers.default.is_some() && sections[0].1.footers.default.is_some());
+    let written = export(&imported);
+    assert!(written.contains("\\colno1\\colw3000\\colsr720\\colno2\\colw5640\\colsr0"), "{written}");
+    assert_eq!(written.matches("\\colno").count(), 2);
+
+    for doc in [imported, import(written.as_bytes()).unwrap()] {
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 2);
+        let first = sections[0].1;
+        assert_eq!(first.columns.widths, [(150.0, 36.0), (282.0, 0.0)]);
+        assert_eq!((first.columns.count, first.columns.space, first.columns.separator), (2, 30.0, true));
+        let second = sections[1].1;
+        assert!(second.columns.widths.is_empty());
+        assert_eq!((second.columns.count, second.columns.space, second.columns.separator), (2, 36.0, false));
+        assert_eq!(second.start, craft_wordmodel::section::SectionStart::Continuous);
+    }
+}
+
+#[test]
 fn hyperlink_field_targets() {
     assert_eq!(hyperlink(r#"HYPERLINK "http://example.com" \l "heading""#), Some("http://example.com#heading".into()));
     assert_eq!(hyperlink(r#"HYPERLINK \l "heading""#), Some("#heading".into()));
@@ -2099,6 +2428,25 @@ fn compound_borders_round_trip() {
     assert_eq!(tops(&back), want);
 }
 
+/// storytold/wordcraft#5764: a DOCX cell border of width 0 (`w:sz="0"`, or no `w:sz`) is a line
+/// Word draws without giving it room. RTF has no such border, so it is written at the thinnest
+/// line rather than dropped.
+#[test]
+fn a_width_0_cell_border_exports_as_the_thinnest_line() {
+    let mut d = import(br"{\rtf1\ansi\trowd\clbrdrb\brdrs\cellx2000\pard\intbl a\cell\row}").unwrap();
+    for b in d.body.iter_mut() {
+        if let craft_wordmodel::Block::Table(t) = std::sync::Arc::make_mut(b)
+            && let Some(bd) = t.rows[0].cells[0].props.borders.as_mut()
+            && let Some(bottom) = bd.bottom.as_mut()
+        {
+            bottom.width = 0.0;
+        }
+    }
+    let exported = export(&d);
+    let twips = (craft_wordmodel::props::Border::THINNEST * 20.0).round() as i64;
+    assert!(exported.contains(&format!(r"\clbrdrb\brdrs\brdrw{twips}")), "{exported}");
+}
+
 fn para_aligns(flow: &Flow) -> Vec<(bool, Option<Align>)> {
     flow.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some((p.rtl, p.align)) } else { None }).collect()
 }
@@ -2160,4 +2508,729 @@ fn the_generator_names_the_writing_application() {
     // Whatever the name, the text reads back.
     let back = parse(odd.as_bytes()).expect("parses");
     assert_eq!(texts(&back), ["Normal:Hello"]);
+}
+
+/// The list paragraphs of `rtf`: their text and list info.
+fn list_paras(rtf: &[u8]) -> Vec<(String, ListInfo)> {
+    let f = parse(rtf).unwrap();
+    f.blocks
+        .iter()
+        .filter_map(|b| match b {
+            FBlock::Para(p) => p.list.map(|li| (p.text(), li)),
+            FBlock::Table(_) => None,
+        })
+        .collect()
+}
+
+/// #2085: each RTF list level keeps its number format, the number of its first item and its level
+/// text: c), d) from a lower-letter level starting at 3, (i) from a lower-roman level in
+/// parentheses, 7. from a decimal level starting at 7.
+#[test]
+fn list_levels_keep_their_number_format_start_and_level_text() {
+    use craft_wordmodel::section::NumFormat;
+    let rtf = br#"{\rtf1\ansi
+{\*\listtable
+{\list\listtemplateid1{\listlevel\levelnfc4\levelnfcn4\levelstartat3{\leveltext\'02\'00);}{\levelnumbers\'01;}}\listid1}
+{\list\listtemplateid2{\listlevel\levelnfc2\levelnfcn2\levelstartat1{\leveltext\'03(\'00);}{\levelnumbers\'02;}}\listid2}
+{\list\listtemplateid3{\listlevel\levelnfc0\levelnfcn0\levelstartat7{\leveltext\'02\'00.;}{\levelnumbers\'01;}}\listid3}
+}
+{\*\listoverridetable{\listoverride\listid1\listoverridecount0\ls1}{\listoverride\listid2\listoverridecount0\ls2}{\listoverride\listid3\listoverridecount0\ls3}}
+\pard\ls1\ilvl0 letter from c\par
+\pard\ls1\ilvl0 next letter\par
+\pard\plain plain\par
+\pard\ls2\ilvl0 roman in parens\par
+\pard\plain plain\par
+\pard\ls3\ilvl0 decimal from 7\par
+}"#;
+    let got: Vec<(String, u32, Option<model::Label>)> = list_paras(rtf).into_iter().map(|(t, li)| (t, li.start, li.label)).collect();
+    let label = |f, t| Some(model::Label::of_level(f, t));
+    assert_eq!(
+        got,
+        [
+            ("letter from c".to_owned(), 3, label(NumFormat::LowerLetter, "%1)")),
+            ("next letter".to_owned(), 3, label(NumFormat::LowerLetter, "%1)")),
+            ("roman in parens".to_owned(), 1, label(NumFormat::LowerRoman, "(%1)")),
+            ("decimal from 7".to_owned(), 7, label(NumFormat::Decimal, "%1.")),
+        ]
+    );
+    let shown: Vec<String> = got.iter().filter_map(|(_, _, l)| l.map(|l| l.text(0))).collect();
+    assert_eq!(shown, ["%1)", "%1)", "(%1)", "%1."]);
+}
+
+/// A list's deeper levels keep theirs too: a level showing the numbers above it (`%1.%2.`), an
+/// upper-letter level starting at B, and a bullet level whose bullet is a `\u` character.
+#[test]
+fn deeper_list_levels_keep_their_own_format_start_and_text() {
+    use craft_wordmodel::section::NumFormat;
+    let rtf = br#"{\rtf1\ansi
+{\*\listtable
+{\list\listtemplateid9
+{\listlevel\levelnfc0\levelnfcn0\levelstartat1{\leveltext\'02\'00.;}{\levelnumbers\'01;}}
+{\listlevel\levelnfc0\levelnfcn0\levelstartat1{\leveltext\'04\'00.\'01.;}{\levelnumbers\'01\'03;}}
+{\listlevel\levelnfc3\levelnfcn3\levelstartat2{\leveltext\'02\'02);}{\levelnumbers\'01;}}
+{\listlevel\levelnfc23\levelnfcn23\levelstartat1{\leveltext\'01\u8226 ?;}{\levelnumbers;}}
+\listid9}}
+{\*\listoverridetable{\listoverride\listid9\listoverridecount0\ls1}}
+\pard\ls1\ilvl0 one\par
+\pard\ls1\ilvl1 one one\par
+\pard\ls1\ilvl2 letter\par
+\pard\ls1\ilvl3 bullet\par
+}"#;
+    let got: Vec<(String, bool, u8, u32, Option<model::Label>)> =
+        list_paras(rtf).into_iter().map(|(t, li)| (t, li.ordered, li.level, li.start, li.label)).collect();
+    let label = |f, t| Some(model::Label::of_level(f, t));
+    assert_eq!(
+        got,
+        [
+            ("one".to_owned(), true, 0, 1, label(NumFormat::Decimal, "%1.")),
+            ("one one".to_owned(), true, 1, 1, label(NumFormat::Decimal, "%1.%2.")),
+            ("letter".to_owned(), true, 2, 2, label(NumFormat::UpperLetter, "%3)")),
+            ("bullet".to_owned(), false, 3, 1, Some(model::Label::bulleted(Some('•')))),
+        ]
+    );
+}
+
+/// A list table without level text or start numbers reads as it always did: numbered or not,
+/// starting at 1, with no label of its own; a paragraph of an unknown list is unnumbered.
+#[test]
+fn a_list_level_without_level_text_or_start_keeps_its_old_reading() {
+    let rtf = br#"{\rtf1\ansi
+{\*\listtable{\list\listtemplateid1{\listlevel\levelnfc0}{\listlevel\levelnfc23}\listid1}}
+{\*\listoverridetable{\listoverride\listid1\listoverridecount0\ls1}}
+\pard\ls1\ilvl0 numbered\par
+\pard\ls1\ilvl1 bulleted\par
+\pard\ls2\ilvl0 unknown list\par
+}"#;
+    let got = list_paras(rtf);
+    assert_eq!(
+        got,
+        [
+            ("numbered".to_owned(), ListInfo { ordered: true, level: 0, start: 1, ..Default::default() }),
+            ("bulleted".to_owned(), ListInfo { ordered: false, level: 1, start: 1, ..Default::default() }),
+            ("unknown list".to_owned(), ListInfo { ordered: false, level: 0, start: 1, ..Default::default() }),
+        ]
+    );
+}
+
+/// Hostile list tables read without a panic and within bounds: a level text whose length runs
+/// past its characters, a length of 255 with a long text, out-of-range start numbers and number
+/// format codes, and a level text outside any level.
+#[test]
+fn hostile_list_levels_read_within_bounds() {
+    let long = "x".repeat(10_000);
+    let rtf = format!(
+        r#"{{\rtf1\ansi
+{{\*\listtable{{\list{{\leveltext\'05\'00;}}{{\listlevel\levelnfc9999\levelstartat-5{{\leveltext\'09\'00);}}}}{{\listlevel\levelnfc-3\levelstartat2147483647{{\leveltext\'ff{long};}}}}\listid1}}}}
+{{\*\listoverridetable{{\listoverride\listid1\listoverridecount0\ls1}}}}
+\pard\ls1\ilvl0 a\par
+\pard\ls1\ilvl1 b\par
+}}"#
+    );
+    let got = list_paras(rtf.as_bytes());
+    assert_eq!(got.len(), 2);
+    let (a, b) = (&got[0].1, &got[1].1);
+    assert_eq!((a.ordered, a.start), (true, 0), "a start below 0 is held to 0");
+    assert_eq!(a.label.map(|l| l.text(0)), Some("%1)".to_owned()), "a length past the text takes what is there");
+    assert_eq!(b.start, 32_767, "a start past Word's range is held to it");
+    let text = b.label.map(|l| l.text(1)).unwrap_or_default();
+    assert!(text.chars().count() <= 255, "the level text is at most its length: {}", text.chars().count());
+}
+
+/// Original RTF: only the previous paragraph properties carry spacing and borders.
+fn prior_layout_document(words: &str) -> Document {
+    let rtf = format!(
+        r"{{\rtf1\ansi{{\colortbl;\red17\green89\blue203;}}{{\*\revtbl{{Unknown;}}{{Alice;}}}}
+\pard\qc\prauth1\prdate-2014675576{{\*\oldpprops\pard\ql{words}}}Changed\par\pard\ql Neighbor\par}}"
+    );
+    import(rtf.as_bytes()).unwrap()
+}
+
+fn prior_props(doc: &Document) -> &craft_wordmodel::props::ParaProps {
+    &doc.body[0].as_para().unwrap().props.fmt_change.as_deref().unwrap().old
+}
+
+/// Every line-spacing rule, explicit zeros and a hanging indent survive repeated RTF saves.
+#[test]
+fn saving_keeps_prior_paragraph_spacing() {
+    use craft_wordmodel::props::LineSpacing;
+    for (words, line) in [
+        (r"\sb480\sa720\sl360\slmult1\li360\ri180\fi-80", LineSpacing::Multiple(1.5)),
+        (r"\sb0\sa0\sl-360\slmult0\li0\ri0\fi0", LineSpacing::Exactly(18.0)),
+        (r"\sb100\sa0\sl400\slmult0\li360\ri180\fi-80", LineSpacing::AtLeast(20.0)),
+    ] {
+        let mut doc = prior_layout_document(words);
+        let expected = prior_props(&doc).clone();
+        assert_eq!(expected.line_spacing, Some(line));
+        assert!(expected.space_before.is_some() && expected.space_after.is_some());
+        let revisions = doc.revisions.clone();
+        for _ in 0..2 {
+            doc = import(export(&doc).as_bytes()).unwrap();
+            let old = prior_props(&doc);
+            assert_eq!((old.space_before, old.space_after, old.line_spacing), (expected.space_before, expected.space_after, expected.line_spacing));
+            assert_eq!((old.indent_left, old.indent_right, old.indent_first), (expected.indent_left, expected.indent_right, expected.indent_first));
+            assert_eq!(doc.revisions, revisions);
+            let p = doc.body[0].as_para().unwrap();
+            assert_eq!(p.props.align, Some(Align::Center));
+            assert_eq!(p.props.space_before, None, "old properties must not become current properties");
+            assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
+        }
+    }
+}
+
+/// An explicit old minimum of zero survives saves without leaking through resets or groups.
+#[test]
+fn prior_zero_line_spacing_is_explicit_and_scoped() {
+    use craft_wordmodel::props::LineSpacing;
+    for (words, expected) in [
+        ("", None),
+        (r"\sl0", None),
+        (r"\slmult0", None),
+        (r"\sl0\slmult0", Some(LineSpacing::AtLeast(0.0))),
+        (r"\slmult0\sl0", Some(LineSpacing::AtLeast(0.0))),
+        (r"\sl0\slmult1", None),
+        (r"\sl0\slmult0\pard\ql\sl0", None),
+        (r"{\sl0\slmult0}\sl0", None),
+        (r"\sl0\slmult0{\slmult1}", Some(LineSpacing::AtLeast(0.0))),
+        (r"\sl300", Some(LineSpacing::AtLeast(15.0))),
+        (r"\sl360\slmult1", Some(LineSpacing::Multiple(1.5))),
+    ] {
+        let mut doc = prior_layout_document(words);
+        for _ in 0..3 {
+            assert_eq!(prior_props(&doc).line_spacing, expected, "{words}");
+            assert_eq!(doc.body[0].as_para().unwrap().props.line_spacing, None);
+            assert_eq!(doc.body[1].as_para().unwrap().props.line_spacing, None);
+            doc = import(export(&doc).as_bytes()).unwrap();
+        }
+    }
+}
+
+/// Imported old exact spacing below the supported minimum retains the exact rule on save.
+#[test]
+fn prior_exact_spacing_below_the_supported_minimum_keeps_its_rule() {
+    use craft_wordmodel::props::LineSpacing;
+    for value in [0.0, 0.01, 0.05, 0.65, 0.7] {
+        let mut doc = prior_layout_document("");
+        let craft_wordmodel::Block::Para(p) = Arc::make_mut(&mut doc.body[0]) else { panic!("expected paragraph") };
+        p.props.fmt_change.as_deref_mut().unwrap().old.line_spacing = Some(LineSpacing::Exactly(value));
+        for _ in 0..2 {
+            doc = import(export(&doc).as_bytes()).unwrap();
+            assert_eq!(prior_props(&doc).line_spacing, Some(LineSpacing::Exactly(0.7)), "{value}");
+            assert_eq!(doc.body[0].as_para().unwrap().props.line_spacing, None);
+            assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
+        }
+    }
+}
+
+/// Prior visible borders stay inside oldpprops and retain their colour and geometry.
+#[test]
+fn saving_keeps_prior_paragraph_borders() {
+    let mut doc = prior_layout_document(r"\brdrt\brdrs\brdrw20\brdrcf1\brdrr\brdrdb\brdrw30\brdrcf1");
+    let expected = prior_props(&doc).borders;
+    let borders = expected.unwrap();
+    assert_eq!(borders.top.unwrap().color, Some(Rgb(17, 89, 203)));
+    assert_eq!(borders.top.unwrap().width, 1.0);
+    assert_eq!(borders.top.unwrap().space, 0.0);
+    assert!(borders.right.is_some());
+    for _ in 0..2 {
+        doc = import(export(&doc).as_bytes()).unwrap();
+        assert_eq!(prior_props(&doc).borders, expected);
+        assert_eq!(doc.body[0].as_para().unwrap().props.borders, None, "old borders stay out of the current paragraph");
+        assert_eq!(doc.body[1].as_para().unwrap().props.borders, None);
+    }
+}
+
+#[test]
+fn metadata_text_survives_nested_formatting_without_reading_other_destinations() {
+    let flow = parse(br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\info{\title Before {\b bold {\i caf\u233?}}{\fonttbl{\f0 Wrong;}}{\*\bkmkstart hidden}{\pict\pngblip 00} After}{\author Author}}\f0 Body}").unwrap();
+    assert_eq!(flow.meta.title, "Before bold café After");
+    assert_eq!(flow.meta.author, "Author");
+    assert_eq!(texts(&flow), ["Normal:Body"]);
+    let FBlock::Para(body) = &flow.blocks[0] else { panic!("expected body text") };
+    assert!(matches!(&body.inlines[0], Inline::Text(_, fmt) if fmt.font.as_deref() == Some("Arial")));
+}
+
+#[test]
+fn metadata_creation_date_ignores_other_date_destinations() {
+    let flow = parse(br"{\rtf1\ansi{\info{\creatim\yr2026{\revtim\yr1999}{\b\mo11}\dy19}}Body}").unwrap();
+    assert_eq!(flow.meta.created, "2026-11-19T00:00:00Z");
+    assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+#[test]
+fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page() {
+    let flow =
+        parse(br"{\rtf1\ansi{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset204 Cyrillic;}}{\info{\title A\emdash {\f1 \'e0\plain \'e0}}}\f0 Body}")
+            .unwrap();
+    assert_eq!(flow.meta.title, "A—аà");
+    assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Hidden body text keeps as hidden (the run's character props carry it, a save writes
+/// `w:vanish`) instead of vanishing from the import; a hidden field result still drops with
+/// the field (#7116).
+#[test]
+fn hidden_text_is_kept_as_hidden() {
+    let d = import(br"{\rtf1\ansi Visible {\v Hidden} {\b Bold}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.text.contains("Hidden"), "the hidden run's text is in the paragraph: {:?}", p.text);
+    assert!(p.runs.iter().any(|r| r.props.hidden == Some(true)), "the hidden run's props carry hidden, none do: {:#?}", p.runs);
+    // A field result hidden by `\v` still drops with the field: nothing of it shows.
+    let fh = import(br"{\rtf1\ansi\pard {\field{\*\fldinst{ PAGE }}{\fldrslt{\v hidden result}}}\par}").unwrap();
+    let fp = fh.body[0].as_para().unwrap();
+    assert_eq!(fp.text, "", "a hidden field result leaves no text: {:?}", fp.text);
+    assert!(fh.body[0].as_para().unwrap().runs.is_empty(), "and no field object");
+}
+
+/// The character properties of the run holding byte `at` of the paragraph's text.
+fn props_at(p: &craft_wordmodel::Paragraph, at: usize) -> CharProps {
+    let mut from = 0;
+    for r in &p.runs {
+        if at < from + r.len {
+            return r.props.clone();
+        }
+        from += r.len;
+    }
+    CharProps::default()
+}
+
+/// The first paragraph of the body.
+fn first_para(d: &Document) -> &craft_wordmodel::Paragraph {
+    d.body.iter().find_map(|b| b.as_para()).expect("a paragraph")
+}
+
+#[test]
+fn hidden_text_stays_in_the_paragraph_marked_hidden_through_a_save() {
+    let d = import(br"{\rtf1\ansi Alpha {\v Beta }Gamma\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Alpha Beta Gamma");
+        assert_eq!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// The hidden state ends with the hidden run, even when the visible run after it has the same
+/// formatting.
+#[test]
+fn hidden_state_ends_before_a_visible_run_with_the_same_formatting() {
+    let d = import(br"{\rtf1\ansi\pard {\v Beta }Gamma\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Beta Gamma");
+        assert_eq!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// Turning `\v` on for an italic run inside bold text turns it off again before the visible
+/// text that follows.
+/// A run carrying a character style of the document exports the style's formatting (the writer
+/// has no character stylesheet, so it is written as the run's own).
+#[test]
+fn a_run_with_a_custom_character_style_keeps_its_formatting() {
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text(
+            "Emphasised",
+            CharProps { style: Some("Emphasis".into()), bold: Some(true), italic: Some(false), ..Default::default() },
+        )],
+        Vec::new(),
+    );
+    let mut styles = (*doc.styles).clone();
+    // The style is italic and red; the run is bold and says not italic.
+    styles.upsert(Style {
+        id: "Emphasis".into(),
+        name: "Emphasis".into(),
+        kind: StyleKind::Character,
+        chr: CharProps {
+            italic: Some(true),
+            color: Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0x00, 0x00))),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\ql\\widctlpar {\\b\\cf1 Emphasised}"), "bold and the style's colour, not italic: {rtf}");
+    assert!(rtf.contains("\\red192\\green0\\blue0;"), "the style's colour is in the table: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = first_para(&back);
+    assert_eq!(props_at(p, 1).bold, Some(true), "{:?}", p.runs);
+    assert_ne!(props_at(p, 1).italic, Some(true), "{:?}", p.runs);
+    assert_eq!(props_at(p, 1).color, Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0x00, 0x00))), "{:?}", p.runs);
+}
+
+/// A run in a monospaced font keeps its font.
+#[test]
+fn a_run_in_a_monospaced_font_keeps_its_font() {
+    use craft_wordmodel::props::CharProps;
+    let doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text("code", CharProps { font: Some("Courier New".into()), ..Default::default() })],
+        Vec::new(),
+    );
+    let rtf = export(&doc);
+    assert!(rtf.contains("Courier New"), "{rtf}");
+}
+
+/// A document with one run of `text` in the character style `id` (`style`) and the direct
+/// formatting `direct`.
+fn styled_run_doc(id: &str, style: CharProps, direct: CharProps) -> Document {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = doc_with(vec![craft_wordmodel::Paragraph::with_text("text", CharProps { style: Some(id.into()), ..direct })], Vec::new());
+    let mut styles = (*doc.styles).clone();
+    styles.upsert(Style { id: id.into(), name: id.into(), kind: StyleKind::Character, chr: style, ..Default::default() });
+    doc.styles = std::sync::Arc::new(styles);
+    doc
+}
+
+/// A picture in hidden text stays out of the saved file, as it did before the hidden text was
+/// kept: the writer has no hidden state for a picture, so it would show.
+#[test]
+fn a_picture_in_hidden_text_is_not_exported() -> Result<(), String> {
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("{{\\rtf1\\ansi Vis A {{\\pict\\pngblip\\picwgoal1440\\pichgoal720 {hex}}} B End\\par}}");
+    let d = import(src.as_bytes())?;
+    assert!(export(&d).contains("\\pict"), "a visible picture is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.hidden = Some(true);
+    }
+    let rtf = export(&doc_with(vec![p], Vec::new()));
+    assert!(rtf.contains("\\v "), "the hidden text is written as hidden: {rtf}");
+    assert!(!rtf.contains("\\pict"), "the hidden picture is not written: {rtf}");
+    Ok(())
+}
+
+/// A run hidden by its character style exports as hidden text, as one hidden directly does: the
+/// writer has no character stylesheet, so the style's hidden is written as the run's own.
+#[test]
+fn a_run_hidden_by_its_character_style_exports_hidden() {
+    let doc = styled_run_doc("Hidden", CharProps { hidden: Some(true), ..Default::default() }, CharProps::default());
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\v "), "the style's hidden text is written as hidden: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(props_at(first_para(&back), 1).hidden, Some(true), "{:?}", first_para(&back).runs);
+}
+
+/// A picture in a run hidden by its character style stays out of the saved file, as one in
+/// directly hidden text does: the writer has no hidden state for a picture, so it would show.
+#[test]
+fn a_picture_in_a_style_hidden_run_is_not_exported() -> Result<(), String> {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("{{\\rtf1\\ansi Vis A {{\\pict\\pngblip\\picwgoal1440\\pichgoal720 {hex}}} B End\\par}}");
+    let d = import(src.as_bytes())?;
+    assert!(export(&d).contains("\\pict"), "a visible picture is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.style = Some("Hidden".into());
+    }
+    let mut styles = (*d.styles).clone();
+    styles.upsert(Style {
+        id: "Hidden".into(),
+        name: "Hidden".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { hidden: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let mut doc = d.clone();
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\v "), "the hidden text is written as hidden: {rtf}");
+    assert!(!rtf.contains("\\pict"), "the hidden picture is not written: {rtf}");
+    Ok(())
+}
+
+/// A direct subscript stands over a superscript character style.
+#[test]
+fn a_direct_subscript_stands_over_a_superscript_style() {
+    use craft_wordmodel::props::VertAlign;
+    let doc = styled_run_doc(
+        "Sup",
+        CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() },
+        CharProps { vert_align: Some(VertAlign::Subscript), ..Default::default() },
+    );
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\sub") && !rtf.contains("\\super"), "{rtf}");
+    let styled = styled_run_doc("Sup", CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() }, CharProps::default());
+    assert!(export(&styled).contains("\\super"), "the style's superscript stays where the run says none");
+}
+
+/// A direct font stands over a monospaced character style's.
+#[test]
+fn a_direct_font_stands_over_a_monospaced_style() {
+    let doc = styled_run_doc(
+        "Mono",
+        CharProps { font: Some("Courier New".into()), ..Default::default() },
+        CharProps { font: Some("Arial".into()), ..Default::default() },
+    );
+    let rtf = export(&doc);
+    assert!(!rtf.contains("Courier New"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = first_para(&back);
+    assert_eq!(props_at(p, 1).font.as_deref(), Some("Arial"), "{:?}", p.runs);
+    let styled = styled_run_doc("Mono", CharProps { font: Some("Courier New".into()), ..Default::default() }, CharProps::default());
+    assert!(export(&styled).contains("Courier New"), "the style's font stays where the run says none");
+}
+
+/// A direct automatic colour stands over a character style's colour.
+#[test]
+fn a_direct_automatic_colour_stands_over_a_style_colour() {
+    use craft_wordmodel::props::TextColor;
+    let red = TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0, 0));
+    let doc =
+        styled_run_doc("Red", CharProps { color: Some(red), ..Default::default() }, CharProps { color: Some(TextColor::Auto), ..Default::default() });
+    let rtf = export(&doc);
+    assert!(!rtf.contains("\\red192"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_ne!(props_at(first_para(&back), 1).color, Some(red));
+}
+
+#[test]
+fn hidden_text_does_not_leak_into_following_mixed_formatting() {
+    let d = import(br"{\rtf1\ansi\pard {\b Alpha }{\v\i Beta }{\b Gamma }Delta\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Alpha Beta Gamma Delta");
+        assert_eq!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+        assert_eq!(props_at(p, 7).italic, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).italic, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 18).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// A direct baseline, no highlight and no double strike stand over a character style's
+/// superscript, highlight and double strike.
+#[test]
+fn a_direct_off_value_stands_over_a_character_style() {
+    use craft_wordmodel::props::{Highlight, VertAlign};
+    let sup = CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() };
+    let rtf = export(&styled_run_doc("Sup", sup, CharProps { vert_align: Some(VertAlign::Baseline), ..Default::default() }));
+    assert!(!rtf.contains("\\super"), "{rtf}");
+    let sub = CharProps { vert_align: Some(VertAlign::Subscript), ..Default::default() };
+    let rtf = export(&styled_run_doc("Sub", sub, CharProps { vert_align: Some(VertAlign::Baseline), ..Default::default() }));
+    assert!(!rtf.contains("\\sub"), "{rtf}");
+    let lit = CharProps { highlight: Some(Highlight::Yellow), ..Default::default() };
+    let rtf = export(&styled_run_doc("Lit", lit.clone(), CharProps { highlight: Some(Highlight::None), ..Default::default() }));
+    assert!(!rtf.contains("\\chcbpat"), "{rtf}");
+    assert!(export(&styled_run_doc("Lit", lit, CharProps::default())).contains("\\chcbpat"), "the style's highlight stays where the run says none");
+    let dbl = CharProps { double_strike: Some(true), ..Default::default() };
+    let rtf = export(&styled_run_doc("Dbl", dbl.clone(), CharProps { double_strike: Some(false), ..Default::default() }));
+    assert!(!rtf.contains("\\strike"), "{rtf}");
+    assert!(
+        export(&styled_run_doc("Dbl", dbl, CharProps::default())).contains("\\strike"),
+        "the style's double strike stays where the run says none"
+    );
+}
+
+/// A tracked change that is not a font change does not record one on a monospaced run.
+#[test]
+fn a_tracked_change_on_a_monospaced_run_records_no_font_change() {
+    use craft_wordmodel::props::PropChange;
+    use craft_wordmodel::{Revision, RevisionKind};
+    let rev = vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")];
+    let cp = CharProps {
+        bold: Some(true),
+        font: Some("Consolas".into()),
+        fmt_change: PropChange::boxed(0, CharProps { font: Some("Consolas".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    let rtf = export(&doc_with(vec![craft_wordmodel::Paragraph::with_text("mono", cp)], rev));
+    let start = rtf.find("\\oldcprops").expect("old properties");
+    let old = &rtf[start..start + rtf[start..].find('}').expect("group end")];
+    assert!(!old.contains("\\f"), "the old properties say nothing of the font: {rtf}");
+    assert!(!rtf.contains("Courier New"), "{rtf}");
+}
+
+/// A note reference in hidden text is not exported with its note.
+#[test]
+fn a_footnote_in_hidden_text_is_not_exported() {
+    let mut d = import(br"{\rtf1\ansi A{\super\chftn}{\footnote\pard\plain\fs20 {\super\chftn} SECRET\par} B\par}").unwrap();
+    assert!(export(&d).contains("SECRET"), "a visible note is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.hidden = Some(true);
+    }
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let rtf = export(&d);
+    assert!(!rtf.contains("SECRET") && !rtf.contains("\\footnote"), "{rtf}");
+}
+
+/// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
+/// and `\nowidctlpar` turns it back off, instead of every paragraph importing as on (#7098).
+#[test]
+fn widow_control_follows_the_widow_words() {
+    let d = import(br"{\rtf1\ansi\pard\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(d.body[0].as_para().unwrap().props.widow_control, Some(false), "off without the words");
+    let on = import(br"{\rtf1\ansi\widowctrl\pard\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(on.body[0].as_para().unwrap().props.widow_control, Some(true), "\\widowctrl turns it on");
+    let on2 = import(br"{\rtf1\ansi\pard\widctlpar\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(on2.body[0].as_para().unwrap().props.widow_control, Some(true), "\\widctlpar turns it on");
+    let off = import(br"{\rtf1\ansi\widowctrl\pard\widctlpar\nowidctlpar\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(off.body[0].as_para().unwrap().props.widow_control, Some(false), "\\nowidctlpar turns it off");
+}
+
+/// A style definition's `\widctlpar`/`\nowidctlpar` carry the setting: a paragraph of the style
+/// keeps it, a direct word on the paragraph wins, and a style without them falls to the
+/// document default.
+#[test]
+fn widow_control_in_a_style_definition_is_read() {
+    let d = import(
+        br"{\rtf1\ansi{\stylesheet{\s1\widctlpar Custom;}{\s0 Default;}}\pard\s1 Styled\par\pard\s0 Plain\par\pard\s1\nowidctlpar Overridden\par}",
+    )
+    .unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras[0].props.widow_control, Some(true), "the style's \\widctlpar carries");
+    assert_eq!(paras[1].props.widow_control, Some(false), "a style without the words falls to the document default");
+    assert_eq!(paras[2].props.widow_control, Some(false), "the paragraph's own \\nowidctlpar wins over the style");
+}
+
+/// Our own writer keeps widow control: paragraphs that have it (the model default) and those
+/// that have it off both come back as they were written, not all off.
+#[test]
+fn widow_control_survives_export_and_import() {
+    use craft_wordmodel::props::CharProps;
+    let on = craft_wordmodel::Paragraph::with_text("Default", CharProps::default());
+    let mut off = craft_wordmodel::Paragraph::with_text("Off", CharProps::default());
+    off.props.widow_control = Some(false);
+    let mut explicit = craft_wordmodel::Paragraph::with_text("Explicit", CharProps::default());
+    explicit.props.widow_control = Some(true);
+    let doc = doc_with(vec![on, off, explicit], Vec::new());
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let got: Vec<_> = doc_paras(&back).iter().map(|p| (p.text.clone(), p.props.widow_control)).collect();
+    assert_eq!(got, [("Default".to_string(), Some(true)), ("Off".to_string(), Some(false)), ("Explicit".to_string(), Some(true))]);
+}
+
+/// A footnote's paragraphs keep widow control off through export and import like the body's: the
+/// writer does not turn it on for them.
+#[test]
+fn widow_control_off_survives_in_a_footnote() {
+    let d = import(br"{\rtf1\ansi\pard Body{\super\chftn}{\footnote \pard\plain Note text\par}\par}").unwrap();
+    let note_widow = |d: &Document| {
+        let part =
+            d.parts.values().find(|p| p.blocks.iter().any(|b| matches!(&**b, craft_wordmodel::Block::Para(q) if q.text.contains("Note text"))));
+        part.and_then(|p| p.blocks.iter().find_map(|b| b.as_para().map(|q| q.props.widow_control)))
+    };
+    assert_eq!(doc_paras(&d)[0].props.widow_control, Some(false), "the body starts off");
+    assert_eq!(note_widow(&d), Some(Some(false)), "the note starts off");
+    let rtf = export(&d);
+    assert!(!rtf.contains("\\widctlpar"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
+    assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// storytold/wordcraft#7131: `\chbrdr` is a character property — a single border around a run.
+/// Word writes `{\chbrdr\brdrs\brdrw20 Boxed}` for a run that carries a direct `w:bdr` in DOCX.
+#[test]
+fn rtf_character_border_is_read() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi {\chbrdr\brdrs\brdrw20 Boxed} {\b Bold}}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "Boxed Bold");
+    let boxed = p.props_at(0).border.expect("the boxed run keeps its character border");
+    assert_eq!(boxed.style, BorderStyle::Single);
+    assert_eq!(boxed.width, 1.0, "brdrw20 is one point");
+    // The border belongs to the character group only: the following bold run has none.
+    let bold = p.props_at("Boxed ".len()).border;
+    assert!(bold.is_none(), "the bold run is not bordered: {bold:?}");
+}
+
+/// A tracked character-border change replays `\chbrdr` and its border words from
+/// `\oldcprops`: the old formatting keeps the old border instead of the current one.
+#[test]
+fn oldcprops_replays_a_char_border_change() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi{\*\revtbl {Unknown;}{Alice;}}
+\pard {\chbrdr\brdrdb\brdrw40\crauth1\crdate-1480361314{\*\oldcprops \plain\chbrdr\brdrs\brdrw20}boxed}\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "boxed");
+    let cp = p.props_at(0);
+    let b = cp.border.expect("the run keeps its new character border");
+    assert_eq!(b.style, BorderStyle::Double, "the current border is the double one");
+    let change = cp.fmt_change.as_deref().expect("formatting change read back");
+    let old = change.old.border.expect("the old formatting keeps the old character border");
+    assert_eq!(old.style, BorderStyle::Single, "the old border is the single one, not the current double");
+}
+
+/// A paragraph border selector after `\chbrdr` retargets the border words that follow it to
+/// the paragraph side; the stored character border stays.
+#[test]
+fn a_paragraph_side_after_chbrdr_takes_the_following_border_words() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi \chbrdr\brdrs\brdrw20\pard\brdrl\brdrdb\brdrw40 Side\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "Side");
+    let b = p.props.borders.as_ref().and_then(|b| b.left).expect("the paragraph keeps its left border");
+    assert_eq!(b.style, BorderStyle::Double);
+    assert_eq!(b.width, 2.0, "brdrw40 is two points");
+    let run = p.props_at(0).border.expect("the run keeps its character border");
+    assert_eq!(run.style, BorderStyle::Single, "the character border was not replaced by the paragraph one");
+}
+
+/// Exact raises and lowers are positions, not superscript/subscript: `\up10` and `\dn8` carry
+/// `w:position` 5 and -4 points, while `\super`/`\sub` stay vertical alignment (#7132).
+/// A run's props by its text (the run containing the needle), via `run_ranges` — `props_at` on
+/// the needle's first byte can land on the previous run's boundary.
+#[test]
+fn up_and_dn_are_positions_not_superscript() {
+    let d = import(br"{\rtf1\ansi {\up10 Raised} {\dn8 Lowered} {\super Super} {\sub Sub}}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    let raised = props("Raised");
+    assert_eq!(raised.position, Some(5.0), "{raised:?}");
+    assert_eq!(raised.vert_align, None, "a raise is not superscript");
+    let lowered = props("Lowered");
+    assert_eq!(lowered.position, Some(-4.0), "{lowered:?}");
+    assert_eq!(lowered.vert_align, None, "a lower is not subscript");
+    assert_eq!(props("Super").vert_align, Some(craft_wordmodel::props::VertAlign::Superscript), "super stays superscript");
+    assert_eq!(props("Sub").vert_align, Some(craft_wordmodel::props::VertAlign::Subscript), "sub stays subscript");
+}
+
+/// A bare `\up` or `\dn` (no parameter) defaults to six half-points — the same ±3 pt raise
+/// `\super`/`\sub` produce — while `\up0`/`\dn0` stay resets.
+#[test]
+fn bare_up_and_dn_default_to_three_points() {
+    let d = import(br"{\rtf1\ansi {\up Raised} {\dn Dropped} {\up0 Flat}}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    assert_eq!(props("Raised").position, Some(3.0), "{:?}", props("Raised"));
+    assert_eq!(props("Dropped").position, Some(-3.0), "{:?}", props("Dropped"));
+    assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
+}
+
+/// `\nosupersub` returns an exact raise or lower to the baseline, as it did when `\up`/`\dn`
+/// were read as superscript/subscript.
+#[test]
+fn nosupersub_clears_an_exact_baseline_shift() {
+    let d = import(br"{\rtf1\ansi\up10 Raised\nosupersub Flat \dn8 Lowered\nosupersub Back}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    assert_eq!(props("Raised").position, Some(5.0), "{:?}", props("Raised"));
+    assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
+    assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
+    assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }

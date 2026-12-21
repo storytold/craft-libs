@@ -324,7 +324,16 @@ impl<'a> ContentReader<'a> {
                 continue;
             }
 
-            let incremental = stream.incremental();
+            // Craft patch: a stream that declares `/Length 0` with only whitespace before a whole
+            // `endstream` token adds no content, whatever its filters. An empty Flate stream never
+            // reaches a final block, but nothing of the page is missing. A stream whose decryption
+            // fails, or whose payload was recovered as empty under a larger or missing `/Length`
+            // or without a verified boundary, still reads as incomplete.
+            let incremental = if stream.is_declared_empty() {
+                Incremental::Plain
+            } else {
+                stream.incremental()
+            };
             let left = cap.saturating_sub(whole_used);
             if matches!(&incremental, Incremental::Whole) && left == 0 {
                 accepting_pieces = false;
@@ -453,12 +462,36 @@ impl<'a> Page<'a> {
             return None;
         }
 
-        let media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box).unwrap_or(A4);
+        // PdfCraft patch (38): a box that encloses no area is no box. A `/MediaBox` without
+        // area (`[0 0 0 0]`) is read as a missing one, and a `/CropBox` that has none, or
+        // none in common with the media box, as a missing one (the media box, ISO 32000-2
+        // §14.11.2, Table 33). Kept, the page's visible region had no area: nothing was drawn
+        // and no text was extracted, where other readers show the page.
+        // A page's own box without area gives way to one it inherits that has some. Each box
+        // set aside is logged, as other repairs of this reader are.
+        // PdfCraft patch (44): a page with no `/MediaBox`, its own or inherited, or only ones
+        // without area, is US Letter, not A4. The box is required (ISO 32000-2 §7.7.3.3,
+        // Table 31) and has no default; other readers use Letter, as do PdfCraft's page model
+        // and inspector. The page is then sized, placed and clipped by the same Letter region
+        // and its content shows.
+        let own_media = dict.get::<Rect>(MEDIA_BOX);
+        let media_box = own_media
+            .filter(has_area)
+            .or(ctx.media_box.filter(has_area))
+            .unwrap_or(LETTER);
+        if own_media.or(ctx.media_box).is_some_and(|m| !has_area(&m)) {
+            warn!("a /MediaBox without area was read as missing");
+        }
 
-        let crop_box = dict
-            .get::<Rect>(CROP_BOX)
-            .or(ctx.crop_box)
+        let shows = |c: &Rect| has_area(&c.intersect(media_box));
+        let own_crop = dict.get::<Rect>(CROP_BOX);
+        let crop_box = own_crop
+            .filter(shows)
+            .or(ctx.crop_box.filter(shows))
             .unwrap_or(media_box);
+        if own_crop.or(ctx.crop_box).is_some_and(|c| !shows(&c)) {
+            warn!("a /CropBox with no area in the media box was read as missing");
+        }
 
         let rotation = match dict
             .get::<i32>(ROTATE)
@@ -609,7 +642,8 @@ impl<'a> Page<'a> {
 
         if (crop_box.width() as f32).is_nearly_zero() || (crop_box.height() as f32).is_nearly_zero()
         {
-            (A4.width() as f32, A4.height() as f32)
+            // PdfCraft patch (44): the same US Letter default as a missing `/MediaBox`.
+            (LETTER.width() as f32, LETTER.height() as f32)
         } else {
             // PdfCraft patch: retain a one-point floor after UserUnit, not one raw unit.
             // The stored unit is finite and within 1..=75000. Round upward only if the
@@ -727,11 +761,13 @@ impl<'a> Page<'a> {
 pub struct Resources<'a> {
     parent: Option<Box<Self>>,
     ctx: ReaderContext<'a>,
+    // PdfCraft patch: legacy forms without Resources use the page, not their caller.
+    page_properties: Dict<'a>,
     /// The raw dictionary of external graphics states.
     pub ext_g_states: Dict<'a>,
     /// The raw dictionary of fonts.
     pub fonts: Dict<'a>,
-    /// The raw dictionary of properties.
+    /// The effective property dictionary selected at page or form entry.
     pub properties: Dict<'a>,
     /// The raw dictionary of color spaces.
     pub color_spaces: Dict<'a>,
@@ -763,6 +799,17 @@ impl<'a> Resources<'a> {
         Self::new(resources, Some(parent), &ctx)
     }
 
+    /// Create form resources, using page Properties only when Resources is absent.
+    /// Other resource categories retain their existing parent-chain lookup.
+    // PdfCraft patch: ISO 32000-2, 7.8.3 and Table 93 require the page origin.
+    pub fn for_form(resources: Option<Dict<'a>>, parent: Self) -> Self {
+        let properties =
+            resources.as_ref().map_or_else(|| parent.page_properties.clone(), |dict| dict.get::<Dict<'_>>(PROPERTIES).unwrap_or_default());
+        let mut result = Self::from_parent(resources.unwrap_or_default(), parent);
+        result.properties = properties;
+        result
+    }
+
     /// Create a new `Resources` object.
     pub(crate) fn new(resources: Dict<'a>, parent: Option<Self>, ctx: &ReaderContext<'a>) -> Self {
         let ext_g_states = resources.get::<Dict<'_>>(EXT_G_STATE).unwrap_or_default();
@@ -773,6 +820,8 @@ impl<'a> Resources<'a> {
         let shadings = resources.get::<Dict<'_>>(SHADING).unwrap_or_default();
         let properties = resources.get::<Dict<'_>>(PROPERTIES).unwrap_or_default();
 
+        // PdfCraft patch: generic child resources retain the page origin.
+        let page_properties = parent.as_ref().map_or_else(|| properties.clone(), |parent| parent.page_properties.clone());
         let parent = parent.map(Box::new);
 
         Self {
@@ -781,6 +830,7 @@ impl<'a> Resources<'a> {
             fonts,
             color_spaces,
             properties,
+            page_properties,
             x_objects,
             patterns,
             shadings,
@@ -838,12 +888,33 @@ impl<'a> Resources<'a> {
 const POINTS_PER_INCH: f64 = 72.0;
 const POINTS_PER_MM: f64 = 1.0 / (10.0 * 2.54) * POINTS_PER_INCH;
 
+/// PdfCraft patch (38): whether `r` encloses some area: finite, and wider and taller than
+/// nothing.
+fn has_area(r: &Rect) -> bool {
+    let (w, h) = (r.width() as f32, r.height() as f32);
+    w.is_finite()
+        && h.is_finite()
+        && w > 0.0
+        && h > 0.0
+        && !w.is_nearly_zero()
+        && !h.is_nearly_zero()
+}
+
 /// The dimension of an A4 page.
 pub const A4: Rect = Rect {
     x0: 0.0,
     y0: 0.0,
     x1: 210.0 * POINTS_PER_MM,
     y1: 297.0 * POINTS_PER_MM,
+};
+
+/// PdfCraft patch (44): the dimension of a US Letter page (8.5 × 11 in), the size of a page
+/// that has no `/MediaBox`.
+pub const LETTER: Rect = Rect {
+    x0: 0.0,
+    y0: 0.0,
+    x1: 8.5 * POINTS_PER_INCH,
+    y1: 11.0 * POINTS_PER_INCH,
 };
 
 pub(crate) mod cached {
@@ -928,7 +999,7 @@ mod page_tree_tests {
     }
 
     fn cached_with_limit(objects: &[String], limit: usize) -> Option<cached::CachedPages> {
-        let xref = crate::xref::root_xref(pdf_bytes(objects).into(), b"", DecodeLimits::default()).unwrap();
+        let (xref, _) = crate::xref::root_xref(pdf_bytes(objects).into(), b"", DecodeLimits::default()).unwrap();
         cached::CachedPages::new_with_limit(cached::Arc::new(xref), limit)
     }
 
@@ -949,7 +1020,7 @@ mod page_tree_tests {
             format!("<< /Type /Pages /Kids [{kids}] /Count 1000 >>"),
         ];
         objects.extend((0..1000).map(|_| String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>")));
-        let xref = crate::xref::root_xref_controlled(pdf_bytes(&objects).into(), b"", DecodeLimits::default(), Some(control)).unwrap();
+        let (xref, _) = crate::xref::root_xref_controlled(pdf_bytes(&objects).into(), b"", DecodeLimits::default(), Some(control)).unwrap();
         armed.store(true, Ordering::Relaxed);
         assert!(cached::CachedPages::new(cached::Arc::new(xref)).is_none());
         assert_eq!(polls.load(Ordering::Relaxed), 100);
@@ -976,7 +1047,7 @@ mod page_tree_tests {
         let pdf = Pdf::new_with_limits(pdf_bytes(&objects), limits).unwrap();
         assert_eq!(pdf.pages().len(), 1);
         let page = &pdf.pages()[0];
-        assert_eq!(page.raw().obj_id().unwrap().obj_number, (depth + 2) as i32);
+        assert_eq!(page.raw().obj_id().unwrap().obj_number, depth + 2);
         let media = page.media_box();
         assert_eq!((media.x0, media.y0, media.x1, media.y1), (0.0, 0.0, 300.0, 400.0));
         let crop = page.crop_box();
@@ -1072,12 +1143,12 @@ mod page_tree_tests {
             let (width, height) = page.render_dimensions();
             assert!((1.0..=1.000001).contains(&width) && (1.0..=1.000001).contains(&height), "unit={unit}: {width} by {height}");
         }
-        // A nearly-zero crop box still falls back to A4.
+        // A nearly-zero crop box still falls back to US Letter (PdfCraft patch 44).
         for unit in [1.0, 4096.0, 75000.0] {
             for side in [0.0, 0.0001] {
                 let pdf = Pdf::new(raw_crop_unit_page(unit, [0.0, 0.0, side, side])).unwrap();
                 let page = &pdf.pages()[0];
-                let expected = (595.2755905511812_f64 as f32, 841.8897637795277_f64 as f32);
+                let expected = (super::LETTER.width() as f32, super::LETTER.height() as f32);
                 assert_eq!(page.base_dimensions(), expected, "unit={unit}, side={side}");
                 assert_eq!(page.render_dimensions(), (expected.0 * unit as f32, expected.1 * unit as f32));
             }
@@ -1322,6 +1393,61 @@ mod content_reader_tests {
             let (_, incomplete) = read_content(page_pdf(&data, filter), 4096, 7);
             assert!(incomplete, "failed {filter} must not look like complete content");
         }
+    }
+
+    #[test]
+    fn empty_filtered_streams_add_no_content_and_are_complete() {
+        let (out, incomplete) = read_content(page_pdf(b"", "/Filter /FlateDecode"), 4096, 7);
+        assert!(out.is_empty());
+        assert!(!incomplete, "an empty Flate stream is no content, not cut content");
+
+        let first = stored_zlib(b"q");
+        let last = stored_zlib(b"Q");
+        let pdf = page_pdf_array(
+            &[
+                (first.as_slice(), "/Filter /FlateDecode"),
+                (b"", "/Filter /FlateDecode"),
+                (b"", "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>"),
+                (last.as_slice(), "/Filter /FlateDecode"),
+            ],
+            &[0, 1, 2, 3],
+        );
+        for piece in [1, 7, 4096] {
+            let (out, incomplete) = read_content(pdf.clone(), 4096, piece);
+            assert_eq!(out, b"q   Q ", "piece {piece}");
+            assert!(!incomplete, "piece {piece}");
+        }
+
+        // A `/Length` that promises bytes the file does not hold: the payload recovered between
+        // `stream` and `endstream` is empty, but content is missing.
+        let missing = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 40 >> stream\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(missing.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "a payload recovered as empty is not a declared empty stream");
+
+        let fractional = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0.5 >> stream\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(fractional.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "a fractional length is not a declared empty stream");
+    }
+
+    #[test]
+    fn zero_length_flate_with_payload_and_no_endstream_is_incomplete() {
+        // Neither the declared boundary nor a later `endstream` can be verified, so parsing
+        // must use the last-resort declared length despite the payload following it.
+        let damaged = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0 >> stream\npayload\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(damaged.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "an unverified zero-length stream must not look complete");
+    }
+
+    #[test]
+    fn zero_length_flate_with_comment_payload_is_incomplete() {
+        // Recovery can skip a comment to find `endstream`, but those bytes are data.
+        let damaged = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0 >> stream\n% payload\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(damaged.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "comment bytes must not certify an empty stream");
     }
 
     #[test]
