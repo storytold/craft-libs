@@ -5434,7 +5434,6 @@ dependencies = [
 name = "craft-xcf"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "crabz2",
  "craft-testkit",
  "flate2",
