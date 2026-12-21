@@ -133,13 +133,15 @@ fn a_click_on_the_tab_that_slid_under_a_closed_one_does_not_minimize() {
     }
 }
 
-/// Only a plain double click minimizes: a Shift double click on a tab picked just before leaves the group open.
+/// Only a plain double click minimizes: a Shift or Alt double click on a tab picked just before leaves the group open.
 #[trial]
 fn a_shift_double_click_on_a_tab_does_not_minimize() {
-    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
-    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
-    fixture.advance(1.0).click_at(five);
-    fixture.hold(Modifiers::SHIFT).click_at(five).click_at(five).idle(3);
-    fixture.hold(Modifiers::NONE);
-    assert!(!state(&workspace, 5).1, "the Shift double click leaves the group open");
+    for (held, name) in [(Modifiers::SHIFT, "Shift"), (Modifiers::ALT, "Alt")] {
+        let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+        let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect.center();
+        fixture.advance(1.0).click_at(five);
+        fixture.hold(held).click_at(five).click_at(five).idle(3);
+        fixture.hold(Modifiers::NONE);
+        assert!(!state(&workspace, 5).1, "the {name} double click leaves the group open");
+    }
 }
