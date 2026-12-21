@@ -53,7 +53,8 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
 /// It is tried as typed first, so a word added to the user dictionary (or ignored) typed in parts
 /// still matches. Each part of a hyphenated word may match either way on its own, unless the
 /// dictionary forbids the whole word, as typed or fixed; a part with punctuation trimming would
-/// remove (`घर-'शहर`) is looked up as typed, as [`is_correct`] looks up the parts.
+/// remove (`घर-'शहर`) is looked up untrimmed, as [`is_correct`] looks up the parts, as typed or
+/// fixed.
 pub(crate) fn is_correct_in_parts(
     script: &Script,
     sequences: crate::vowel_letters::Sequences,
@@ -74,7 +75,10 @@ pub(crate) fn is_correct_in_parts(
             if trimmed(script, part) == part {
                 is_correct_in_parts(script, sequences, d, part, opts)
             } else {
-                part.chars().count() <= 1 || !part.chars().any(script.in_words) || known(script, d, part, true)
+                part.chars().count() <= 1
+                    || !part.chars().any(script.in_words)
+                    || known(script, d, part, true)
+                    || crate::vowel_letters::compose(part, sequences).is_some_and(|f| known(script, d, &f, true))
             }
         })
 }

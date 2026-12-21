@@ -178,6 +178,8 @@ mod tests {
         assert!(!is_correct("नयाअोशब्द-अाजज"));
         // A part with a quote is looked up as typed, not trimmed.
         assert!(!is_correct("अाज-'घर"));
+        crate::add_word("'आज");
+        assert!(is_correct("नयाअोशब्द-'अाज"));
         // With a forbidden whole word, a compound typed in parts gets the answer the compound
         // typed right gets, and a nukta part spelled the other way is not rescued part by part.
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "5\nआज\nघर\n\u{095B}मीन\nआज-घर/F\nआज-ज\u{093C}मीन/F\n", &[]).unwrap();
