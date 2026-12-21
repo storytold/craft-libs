@@ -41,10 +41,10 @@ pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) +
 impl Env<'_> {
     /// A built-in set's displayed label, or the stored name for all other sets.
     pub(crate) fn set_label(&self, name: &str) -> String {
-        if self.sets.as_ref().is_some_and(|(_, builtins)| Profiles::is_builtin(name, builtins)) {
-            if let Some(label) = self.options.builtin_set_labels.get(name) {
-                return label.clone();
-            }
+        if self.sets.as_ref().is_some_and(|(_, builtins)| Profiles::is_builtin(name, builtins))
+            && let Some(label) = self.options.builtin_set_labels.get(name)
+        {
+            return label.clone();
         }
         name.to_owned()
     }
