@@ -89,12 +89,16 @@ struct LinkedCorners {
 }
 
 fn linked_corners() -> (Fixture, Rc<RefCell<LinkedCorners>>) {
+    corners_with_link_mode(true)
+}
+
+fn corners_with_link_mode(linked: bool) -> (Fixture, Rc<RefCell<LinkedCorners>>) {
     let host = Rc::new(RefCell::new(LinkedCorners { pair: START_CORNERS, events: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         let (outer, inner) = host.pair;
-        let shape = LiveShape::Star(StarProperties::new(180.0, 75.0, 5, outer).corner_radii(inner, true));
+        let shape = LiveShape::Star(StarProperties::new(180.0, 75.0, 5, outer).corner_radii(inner, linked));
         let appearance = ShapeAppearance::new(Paint::None, Paint::None, 0.0);
         let out = ShapePanel::new("Shape properties", &shape, &appearance, 72.0).show(ui);
         for event in out.events {
@@ -286,5 +290,58 @@ fn linked_star_unlink_during_scrub_restores_starting_pair() {
         drop(host);
         enter(&mut fixture, "Outer corner radius", "10");
         assert_eq!(state.borrow().pair, (10.0, START_CORNERS.1), "link changes apply to the next edit");
+    }
+}
+
+#[trial]
+fn unlinked_star_scrub_cancel_preserves_independent_host_change() {
+    check_unlinked_star_scrub(true);
+}
+
+#[trial]
+fn unlinked_star_scrub_commit_preserves_independent_host_change_in_undo_pair() {
+    check_unlinked_star_scrub(false);
+}
+
+fn check_unlinked_star_scrub(cancel: bool) {
+    use craft_behavior::Mixed;
+
+    for (field, edited) in [("Outer corner radius", 0), ("Inner corner radius", 1)] {
+        let (mut fixture, state) = corners_with_link_mode(false);
+        let at = fixture.by_label(field).expect("the corner field").center();
+        let delta = egui::vec2(40.0, 0.0);
+        fixture.drag_hold_at(at, delta).settle();
+        let before = [START_CORNERS.0, START_CORNERS.1];
+        let preview = state.borrow().pair;
+        let preview = [preview.0, preview.1];
+        let other = 1 - edited;
+        assert_ne!(preview[edited], before[edited], "a real unlinked scrub reached a proposal");
+        assert_eq!(preview[other], before[other], "the scrub did not edit the other field");
+        let id = state.borrow().events[0].id().expect("a gesture began");
+        let mut host_value = preview;
+        host_value[other] = 91.0;
+        state.borrow_mut().pair = (host_value[0], host_value[1]);
+        fixture.frame(Vec::new());
+
+        if cancel {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        }
+        fixture.release_at(at + delta).settle();
+        let host = state.borrow();
+        let terminal = host.events.last().expect("the gesture ends");
+        assert_eq!(terminal.id(), Some(id), "the other field did not replace the edited binding");
+        let opening = match (cancel, terminal) {
+            (true, EditEvent::Cancel { before: Some(Mixed::Same(before)), .. }) => before,
+            (false, EditEvent::Commit { before: Mixed::Same(before), after, .. }) => {
+                assert_eq!(corner_pair(after), (host_value[0], host_value[1]));
+                before
+            }
+            _ => panic!("expected a normal terminal event: {terminal:?}"),
+        };
+        host_value[edited] = before[edited];
+        assert_eq!(corner_pair(opening), (host_value[0], host_value[1]), "{field}: rollback only restores the edited corner");
+        if cancel {
+            assert_eq!(host.pair, corner_pair(opening), "{field}: the host reapplies Cancel without rewinding the independent field");
+        }
     }
 }

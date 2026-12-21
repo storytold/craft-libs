@@ -78,18 +78,18 @@ impl Cells<'_, '_> {
                     if let Some(id) = id
                         && matches!(event, EditEvent::Begin { .. })
                     {
-                        // Later link changes apply to the next edit. Keep this gesture's mode and opening pair.
+                        // Later link changes apply to the next edit. Keep this gesture's mode and any linked opening pair.
                         *start = Some(CornerGesture { id, other, linked });
                     }
                     let editing = start.filter(|gesture| Some(gesture.id) == id);
-                    let original_other = editing.map_or(other, |gesture| gesture.other);
+                    let restored_other = editing.filter(|gesture| gesture.linked).map_or(other, |gesture| gesture.other);
                     let edit_linked = editing.map_or(linked, |gesture| gesture.linked);
                     let mut change = event.map(|value| side.change(value, if edit_linked { value } else { other }));
                     match &mut change {
                         EditEvent::Begin { before, .. }
                         | EditEvent::Commit { before, .. }
                         | EditEvent::Set { before, .. }
-                        | EditEvent::Cancel { before: Some(before), .. } => side.restore_other(before, original_other),
+                        | EditEvent::Cancel { before: Some(before), .. } => side.restore_other(before, restored_other),
                         _ => {}
                     }
                     if matches!(change, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && editing.is_some() {
