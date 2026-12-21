@@ -38,12 +38,16 @@ struct Rig {
 
 impl Rig {
     fn new(scale: SliderScale, range: std::ops::RangeInclusive<f64>, step: Option<f64>) -> Self {
+        Self::with_direction(scale, range, step, false)
+    }
+
+    fn with_direction(scale: SliderScale, range: std::ops::RangeInclusive<f64>, step: Option<f64>, reversed: bool) -> Self {
         let value = Rc::new(RefCell::new(*range.start()));
         let id = Rc::new(Cell::new(Id::NULL));
         let (held, seen) = (Rc::clone(&value), Rc::clone(&id));
         let mut fixture = Fixture::new(move |ui| {
             let mut value = held.borrow_mut();
-            let slider = Slider::new(Bind::bound(&mut *value), range.clone()).scale(scale).label("Mapped");
+            let slider = Slider::new(Bind::bound(&mut *value), range.clone()).scale(scale).reversed(reversed).label("Mapped");
             let slider = match step {
                 Some(step) => slider.step(step),
                 None => slider,
@@ -198,7 +202,7 @@ fn reversed_slider_fill_stays_inside_the_actual_groove() {
             for reversed in [false, true] {
                 for value in [0.25, 0.5, 0.75] {
                     let mut fixture = Fixture::new(move |ui| {
-                        Slider::new(Bind::given(value), 0.0..=1.0).axis(axis).fill(true).reversed(reversed).label("Fill extent").show_at(ui, area);
+                        Slider::new(Bind::given(value), 0.0..=1.0).axis(axis).reversed(reversed).label("Fill extent").show_at(ui, area);
                     });
                     fixture.direction(direction).motion(MotionMode::Off).settle();
                     let tracks: Vec<_> = fixture
@@ -228,4 +232,40 @@ fn reversed_slider_fill_stays_inside_the_actual_groove() {
             }
         }
     }
+}
+
+#[trial]
+fn reversed_gamma_round_trips_through_the_thumb_and_pointer() {
+    let scale = SliderScale::Table(&[(0.01, 0.0), (1.0, 0.5), (9.99, 1.0)]);
+    let mut rig = Rig::with_direction(scale, 0.01..=9.99, None, true);
+    for (value, fraction) in [(9.99, 0.0), (5.495, 0.25), (1.0, 0.5), (0.505, 0.75), (0.01, 1.0)] {
+        rig.set(value);
+        let thumb = rig.thumb().center();
+        assert!((thumb.x - rig.at(fraction).x).abs() < 0.001, "{value} sits at {fraction}");
+        rig.set(if fraction < 0.5 { 0.01 } else { 9.99 });
+        rig.fixture.advance(1.0).click_at(thumb).settle();
+        assert!((*rig.value.borrow() - value).abs() < 0.001, "clicking at {fraction} restores {value}");
+    }
+}
+
+#[trial]
+fn reversed_log_slider_increases_by_the_same_key_and_wheel_steps() {
+    let mut results = Vec::new();
+    for reversed in [false, true] {
+        let mut rig = Rig::with_direction(SliderScale::Log, 0.01..=100.0, None, reversed);
+        rig.set(0.1);
+        let initial = rig.thumb().center().x;
+        let target = rig.fixture.by_role(Role::SLIDER).first().copied().expect("slider");
+        rig.fixture.access(AccessActionKind::Focus, &target).settle();
+        rig.fixture.key(Key::ArrowRight, Modifiers::NONE).settle().idle(1);
+        let keyed = *rig.value.borrow();
+        assert!(keyed > 0.1);
+        let at = rig.thumb().center();
+        assert_eq!(at.x < initial, reversed);
+        rig.fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::wheel_lines(1.0)]).advance(1.0).settle();
+        let wheeled = *rig.value.borrow();
+        assert!(wheeled > keyed, "reversed={reversed}: {keyed} -> {wheeled}");
+        results.push((keyed, wheeled));
+    }
+    assert_eq!(results[0], results[1]);
 }

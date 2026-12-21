@@ -385,7 +385,8 @@ fn write_pdf_pages_with_rule(pages: &[PdfPage], fill_rule: craft_pdf::write::bac
 fn write_dxf(scene: &OutputScene) -> Result<String, Error> {
     validate_scene(scene)?;
     let mut drawing = craft_dxf::model::write::Drawing::default();
-    drawing.format = craft_dxf::model::write::Format::R14;
+    // R2000 is the first version that writes the millimetre unit header.
+    drawing.format = craft_dxf::model::write::Format::R2000;
     drawing.insunits = 4;
     drawing.metric = true;
     drawing.extents = [0.0, 0.0, scene.width_mm, scene.height_mm];
@@ -429,10 +430,11 @@ fn write_dxf(scene: &OutputScene) -> Result<String, Error> {
             }
             let mut vertices = Vec::with_capacity(points.len());
             for point in points {
-                if !(point.x.is_finite() && point.y.is_finite()) {
+                let y = scene.height_mm - point.y;
+                if !(point.x.is_finite() && y.is_finite()) {
                     return Err(Error::InvalidGeometry);
                 }
-                vertices.push(craft_dxf::model::LwVertex { x: point.x, y: scene.height_mm - point.y, ..Default::default() });
+                vertices.push(craft_dxf::model::LwVertex { x: point.x, y, ..Default::default() });
             }
             drawing.entities.push(craft_dxf::model::Entity {
                 common: craft_dxf::model::Common {
@@ -558,6 +560,26 @@ mod fill_tests {
             }],
             images: Vec::new(),
         }
+    }
+
+    #[test]
+    fn dxf_records_millimetres_in_the_header() {
+        let dxf = write_dxf(&scene(None)).unwrap();
+        let tags = craft_dxf::parse_ascii(&dxf).unwrap();
+        let drawing = craft_dxf::model::Document::read(&tags);
+        assert_eq!(drawing.header.insunits(), 4);
+    }
+
+    #[test]
+    fn dxf_rejects_overflow_after_y_reflection() {
+        let mut sheet = scene(None);
+        sheet.height_mm = f64::MAX;
+        sheet.view_box[3] = f64::MAX;
+        let mut path = BezPath::new();
+        path.move_to((0.0, -f64::MAX));
+        path.line_to((1.0, 0.0));
+        sheet.paths[0].path = path;
+        assert!(matches!(write_dxf(&sheet), Err(Error::InvalidGeometry)));
     }
 
     #[test]

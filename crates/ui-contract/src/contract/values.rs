@@ -99,11 +99,13 @@ struct SaveSpec<T> {
     /// Reads the saved value, reusing the held copy when it is equal.
     load: fn(&mut MemoryStage, &SaveKey, &Held<T>) -> Option<Arc<T>>,
     store: fn(&mut MemoryStage, &SaveKey, T),
+    /// Empties the saved value. Returns whether one was stored.
+    clear: fn(&mut MemoryStage, &SaveKey) -> bool,
 }
 
 impl<T> Clone for SaveSpec<T> {
     fn clone(&self) -> Self {
-        SaveSpec { key: self.key.clone(), load: self.load, store: self.store }
+        SaveSpec { key: self.key.clone(), load: self.load, store: self.store, clear: self.clear }
     }
 }
 
@@ -231,6 +233,7 @@ impl<'a, T: Value> Bind<'a, T> {
             key,
             load: |stage, key, held| stage.saved::<Option<T>>(key).as_ref().map(|value| reuse_arc(held, value)),
             store: |stage, key, value| *stage.saved::<Option<T>>(key) = Some(value),
+            clear: |stage, key| stage.saved::<Option<T>>(key).take().is_some(),
         });
         self
     }
@@ -476,7 +479,9 @@ impl<T: Value> BindMut<'_, T> {
         matches!(self.source, SourceMut::Kept)
     }
 
-    pub(crate) fn is_given(&self) -> bool {
+    /// Whether the caller owns writes to this binding.
+    #[doc(hidden)]
+    pub fn is_given(&self) -> bool {
         matches!(self.source, SourceMut::Given(_))
     }
 
@@ -523,8 +528,17 @@ impl<T: Value> BindMut<'_, T> {
         }
     }
 
-    /// What the binding does with one event of the pass: the check may replace a value or refuse a commit.
-    pub(crate) fn checked(&self, event: &mut EditEvent<T>) -> Checked {
+    /// Empties the slot `keep` stores to, so a kept binding holds nothing again. Returns whether a value was stored.
+    pub(crate) fn clear_kept(&self, stage: &mut MemoryStage, id: Id) -> bool {
+        match self.save {
+            Some(save) => (save.clear)(stage, &save.key),
+            None => stage.session::<Option<T>>(id).take().is_some(),
+        }
+    }
+
+    /// What the binding does with one event of the pass: the check may replace a value or refuse a commit or a
+    /// one-shot change.
+    pub(crate) fn checked(&self, event: &mut EditEvent<T>) -> Checked<T> {
         let (EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. }) = event else {
             return Checked::Keep;
         };
@@ -533,9 +547,9 @@ impl<T: Value> BindMut<'_, T> {
                 *value = fixed;
                 Checked::Keep
             }
-            Validity::Refuse(_) => match event {
+            refusal @ Validity::Refuse(_) => match event {
                 EditEvent::Commit { .. } => Checked::Cancel,
-                EditEvent::Set { .. } => Checked::Drop,
+                EditEvent::Set { .. } => Checked::Drop(refusal),
                 _ => Checked::Keep,
             },
             _ => Checked::Keep,
@@ -562,8 +576,8 @@ impl<T: Value> BindMut<'_, T> {
 
     /// Writes `event` as the pipeline's apply step does: the check may replace the value (`Fix`) or refuse it
     /// (nothing is written). A write-through source takes the event under its policy; a kept binding stores the
-    /// value the event leaves under the base id of `cx`; a given binding never writes, so the caller reports the
-    /// event. Returns whether the value changed.
+    /// value the event leaves under the base id of `cx`, and a cancel back to `Mixed` empties it; a given binding never
+    /// writes, so the caller reports the event. Returns whether the value changed.
     pub fn write(&mut self, cx: &mut impl StageAccess, event: &EditEvent<T>) -> bool {
         let mut event = event.clone();
         if !matches!(self.checked(&mut event), Checked::Keep) {
@@ -572,8 +586,10 @@ impl<T: Value> BindMut<'_, T> {
         match self.source {
             SourceMut::Given(_) => false,
             SourceMut::Kept => {
-                let Some(value) = event.landed() else { return false };
                 let id = cx.base();
+                let Some(value) = event.landed() else {
+                    return matches!(event, EditEvent::Cancel { before: Some(Mixed::Mixed), .. }) && self.clear_kept(cx.stage_mut(), id);
+                };
                 if self.kept(cx.stage_mut(), id, &None).is_some_and(|held| *held == *value) {
                     return false;
                 }
@@ -661,7 +677,9 @@ pub struct EditResponse<T> {
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
-    /// What the binding's check says about the shown value.
+    /// What the binding's check says about the shown value. A refused `Set` supplies the validity for the pass until
+    /// a later accepted `Set` or `Commit` lands. A `Commit` that changes nothing leaves the refusal, and a later
+    /// proposal can change the shown value while the refusal stays.
     pub validity: Validity<T>,
     /// The value the component showed after the pass, with the pass's edits applied; `None` for a component with
     /// no value to show. A composite reads a child's new state here in the pass it changes. The value is shared with
@@ -847,12 +865,13 @@ impl<E> ItemOutput<E> for Response {
 }
 
 /// What a binding does with one event of the pass.
-pub(crate) enum Checked {
+pub(crate) enum Checked<T> {
     Keep,
     /// A refused commit becomes `Cancel(Refused)`.
     Cancel,
-    /// A refused one-shot change reaches nothing.
-    Drop,
+    /// A refused one-shot change reaches nothing, and the component shows the value before it again with the check's
+    /// refusal as its validity.
+    Drop(Validity<T>),
 }
 
 /// Write-through bindings to fields of a [`Tracked`](crate::contract::Tracked) value: `bind_tracked!(doc => size)`

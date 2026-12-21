@@ -158,6 +158,12 @@ impl Output for TagKind {
             TagKind::Title(_) => write!(f, "Title"),
             TagKind::Strong(_) => write!(f, "Strong"),
             TagKind::Em(_) => write!(f, "Em"),
+            TagKind::Custom(tag) => {
+                let mut buf = [0; 6];
+                let role = tag.role().target_role().map(|role| role.to_name(&mut buf));
+                let role = role.map_or_else(String::new, |name| String::from_utf8_lossy(name.0).into_owned());
+                write!(f, "{} (as {role})", tag.name())
+            }
         }?;
         writeln!(f)?;
 

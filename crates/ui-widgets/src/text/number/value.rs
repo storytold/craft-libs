@@ -2,7 +2,7 @@
 
 use crate::contract::{EditResponse, Outcome};
 use crate::runtime::env::{Label, UnitKind};
-use craft_behavior::Value;
+use craft_behavior::{Preview, Value};
 use egui::Response;
 use std::ops::{Deref, RangeInclusive};
 
@@ -148,6 +148,10 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub edit: EditResponse<V>,
     /// The presets row the user picked this pass.
     pub preset: Option<NumberPick>,
+    /// The hovered preset's preview, when enabled. A number uses the value a pick would store after rounding,
+    /// clamping and validation. An end can come alongside a picked preset; clear the preview before applying the edit. If the field
+    /// stops showing while a preview is active, `FrameOutput::ended_previews` carries `edit.response.id`.
+    pub preset_preview: Preview<NumberPick>,
     /// The unit the committed text named ("50 mm"), in the pass the text commits; `None` for a bare number, for
     /// text that named no unit, and in every other pass. The value still holds the number in the field's stored
     /// unit.
@@ -155,6 +159,16 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// A typed value committed outside the range and was clamped, in the pass it committed (Enter, Tab, focus loss);
     /// never for arrow, wheel, scrub or accessibility steps.
     pub out_of_range: Option<RangeAlert>,
+    /// A typed entry with the other decimal mark committed in a strict field ([`NumberField::strict_decimal`]), in the
+    /// pass it committed: the field holds the number in front of the mark (held to the range), `kept` is that value
+    /// and `typed` the number before the range held it. The host words it as an invalid entry over the range. A strict
+    /// field that also cancels a rejected Enter ([`NumberField::cancel_rejected_submit`]) reports text that is no
+    /// number here too, in the pass the edit was cancelled, with `typed` and `kept` the number it went back to (not a
+    /// number while it holds none).
+    ///
+    /// [`NumberField::strict_decimal`]: super::NumberField::strict_decimal
+    /// [`NumberField::cancel_rejected_submit`]: super::NumberField::cancel_rejected_submit
+    pub invalid_entry: Option<RangeAlert>,
     /// A keystroke that left the text outside the range and changed the value the field wrote, in the pass it was
     /// typed while the field was still being edited and before any commit; `None` in the pass the text commits, where
     /// [`Self::out_of_range`] reports it, and for a later keystroke that proposes the same held value again. The field
@@ -169,6 +183,19 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub cut: bool,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
     pub rejected: bool,
+    /// The field's codec cannot read a draft that stays open. Typing or pasting text the codec cannot read sets
+    /// this flag, and it stays true in every pass while the draft stays unreadable. The field marks the same
+    /// draft invalid. The flag is the verdict the field keeps from reading the draft, so a codec the host changes
+    /// while the draft stays as typed does not change it until the field reads the draft again.
+    /// An accessibility edit that sets the whole value commits at once. The field refuses an unreadable value
+    /// without leaving a draft or setting this flag.
+    /// The draft applies no value, so the value stays where earlier input in the edit left it. If the field does not
+    /// accept empty text, clearing it restores the value from before the edit.
+    /// Enter refuses the draft. By default the draft stays and [`Self::rejected`] is set. With
+    /// [`NumberField::cancel_rejected_submit`](crate::text::NumberField::cancel_rejected_submit), the edit is
+    /// canceled and `invalid` clears. Hosts can use this flag to drop their own preview of typed numbers.
+    /// False while no draft is open.
+    pub invalid: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }
@@ -177,9 +204,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RangeAlert {
-    /// The number typed.
+    /// The number typed. In [`NumberOutput::invalid_entry`] for an entry with the other decimal mark it is the number in
+    /// front of the mark, before the range held it; for text that is no number it is the number the field holds, as
+    /// `kept` is. NaN where the field holds none (blank or mixed).
     pub typed: f64,
-    /// The value kept.
+    /// The value kept. In [`NumberOutput::invalid_entry`] for text that is no number it is the number the field holds,
+    /// NaN where it holds none (blank or mixed).
     pub kept: f64,
     /// The range the field holds values to.
     pub range: RangeInclusive<f64>,

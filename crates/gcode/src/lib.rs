@@ -23,7 +23,8 @@ use std::fmt::Write as _;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum Error {
-    /// A setting or power no machine should be sent. Names the knob and the value.
+    /// A setting, a power or a move list no machine should be sent (a feed too large to write,
+    /// a scan line that does not start with a rapid). Names what is wrong and the value.
     #[error("{0}")]
     Settings(String),
     #[error("a vertex is not finite")]
@@ -113,8 +114,13 @@ impl Settings {
 
 fn check_feed(feed_mm_per_min: f64) -> Result<(), Error> {
     // Written to three decimals: a smaller rate would come out as `F0`, which Grbl rejects.
+    // It is also scaled by 1000 to round to those decimals, so a rate whose product overflows
+    // would be written as `Finf`.
     if !feed_mm_per_min.is_finite() || feed_mm_per_min < 0.001 {
         return Err(Error::Settings(format!("feed rate {feed_mm_per_min} mm/min is not a finite rate of at least 0.001")));
+    }
+    if !(feed_mm_per_min * 1000.0).is_finite() {
+        return Err(Error::Settings(format!("feed rate {feed_mm_per_min} mm/min is too large to write to three decimals")));
     }
     Ok(())
 }
@@ -135,7 +141,19 @@ pub fn check_power(what: &str, power: u32) -> Result<(), Error> {
     Ok(())
 }
 
+/// One motion of a scan line, for [`Writer::scan_line`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ScanMove {
+    /// Travel with the laser off.
+    Rapid { to: (f64, f64) },
+    /// Move at feed speed with `power`; 0 keeps the laser off (overscan).
+    Feed { to: (f64, f64), power: u32 },
+}
+
 /// Builds one program: [`Writer::new`] writes the header, [`Writer::finish`] the footer.
+/// Feed and passes can change between contours ([`Writer::set_feed`], [`Writer::set_passes`]), so
+/// one program can hold operations with different settings.
 #[derive(Debug)]
 pub struct Writer {
     out: String,
@@ -172,6 +190,16 @@ impl Writer {
     pub fn set_feed(&mut self, feed_mm_per_min: f64) -> Result<(), Error> {
         check_feed(feed_mm_per_min)?;
         self.settings.feed_mm_per_min = feed_mm_per_min;
+        Ok(())
+    }
+
+    /// Changes how many times each contour is traced, 1–[`MAX_PASSES`], for the contours that
+    /// follow. A refused count leaves the previous one in effect.
+    pub fn set_passes(&mut self, passes: u32) -> Result<(), Error> {
+        if passes == 0 || passes > MAX_PASSES {
+            return Err(Error::Settings(format!("passes {passes} is outside the 1–{MAX_PASSES} range")));
+        }
+        self.settings.passes = passes;
         Ok(())
     }
 
@@ -226,6 +254,65 @@ impl Writer {
                 let _ = writeln!(self.out, "G1 {} F{}", xy(*p), (self.settings.feed_mm_per_min * 1000.0).round() / 1000.0);
             }
             // Never rapid with the beam on, whatever the mode or controller.
+            let _ = writeln!(self.out, "M5");
+        }
+        Ok(())
+    }
+
+    /// One scan line: a rapid start followed by feed moves, repeated once per pass.
+    ///
+    /// A feed move with power 0 keeps the head at speed with the laser off, which is how
+    /// overscan runs up to and past a stroke. Each feed line carries its own `S` word, so a
+    /// line is self-contained. Every rapid happens with the laser off. The whole slice is
+    /// validated before a byte is written, so a refused line leaves the program unchanged.
+    pub fn scan_line(&mut self, moves: &[ScanMove]) -> Result<(), Error> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        if !matches!(moves.first(), Some(ScanMove::Rapid { .. })) {
+            return Err(Error::Settings("a scan line must start with a rapid".to_string()));
+        }
+        for m in moves {
+            let to = match *m {
+                ScanMove::Rapid { to } | ScanMove::Feed { to, .. } => to,
+            };
+            if !to.0.is_finite() || !to.1.is_finite() {
+                return Err(Error::NotFinite);
+            }
+            if let ScanMove::Feed { power, .. } = *m {
+                check_power("power", power)?;
+            }
+        }
+        let on = self.settings.mode.on_command();
+        let passes = self.settings.passes;
+        let bare = self.bare;
+        let feed = (self.settings.feed_mm_per_min * 1000.0).round() / 1000.0;
+        let xy = |p: (f64, f64)| {
+            if bare { format!("X{} Y{}", short(p.0), short(p.1)) } else { format!("X{:.4} Y{:.4}", p.0, p.1) }
+        };
+        for pass in 1..=passes {
+            let mut beam_on = false;
+            for m in moves {
+                match *m {
+                    ScanMove::Rapid { to } => {
+                        if beam_on {
+                            let _ = writeln!(self.out, "M5");
+                            beam_on = false;
+                        }
+                        let _ = writeln!(self.out, "G0 {}", xy(to));
+                    }
+                    ScanMove::Feed { to, power } => {
+                        if !beam_on {
+                            // `S0` clears the power an earlier line left modal: Grbl keeps `S`
+                            // across `M5` and would apply it the moment `M3` enables the output.
+                            let _ = writeln!(self.out, "{on} S0");
+                            beam_on = true;
+                        }
+                        let power = if power > 0 { self.settings.power_for_pass(power, pass) } else { 0 };
+                        let _ = writeln!(self.out, "G1 {} S{power} F{feed}", xy(to));
+                    }
+                }
+            }
             let _ = writeln!(self.out, "M5");
         }
         Ok(())
@@ -327,9 +414,18 @@ mod tests {
     }
 
     #[test]
+    fn a_feed_too_large_to_write_says_so() {
+        let mut w = Writer::new(Settings::default(), "").unwrap();
+        let Err(Error::Settings(msg)) = w.set_feed(f64::MAX) else { panic!("f64::MAX must be refused") };
+        assert!(msg.contains("too large"), "{msg}");
+        let Err(Error::Settings(msg)) = w.set_feed(f64::NAN) else { panic!("NaN must be refused") };
+        assert!(!msg.contains("too large"), "{msg}");
+    }
+
+    #[test]
     fn set_feed_refuses_a_bad_rate_and_keeps_the_old_one() {
         let mut w = Writer::new(Settings::default(), "").unwrap();
-        for feed in [0.0, -1.0, f64::NAN, f64::INFINITY, 0.0004] {
+        for feed in [0.0, -1.0, f64::NAN, f64::INFINITY, 0.0004, f64::MAX] {
             assert!(matches!(w.set_feed(feed), Err(Error::Settings(_))));
         }
         w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 1).unwrap();
@@ -337,5 +433,193 @@ mod tests {
         w.contour(&[(0.0, 0.0), (2.0, 0.0)], false, 1).unwrap();
         let g = w.finish();
         assert!(g.contains("G1 X1.0000 Y0.0000 F1000\n") && g.contains("G1 X2.0000 Y0.0000 F300\n"), "{g}");
+    }
+
+    #[test]
+    fn a_program_that_never_changes_passes_keeps_its_bytes() {
+        let mut w = Writer::new(Settings { passes: 2, ..Settings::default() }, "golden").unwrap();
+        w.contour(&[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)], true, 500).unwrap();
+        assert_eq!(
+            w.finish(),
+            "; golden\nG21 ; millimetres\nG90 ; absolute coordinates\nG17 ; XY plane\n\
+             M4 S0 ; laser off until the first cut\n\
+             G0 X0.0000 Y0.0000\nM4 S500 ; pass 1 of 2\n\
+             G1 X10.0000 Y0.0000 F1000\nG1 X10.0000 Y5.0000 F1000\nG1 X0.0000 Y0.0000 F1000\nM5\n\
+             G0 X0.0000 Y0.0000\nM4 S500 ; pass 2 of 2\n\
+             G1 X10.0000 Y0.0000 F1000\nG1 X10.0000 Y5.0000 F1000\nG1 X0.0000 Y0.0000 F1000\nM5\n\
+             M5 ; tool off\nG0 X0 Y0 ; return to origin\n"
+        );
+    }
+
+    #[test]
+    fn set_passes_traces_like_a_writer_built_with_that_count() {
+        let path = [(0.0, 0.0), (4.0, 0.0), (4.0, 2.0)];
+        let mut w = Writer::new(Settings::default(), "test").unwrap();
+        w.set_passes(3).unwrap();
+        w.contour(&path, true, 500).unwrap();
+        assert_eq!(w.finish(), program(Settings { passes: 3, ..Settings::default() }, &path, true));
+    }
+
+    #[test]
+    fn set_passes_refuses_a_bad_count_and_keeps_the_old_one() {
+        let mut w = Writer::new(Settings { passes: 2, ..Settings::default() }, "").unwrap();
+        for passes in [0, MAX_PASSES + 1, u32::MAX] {
+            assert!(matches!(w.set_passes(passes), Err(Error::Settings(_))));
+        }
+        w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 1).unwrap();
+        assert_eq!(w.finish().matches("G1 ").count(), 2);
+    }
+
+    #[test]
+    fn operations_with_different_pass_counts_share_one_program() {
+        let mut w = Writer::new(Settings::default(), "").unwrap();
+        w.set_passes(1).unwrap();
+        w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 100).unwrap();
+        w.set_passes(2).unwrap();
+        w.contour(&[(5.0, 0.0), (6.0, 0.0)], false, 100).unwrap();
+        let g = w.finish();
+        assert_eq!(g.matches("G1 X1.0000").count(), 1, "{g}");
+        assert_eq!(g.matches("G1 X6.0000").count(), 2, "{g}");
+        assert_eq!(g.matches("; pass ").count(), 2, "{g}");
+        assert!(g.contains("S100 ; pass 1 of 2") && g.contains("S100 ; pass 2 of 2"), "{g}");
+        assert!(g.find("; pass 1 of 2").unwrap() > g.find("G1 X1.0000").unwrap(), "{g}");
+    }
+
+    fn scan(settings: Settings, moves: &[ScanMove]) -> String {
+        let mut w = Writer::new(settings, "test").unwrap();
+        w.scan_line(moves).unwrap();
+        w.finish()
+    }
+
+    #[test]
+    fn rapids_never_carry_the_beam() {
+        let moves = [
+            ScanMove::Rapid { to: (0.0, 0.0) },
+            ScanMove::Feed { to: (10.0, 0.0), power: 500 },
+            ScanMove::Rapid { to: (20.0, 0.0) },
+            ScanMove::Feed { to: (30.0, 0.0), power: 500 },
+            ScanMove::Rapid { to: (40.0, 0.0) },
+        ];
+        for mode in [LaserMode::Dynamic, LaserMode::Constant] {
+            let g = scan(Settings { mode, ..Settings::default() }, &moves);
+            let mut lit = false;
+            for line in g.lines().filter(|l| !l.starts_with(';')) {
+                if line.starts_with("M5") {
+                    lit = false;
+                } else if line == "M4 S0" || line == "M3 S0" {
+                    lit = true;
+                } else if line.starts_with("G0") {
+                    assert!(!lit, "rapid with the beam on:\n{g}");
+                    assert!(!line.contains('S'), "rapid carries power:\n{g}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn feed_moves_carry_power_and_feed() {
+        let g = scan(
+            Settings::default(),
+            &[
+                ScanMove::Rapid { to: (0.0, 0.0) },
+                ScanMove::Feed { to: (1.0, 0.0), power: 500 },
+                ScanMove::Feed { to: (2.0, 0.0), power: 500 },
+                ScanMove::Feed { to: (3.0, 0.0), power: 0 },
+            ],
+        );
+        assert!(g.contains("G1 X1.0000 Y0.0000 S500 F1000\n"), "{g}");
+        assert!(g.contains("G1 X2.0000 Y0.0000 S500 F1000\n"), "{g}");
+        assert!(g.contains("G1 X3.0000 Y0.0000 S0 F1000\n"), "{g}");
+    }
+
+    #[test]
+    fn beam_on_word_follows_a_mid_line_rapid() {
+        let moves = [
+            ScanMove::Rapid { to: (0.0, 0.0) },
+            ScanMove::Feed { to: (1.0, 0.0), power: 500 },
+            ScanMove::Rapid { to: (2.0, 0.0) },
+            ScanMove::Feed { to: (3.0, 0.0), power: 500 },
+        ];
+        for mode in [LaserMode::Dynamic, LaserMode::Constant] {
+            let on = format!("{} S0", mode.on_command());
+            let g = scan(Settings { mode, ..Settings::default() }, &moves);
+            let lines: Vec<_> = g.lines().filter(|l| !l.starts_with(';')).collect();
+            let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix)).unwrap();
+            let (first_feed, second_rapid, second_feed) = (at("G1 X1"), at("G0 X2"), at("G1 X3"));
+            // The beam goes off before the second rapid and comes back on only after it, dark,
+            // right before the second feed: between the two, nothing else moves.
+            assert_eq!(lines[second_rapid - 1], "M5", "{mode:?}\n{g}");
+            assert!(first_feed < second_rapid - 1, "{mode:?}\n{g}");
+            assert_eq!(lines[second_rapid + 1], on, "{mode:?}\n{g}");
+            assert_eq!(second_feed, second_rapid + 2, "{mode:?}\n{g}");
+            assert_eq!(lines.iter().filter(|l| **l == on).count(), 2, "{mode:?}\n{g}");
+        }
+
+        let two =
+            scan(Settings { passes: 2, ..Settings::default() }, &[ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 5 }]);
+        assert_eq!(two.matches("\nM4 S0\n").count(), 2, "{two}");
+    }
+
+    #[test]
+    fn refused_line_writes_nothing() {
+        let mut w = Writer::new(Settings::default(), "test").unwrap();
+        let before = w.out.clone();
+        let bad = [
+            vec![ScanMove::Feed { to: (0.0, 0.0), power: 1 }],
+            vec![ScanMove::Rapid { to: (f64::NAN, 0.0) }],
+            vec![ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: MAX_POWER + 1 }],
+        ];
+        for moves in bad {
+            assert!(w.scan_line(&moves).is_err());
+            assert_eq!(w.out, before);
+        }
+    }
+
+    #[test]
+    fn beam_is_enabled_dark_so_no_earlier_power_returns() {
+        let moves = [ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 800 }];
+        for mode in [LaserMode::Dynamic, LaserMode::Constant] {
+            let g = scan(Settings { mode, ..Settings::default() }, &moves);
+            let lines: Vec<_> = g.lines().collect();
+            let on = lines.iter().rposition(|l| l.starts_with(mode.on_command())).unwrap();
+            let feed = lines.iter().position(|l| l.starts_with("G1 ")).unwrap();
+            assert_eq!(lines[on], format!("{} S0", mode.on_command()), "{g}");
+            assert!(on < feed, "{g}");
+        }
+    }
+
+    #[test]
+    fn passes_repeat_the_whole_line() {
+        let moves = [ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 800 }];
+        let g = scan(Settings { passes: 2, ..Settings::default() }, &moves);
+        assert_eq!(g.matches("G1 ").count(), 2, "{g}");
+
+        let ramp = scan(Settings { passes: 4, ramp_power: true, ..Settings::default() }, &moves);
+        for s in [200, 400, 600, 800] {
+            assert!(ramp.contains(&format!(" S{s} F1000")), "{ramp}");
+        }
+
+        let off = scan(
+            Settings { passes: 2, ramp_power: true, ..Settings::default() },
+            &[ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 0 }],
+        );
+        assert_eq!(off.matches(" S0 F1000").count(), 2, "{off}");
+    }
+
+    #[test]
+    fn scan_line_honours_set_passes() {
+        let moves = [ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 500 }];
+        let mut w = Writer::new(Settings::default(), "").unwrap();
+        w.set_passes(2).unwrap();
+        w.scan_line(&moves).unwrap();
+        assert_eq!(w.finish().matches("G1 ").count(), 2);
+    }
+
+    #[test]
+    fn empty_line_writes_nothing() {
+        let mut w = Writer::new(Settings::default(), "").unwrap();
+        let before = w.out.clone();
+        w.scan_line(&[]).unwrap();
+        assert_eq!(w.out, before);
     }
 }
