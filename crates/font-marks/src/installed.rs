@@ -1,7 +1,8 @@
 //! Matching the faces the library data names to the fonts of a [`Catalog`].
 
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ impl FaceKey {
 #[derive(Default)]
 struct FileFaces {
     read: HashMap<u32, Option<Sfnt>>,
+    io_error: bool,
 }
 
 /// The catalog state an index was made from.
@@ -53,7 +55,8 @@ impl CatalogState {
 #[derive(Debug, Default)]
 pub struct FaceIndex {
     state: Option<CatalogState>,
-    retry_files: bool,
+    /// Every face of a path that was unavailable, changed, or had an I/O error during the last update.
+    retry_files: Vec<FaceInfo>,
     /// The ids successfully read for each file version, reused on later updates.
     files: HashMap<FileKey, HashMap<FaceKey, FaceId>>,
     faces: HashMap<FaceId, Arc<FaceInfo>>,
@@ -67,12 +70,12 @@ impl FaceIndex {
     }
 
     /// Brings the index up to date with `catalog`. Returns true when it looks at the catalog's faces.
-    /// An unchanged catalog is skipped unless a face from a current file still needed an id after
-    /// the last update.
+    /// An unchanged catalog is skipped unless a file that was unavailable, changed, or had an I/O error
+    /// can now be opened and still matches the version the catalog scanned.
     ///
     /// The first call reads the table directory and `name` table of every font file, and waits for the
-    /// catalog's first scan, so it belongs on a background thread. Later calls read only the files that
-    /// changed or still have faces without ids. Until the next catalog scan, a file saved
+    /// catalog's first scan, so it belongs on a background thread. Later rebuilds reuse ids already
+    /// read for the same file version. Until the next catalog scan, a file saved
     /// between the last scan and this call has no faces here. A save after this call shows up only
     /// after the catalog scans again.
     pub fn update(&mut self, catalog: &Catalog) -> bool {
@@ -80,7 +83,9 @@ impl FaceIndex {
         drop(catalog.faces());
         // Taken before the faces: a change in between shows in the next call.
         let state = CatalogState::of(catalog);
-        if self.state == Some(state) && !self.retry_files {
+        if self.state == Some(state)
+            && !self.retry_files.iter().any(|face| face.is_file_current() && face.path.as_deref().is_some_and(|path| open_font_file(path).is_ok()))
+        {
             return false;
         }
         let faces = catalog.faces_with_versions();
@@ -98,8 +103,12 @@ impl FaceIndex {
             }
         }
         let mut before = std::mem::take(&mut self.files);
+        self.retry_files.clear();
         for (path, indexes) in by_path {
-            let Some(key) = FileKey::at(path) else { continue };
+            let Some(key) = FileKey::at(path) else {
+                self.retry_files.extend(indexes.into_iter().map(|i| faces[i].clone()));
+                continue;
+            };
             let mut known = before.remove(&key).unwrap_or_default();
             let mut read = FileFaces::default();
             for &i in &indexes {
@@ -114,21 +123,22 @@ impl FaceIndex {
                 known.extend(ids[i].map(|id| (which, id)));
             }
             // If the file changed or disappeared during the update, discard its ids.
-            if FileKey::at(path).as_ref() == Some(&key) {
-                self.files.insert(key, known);
-            } else {
-                for i in indexes {
+            let changed = FileKey::at(path).as_ref() != Some(&key);
+            if changed {
+                for &i in &indexes {
                     ids[i] = None;
                 }
+            } else {
+                self.files.insert(key, known);
+            }
+            if changed || read.io_error {
+                self.retry_files.extend(indexes.into_iter().map(|i| faces[i].clone()));
             }
         }
         self.faces.clear();
-        self.retry_files = false;
         for (face, id) in faces.into_iter().zip(ids) {
             if let Some(id) = id {
                 self.faces.entry(id).or_insert_with(|| Arc::new(face));
-            } else if face.path.is_some() && face.is_file_current() {
-                self.retry_files = true;
             }
         }
         self.state = Some(state);
@@ -173,7 +183,10 @@ impl FileFaces {
     fn id(&mut self, face: &FaceInfo, key: &FileKey, reads: &mut u64) -> Option<FaceId> {
         if !self.read.contains_key(&face.index) {
             *reads += 1;
-            self.read.extend(read_fonts(face.index, key));
+            match read_fonts(face.index, key) {
+                Ok(fonts) => self.read.extend(fonts),
+                Err(_) => self.io_error = true,
+            }
             if !face.is_file_current() {
                 self.read.clear();
             }
@@ -184,20 +197,46 @@ impl FileFaces {
 }
 
 /// Reads font `index` of the file `key` names, and what comes with it: every font of a suitcase.
-fn read_fonts(index: u32, key: &FileKey) -> Vec<(u32, Option<Sfnt>)> {
+fn read_fonts(index: u32, key: &FileKey) -> io::Result<Vec<(u32, Option<Sfnt>)>> {
+    let file = open_font_file(&key.path)?;
+    // Retry if the opened file no longer matches the catalog stamp.
+    if Stamp::of(&file.metadata()?) != key.stamp {
+        return Err(io::Error::other("opened font file does not match the catalog stamp"));
+    }
     // An empty file the catalog has faces of is a Mac suitcase: its fonts are in the resource fork,
     // read once for all of them, and each is identified by all its bytes.
     if key.stamp.len == 0 {
-        return (0..).zip(read_suitcase_fonts(&key.path).iter().map(|font| Sfnt::of_bytes(font))).collect();
+        return Ok((0..).zip(read_suitcase_fonts(&key.path).iter().map(|font| Sfnt::of_bytes(font))).collect());
     }
-    let sfnt = open_font_file(&key.path).ok().and_then(|mut file| {
-        // The path may have pointed to a different file when opened.
-        if Stamp::of(&file.metadata().ok()?) != key.stamp {
-            return None;
-        }
-        Sfnt::read(&mut file, index)
-    });
-    vec![(index, sfnt)]
+    let mut reader = FontReader { file, error: None };
+    let sfnt = Sfnt::read(&mut reader, index);
+    match reader.error {
+        Some(error) => Err(error),
+        None => Ok(vec![(index, sfnt)]),
+    }
+}
+
+/// Preserves file errors that `Sfnt::read` would otherwise report as unusable content.
+struct FontReader {
+    file: File,
+    error: Option<io::Error>,
+}
+
+impl Read for FontReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // A short file produces EOF in read_exact, outside this wrapper.
+        self.file.read(buf).inspect_err(|error| {
+            if error.kind() != io::ErrorKind::Interrupted {
+                self.error = Some(io::Error::from(error.kind()));
+            }
+        })
+    }
+}
+
+impl Seek for FontReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position).inspect_err(|error| self.error = Some(io::Error::from(error.kind())))
+    }
 }
 
 /// An installed face of a collection, tag or the favorites.

@@ -29,7 +29,7 @@ The reader does not write, lock, move aside or repair the file, and it creates n
 
 The data names a face by `FaceId`, a hash of the face's table directory, named instance and PostScript name. The same font in two folders has one id, and another version of it has another.
 
-`FaceIndex::update(&catalog)` computes the ids of a `craft_font_catalog::Catalog`'s faces. The first call reads the table directory and `name` table of every font file, so run it on a background thread. Later calls read only the files that changed or that couldn't be read before.
+`FaceIndex::update(&catalog)` computes the ids of a `craft_font_catalog::Catalog`'s faces. The first call reads the table directory and `name` table of every font file, so run it on a background thread. Later calls rebuild the index when the catalog changes or a previously unavailable or unreadable file can be opened and still matches the catalog's scan.
 
 `FaceIndex::resolve(&members)` gives the installed faces and their families in the user's order, and the ids that aren't installed in `ResolvedMembers::missing`. A font that is only in a library folder is missing until the catalog scans that folder (`Catalog::set_app_dirs`).
 

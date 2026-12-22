@@ -525,12 +525,79 @@ fn an_unreadable_font_is_retried_when_the_catalog_is_unchanged() {
     assert!(index.face(serif).is_some());
     assert!(index.face(sans).is_none());
     assert_eq!(index.reads(), 2);
+    assert!(!index.update(&catalog));
 
     allow(0o600);
     assert!(index.update(&catalog));
     assert!(index.face(serif).is_some());
     assert!(index.face(sans).is_some());
     assert_eq!(index.reads(), 3);
+    assert!(!index.update(&catalog));
+}
+
+#[test]
+fn a_missing_font_is_retried_when_the_scanned_file_returns() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("serif.ttf");
+    let away = dir.path().join("away.ttf");
+    let bytes = font("Mark Serif", "Regular", 0);
+    std::fs::write(&path, &bytes).unwrap();
+    let catalog = Catalog::of_files(vec![path.clone()]);
+    assert_eq!(catalog.faces().len(), 1);
+
+    std::fs::rename(&path, &away).unwrap();
+    let mut index = FaceIndex::new();
+    let id = id_of(&bytes, "MarkSerif-Regular");
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_none());
+    assert!(!index.update(&catalog));
+
+    std::fs::rename(&away, &path).unwrap();
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_some());
+}
+
+#[test]
+fn a_missing_font_is_retried_when_a_later_cataloged_version_returns() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("serif.ttf");
+    let away = dir.path().join("away.ttf");
+    std::fs::write(&path, font("Mark Serif", "Regular", 1)).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    let catalog = Catalog::of_files(Vec::new());
+    let limits = Limits::default();
+    catalog.add_file(&path, Source::User, &limits).unwrap();
+    assert_eq!(catalog.faces().len(), 1);
+
+    let newer = font("Mark Serif", "Regular", 2);
+    std::fs::write(&path, &newer).unwrap();
+    catalog.add_file(&path, Source::User, &limits).unwrap();
+    assert_eq!(catalog.faces_with_versions().len(), 2);
+
+    std::fs::rename(&path, &away).unwrap();
+    let mut index = FaceIndex::new();
+    assert!(index.update(&catalog));
+    assert_eq!(index.faces().count(), 0);
+
+    std::fs::rename(&away, &path).unwrap();
+    assert!(index.update(&catalog));
+    assert!(index.face(id_of(&newer, "MarkSerif-Regular")).is_some());
+}
+
+#[test]
+fn an_unrecognized_font_does_not_retry_when_the_catalog_is_unchanged() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("serif.ttf");
+    let mut bytes = font("Mark Serif", "Regular", 0);
+    bytes[..4].copy_from_slice(b"test");
+    std::fs::write(&path, &bytes).unwrap();
+    let catalog = Catalog::of_files(vec![path]);
+    assert_eq!(catalog.faces().len(), 1);
+    assert!(Sfnt::read(&mut Cursor::new(&bytes), 0).is_none());
+
+    let mut index = FaceIndex::new();
+    assert!(index.update(&catalog));
+    assert_eq!(index.faces().count(), 0);
     assert!(!index.update(&catalog));
 }
 
