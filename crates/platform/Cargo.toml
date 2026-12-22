@@ -13,8 +13,10 @@ workspace = true
 
 [features]
 default = ["watch-events"]
-# `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
-appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
+# `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion). On Linux and the BSDs
+# the window-button layout also reads the X settings manager and the window manager's own name (x11rb) and the window
+# managers' XML configuration files (roxmltree); every settings file is opened without waiting (libc's `O_NONBLOCK`).
+appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit", "dep:x11rb", "dep:roxmltree", "dep:libc"]
 # `browser`: downloads, and the file picker and save through `rfd`.
 browser = ["js", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
 # `js`: the page's JavaScript on wasm32-unknown-unknown, for `clock` and the log's time (craft-host's
@@ -77,6 +79,12 @@ async-process = { version = "2", optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
 getrandom = { version = "0.3", optional = true }
 libc = { version = "0.2", optional = true }
+# The version craft-print, craft-svg and others already build.
+roxmltree = { version = "0.21", optional = true }
+
+# A settings portal and Xfconf served by the tests themselves over a socket pair, with no bus daemon.
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "p2p"] }
 
 # Wayland's offer list; the version arboard (feature `wayland-data-control`) already locks.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
