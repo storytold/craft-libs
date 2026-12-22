@@ -609,36 +609,73 @@ fn a_shift_key_drag_moves_the_key_in_time_or_in_value_only() {
     assert!(position > LEVEL, "mostly up: the key moves in value: {position}");
 }
 
-/// The axis Shift picks holds for the rest of the drag, though the pointer then goes further the other way; letting go
-/// of Shift frees the key to move both ways again.
-#[trial]
-fn a_shift_key_drag_keeps_its_axis_until_shift_is_let_go() {
-    let (mut fixture, _, seen) = panel();
-    let from = Place::of(&fixture).at(3.0);
-    for (let_go, both) in [(false, false), (true, true)] {
-        seen.borrow_mut().edits.clear();
-        fixture.hold(Modifiers::SHIFT);
-        fixture.drag_hold_at(from, vec2(30.0, -2.0));
-        if let_go {
-            fixture.hold(Modifiers::NONE);
-        }
-        let end = from + vec2(30.0, -40.0);
-        fixture.frame(vec![pointer::moved(end)]);
-        fixture.frame(Vec::new());
-        fixture.release_at(end);
-        fixture.hold(Modifiers::NONE);
-        fixture.settle();
-        match committed(&seen.borrow()) {
-            Some(ValueLineEdit::MoveKey { from, to, position, .. }) => {
-                assert!(to > from, "Shift let go {let_go}: the key moved in time: {to:?}");
-                assert_eq!(position > LEVEL, both, "Shift let go {let_go}: the key moved in value: {position}");
-            }
-            other => panic!("the drag commits a key move: {other:?}"),
-        }
+/// Drags the key at 3 s with Shift held through `moves` (offsets from the press), one frame each, and gives the edit
+/// the release commits, as (from, to, position).
+fn shift_drag_through(fixture: &mut Fixture, seen: &Rc<RefCell<Seen>>, moves: &[egui::Vec2]) -> (Tick, Tick, f32) {
+    let from = Place::of(fixture).at(3.0);
+    seen.borrow_mut().edits.clear();
+    fixture.hold(Modifiers::SHIFT);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    for by in moves {
+        fixture.frame(vec![pointer::moved(from + *by)]);
+    }
+    fixture.frame(Vec::new());
+    fixture.release_at(from + *moves.last().expect("a move"));
+    fixture.hold(Modifiers::NONE);
+    fixture.settle();
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::MoveKey { from, to, position, .. }) => (from, to, position),
+        other => panic!("the drag commits a key move: {other:?}"),
     }
 }
 
-/// The axis comes from the press's first move past the click distance, though the next move goes further the other way.
+/// With Shift held the axis follows the way the pointer is going now: a swipe up after a swipe across takes the key to
+/// value and puts its time back, without letting go of the button, and the other way round.
+#[trial]
+fn a_shift_key_drag_turns_to_the_axis_the_pointer_swipes_along() {
+    let (mut fixture, _, seen) = panel();
+    let (from, to, position) = shift_drag_through(&mut fixture, &seen, &[vec2(15.0, -1.0), vec2(30.0, -2.0), vec2(31.0, -14.0), vec2(32.0, -30.0)]);
+    assert_eq!(to, from, "across, then up: the key is back at its time: {to:?}");
+    assert!(position > LEVEL, "across, then up: the key moves in value: {position}");
+
+    let (mut fixture, _, seen) = panel();
+    let (from, to, position) = shift_drag_through(&mut fixture, &seen, &[vec2(1.0, -15.0), vec2(2.0, -30.0), vec2(16.0, -31.0), vec2(30.0, -32.0)]);
+    assert!(to > from, "up, then across: the key moves in time: {to:?}");
+    assert_eq!(position, LEVEL, "up, then across: the key is back at its value");
+}
+
+/// A hand that wobbles does not turn the drag: small moves across the way it is going keep the axis.
+#[trial]
+fn a_shift_key_drag_keeps_its_axis_through_a_wobble() {
+    let (mut fixture, _, seen) = panel();
+    let moves = [vec2(10.0, 0.0), vec2(15.0, -6.0), vec2(20.0, 5.0), vec2(25.0, -6.0), vec2(30.0, 3.0), vec2(31.0, -5.0)];
+    let (from, to, position) = shift_drag_through(&mut fixture, &seen, &moves);
+    assert!(to > from, "the key moved in time: {to:?}");
+    assert_eq!(position, LEVEL, "the key kept its value");
+}
+
+/// Letting go of Shift during the drag frees the key to move both ways.
+#[trial]
+fn a_shift_key_drag_is_free_once_shift_is_let_go() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(3.0);
+    fixture.hold(Modifiers::SHIFT);
+    fixture.drag_hold_at(from, vec2(30.0, -2.0));
+    fixture.hold(Modifiers::NONE);
+    let end = from + vec2(30.0, -40.0);
+    fixture.frame(vec![pointer::moved(end)]);
+    fixture.frame(Vec::new());
+    fixture.release_at(end);
+    fixture.settle();
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::MoveKey { from, to, position, .. }) => assert!(to > from && position > LEVEL, "both ways: {to:?} {position}"),
+        other => panic!("the drag commits a key move: {other:?}"),
+    }
+}
+
+/// The axis comes from the press's first move past the click distance, though the next move, too short to turn the drag,
+/// leaves the pointer further the other way from the press.
 #[trial]
 fn a_shift_key_drag_takes_its_axis_from_its_first_move() {
     let (mut fixture, _, seen) = panel();
@@ -646,10 +683,10 @@ fn a_shift_key_drag_takes_its_axis_from_its_first_move() {
     fixture.hold(Modifiers::SHIFT);
     fixture.frame(vec![pointer::moved(from)]);
     fixture.frame(vec![pointer::press(from)]);
-    fixture.frame(vec![pointer::moved(from + vec2(12.0, -1.0))]);
-    fixture.frame(vec![pointer::moved(from + vec2(12.0, -20.0))]);
+    fixture.frame(vec![pointer::moved(from + vec2(7.0, -1.0))]);
+    fixture.frame(vec![pointer::moved(from + vec2(7.0, -12.0))]);
     fixture.frame(Vec::new());
-    fixture.release_at(from + vec2(12.0, -20.0));
+    fixture.release_at(from + vec2(7.0, -12.0));
     fixture.hold(Modifiers::NONE);
     fixture.settle();
     match committed(&seen.borrow()) {

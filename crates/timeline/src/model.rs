@@ -220,7 +220,7 @@ pub struct ValueLineInfo<'a> {
     /// The line's automation key.
     pub key: &'a str,
     /// Shift held during a drag of one of the line's keys keeps the key to one axis, its time or its value, as the
-    /// pointer first goes further across or up and down. `false` leaves Shift to a host that gives it a meaning of its
+    /// pointer is going, across or up and down. `false` leaves Shift to a host that gives it a meaning of its
     /// own on this line (moving the level of several lines together): the key then moves both ways.
     pub shift_locks_axis: bool,
 }

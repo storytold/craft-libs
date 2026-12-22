@@ -90,6 +90,9 @@ const KEYS_PER_LINE: u64 = 1 << 16;
 /// The points a key drag with Shift held goes from its press before Shift picks the one axis the key moves on; until
 /// then the key stays where it was.
 const AXIS_SLOP: f32 = 4.0;
+/// How far a Shift drag must swipe across its axis, further than it went along it, to take the other axis: enough that
+/// the wobble of a hand does not turn it.
+const TURN_SLOP: f32 = 14.0;
 
 /// The line ranks over the clip body (`Body, 2`) and under clip edges and keys, so an edge or a key at the same point
 /// wins the press.
@@ -171,6 +174,8 @@ struct LineDrag {
     /// The one axis a key drag with Shift held moves its key on, once the pointer has shown which; `None` while Shift
     /// is up, which frees the key again.
     axis: Option<Axis>,
+    /// Where the pointer last went on along that axis: a swipe the other way is measured from here.
+    turn: Pos2,
 }
 
 /// The one axis a key dragged with Shift held moves on.
@@ -187,6 +192,21 @@ impl Axis {
     fn of(moved: Vec2) -> Option<Axis> {
         (moved.x.abs().max(moved.y.abs()) >= AXIS_SLOP).then_some(if moved.x.abs() >= moved.y.abs() { Axis::Time } else { Axis::Value })
     }
+
+    /// How far `moved` goes along this axis, and how far across it.
+    fn split(self, moved: Vec2) -> (f32, f32) {
+        match self {
+            Axis::Time => (moved.x.abs(), moved.y.abs()),
+            Axis::Value => (moved.y.abs(), moved.x.abs()),
+        }
+    }
+
+    fn other(self) -> Axis {
+        match self {
+            Axis::Time => Axis::Value,
+            Axis::Value => Axis::Time,
+        }
+    }
 }
 
 impl Default for LineDrag {
@@ -200,6 +220,7 @@ impl Default for LineDrag {
             now: rest,
             origin: Pos2::ZERO,
             axis: None,
+            turn: Pos2::ZERO,
         }
     }
 }
@@ -305,8 +326,9 @@ fn tiny_volume_paths_keep_endpoints_and_turns() {
 /// - A primary click adds a key while `adding` or with just Cmd/Ctrl or Alt/Option on a clip line. Other clicks pass through.
 /// - The phases come from the host's press, one per pass; a second pass in a frame gets no new input, so it reports no
 ///   new press or release, and a drag reports an `Update` only when its edit changes: a resting drag reports nothing.
-/// - With Shift held a key drag moves the key in time only or in value only: the axis the pointer first goes further
-///   along from the press, kept until Shift comes up ([`ValueLineInfo::shift_locks_axis`] turns this off for a line).
+/// - With Shift held a key drag moves the key in time only or in value only: the axis the pointer goes along from the
+///   press, and the other one as soon as it swipes across, the first coordinate going back to where the key was
+///   ([`ValueLineInfo::shift_locks_axis`] turns this off for a line).
 pub struct ValueLine<'a> {
     owner: LineOwner,
     info: ValueLineInfo<'a>,
@@ -549,6 +571,7 @@ impl<'a> ValueLine<'a> {
                     && let Some(slot) = cx.press_slot::<LineDrag>().as_mut()
                 {
                     slot.axis = Axis::of(pos - start.origin);
+                    slot.turn = pos;
                 }
             } else if let Some(edit) =
                 self.follow(cx, press.phase, press.mods.shift, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n))
@@ -620,7 +643,8 @@ impl<'a> ValueLine<'a> {
     /// Starts a drag of `grab` from `rest`, pressed at `origin`: the gesture's `Begin`.
     fn begin<C: Component>(&self, cx: &mut Cx<'_, C>, origin: Pos2, grab: Grab, rest: ValueLineEdit, label: Arc<str>) -> EditEvent<ValueLineEdit> {
         let id = next_gesture_id(&cx.response.ctx);
-        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now: rest.clone(), origin, axis: None });
+        *cx.press_slot::<LineDrag>() =
+            Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now: rest.clone(), origin, axis: None, turn: origin });
         EditEvent::begin(id, Mixed::Same(rest), label, None)
     }
 
@@ -640,7 +664,16 @@ impl<'a> ValueLine<'a> {
             PressPhase::Drag { pos, .. } => {
                 let held = self.shift_axis(&drag, shift, pos);
                 if let Some(slot) = cx.press_slot::<LineDrag>().as_mut() {
-                    slot.axis = held.flatten();
+                    let axis = held.flatten();
+                    // the turn is measured from where the drag took the axis, or last went on along it
+                    let on = axis.is_some_and(|a| {
+                        let (along, across) = a.split(pos - slot.turn);
+                        slot.axis != axis || (along >= AXIS_SLOP && along >= across)
+                    });
+                    if on {
+                        slot.turn = pos;
+                    }
+                    slot.axis = axis;
                 }
                 let now = on_axis(self.edit_at(drag.grab, pos, axis), &drag.rest, held);
                 // A drag at rest proposes the edit it already reached: the host is told an edit only when it changes,
@@ -667,9 +700,15 @@ impl<'a> ValueLine<'a> {
 
     /// What Shift (`shift`) holds a drag to with the pointer at `pos`: `None` frees it (Shift up, a level drag, or a line
     /// whose host keeps Shift for itself); `Some(None)` keeps its key where it was until the pointer shows an axis;
-    /// `Some(Some(axis))` that axis, the one the drag already picked if it has.
+    /// `Some(Some(axis))` that axis: the one the drag is on, or the other once the pointer swipes across it.
     fn shift_axis(&self, drag: &LineDrag, shift: bool, pos: Pos2) -> Option<Option<Axis>> {
-        (shift && self.info.shift_locks_axis && matches!(drag.grab, Grab::Key { .. })).then(|| drag.axis.or_else(|| Axis::of(pos - drag.origin)))
+        (shift && self.info.shift_locks_axis && matches!(drag.grab, Grab::Key { .. })).then(|| match drag.axis {
+            None => Axis::of(pos - drag.origin),
+            Some(axis) => {
+                let (along, across) = axis.split(pos - drag.turn);
+                Some(if across >= TURN_SLOP && across > along { axis.other() } else { axis })
+            }
+        })
     }
 
     /// The edit of a drag of `grab` with the pointer at `pos`.
