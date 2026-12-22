@@ -54,7 +54,7 @@ pub(crate) fn args(m: &Message, parent_xid: Option<std::ffi::c_ulong>) -> Vec<St
 /// writes on a line of its own. It also ends with 1, at once, when it cannot show the box (no display): a Cancel that
 /// came `at_once` showed nothing, and answers `Unavailable` so the caller shows its own.
 pub(crate) fn answer(buttons: &MessageButtons, status: Option<i32>, output: &str, at_once: bool) -> Answer {
-    let extra = output.lines().map(str::trim).rfind(|line| !line.is_empty());
+    let extra = output.lines().rfind(|line| !line.trim().is_empty());
     let named = match buttons {
         MessageButtons::YesNoCancel => extra == Some("No"),
         MessageButtons::YesNoCancelCustom(_, no, _) => extra == Some(no.as_str()),
@@ -392,6 +392,8 @@ pub(crate) mod tests {
             "the extra button after debug output"
         );
         assert_eq!(answer(&save_question(), Some(1), "Don't Save now\n", false), custom("Cancel"), "another label is no answer");
+        let spaced = MessageButtons::YesNoCancelCustom("Save".into(), " Don't Save ".into(), "Cancel".into());
+        assert_eq!(answer(&spaced, Some(1), " Don't Save \n", false), custom(" Don't Save "), "spaces at its ends are the label's own");
     }
 
     /// A stand-in for zenity: `sh -c script` with the box's arguments taken as `$0` and on.
