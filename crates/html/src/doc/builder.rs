@@ -996,8 +996,12 @@ impl<'r> Builder<'r> {
             self.flush();
         }
         if e.caption_deferred && self.containers.len() > 1 {
-            let caption = self.containers.pop().unwrap_or_default();
+            let mut caption = self.containers.pop().unwrap_or_default();
             if let Some(t) = self.tables.last_mut() {
+                // A break after the caption before this one falls between the two. An empty one passes it on.
+                if !caption.is_empty() && std::mem::take(&mut t.break_after_caption) {
+                    start_page(&mut caption);
+                }
                 t.bottom_caption.extend(caption);
                 t.break_after_caption |= std::mem::take(&mut self.pending_page_break);
             }
@@ -1542,8 +1546,10 @@ impl<'r> Builder<'r> {
                 let pending = std::mem::take(&mut self.pending_page_break);
                 let before_cells = t.break_before_cells.replace(false);
                 t.break_before |= before || before_cells.unwrap_or(pending);
-                // After cells, a pending break comes from them: it is due behind the caption.
-                t.break_after_caption |= pending && before_cells.is_some();
+                // After cells, a pending break comes from them: it is due behind the table and all its captions.
+                if let Some(table) = self.stack.last_mut() {
+                    table.page_break_after |= pending && before_cells.is_some();
+                }
             }
             self.containers.push(Vec::new());
         }

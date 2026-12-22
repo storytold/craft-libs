@@ -2846,6 +2846,16 @@ fn page_breaks_around_a_bottom_caption_stay_with_their_own_blocks() {
         ),
         // Written after the rows, the caption stays with them.
         ("<table><tr style='break-after:page'><td>C</td></tr><caption style='caption-side:bottom'>N</caption></table><p>Z</p>", "C N |Z"),
+        // A break after the first of two captions falls between them.
+        (
+            "<table style='caption-side:bottom'><caption style='break-after:page'>N</caption><caption>M</caption><tr><td>C</td></tr></table><p>Z</p>",
+            "C N |M Z",
+        ),
+        // An empty one between them doesn't use it up, and a break after the rows stays behind them all.
+        (
+            "<table style='caption-side:bottom'><tr style='break-after:page'><td>C</td></tr><caption style='break-after:page'>N</caption><caption></caption><caption>M</caption></table><p>Z</p>",
+            "C N |M |Z",
+        ),
     ] {
         assert_eq!(page_starts(html), order, "{html}");
     }
