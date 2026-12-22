@@ -3157,11 +3157,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         let [group] = column.groups.as_slice() else { return false };
+        let active = scene.focus.filter(|panel| group.panels.contains(panel)).or_else(|| group.active_panel());
         let closes = scene.config.close_button && column.panels().all(|panel| scene.permissions(panel).closable);
         !column.iconic
             && !group.minimized
             && !scene.config.floating_grip
-            && group.active_panel().is_some_and(|panel| scene.spec(panel).grid.is_some())
+            && active.is_some_and(|panel| scene.spec(panel).grid.is_some())
             && column.panels().all(|panel| scene.spec(panel).compact_window)
             && scene.sizes.stepped(column, &spec).is_some()
             && FloatingGroup::compact_band_holds_grip(ui, width, usize::from(closes), self.arrow_of(column) != ColumnArrow::Fixed)
