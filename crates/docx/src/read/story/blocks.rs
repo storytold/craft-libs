@@ -17,6 +17,7 @@ impl Reader<'_> {
                     // A framed drop-cap paragraph merges into the paragraph it starts.
                     if let Some(Block::Para(prev)) = out.last().map(|b| &**b)
                         && prev.props.drop_cap.is_some()
+                        && sc.capped != Some(prev.rev)
                         && prev.section.is_none()
                         && prev.text.len() <= 16
                         && p.props.drop_cap.is_none()
@@ -38,6 +39,7 @@ impl Reader<'_> {
                         }
                         first.append(p);
                         first.props = props;
+                        sc.capped = Some(first.rev);
                         out.push(para_block(first));
                         continue;
                     }

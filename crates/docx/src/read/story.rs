@@ -119,6 +119,9 @@ pub struct StoryCtx {
     pub in_hf: bool,
     /// Reading a table cell's paragraphs (not a text box inside one).
     in_cell: bool,
+    /// The paragraph a drop cap's frame was last merged into (its `rev`): it has the drop cap, but
+    /// is not a frame waiting for its text.
+    capped: Option<u64>,
 }
 
 /// Paragraph content under construction.
