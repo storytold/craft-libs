@@ -29,7 +29,7 @@ use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use egui::Ui;
 
 use crate::shortcuts::rows::AreaId;
-use crate::shortcuts::state::{DialogState, Env};
+use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::words::around_chord;
 use crate::shortcuts::{KeyboardPlace, Layout, keyboard, review, sets};
 
@@ -200,6 +200,9 @@ pub(super) fn recording_text(env: &Env<'_>, state: &DialogState) -> String {
         && let Some(pending) = &state.pending
     {
         return pending.chord.clone();
+    }
+    if let Some(recording) = state.recording.as_ref().filter(|recording| matches!(recording.target, Target::ClickCell { .. })) {
+        return if recording.too_many { words.up_to_three_inputs.as_str().to_owned() } else { words.press_a_button.as_str().to_owned() };
     }
     match waiting {
         Some((trigger, _)) => {

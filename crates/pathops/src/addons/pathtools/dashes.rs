@@ -66,32 +66,41 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
     }
     let whole_loop = sp.closed && runs.len() == 1 && !(fit && corner(start));
     let mut out = vec![];
+    let mut piece = vec![];
     for (p, segs) in runs {
-        let curves: Vec<CubicBez> = segs.iter().map(|&k| sp.segment(k)).collect();
         if !p {
+            let curves: Vec<CubicBez> = segs.iter().map(|&k| sp.segment(k)).collect();
             out.extend(from_cubics(&curves).map(|s| (s, Piece::Rest)));
             continue;
         }
-        let lens: Vec<f64> = curves.iter().map(|c| c.arclen(ACCURACY)).collect();
-        let len: f64 = lens.iter().sum();
+        let measured: Vec<_> = segs
+            .iter()
+            .map(|&k| {
+                let curve = sp.segment(k);
+                let length = curve.arclen(ACCURACY);
+                (curve, length)
+            })
+            .collect();
+        let len: f64 = measured.iter().map(|(_, length)| length).sum();
         if !(len.is_finite() && len > TINY) {
             continue;
         }
         let cuts = spans(len, spec, whole_loop, room.checked_sub(out.len())?)?;
         let mut cursor = 0;
         let mut from = 0.0;
-        let starts: Vec<f64> = lens
+        let starts: Vec<f64> = measured
             .iter()
-            .map(|l| {
+            .map(|(_, l)| {
                 let s = from;
                 from += l;
                 s
             })
             .collect();
         for (a, b, kind) in cuts {
-            let mut piece = vec![];
+            piece.clear();
             let mut j = cursor;
-            while let (Some(&s0), Some(&l), Some(c)) = (starts.get(j), lens.get(j), curves.get(j)) {
+            while let (Some(&s0), Some((c, l))) = (starts.get(j), measured.get(j)) {
+                let l = *l;
                 if s0 >= b - TINY {
                     break;
                 }

@@ -119,8 +119,9 @@ pub fn ellipse_with_anchors(r: Rect, n: u32) -> PathData {
             // From the left anchor (angle π). With y down, sin is negative just past π, so the next
             // anchor is above the centre: left, then top, then right, as `ellipse` runs.
             let a = PI + step * f64::from(i);
-            let p = Point::new(c.x + rx * a.cos(), c.y + ry * a.sin());
-            let d = Vec2::new(-rx * a.sin(), ry * a.cos()) * k;
+            let (cos, sin) = (a.cos(), a.sin());
+            let p = Point::new(c.x + rx * cos, c.y + ry * sin);
+            let d = Vec2::new(-rx * sin, ry * cos) * k;
             Anchor { p, h_in: p - d, h_out: p + d, kind: AnchorKind::Smooth }
         })
         .collect();
@@ -176,15 +177,6 @@ pub fn ellipse_arc(r: Rect, start: f64, end: f64, mode: EllipseMode) -> PathData
     let r = r.abs();
     let c = r.center();
     let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
-    // Screen y runs down: counterclockwise on screen is a falling y.
-    let at = |deg: f64| {
-        let t = deg.to_radians();
-        Point::new(c.x + rx * t.cos(), c.y - ry * t.sin())
-    };
-    let tangent = |deg: f64| {
-        let t = deg.to_radians();
-        Vec2::new(-rx * t.sin(), -ry * t.cos())
-    };
     let pieces = if span <= 90.0 {
         1
     } else if span <= 180.0 {
@@ -201,8 +193,11 @@ pub fn ellipse_arc(r: Rect, start: f64, end: f64, mode: EllipseMode) -> PathData
         anchors.push(Anchor::corner(c));
     }
     for i in 0..=pieces {
-        let a = start + step * f64::from(i);
-        let (p, d) = (at(a), tangent(a) * k);
+        let a = (start + step * f64::from(i)).to_radians();
+        let (cos, sin) = (a.cos(), a.sin());
+        // Screen y runs down: counterclockwise on screen is a falling y.
+        let p = Point::new(c.x + rx * cos, c.y - ry * sin);
+        let d = Vec2::new(-rx * sin, -ry * cos) * k;
         let h_in = if i == 0 { p } else { p - d };
         let h_out = if i == pieces { p } else { p + d };
         let kind = if i == 0 || i == pieces { AnchorKind::Corner } else { AnchorKind::Smooth };
@@ -438,11 +433,12 @@ pub fn polygon(center: Point, radius: f64, sides: u32, rotation_deg: f64) -> Pat
 /// Regular polygon with `sides` (≥ 3), bezier tangent `rounded` factor and deterministic
 /// `randomized` vertex jitter.
 pub fn polygon_configured(center: Point, radius: f64, sides: u32, rotation_deg: f64, rounded: f64, randomized: f64) -> PathData {
+    let rotation_deg = if rotation_deg.is_finite() { rotation_deg } else { 0.0 };
     if (!rounded.is_finite() || rounded.abs() < 1e-9) && (!randomized.is_finite() || randomized.abs() < 1e-9) {
         return polygon(center, radius, sides.clamp(3, 1000), rotation_deg);
     }
     let n = sides.clamp(3, 1000);
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = rotation_deg.to_radians();
     let rand_amt = if randomized.is_finite() { randomized.clamp(0.0, 10.0) } else { 0.0 };
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -472,11 +468,12 @@ pub fn star(center: Point, r1: f64, r2: f64, points: u32, rotation_deg: f64) -> 
 /// Star with `points` tips (≥ 2), outer radius `r1`, inner radius `r2`, bezier tangent `rounded`
 /// factor and deterministic `randomized` vertex jitter.
 pub fn star_configured(center: Point, r1: f64, r2: f64, points: u32, rotation_deg: f64, rounded: f64, randomized: f64) -> PathData {
+    let rotation_deg = if rotation_deg.is_finite() { rotation_deg } else { 0.0 };
     if (!rounded.is_finite() || rounded.abs() < 1e-9) && (!randomized.is_finite() || randomized.abs() < 1e-9) {
         return star(center, r1, r2, points.clamp(2, 1000), rotation_deg);
     }
     let n = points.clamp(2, 1000) * 2;
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = rotation_deg.to_radians();
     let rand_amt = if randomized.is_finite() { randomized.clamp(0.0, 10.0) } else { 0.0 };
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -718,15 +715,16 @@ impl CircularArc {
         let mut anchors = Vec::with_capacity(pieces as usize + 1);
         for i in 0..=pieces {
             let a = a0 + step * f64::from(i);
+            let (cos, sin) = (a.cos(), a.sin());
             let p = if i == 0 {
                 self.start
             } else if i == pieces {
                 self.end
             } else {
-                Point::new(self.center.x + self.radius * a.cos(), self.center.y + self.radius * a.sin())
+                Point::new(self.center.x + self.radius * cos, self.center.y + self.radius * sin)
             };
             // The handle along the tangent the way the arc runs.
-            let d = Vec2::new(-a.sin(), a.cos()) * (self.radius * k);
+            let d = Vec2::new(-sin, cos) * (self.radius * k);
             let h_in = if i == 0 { p } else { p - d };
             let h_out = if i == pieces { p } else { p + d };
             let kind = if i == 0 || i == pieces { AnchorKind::Corner } else { AnchorKind::Smooth };
@@ -779,10 +777,11 @@ pub fn spiral(center: Point, radius: f64, decay_percent: f64, segments: u32, clo
     let mut r = radius;
     for i in 0..=segments {
         let a = dir * (i as f64) * PI / 2.0;
-        let p = Point::new(center.x + r * a.cos(), center.y + r * a.sin());
+        let (cos, sin) = (a.cos(), a.sin());
+        let p = Point::new(center.x + r * cos, center.y + r * sin);
         // The spiral's derivative by the angle turned: the radius changes along the radial
         // direction while the point turns along the circle's tangent.
-        let d = Vec2::new(a.cos(), a.sin()) * (r * k) + Vec2::new(-a.sin(), a.cos()) * (r * dir);
+        let d = Vec2::new(cos, sin) * (r * k) + Vec2::new(-sin, cos) * (r * dir);
         let h_in = p - d * inner;
         let h_out = p + d * outer;
         anchors.push(Anchor { p, h_in: if i == 0 { p } else { h_in }, h_out: if i == segments { p } else { h_out }, kind: AnchorKind::Smooth });
@@ -813,7 +812,8 @@ pub fn spiral_configured(center: Point, radius: f64, turns: f64, divergence: f64
         let theta = u * total_angle;
         let f = if u <= 0.0 { 0.0 } else { u.powf(div) };
         let r = r_inner + (r_outer - r_inner) * f;
-        let p = Point::new(center.x + r * theta.cos(), center.y + r * theta.sin());
+        let (cos, sin) = (theta.cos(), theta.sin());
+        let p = Point::new(center.x + r * cos, center.y + r * sin);
         let dr_du = if u > 1e-9 {
             (r_outer - r_inner) * div * u.powf(div - 1.0)
         } else if (div - 1.0).abs() < 1e-9 {
@@ -821,8 +821,8 @@ pub fn spiral_configured(center: Point, radius: f64, turns: f64, divergence: f64
         } else {
             0.0
         };
-        let dx_du = dr_du * theta.cos() - r * theta.sin() * total_angle;
-        let dy_du = dr_du * theta.sin() + r * theta.cos() * total_angle;
+        let dx_du = dr_du * cos - r * sin * total_angle;
+        let dy_du = dr_du * sin + r * cos * total_angle;
         let d = Vec2::new(dx_du, dy_du) * (k / (steps as f64));
         let h_in = if i == 0 { p } else { p - d };
         let h_out = if i == steps { p } else { p + d };
@@ -983,11 +983,29 @@ pub fn polar_grid(r: Rect, (concentric, c_skew): (u32, f64), (radial, r_skew): (
             None => out.push(e),
         }
     }
+    // Solve in unit-circle coordinates so the same rays stay well conditioned for thin ellipses.
+    // The outer ellipse uses this exact four-cubic geometry, scaled independently on each axis.
+    let unit = ellipse(Rect::new(-1.0, -1.0, 1.0, 1.0));
+    let outer = &unit.subpaths[0];
     // No dividers at 0 (the loop never divides by it).
     for i in 0..radial {
         // The turn runs clockwise on screen: clockwise of the top is toward its start.
         let a = -PI / 2.0 + TAU * skewed(i as f64 / radial as f64, -r_skew);
-        out.push(line(c, Point::new(c.x + r.width() / 2.0 * a.cos(), c.y + r.height() / 2.0 * a.sin())));
+        let direction = Vec2::new(a.cos(), a.sin());
+        let segment = ((a + PI).rem_euclid(TAU) / (PI / 2.0)) as usize;
+        let curve = outer.segment(segment.min(3));
+        use kurbo::ParamCurve as _;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..48 {
+            let mid = (lo + hi) / 2.0;
+            if direction.cross(curve.eval(mid).to_vec2()) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let tip = curve.eval((lo + hi) / 2.0);
+        out.push(line(c, Point::new(c.x + r.width() / 2.0 * tip.x, c.y + r.height() / 2.0 * tip.y)));
     }
     out
 }
@@ -1710,8 +1728,10 @@ mod tests {
         assert!(rect_slice.is_closed() && rect_slice.subpaths[0].anchors[0].p == r.center());
 
         // Polygon and Star with rounded and randomized, and unconfigured parity
-        assert_eq!(polygon_configured(Point::ZERO, 50.0, 6, 0.0, 0.0, 0.0), polygon(Point::ZERO, 50.0, 6, 0.0));
-        assert_eq!(star_configured(Point::ZERO, 50.0, 25.0, 5, 0.0, 0.0, 0.0), star(Point::ZERO, 50.0, 25.0, 5, 0.0));
+        for rotation in [0.0, 30.0] {
+            assert_eq!(polygon_configured(Point::ZERO, 50.0, 6, rotation, 0.0, 0.0), polygon(Point::ZERO, 50.0, 6, rotation));
+            assert_eq!(star_configured(Point::ZERO, 50.0, 25.0, 5, rotation, 0.0, 0.0), star(Point::ZERO, 50.0, 25.0, 5, rotation));
+        }
         let poly_round = polygon_configured(Point::ZERO, 50.0, 6, 0.0, 0.5, 0.1);
         assert_eq!(poly_round.anchor_count(), 6);
         assert!(poly_round.subpaths[0].anchors.iter().all(|a| a.has_in() && a.has_out()));
@@ -1725,6 +1745,22 @@ mod tests {
         // 3D Box
         let b3d = box3d(r, 30.0, 35.0, 0.0, true, true, true);
         assert!(!b3d.subpaths.is_empty() && b3d.subpaths.iter().all(|s| s.closed && s.anchors.len() == 4));
+    }
+
+    #[test]
+    fn configured_polygon_and_star_treat_non_finite_rotation_as_zero() {
+        for (rounded, randomized) in [(0.0, 0.0), (f64::NAN, f64::INFINITY), (0.5, 0.25)] {
+            let polygon_at = |rotation| polygon_configured(Point::ZERO, 50.0, 6, rotation, rounded, randomized);
+            let star_at = |rotation| star_configured(Point::ZERO, 50.0, 25.0, 5, rotation, rounded, randomized);
+            let zero_polygon = polygon_at(0.0);
+            let zero_star = star_at(0.0);
+            for rotation in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(polygon_at(rotation), zero_polygon, "polygon rotation: {rotation}");
+                assert_eq!(star_at(rotation), zero_star, "star rotation: {rotation}");
+            }
+            assert_ne!(polygon_at(30.0), zero_polygon);
+            assert_ne!(star_at(30.0), zero_star);
+        }
     }
 
     /// Rounded with no Randomize still builds the rounded contour, for stars and polygons alike.

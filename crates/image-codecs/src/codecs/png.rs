@@ -1435,21 +1435,25 @@ fn start<W: Write>(
     {
         info.icc_profile = Some(std::borrow::Cow::Borrowed(icc.as_slice()));
     }
-    if opts.embed_metadata {
-        if let Some(exif) = &meta.exif {
-            // The pixels are written as they are shown: never let a viewer rotate them again.
-            info.exif_metadata = Some(crate::resolution::export_exif(exif, meta.dpi));
-        }
-        if let Some((x, y)) = meta.dpi
-            && x > 0.0
-            && y > 0.0
-        {
-            info.pixel_dims = Some(png::PixelDimensions {
-                xppu: (x / METERS_PER_INCH).round() as u32,
-                yppu: (y / METERS_PER_INCH).round() as u32,
-                unit: png::Unit::Meter,
-            });
-        }
+    if opts.embed_metadata
+        && let Some(exif) = &meta.exif
+    {
+        // The pixels are written as they are shown: never let a viewer rotate them again.
+        info.exif_metadata = Some(crate::resolution::export_exif(exif, meta.dpi));
+    }
+    // The resolution is written whenever it is known, with or without the other metadata.
+    if let Some((x, y)) = meta.dpi
+        && x.is_finite()
+        && y.is_finite()
+        && x > 0.0
+        && y > 0.0
+    {
+        info.pixel_dims = Some(png::PixelDimensions {
+            // A tiny positive DPI still gets 1 pixel per metre: a zero axis makes a reader drop both.
+            xppu: ((x / METERS_PER_INCH).round() as u32).max(1),
+            yppu: ((y / METERS_PER_INCH).round() as u32).max(1),
+            unit: png::Unit::Meter,
+        });
     }
     let mut encoder = png::Encoder::with_info(out, info).map_err(|e| CodecError::encode(F, e))?;
     encoder.set_compression(match opts.png_compression {
@@ -1923,6 +1927,20 @@ pub fn encode_indexed(
     dpi: Option<(f32, f32)>,
     stereo: Option<PngStereo>,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_indexed_with_icc((width, height), indices, palette, transparent, dpi, stereo, None)
+}
+
+/// Like [`crate::encode_png_indexed`], with `(width, height)` and an optional RGB ICC profile
+/// describing the palette colours (`iCCP`, PNG Third Edition §11.3.2.3). `None` omits the profile.
+pub fn encode_indexed_with_icc(
+    (width, height): (u32, u32),
+    indices: &[u8],
+    palette: &[[u8; 3]],
+    transparent: Option<u8>,
+    dpi: Option<(f32, f32)>,
+    stereo: Option<PngStereo>,
+    icc: Option<&[u8]>,
+) -> Result<Vec<u8>, CodecError> {
     if width == 0 || height == 0 || indices.len() != width as usize * height as usize {
         return Err(CodecError::InvalidImage("index data does not match the size".into()));
     }
@@ -1932,6 +1950,7 @@ pub fn encode_indexed(
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Indexed;
     info.bit_depth = png::BitDepth::Eight;
+    info.icc_profile = icc.map(std::borrow::Cow::Borrowed);
     info.palette = Some(palette.iter().flatten().copied().collect::<Vec<u8>>().into());
     if let Some(t) = transparent.filter(|&t| usize::from(t) < palette.len()) {
         let mut trns = vec![255u8; usize::from(t) + 1];
@@ -1945,8 +1964,9 @@ pub fn encode_indexed(
         && y > 0.0
     {
         info.pixel_dims = Some(png::PixelDimensions {
-            xppu: (x / METERS_PER_INCH).round() as u32,
-            yppu: (y / METERS_PER_INCH).round() as u32,
+            // A tiny positive DPI still gets 1 pixel per metre: a zero axis makes a reader drop both.
+            xppu: ((x / METERS_PER_INCH).round() as u32).max(1),
+            yppu: ((y / METERS_PER_INCH).round() as u32).max(1),
             unit: png::Unit::Meter,
         });
     }
@@ -2229,6 +2249,24 @@ mod indexed_tests {
         assert_eq!(px.data()[11], 0, "transparent entry");
         assert!(encode_indexed(3, 2, &[9; 6], &pal, None, None, None).is_err());
         assert!(encode_indexed(3, 3, &idx, &pal, None, None, None).is_err());
+    }
+
+    #[test]
+    fn png8_preserves_the_profile_and_palette_metadata() {
+        let pal = [[16, 32, 48], [64, 80, 96]];
+        let idx = [0, 1];
+        let dpi = Some((144.0, 72.0));
+        let profile = b"synthetic palette profile\0\x80";
+        let write = |icc| encode_indexed_with_icc((2, 1), &idx, &pal, Some(1), dpi, None, icc).unwrap();
+        assert_eq!(write(None), encode_indexed(2, 1, &idx, &pal, Some(1), dpi, None).unwrap());
+
+        let bytes = write(Some(profile.as_slice()));
+        let reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+        assert_eq!(reader.info().icc_profile.as_deref(), Some(profile.as_slice()));
+        assert_eq!(palette(&bytes).unwrap(), Some(PngPalette { colors: pal.to_vec(), transparent: Some(1) }));
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(dims.unit, png::Unit::Meter);
+        assert_eq!(Some((dpi_of_ppm(dims.xppu), dpi_of_ppm(dims.yppu))), dpi);
     }
 
     fn png(color: png::ColorType, trns: Option<&[u8]>) -> Vec<u8> {

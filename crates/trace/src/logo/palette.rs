@@ -21,12 +21,14 @@ fn rgb255(p: &Px) -> [f64; 3] {
 }
 
 /// Opaque pixels whose 3×3 neighbourhood is uniform (variance below `max_var`): edge pixels, which
-/// are blends, do not get a vote.
-fn solid_pixels(pix: &[Px], w: usize, h: usize, max_var: f64) -> Vec<[f64; 3]> {
+/// are blends, do not get a vote. Also report whether any opaque 3×3 neighbourhood exists,
+/// even if its colours vary too much to be solid.
+fn solid_pixels(pix: &[Px], w: usize, h: usize, max_var: f64) -> (Vec<[f64; 3]>, bool) {
     let mut out = Vec::new();
     if w < 3 || h < 3 {
-        return pix.iter().filter(|p| p[3] > 0.98).map(rgb255).collect();
+        return (pix.iter().filter(|p| p[3] > 0.98).map(rgb255).collect(), false);
     }
+    let mut has_opaque_neighbourhood = false;
     for y in 1..h - 1 {
         for x in 1..w - 1 {
             let Some(c) = pix.get(y * w + x) else { continue };
@@ -52,13 +54,14 @@ fn solid_pixels(pix: &[Px], w: usize, h: usize, max_var: f64) -> Vec<[f64; 3]> {
             if !opaque || cnt < 9.0 {
                 continue;
             }
+            has_opaque_neighbourhood = true;
             let var: f64 = (0..3).map(|k| s2[k] / cnt - (s[k] / cnt).powi(2)).sum();
             if var < max_var {
                 out.push(rgb255(c));
             }
         }
     }
-    out
+    (out, has_opaque_neighbourhood)
 }
 
 fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -76,8 +79,13 @@ impl Lcg {
 fn kmeans(px: &[[f64; 3]], k: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<usize>, f64) {
     let mut rng = Lcg(seed);
     let mut c: Vec<[f64; 3]> = vec![px[(rng.next() * px.len() as f64) as usize % px.len()]];
+    let mut d = if k > 1 { vec![f64::MAX; px.len()] } else { Vec::new() };
     while c.len() < k {
-        let d: Vec<f64> = px.iter().map(|p| c.iter().map(|q| dist2(*p, *q)).fold(f64::MAX, f64::min)).collect();
+        // Existing nearest distances can only shrink when the latest center is added.
+        let latest = c[c.len() - 1];
+        for (point, nearest) in px.iter().zip(&mut d) {
+            *nearest = nearest.min(dist2(*point, latest));
+        }
         let total: f64 = d.iter().sum();
         if total <= 0.0 {
             break;
@@ -93,13 +101,17 @@ fn kmeans(px: &[[f64; 3]], k: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<usize>, f
         }
         c.push(px[pick]);
     }
+    drop(d);
     let mut lab = vec![0usize; px.len()];
+    let mut sum = vec![[0.0f64; 3]; c.len()];
+    let mut cnt = vec![0usize; c.len()];
     for _ in 0..30 {
         for (i, p) in px.iter().enumerate() {
-            lab[i] = (0..c.len()).min_by(|&a, &b| dist2(*p, c[a]).total_cmp(&dist2(*p, c[b]))).unwrap_or(0);
+            lab[i] =
+                c.iter().enumerate().map(|(index, center)| (index, dist2(*p, *center))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |entry| entry.0);
         }
-        let mut sum = vec![[0.0f64; 3]; c.len()];
-        let mut cnt = vec![0usize; c.len()];
+        sum.fill([0.0; 3]);
+        cnt.fill(0);
         for (p, &l) in px.iter().zip(&lab) {
             for j in 0..3 {
                 sum[l][j] += p[j];
@@ -124,7 +136,7 @@ fn kmeans(px: &[[f64; 3]], k: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<usize>, f
 /// tens of thousands of paper and is cut as noise. Where the solid pixels give no colour, the
 /// colours are read from the strokes' cores instead ([`line_art_palette`]).
 pub(crate) fn auto_palette(pix: &[Px], w: usize, h: usize, max_colors: usize) -> Vec<[u8; 3]> {
-    let mut px = solid_pixels(pix, w, h, 20.0);
+    let (mut px, _) = solid_pixels(pix, w, h, 20.0);
     if px.len() < max_colors.max(2) * 20 {
         px = pix.iter().filter(|p| p[3] > 0.9).map(rgb255).collect();
     }
@@ -426,13 +438,55 @@ pub(crate) fn unexplained_colours(pix: &[Px], w: usize, h: usize, residual: &[f3
 /// Share of solid pixels within a small colour distance of a palette colour (white included).
 /// About 1.0 for flat-colour art; far lower for gradients, shading and photos.
 pub(crate) fn flat_fraction(pix: &[Px], w: usize, h: usize, palette: &[[u8; 3]]) -> f64 {
-    let px = solid_pixels(pix, w, h, 60.0);
+    let (px, has_opaque_neighbourhood) = solid_pixels(pix, w, h, 60.0);
+    let mut pal: Vec<[f64; 3]> = palette.iter().map(|c| c.map(f64::from)).collect();
+    pal.push([255.0, 255.0, 255.0]);
+    let matches_palette = |p| pal.iter().any(|q| dist2(p, *q) < 22.0 * 22.0);
+    // Thin artwork on transparency may have opaque strokes but no opaque 3×3 neighbourhood.
+    // Require a locally uniform run as well as matching the palette. A gradient can have every
+    // pixel represented by a palette colour without any flat run of ink.
+    // A textured or shaded opaque region still needs solid samples to qualify.
+    if px.is_empty() && !has_opaque_neighbourhood {
+        let (mut opaque, mut flat) = (0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                let Some(p) = pix.get(y * w + x).filter(|p| p[3] > 0.98) else { continue };
+                opaque += 1;
+                let c = rgb255(p);
+                if !matches_palette(c) {
+                    continue;
+                }
+                let mut neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
+                    .flat_map(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |xx| (xx, yy)))
+                    .filter(|&(xx, yy)| (xx, yy) != (x, y))
+                    .filter_map(|(xx, yy)| pix.get(yy * w + xx).filter(|p| p[3] > 0.98))
+                    .peekable();
+                // Recover the source RGB samples before comparing, so premultiplication's
+                // floating-point rounding is tolerated without accepting a gradual ink ramp.
+                let ink = c.map(f64::round);
+                let same_ink = |q| rgb255(q).map(f64::round) == ink;
+                let flat_at = |xx: isize, yy: isize| {
+                    let (Ok(xx), Ok(yy)) = (usize::try_from(xx), usize::try_from(yy)) else { return false };
+                    xx < w && yy < h && pix.get(yy * w + xx).is_some_and(|q| q[3] > 0.98 && same_ink(q))
+                };
+                // Adjacent flat strokes may have different colours. A run of three matching
+                // pixels in any direction still supplies a solid sample along the stroke.
+                let flat_run = || {
+                    [(1, 0), (0, 1), (1, 1), (1, -1)]
+                        .into_iter()
+                        .any(|(dx, dy)| (-2..=0).any(|start| (start..start + 3).all(|k| flat_at(x as isize + dx * k, y as isize + dy * k))))
+                };
+                if (neighbours.peek().is_some() && neighbours.all(same_ink)) || flat_run() {
+                    flat += 1;
+                }
+            }
+        }
+        return if opaque > 0 { flat as f64 / opaque as f64 } else { 0.0 };
+    }
     if px.is_empty() {
         return 0.0;
     }
-    let mut pal: Vec<[f64; 3]> = palette.iter().map(|c| c.map(f64::from)).collect();
-    pal.push([255.0, 255.0, 255.0]);
-    let near = px.iter().filter(|p| pal.iter().any(|q| dist2(**p, *q) < 22.0 * 22.0)).count();
+    let near = px.iter().filter(|p| matches_palette(**p)).count();
     near as f64 / px.len() as f64
 }
 
@@ -494,6 +548,70 @@ mod tests {
         let pix = blocks(64, 16, |x, _| [(x * 4) as u8, 255 - (x * 4) as u8, 128, 255]);
         let pal = auto_palette(&pix, 64, 16, 6);
         assert!(flat_fraction(&pix, 64, 16, &pal) < 0.93, "gradient scored flat");
+    }
+
+    #[test]
+    fn thin_opaque_strokes_on_transparency_count_as_flat_art() {
+        for width in [1, 2] {
+            let pix = blocks(24, 24, |x, y| if (8..8 + width).contains(&x) && (3..21).contains(&y) { [30, 90, 200, 255] } else { [0, 0, 0, 0] });
+            let pal = auto_palette(&pix, 24, 24, 6);
+            assert_eq!(pal, vec![[30, 90, 200]]);
+            assert!(flat_fraction(&pix, 24, 24, &pal) > 0.99);
+        }
+    }
+
+    #[test]
+    fn thin_gradients_are_not_flat_even_when_each_colour_is_in_the_palette() {
+        for step in [1, 3, 7, 24] {
+            let palette: Vec<[u8; 3]> = (0..8).map(|i| [24 + step * i, 80, 160]).collect();
+            for width in [1, 2] {
+                let pix = blocks(24, 24, |x, y| {
+                    if (8..16).contains(&x) && (10..10 + width).contains(&y) {
+                        let [r, g, b] = palette[x - 8];
+                        [r, g, b, 255]
+                    } else {
+                        [0, 0, 0, 0]
+                    }
+                });
+                assert_eq!(flat_fraction(&pix, 24, 24, &palette), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_opaque_pixels_do_not_provide_flat_stroke_samples() {
+        let pix = blocks(24, 24, |x, y| if x % 4 == 0 && y % 4 == 0 { [30, 90, 200, 255] } else { [0, 0, 0, 0] });
+        assert_eq!(flat_fraction(&pix, 24, 24, &[[30, 90, 200]]), 0.0);
+    }
+
+    #[test]
+    fn very_small_flat_images_keep_their_original_samples() {
+        let palette = [[30, 90, 200], [210, 40, 50]];
+        let pix = blocks(2, 2, |x, _| {
+            let [r, g, b] = palette[x];
+            [r, g, b, 255]
+        });
+        assert_eq!(flat_fraction(&pix, 2, 2, &palette), 1.0);
+    }
+
+    #[test]
+    fn adjacent_thin_strokes_of_different_flat_colours_remain_flat_art() {
+        let palette = [[30, 90, 200], [210, 40, 50]];
+        let pix = blocks(24, 24, |x, y| {
+            if (8..10).contains(&x) && (3..21).contains(&y) {
+                let [r, g, b] = palette[x - 8];
+                [r, g, b, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        assert!(flat_fraction(&pix, 24, 24, &palette) > 0.99);
+    }
+
+    #[test]
+    fn textured_opaque_regions_without_solid_samples_are_not_flat() {
+        let pix = blocks(24, 24, |x, y| if (x + y) % 2 == 0 { [30, 90, 200, 255] } else { [210, 40, 50, 255] });
+        assert_eq!(flat_fraction(&pix, 24, 24, &[[30, 90, 200], [210, 40, 50]]), 0.0);
     }
 
     #[test]

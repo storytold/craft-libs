@@ -341,6 +341,8 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     }
     if let Some(s) = p.shading {
         w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &s.hex())]);
+    } else if p.shading_auto {
+        w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]);
     }
     write_tabs(w, p);
     write_text_flow(w, p);
@@ -715,11 +717,23 @@ fn trpr_inner(w: &mut W, r: &RowProps) {
     }
 }
 
-/// `w:tcPr`, with a tracked change last as for [`tblpr`].
-pub fn tcpr(w: &mut W, c: &CellProps, changes: &TableChanges) {
+/// `w:tcPr`, with a tracked change last as for [`tblpr`], after a tracked merge or split of the
+/// cell (`merge`: the attributes of its revision).
+pub fn tcpr(w: &mut W, c: &CellProps, changes: &TableChanges, merge: Option<&ChangeAttrs>) {
     w.open("w:tcPr", &[]);
     tcpr_inner(w, c);
     changes.write_structure(w, "w:cellIns", "w:cellDel");
+    if let (Some(a), Some(m)) = (merge, &c.merge_change) {
+        // In the order Word for Windows writes them.
+        let mut a = a.clone();
+        if let Some(v) = m.v_merge_orig {
+            a.push(("w:vMergeOrig", v.ooxml().into()));
+        }
+        if let Some(v) = m.v_merge {
+            a.push(("w:vMerge", v.ooxml().into()));
+        }
+        empty_change(w, "w:cellMerge", &a);
+    }
     if let (Some(a), Some(ch)) = (&changes.format, &c.fmt_change) {
         change_el(w, "w:tcPrChange", "w:tcPr", a, |w| tcpr_inner(w, &ch.old));
     }

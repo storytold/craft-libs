@@ -264,6 +264,10 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     /// The Default Colours button's name; without it there is no button.
     #[prop(into)]
     default_button: Option<Label>,
+    /// The front and back colours of the Default Colours button's glyph. A missing colour draws a No Color mark.
+    /// Without this prop, the glyph shows the traditional black square over white.
+    #[prop]
+    default_button_colors: Option<[Option<Srgba>; 2]>,
     /// Whether a double-click or Enter opens the popup; off, the pair is in host-picker mode.
     #[prop]
     popover: bool,
@@ -316,6 +320,7 @@ impl<'a> SwatchPair<'a, ()> {
             active,
             swap_button: None,
             default_button: None,
+            default_button_colors: None,
             popover: true,
             click_activates: true,
             frame_active: false,
@@ -347,6 +352,7 @@ impl<'a> SwatchPair<'a, ()> {
             active: self.active,
             swap_button: self.swap_button,
             default_button: self.default_button,
+            default_button_colors: self.default_button_colors,
             popover: self.popover,
             click_activates: self.click_activates,
             frame_active: self.frame_active,
@@ -465,6 +471,16 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     }
 }
 
+/// The side of one well of a pair: the large icon size.
+pub fn well_side(tokens: &UiTokens) -> f32 {
+    tokens.size.icon.lg
+}
+
+/// The corners of a pair's wells: half the side when the theme's wells are `round`, else `square`.
+pub fn well_radius(tokens: &UiTokens, round: bool, square: CornerRadius) -> CornerRadius {
+    if round { UiTokens::corner(well_side(tokens) / 2.0) } else { square }
+}
+
 impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
     const ROLE: Role = Role::GROUP;
 
@@ -473,9 +489,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
 
     fn style(cx: &StyleCx<'_>, _: SwatchPairStyleKey<P>) -> SwatchPairStyle {
         let colors = &cx.tokens.color;
-        let well = cx.tokens.size.icon.lg;
+        let well = well_side(cx.tokens);
         let round = cx.tokens.shape.wells == WellShape::Round;
-        let radius = if round { UiTokens::corner(well / 2.0) } else { SwatchMetrics::of(cx).radius };
+        let radius = well_radius(cx.tokens, round, SwatchMetrics::of(cx).radius);
         SwatchPairStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -738,7 +754,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         }
         // The buttons' glyphs keep the control size whatever glyph role the pair's scope sets (a tool rail's).
         if let Some(name) = self.default_button.clone() {
-            ui.face(DEFAULT, IconButton::new(IconSpec::glyph(&PairGlyph::Defaults)).label(name).glyphs(GlyphRole::Control));
+            let colors = self.default_button_colors.unwrap_or([Some(Srgba::BLACK), Some(Srgba::WHITE)]);
+            let glyph = PairGlyph::Defaults(colors);
+            ui.face(DEFAULT, IconButton::new(IconSpec::glyph(&glyph)).label(name).glyphs(GlyphRole::Control));
         }
         if let Some(name) = self.swap_button.clone() {
             ui.face(SWAP, IconButton::new(IconSpec::glyph(&PairGlyph::Swap)).label(name).glyphs(GlyphRole::Control));
@@ -839,17 +857,17 @@ fn outline(at: Rect, style: &SwatchPairStyle) -> PaintShape {
 /// with it.
 #[derive(Clone, Copy, craft_ui::contract::MemoProps)]
 enum PairGlyph {
-    /// Default colours: a black square over a white one, as the wells stand.
-    Defaults,
+    /// Default colours: overlapping front and back squares, as the wells stand.
+    Defaults([Option<Srgba>; 2]),
     /// Swap colours: a shaft curving from the primary well's place to the secondary one's, with a head at each end.
     Swap,
 }
 
 /// The side of a pair glyph's grid, in units.
 const GRID: f32 = 13.0;
-/// Defaults: the black square's start-top corner and the white square's, and the side of each.
-const BLACK_AT: f32 = 1.0;
-const WHITE_AT: f32 = 5.0;
+/// Defaults: the front and back squares' start-top corners, and the side of each.
+const FRONT_AT: f32 = 1.0;
+const BACK_AT: f32 = 5.0;
 const SQUARE: f32 = 7.0;
 /// Swap: the shaft's ends and its control point (it leaves the start across and ends going down), and each head's
 /// length and half width.
@@ -870,21 +888,28 @@ impl Glyph for PairGlyph {
         let unit = rect.width() / GRID;
         let at = |x: f32, y: f32| rect.min + vec2(if mirrored { GRID - x } else { x }, y) * unit;
         match self {
-            PairGlyph::Defaults => {
+            PairGlyph::Defaults([front, back]) => {
                 let square = |from: f32, to: f32| Rect::from_two_pos(at(from, from), at(to, to));
                 let corner = CornerRadius::from(unit);
                 let edge = Stroke::new(tokens.stroke.thin, color);
-                let black = square(BLACK_AT, BLACK_AT + SQUARE);
-                // The white square shows only outside the black one and a unit's gap round it: two strips, each
+                let draw_square = |painter: &Painter, rect: Rect, paint: Option<Srgba>| {
+                    painter.rect(rect, corner, paint.map_or(Color32::TRANSPARENT, Color32::from), edge, StrokeKind::Inside);
+                    if paint.is_none() {
+                        let points = if mirrored { [rect.right_bottom(), rect.left_top()] } else { [rect.left_bottom(), rect.right_top()] };
+                        painter.line_segment(points, edge);
+                    }
+                };
+                let front_rect = square(FRONT_AT, FRONT_AT + SQUARE);
+                // The back square shows only outside the front one and a unit's gap round it: two strips, each
                 // painted through a clip, so its outline runs along its outer sides only.
-                let clear = BLACK_AT + SQUARE + 1.0;
-                let white = square(WHITE_AT, WHITE_AT + SQUARE);
+                let clear = FRONT_AT + SQUARE + 1.0;
+                let back_rect = square(BACK_AT, BACK_AT + SQUARE);
                 let strips = [Rect::from_two_pos(at(clear, 0.0), at(GRID, GRID)), Rect::from_two_pos(at(0.0, clear), at(clear, GRID))];
                 for strip in strips {
                     let painter = painter.with_clip_rect(strip);
-                    painter.rect(white, corner, Color32::from(Srgba::WHITE), edge, StrokeKind::Inside);
+                    draw_square(&painter, back_rect, *back);
                 }
-                painter.rect(black, corner, Color32::from(Srgba::BLACK), edge, StrokeKind::Inside);
+                draw_square(painter, front_rect, *front);
             }
             PairGlyph::Swap => {
                 let point = |(x, y): (f32, f32)| pos2(x, y);

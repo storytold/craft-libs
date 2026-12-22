@@ -17,8 +17,11 @@ pub const MAX_LICENSE_BYTES: u64 = 1 << 20;
 pub const MAJOR_VERSION: u32 = 1;
 /// The source ID of Google Fonts, and of every format 1.0 index.
 pub const GOOGLE_FONTS: &str = "google/fonts";
-/// The licences that allow redistribution. Families under any other are left out.
-pub const LICENSES: [&str; 3] = ["OFL", "APACHE2", "UFL"];
+/// The largest archive a file may be unpacked from.
+pub const MAX_ARCHIVE_BYTES: u64 = 512 << 20;
+/// The licences this crate knows, each allowing redistribution. A built-in source's family under
+/// another licence is kept, its value shown as written; a user's or a host's is left out.
+pub const LICENSES: [&str; 8] = ["OFL", "APACHE2", "UFL", "MIT", "CC0", "CC-BY", "BITSTREAM-VERA", "DEJAVU"];
 
 /// Why an index can't be used.
 #[derive(Debug, thiserror::Error)]
@@ -152,6 +155,27 @@ pub struct FontFile {
     /// The commit or tag of `repo`, when not the family's.
     #[serde(default, rename = "ref")]
     pub git_ref: Option<String>,
+    /// Format 1.3: URL templates that replace the family's or the source's for this file.
+    #[serde(default)]
+    pub file_urls: Vec<String>,
+    /// Format 1.3: the archive holding the file, for one with no URL of its own upstream.
+    #[serde(default)]
+    pub archive: Option<ArchiveMember>,
+}
+
+/// Format 1.3: a file inside an archive (a release's zip): the archive is downloaded, checked
+/// against its sha256, and the member unpacked.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ArchiveMember {
+    /// The archive's https URL.
+    pub url: String,
+    /// The archive's sha256, 64 lowercase hex characters.
+    pub sha256: String,
+    /// The archive's bytes, when the index knows them.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// The file's path in the archive.
+    pub member: String,
 }
 
 fn normal() -> String {
@@ -196,7 +220,7 @@ impl FontFile {
     }
 }
 
-/// A family's licence file.
+/// A family's licence file, or another text file that comes with its fonts.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LicenseFile {
     /// Path in its repository.
@@ -211,6 +235,15 @@ pub struct LicenseFile {
     /// The commit or tag of `repo`, when not the family's.
     #[serde(default, rename = "ref")]
     pub git_ref: Option<String>,
+    /// Format 1.3: what an extra file is (`fontlog`, `authors`); none for a licence or NOTICE.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Format 1.3: URL templates that replace the family's or the source's for this file.
+    #[serde(default)]
+    pub file_urls: Vec<String>,
+    /// Format 1.3: the archive holding the file.
+    #[serde(default)]
+    pub archive: Option<ArchiveMember>,
 }
 
 impl LicenseFile {
@@ -243,9 +276,12 @@ pub struct Family {
     /// ISO 15924 codes.
     #[serde(default)]
     pub scripts: Vec<String>,
-    /// `OFL`, `APACHE2` or `UFL`.
+    /// One of [`LICENSES`], or, from a built-in source, another licence's ID as the index writes it.
     #[serde(default)]
     pub license: String,
+    /// Format 1.3: the licence as an SPDX expression (`OFL-1.1`).
+    #[serde(default)]
+    pub license_spdx: Option<String>,
     /// Format 1.0: the licence file in google/fonts, beside the font files.
     #[serde(default)]
     pub license_path: Option<String>,
@@ -268,6 +304,10 @@ pub struct Family {
     /// Format 1.2: an Apache family's `NOTICE` file, located like the licence file.
     #[serde(default)]
     pub notice_file: Option<LicenseFile>,
+    /// Format 1.3: other text files that come with the fonts (FONTLOG, AUTHORS), located like
+    /// the licence file.
+    #[serde(default)]
+    pub extra_files: Vec<LicenseFile>,
     /// Format 1.2: where the family is developed.
     #[serde(default)]
     pub upstream: Option<String>,
@@ -277,6 +317,9 @@ pub struct Family {
     /// The commit or tag of `repo`, when not the source's.
     #[serde(default, rename = "ref")]
     pub git_ref: Option<String>,
+    /// Format 1.3: URL templates that replace the source's for the family's files.
+    #[serde(default)]
+    pub file_urls: Vec<String>,
     /// The font files, sorted by path.
     pub files: Vec<FontFile>,
     #[serde(skip)]
@@ -454,6 +497,29 @@ pub struct SourceProblem {
     pub name: String,
     /// What went wrong.
     pub error: String,
+    /// Which kind of problem it is, so a host can word it in the user's language.
+    pub kind: ProblemKind,
+}
+
+/// What a [`SourceProblem`] is about. A host words each kind in its own language and falls back
+/// to [`SourceProblem::error`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProblemKind {
+    /// A source's index couldn't be loaded.
+    #[default]
+    Source,
+    /// The signed record of the latest font list couldn't be fetched (offline, or the sources
+    /// are down). The list in use is the last accepted one, dated [`Index::issued`].
+    Unreachable,
+    /// A signature, its key or the record's contents failed the check. The list in use is kept.
+    NotVerified,
+    /// The record is older than the list in use, so it was refused as a rollback.
+    Rollback,
+    /// The newest list is in a format this app doesn't read: the app needs an update.
+    NeedsNewerApp,
+    /// The newer list couldn't be downloaded in full, or the saved one is incomplete.
+    Incomplete,
 }
 
 pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, BTreeMap<String, Sample>, Vec<Family>);
@@ -465,6 +531,7 @@ pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, BTreeMap<String,
 pub struct Index {
     sources: Vec<FontSource>,
     problems: Vec<SourceProblem>,
+    issued: Option<u64>,
     languages: Vec<Language>,
     scripts: Vec<Script>,
     samples: BTreeMap<String, Sample>,
@@ -550,6 +617,19 @@ impl Index {
         self
     }
 
+    /// The index dated `issued`, in Unix seconds: when the signed record of its built-in sources
+    /// was issued.
+    pub fn with_issued(mut self, issued: Option<u64>) -> Self {
+        self.issued = issued;
+        self
+    }
+
+    /// When the signed record of the built-in sources was issued, in Unix seconds; `None` for
+    /// the bundled sources when this build has no signed record of them, and for other indexes.
+    pub fn issued(&self) -> Option<u64> {
+        self.issued
+    }
+
     /// Marks every source as changed since the user added it.
     pub fn mark_changed(&mut self) {
         for s in &mut self.sources {
@@ -570,6 +650,7 @@ impl Index {
                     source: source.user_url.clone().unwrap_or_else(|| source.id.clone()),
                     name: source.name.clone(),
                     error: format!("another source already has the ID {}", source.id),
+                    kind: ProblemKind::Source,
                 });
                 continue;
             }
@@ -618,6 +699,7 @@ impl Index {
         Index {
             sources,
             problems,
+            issued: None,
             languages: languages.into_values().collect(),
             scripts: scripts.into_values().collect(),
             samples,
@@ -743,32 +825,77 @@ impl Index {
         }
     }
 
-    /// The URLs of a font file of `family`, best first: the source's templates filled with the
-    /// file's path, repository and ref.
+    /// The URLs of a font file of `family`, best first: the file's own templates, else the
+    /// family's, else the source's, filled with the file's path, sha256, repository and ref. A
+    /// file in an archive ([`FontFile::archive`]) has only the templates that need no path
+    /// upstream (`{sha256}`); the archive is the rest.
     pub fn file_urls(&self, family: &Family, file: &FontFile) -> Vec<String> {
-        self.urls(family, &file.path, file.repo.as_deref(), file.git_ref.as_deref())
+        self.urls(
+            family,
+            Entry {
+                templates: &file.file_urls,
+                path: &file.path,
+                sha256: Some(&file.sha256),
+                repo: file.repo.as_deref(),
+                git_ref: file.git_ref.as_deref(),
+                archived: file.archive.is_some(),
+            },
+        )
     }
 
     /// The URLs of `family`'s licence file, best first; empty when it has none.
     pub fn license_urls(&self, family: &Family) -> Vec<String> {
         match (&family.license_file, &family.license_path) {
-            (Some(f), _) => self.urls(family, &f.path, f.repo.as_deref(), f.git_ref.as_deref()),
-            (None, Some(path)) => self.urls(family, path, None, None),
+            (Some(f), _) => self.text_file_urls(family, f),
+            (None, Some(path)) => self.urls(family, Entry { templates: &[], path, sha256: None, repo: None, git_ref: None, archived: false }),
             (None, None) => Vec::new(),
         }
     }
 
     /// The URLs of `family`'s NOTICE file, best first; empty when it has none.
     pub fn notice_urls(&self, family: &Family) -> Vec<String> {
-        family.notice_file.as_ref().map(|f| self.urls(family, &f.path, f.repo.as_deref(), f.git_ref.as_deref())).unwrap_or_default()
+        family.notice_file.as_ref().map(|f| self.text_file_urls(family, f)).unwrap_or_default()
     }
 
-    fn urls(&self, family: &Family, path: &str, repo: Option<&str>, git_ref: Option<&str>) -> Vec<String> {
-        let Some(source) = self.source_of(family) else { return Vec::new() };
-        let repo = repo.or(family.repo.as_deref()).or(source.repo.as_deref());
-        let git_ref = git_ref.or(family.git_ref.as_deref()).or(source.git_ref.as_deref());
-        fill(&source.templates, path, repo, git_ref).unwrap_or_default()
+    /// The URLs of a licence, NOTICE or extra file of `family` ([`Family::extra_files`]), best first.
+    pub fn text_file_urls(&self, family: &Family, file: &LicenseFile) -> Vec<String> {
+        self.urls(
+            family,
+            Entry {
+                templates: &file.file_urls,
+                path: &file.path,
+                sha256: Some(&file.sha256),
+                repo: file.repo.as_deref(),
+                git_ref: file.git_ref.as_deref(),
+                archived: file.archive.is_some(),
+            },
+        )
     }
+
+    fn urls(&self, family: &Family, entry: Entry<'_>) -> Vec<String> {
+        let Some(source) = self.source_of(family) else { return Vec::new() };
+        let repo = entry.repo.or(family.repo.as_deref()).or(source.repo.as_deref());
+        let git_ref = entry.git_ref.or(family.git_ref.as_deref()).or(source.git_ref.as_deref());
+        let templates = [entry.templates, &family.file_urls, &source.templates].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+        let kept: Vec<String>;
+        let templates = if entry.archived {
+            kept = templates.iter().filter(|t| !t.contains("{path}")).cloned().collect();
+            &kept
+        } else {
+            templates
+        };
+        fill(templates, entry.path, entry.sha256, repo, git_ref).unwrap_or_default()
+    }
+}
+
+/// What [`Index::urls`] fills a template with.
+struct Entry<'a> {
+    templates: &'a [String],
+    path: &'a str,
+    sha256: Option<&'a str>,
+    repo: Option<&'a str>,
+    git_ref: Option<&'a str>,
+    archived: bool,
 }
 
 pub(crate) fn is_gzip(bytes: &[u8]) -> bool {

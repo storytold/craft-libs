@@ -230,23 +230,24 @@ impl ParametricShape {
         self.check().ok()?;
         let (rx, ry) = (self.width / 2.0, self.height / 2.0);
         let at = |x: f64, y: f64| Point::new(x * rx, y * ry);
-        let polygon = |pts: Vec<Point>| vec![SubPath::polyline(&pts, true)];
+        let polygon = |pts: &[Point]| vec![SubPath::polyline(pts, true)];
         let (a, b) = (self.a, self.b);
-        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> Vec<Point> {
-            (0..n)
+        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> SubPath {
+            let anchors = (0..n)
                 .map(|i| {
                     let (s, c) = (i as f64 * turn).sin_cos();
                     let r = radius_at(i);
-                    at(r * s, -r * c)
+                    Anchor::corner(at(r * s, -r * c))
                 })
-                .collect()
+                .collect();
+            SubPath::new(anchors, true)
         };
         let n = self.count as usize;
         let subpaths = match self.kind {
-            ShapeKind::Rectangle => polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
+            ShapeKind::Rectangle => polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
             ShapeKind::Ellipse => vec![ellipse(rx, ry)],
-            ShapeKind::Polygon => polygon(around(n, TAU / n as f64, &|_| 1.0)),
-            ShapeKind::Star => polygon(around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })),
+            ShapeKind::Polygon => vec![around(n, TAU / n as f64, &|_| 1.0)],
+            ShapeKind::Star => vec![around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })],
             ShapeKind::Ring => {
                 let mut hole = ellipse(rx * a, ry * a);
                 hole.reverse();
@@ -255,13 +256,13 @@ impl ParametricShape {
             ShapeKind::Arrow => {
                 // The head from the top down to `yb`, the shaft below it.
                 let (yb, sw) = (-1.0 + 2.0 * a, b);
-                polygon(vec![at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
+                polygon(&[at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
             }
             ShapeKind::Cross => {
                 // The bar across, `a` of the way from the middle to an end of the upright.
                 let (t, y0) = (b, a * (1.0 - b));
                 let (top, bottom) = (y0 - t, y0 + t);
-                polygon(vec![
+                polygon(&[
                     at(-t, -1.0),
                     at(t, -1.0),
                     at(t, top),
@@ -281,20 +282,20 @@ impl ParametricShape {
                 // Each tooth's flanks and tip, centred on its angle; straight roots between them.
                 let step = TAU / n as f64;
                 let root = 1.0 - a;
-                let mut pts = Vec::with_capacity(4 * n);
+                let mut anchors = Vec::with_capacity(4 * n);
                 for i in 0..n {
                     for (f, r) in [(-0.3, root), (-0.15, 1.0), (0.15, 1.0), (0.3, root)] {
                         let (s, c) = ((i as f64 + f) * step).sin_cos();
-                        pts.push(at(r * s, -r * c));
+                        anchors.push(Anchor::corner(at(r * s, -r * c)));
                     }
                 }
-                polygon(pts)
+                vec![SubPath::new(anchors, true)]
             }
             ShapeKind::Bubble => {
                 // The body above `by`, the tail's base on its bottom edge, its tip on the bottom.
                 let by = 1.0 - 2.0 * a;
                 let (mid, half) = (b * 0.5, 0.3);
-                polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
+                polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
             }
         };
         let mut path = PathData::new(subpaths);
@@ -314,12 +315,10 @@ impl ParametricShape {
     /// anchors were edited, or it was skewed or mirrored.
     pub fn recover(&self, path: &PathData) -> Option<Self> {
         let drawn = self.path()?;
-        let pts = |p: &PathData| p.anchors().map(|(_, _, a)| a.p).collect::<Vec<_>>();
-        let (from, to) = (pts(&drawn), pts(path));
-        if from.len() != to.len() || drawn.subpaths.len() != path.subpaths.len() {
+        if drawn.anchor_count() != path.anchor_count() || drawn.subpaths.len() != path.subpaths.len() {
             return None;
         }
-        let m = fit_affine(&from, &to)? * self.frame();
+        let m = fit_affine(&drawn, path)? * self.frame();
         let [m0, m1, m2, m3, ..] = m.as_coeffs();
         let (x, y) = (Vec2::new(m0, m1), Vec2::new(m2, m3));
         let (sx, sy) = (x.hypot(), y.hypot());
@@ -502,13 +501,12 @@ fn slice(path: &PathData, rx: f64, ry: f64, start: f64, end: f64) -> Option<Path
 
 /// The affine map taking each of `from` to the point of `to` at its index, worked out from
 /// three of them far apart; `None` when they all lie on a line.
-fn fit_affine(from: &[Point], to: &[Point]) -> Option<Affine> {
-    let (&p0, &q0) = (from.first()?, to.first()?);
-    let far = (0..from.len()).max_by(|&i, &j| dist(from, i, p0).total_cmp(&dist(from, j, p0)))?;
-    let p1 = *from.get(far)?;
-    let wide = |i: usize| from.get(i).map_or(0.0, |p| (p1 - p0).cross(*p - p0).abs());
-    let third = (0..from.len()).max_by(|&i, &j| wide(i).total_cmp(&wide(j)))?;
-    let (p2, q1, q2) = (*from.get(third)?, *to.get(far)?, *to.get(third)?);
+fn fit_affine(from: &PathData, to: &PathData) -> Option<Affine> {
+    let pairs = || from.anchors().zip(to.anchors()).map(|((_, _, p), (_, _, q))| (p.p, q.p));
+    let (p0, q0) = pairs().next()?;
+    let ((p1, q1), _) = pairs().map(|pair| (pair, pair.0.distance(p0))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let span = p1 - p0;
+    let ((p2, q2), _) = pairs().map(|pair| (pair, span.cross(pair.0 - p0).abs())).max_by(|a, b| a.1.total_cmp(&b.1))?;
     let basis = |o: Point, u: Vec2, v: Vec2| Affine::new([u.x, u.y, v.x, v.y, o.x, o.y]);
     let g = basis(p0, p1 - p0, p2 - p0);
     let det = g.determinant();
@@ -517,10 +515,6 @@ fn fit_affine(from: &[Point], to: &[Point]) -> Option<Affine> {
         return None;
     }
     Some(basis(q0, q1 - q0, q2 - q0) * g.inverse())
-}
-
-fn dist(pts: &[Point], i: usize, from: Point) -> f64 {
-    pts.get(i).map_or(0.0, |p| p.distance(from))
 }
 
 /// Are `a` and `b` the same outline, anchor for anchor and handle for handle (to well under a
