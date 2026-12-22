@@ -224,6 +224,8 @@ pub struct ViewTarget {
     /// canvas.
     pub(crate) fit_margin: f64,
     pub(crate) fit_margin_override: Option<f64>,
+    /// What Fit on Screen shows besides the document ([`fit_area`](Self::fit_area)).
+    fit_area: Option<Rect>,
     /// The rect fitted for a document with no edges.
     extent: Option<Rect>,
 }
@@ -250,6 +252,7 @@ impl ViewTarget {
             covered: CoveredEdges::default(),
             fit_margin: FIT_MARGIN,
             fit_margin_override: None,
+            fit_area: None,
             extent: None,
         }
     }
@@ -339,6 +342,26 @@ impl ViewTarget {
         self.fit_margin = margin;
         self.fit_margin_override = Some(margin);
         self
+    }
+
+    /// An area Fit on Screen shows along with the document, in document units: a box whose handles lie outside the
+    /// document. The document stays centred, so the fit zooms out until the area shows around it. The scroll limits and
+    /// the other commands ignore it, and so does a document with no edges. An area that is not finite is ignored.
+    #[must_use]
+    pub fn fit_area(mut self, area: Rect) -> Self {
+        self.fit_area = Some(area.abs()).filter(|area| area.is_finite());
+        self
+    }
+
+    /// The bounds Fit on Screen shows: the document's, grown evenly about its centre until they hold the
+    /// [`fit_area`](Self::fit_area).
+    fn fitted_bounds(&self) -> Rect {
+        let bounds = self.bounds();
+        let Some(area) = self.fit_area else { return bounds };
+        let (shown, centre) = (bounds.abs(), bounds.center());
+        let half_width = (shown.width() / 2.0).max(centre.x - area.x0).max(area.x1 - centre.x);
+        let half_height = (shown.height() / 2.0).max(centre.y - area.y0).max(area.y1 - centre.y);
+        Rect::new(centre.x - half_width, centre.y - half_height, centre.x + half_width, centre.y + half_height)
     }
 
     /// Print Size's device zoom: the screen resolution over the document's.
@@ -466,7 +489,7 @@ impl ViewCommands {
                     }
                 } else {
                     in_uncovered(view, target.covered, |view| {
-                        zoom::fit_rect_up_to(view, target.bounds(), size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                        zoom::fit_rect_up_to(view, target.fitted_bounds(), size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
                     });
                 }
             }
