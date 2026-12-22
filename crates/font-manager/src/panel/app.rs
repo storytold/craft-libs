@@ -7,11 +7,12 @@ pub(crate) mod stories;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use crate::craft_font_catalog::{FontEnv, Limits, Os};
 use crate::filter::{Query, Search};
 use crate::index::{Category, Family, FontFile, Index, categories, source_label};
-use crate::installed::{InstalledFamily, group};
+use crate::installed::{InstalledFamily, group, same_family_name};
 use crate::store::{Conflict, Installer, MadeAvailable, RemoveRequest, StoreError};
 use crate::{Catalog, FaceInfo, Source};
 use craft_behavior::ColumnWidth;
@@ -22,20 +23,21 @@ use craft_ui::contract::{Animate as _, Bind, NoValue, Outcome, Props as _, ShowC
 use craft_ui::dialog::Prompt;
 use craft_ui::fonts::{EmbeddedFace, I18nScripts, UiFonts};
 use craft_ui::layout_components::{Grid, Stack};
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FireSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use egui::{Context, Response, Ui};
+use egui::{Context, Id, Response, Ui};
 
 use crate::axes::AxisValues;
 use crate::panel::browse::{FontsBrowseWords, Texts};
-use crate::panel::details::DetailsSheet;
+use crate::panel::details::{DetailsSheet, DetailsWords, copies_left_in_place_text, system_font_issue_text};
 use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
-use crate::panel::jobs::{self, Finished, Jobs, Kind, Request};
+use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
 use crate::panel::legal::LegalTexts;
 use crate::panel::samples;
 use crate::panel::subsets::Subsets;
@@ -81,17 +83,21 @@ craft_ui::words! {
         setting_failed: template "fontsPanel.settingFailed" = "The download setting couldn't be saved: {error}";
         craft_apps_only_failed: template "fontsPanel.craftAppsOnlyFailed" = "The Craft apps only setting couldn't be applied: {error}";
         system_fonts_failed: template "fontsPanel.systemFontsFailed" = "Your system's fonts folder couldn't be updated: {error}";
+        system_font_families_failed: template "fontsPanel.systemFontFamiliesFailed" = "The fonts of {count} families couldn't be updated in your system's fonts folder. Open a family to see why.";
+        no_files_to_remove: "fontsPanel.noFilesToRemove" = "There are no font files to remove.";
         only_the_user: "fontsPanel.onlyTheUser" = "Only you can make this change, with your own click or key press. An automation client can't.";
         consent_title: template "fontsPanel.consentTitle" = "Download from {source}?";
         consent_text: template "fontsPanel.consentText" = "Craft Font Manager downloads {family} ({size}) from {source}, and checks every file before using it.";
         consent_text_host: template "fontsPanel.consentTextHost" = "Craft Font Manager downloads {family} ({size}) from {host}, the server of {source}, a source you added, and checks every file before using it.";
         consent_note: "fontsPanel.consentNote" = "Downloads stay allowed until you turn them off.";
         consent_allow: "fontsPanel.consentAllow" = "Download";
+        download_canceled: "fontsPanel.downloadCanceled" = "Download canceled.";
         replace_title: template "fontsPanel.replaceTitle" = "Replace {family}?";
         replace_text: template "fontsPanel.replaceText" = "{family} is already installed from {installed}. Replace it with the {source} version?";
         replace: "fontsPanel.replace" = "Replace";
         same_name_title: template "fontsPanel.sameNameTitle" = "{family} can't be installed";
         same_name_busy_text: template "fontsPanel.sameNameBusyText" = "{family} from {installed} is being installed. When that is done, you can replace it with the {source} version.";
+        same_name_removing_text: template "fontsPanel.sameNameRemovingText" = "A font from {installed} is being removed. Try again when that finishes.";
         same_name_text: template "fontsPanel.sameNameText" = "A font installed outside the font store already has the name of {family} or of one of its styles, and the font store can't replace it. To install the {source} version, first remove that font with your system's font tools.";
     }
 }
@@ -215,7 +221,7 @@ impl Options {
     }
 }
 
-/// A download, waiting for the user's consent or to be tried again.
+/// A download, waiting for the user's consent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pending {
     /// A family, and whether to copy it into the OS user font folder ([`Request::Install`]).
@@ -246,6 +252,10 @@ impl Pending {
             Pending::Replace(install, _) => install.family_here(),
         }
     }
+
+    fn personal(&self) -> bool {
+        matches!(self.download(), Pending::Install(_, Some(_)))
+    }
 }
 
 /// An install that waits for the user, as fonts of the family's name are installed already.
@@ -255,9 +265,8 @@ pub(crate) enum SameName {
     Replace { install: Pending, others: Vec<StoreKey> },
     /// Fonts outside the store have it, which the store can't replace: nothing is installed.
     Outside(Pending),
-    /// Another source's family of the name is being installed, and can be replaced once that ends: nothing is
-    /// installed now. The string is the other install's source ID.
-    Busy(Pending, String),
+    /// A conflicting family has a pending job. The string is its source ID.
+    Busy(Pending, String, Kind),
 }
 
 /// The family the details sheet shows.
@@ -269,37 +278,97 @@ pub(crate) enum Detail {
     Installed(String, Source),
 }
 
-/// Why a family installed here isn't in the OS user font folder.
+/// The latest unresolved failure changing a family's OS font copies or sharing choice.
 #[derive(Clone, Debug)]
-pub(crate) enum NotCopied {
+pub(crate) enum SystemFontIssue {
     /// Fonts already there have its PostScript names, or sit where its copies would go.
     Refused(Vec<Conflict>),
-    Failed(String),
+    CopyFailed(String),
+    WithdrawalFailed(String),
+    ChoiceFailed(String),
 }
 
-/// A problem that belongs to no family, with the error reported.
+/// A problem shown above the list.
 #[derive(Clone, Debug)]
 pub(crate) enum Problem {
     /// The download setting couldn't be saved.
     DownloadSetting(String),
     /// "Keep fonts in Craft apps only" couldn't be saved.
     CraftAppsOnly(String),
-    /// A family couldn't be copied to or withdrawn from the OS user font folder.
+    /// The startup copy to the OS user font folder failed.
     SystemFonts(String),
+    NoFilesToRemove,
     /// Injected input asked for a change only the user makes ([`FontsPanel::refuses_injected`]).
     OnlyTheUser,
 }
 
-impl Problem {
-    /// What the panel says about it.
-    pub(crate) fn label(&self, words: &FontsPanelWords) -> Label {
-        let (template, error) = match self {
-            Problem::OnlyTheUser => return words.only_the_user.clone(),
+impl FontsPanel {
+    fn notice_label(&self, words: &FontsPanelWords) -> Option<Label> {
+        let (template, error) = match self.notice.as_ref()? {
+            Problem::OnlyTheUser => return Some(words.only_the_user.clone()),
+            Problem::NoFilesToRemove => return Some(words.no_files_to_remove.clone()),
             Problem::DownloadSetting(error) => (&words.setting_failed, error),
             Problem::CraftAppsOnly(error) => (&words.craft_apps_only_failed, error),
             Problem::SystemFonts(error) => (&words.system_fonts_failed, error),
         };
-        Label::from(template.fill(&[("error", error.as_str())]))
+        Some(Label::from(template.fill(&[("error", error.as_str())])))
+    }
+
+    pub(crate) fn notice_labels(&self, ui: &Ui, words: &FontsPanelWords, detail_key: Option<&str>) -> [Option<(Id, Label)>; 2] {
+        let own = self.notice_label(words).map(|label| (Id::new("panel-problem"), label));
+        if self.system_font_issues.is_empty() && self.left_in_place.is_empty() {
+            return [own, None];
+        }
+        let env = Env::of(ui);
+        let details = env.words::<DetailsWords>();
+        let index = self.index();
+        let families = self.system_font_issues.keys().chain(self.left_in_place.keys().filter(|key| !self.system_font_issues.contains_key(*key)));
+        let mut openable = Vec::new();
+        let mut lines = Vec::new();
+        let mut leftovers = Vec::new();
+        for key in families {
+            let indexed =
+                key.split_once('\n').is_some_and(|(source, family)| index.as_ref().is_some_and(|index| index.family_from(source, family).is_some()));
+            if detail_key == Some(key.as_str())
+                || indexed
+                || self.installed.iter().filter(|family| family.source == Source::Store).any(|family| {
+                    let files: Vec<_> = family.faces.iter().filter_map(|face| face.path.clone()).collect();
+                    let installed_key = self
+                        .installs
+                        .owner_of_files(&files)
+                        .map_or_else(|| family_key("", &family.name), |owner| family_key(&owner.source, &owner.family));
+                    !files.is_empty() && installed_key == *key
+                })
+            {
+                openable.push(key.as_str());
+            } else {
+                if let Some(issue) = self.system_font_issues.get(key) {
+                    lines.push(system_font_issue_text(&details, issue));
+                }
+                if let Some(files) = self.left_in_place.get(key) {
+                    leftovers.extend_from_slice(files);
+                }
+            }
+        }
+        match openable.as_slice() {
+            [key] if detail_key != Some(*key) => lines.extend(self.system_font_messages(&details, key).into_iter().flatten()),
+            [_, _, ..] => lines.insert(0, words.system_font_families_failed.fill(&[("count", &env.format().integer(openable.len() as u64))])),
+            _ => {}
+        }
+        if !leftovers.is_empty() {
+            leftovers.sort();
+            leftovers.dedup();
+            lines.push(copies_left_in_place_text(&details, &leftovers));
+        }
+        let summary = (!lines.is_empty()).then(|| (Id::new("system-font-problem"), Label::from(lines.join("\n"))));
+        [own, summary]
+    }
+
+    pub(crate) fn system_font_messages(&self, words: &DetailsWords, key: &str) -> [Option<String>; 2] {
+        [
+            self.system_font_issues.get(key).map(|issue| system_font_issue_text(words, issue)),
+            self.left_in_place.get(key).map(|files| copies_left_in_place_text(words, files)),
+        ]
     }
 }
 
@@ -308,7 +377,21 @@ impl Problem {
 pub(crate) struct Failure {
     pub kind: Kind,
     pub error: String,
-    pub retry: Option<Pending>,
+    pub retry: Option<Retry>,
+}
+
+/// A failed download's target and action, independent of the index order.
+#[derive(Clone, Debug)]
+pub(crate) struct Retry {
+    target: StoreKey,
+    action: RetryAction,
+}
+
+#[derive(Clone, Debug)]
+enum RetryAction {
+    Install(Option<bool>),
+    InstallFile(String),
+    Preview,
 }
 
 pub(crate) struct Catalogue {
@@ -330,9 +413,7 @@ pub struct FontsPanel {
     /// Installed fonts have an Apply button; off unless the host turns it on.
     pub(crate) offers_apply: bool,
     /// The running pass carries input an automation client injected.
-    injected: bool,
-    /// Injected input may download, install and remove fonts ([`FontsPanel::allow_injected_installs`]).
-    injected_installs: bool,
+    pub(crate) injected: bool,
     /// The face whose Apply was pressed in this pass, for the host.
     pub(crate) applied: Option<FaceInfo>,
     /// The text selected in the host's document, which the samples show in place of the user's own.
@@ -349,7 +430,7 @@ pub struct FontsPanel {
     /// Only this source's families (a source ID).
     pub(crate) source: Option<String>,
     /// The indexes being downloaded again (the sources' Update).
-    sources_job: Option<std::sync::mpsc::Receiver<Result<Index, StoreError>>>,
+    sources_job: Option<std::sync::mpsc::Receiver<jobs::JobResult<Index>>>,
     /// What the Sources settings show: the URL being typed, and the last problem.
     pub(crate) source_url: String,
     pub(crate) source_message: Option<(bool, String)>,
@@ -365,6 +446,8 @@ pub struct FontsPanel {
     /// [`FontsPanel::installed_shown`] and what it was worked out for.
     installed_shown: (Vec<usize>, Option<InstalledFilter>),
     pub(crate) detail: Option<Detail>,
+    /// Whether automation opened the sheet and triggered its automatic NOTICE read.
+    pub(crate) detail_injected: bool,
     /// Downloaded preview files, never installed.
     pub(crate) previews: Arc<Catalog>,
     pub(crate) previewed: HashMap<String, Vec<FaceInfo>>,
@@ -375,23 +458,33 @@ pub struct FontsPanel {
     /// Licence and NOTICE texts, by family, text and file.
     pub(crate) legal: LegalTexts,
     pub(crate) jobs: Jobs,
-    pub(crate) asking: Option<Pending>,
-    /// An install waiting for the user's answer about fonts of its name already installed.
-    pub(crate) same_name: Option<SameName>,
-    /// By lower-case family name.
+    /// A download waiting for consent, and whether automation requested it.
+    pub(crate) asking: Option<(Pending, bool)>,
+    /// An install waiting for the user's answer about fonts of its name already installed, and its input origin.
+    pub(crate) same_name: Option<(SameName, bool)>,
+    /// Install and preview problems, by source and index name.
     pub(crate) failed: HashMap<String, Failure>,
-    /// The last problem that belongs to no family.
+    /// Removal problems, matched to the files shown on either tab.
+    failed_removals: Vec<(Running, Failure)>,
+    /// The last problem shown above the list.
     pub(crate) notice: Option<Problem>,
-    /// Families an install couldn't copy into the OS user font folder, by lower-case name.
-    pub(crate) not_copied: HashMap<String, NotCopied>,
+    /// Problems copying or withdrawing families, by store key.
+    pub(crate) system_font_issues: HashMap<String, SystemFontIssue>,
+    /// Changed copies left by withdrawals, by store key.
+    pub(crate) left_in_place: HashMap<String, Vec<PathBuf>>,
+    /// The worker's check for copies that have since been removed.
+    left_in_place_check: Option<Receiver<HashMap<String, Vec<PathBuf>>>>,
+    /// Whether the open sheet's shared family has files still to copy.
+    /// Like download consent, it is read again after panel jobs other than previews and when the window regains focus.
+    pub(crate) pending_copies: Option<(StoreKey, Vec<PathBuf>, bool)>,
     /// "Keep fonts in Craft apps only" as last read or set.
     pub(crate) craft_apps_only: bool,
     /// Whether the start-up copy of families whose choice is the OS user font folder was queued.
     shared_at_start: bool,
     /// The window had OS focus on the last pass.
     window_active: bool,
-    /// The download consent as last read.
-    consent: Option<bool>,
+    /// The download consent as last read, for direct and injected input.
+    consent: [Option<bool>; 2],
 }
 
 /// A family's key in the panel's state: families of the same name can come from two sources.
@@ -458,7 +551,6 @@ impl FontsPanel {
             downloads_switch: true,
             offers_apply: false,
             injected: false,
-            injected_installs: true,
             applied: None,
             selected_text: None,
             filters_open: false,
@@ -484,6 +576,7 @@ impl FontsPanel {
             origin: Origin::All,
             installed_shown: (Vec::new(), None),
             detail: None,
+            detail_injected: false,
             previews,
             previewed: HashMap::new(),
             subsets,
@@ -493,10 +586,14 @@ impl FontsPanel {
             asking: None,
             same_name: None,
             failed: HashMap::new(),
+            failed_removals: Vec::new(),
             notice: None,
-            not_copied: HashMap::new(),
+            system_font_issues: HashMap::new(),
+            left_in_place: HashMap::new(),
+            left_in_place_check: None,
+            pending_copies: None,
             window_active: true,
-            consent: None,
+            consent: [None; 2],
         }
     }
 
@@ -522,6 +619,10 @@ impl FontsPanel {
     /// Shows `index` (after the host fetched the sources, say). The details sheet closes, as family positions
     /// change.
     pub fn set_index(&mut self, index: Result<Index, String>) {
+        self.query.language = self.catalogue.as_ref().ok().zip(self.query.language).and_then(|(old, i)| {
+            let id = &old.index.languages().get(i)?.id;
+            index.as_ref().ok()?.languages().iter().position(|language| &language.id == id)
+        });
         self.catalogue = index.map(|index| Catalogue { search: Search::new(&index), index: Arc::new(index) });
         self.results_for = None;
         self.detail = None;
@@ -542,7 +643,16 @@ impl FontsPanel {
 
     /// Downloads every source's index again on a worker thread, when downloads are allowed.
     pub(crate) fn fetch_sources(&mut self, host: Option<&Arc<Host>>) {
-        if self.sources_job.is_some() || !self.downloads_allowed() || self.refuses_injected(false) {
+        let injected = self.injected;
+        if self.sources_job.is_some() || self.refuses_injected(false) {
+            return;
+        }
+        if !jobs::download_installer(self.installer.as_ref(), injected).downloads_allowed() {
+            if injected {
+                self.notice = Some(Problem::OnlyTheUser);
+            } else {
+                self.consent[0] = Some(false);
+            }
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -552,8 +662,9 @@ impl FontsPanel {
         jobs::spawn(
             host,
             "font-sources",
-            Box::new(move || {
-                let _ = tx.send(installer.fetch_indexes());
+            self.jobs.guarded(injected, false, move |refused| {
+                let result = (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes());
+                let _ = tx.send(result);
                 wake.wake();
             }),
         );
@@ -564,17 +675,29 @@ impl FontsPanel {
         self.sources_job.is_some()
     }
 
+    /// Whether an install, removal, whole-font download, source fetch, or user-requested change
+    /// in system font availability is queued, running, or awaiting its next panel pass.
+    /// Keep the panel while this is true so it can show the result when reopened.
+    /// Subset previews and startup sharing do not count.
+    pub fn is_busy(&self) -> bool {
+        self.jobs.is_busy() || self.fetching_sources()
+    }
+
     pub(crate) fn poll_sources(&mut self) {
         let Some(rx) = &self.sources_job else { return };
         match rx.try_recv() {
-            Ok(Ok(index)) => {
+            Ok(Some(Ok(index))) => {
                 self.sources_job = None;
                 self.source_message = None;
                 self.set_index(Ok(index));
             }
-            Ok(Err(e)) => {
+            Ok(Some(Err(e))) => {
                 self.sources_job = None;
                 self.source_message = Some((true, e.0));
+            }
+            Ok(None) => {
+                self.sources_job = None;
+                self.notice = Some(Problem::OnlyTheUser);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.sources_job = None,
@@ -620,10 +743,11 @@ impl FontsPanel {
     /// Whether injected input may download, install and remove fonts or update sources, on by default. A host whose
     /// automation is confined to folders of its own turns it off, as the font store is outside them. Whatever it says,
     /// injected input never allows downloads, adds or removes a source, or changes which apps the fonts are for.
-    /// Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the
-    /// user has allowed downloads. Reading them creates no saved copy.
+    /// Installs triggered by injected input keep new families in Craft apps only and preserve existing choices.
+    /// Subset previews are fetched and cached according to the user's settings. Reading license and NOTICE texts
+    /// creates no saved copy.
     pub fn allow_injected_installs(&mut self, allow: bool) {
-        self.injected_installs = allow;
+        self.jobs.allow_injected_installs(allow);
     }
 
     /// Reads whether the running pass carries injected input: what it triggers acts for an automation client.
@@ -639,11 +763,11 @@ impl FontsPanel {
     /// Whether this pass may not make a change because it carries injected input: never a `personal` one, which only
     /// the user makes, and another one as [`FontsPanel::allow_injected_installs`] says. The panel then says so.
     pub(crate) fn refuses_injected(&mut self, personal: bool) -> bool {
-        self.refuses_automation(personal, false)
+        self.refuses_request(self.injected, personal)
     }
 
-    fn refuses_automation(&mut self, personal: bool, automation_command: bool) -> bool {
-        let refused = (self.injected || automation_command) && (personal || !self.injected_installs);
+    pub(crate) fn refuses_request(&mut self, injected: bool, personal: bool) -> bool {
+        let refused = self.jobs.refuses(injected, personal);
         if refused {
             self.notice = Some(Problem::OnlyTheUser);
         } else if self.refused() {
@@ -766,6 +890,11 @@ impl FontsPanel {
         }
     }
 
+    pub(crate) fn open_detail(&mut self, detail: Detail) {
+        self.detail = Some(detail);
+        self.detail_injected = self.injected;
+    }
+
     /// Has the user allowed downloads from Google Fonts? A suite-wide setting of the font store, off until they
     /// turn it on or confirm an install or preview.
     pub fn downloads_allowed(&self) -> bool {
@@ -776,28 +905,43 @@ impl FontsPanel {
     /// the panel.
     pub fn set_downloads_allowed(&mut self, allowed: bool) -> Result<(), StoreError> {
         let result = self.installer.allow_downloads(allowed);
-        self.consent = None;
-        self.notice = result.as_ref().err().map(|e| Problem::DownloadSetting(e.0.clone()));
+        self.consent = [None; 2];
+        if let Err(e) = &result {
+            self.notice = Some(Problem::DownloadSetting(e.0.clone()));
+        } else if matches!(self.notice, Some(Problem::DownloadSetting(_) | Problem::OnlyTheUser)) {
+            self.notice = None;
+        }
         result
     }
 
     /// The consent, read from the store's settings file (which another Craft app can change) when the window regains
     /// focus and after the panel changes it itself.
     pub(crate) fn allowed(&mut self) -> bool {
-        *self.consent.get_or_insert_with(|| self.installer.downloads_allowed())
+        self.allowed_for(false)
+    }
+
+    pub(crate) fn allowed_for(&mut self, injected: bool) -> bool {
+        let slot = if injected { 1 } else { 0 };
+        *self.consent[slot].get_or_insert_with(|| jobs::download_installer(self.installer.as_ref(), injected).downloads_allowed())
     }
 
     /// Everything a pass reads before it draws: the settings from the Host (once), finished jobs, the installed fonts
     /// (read again when the window regains focus) and the results of the search.
-    fn prepare(&mut self, host: Option<&Arc<Host>>, window_active: bool) {
+    fn prepare(&mut self, host: Option<&Arc<Host>>, window_active: bool, ctx: &Context, words: &FontsPanelWords) {
         self.load_settings(host);
         self.share_installed_at_start(host);
-        self.poll_jobs();
-        if window_active && !self.window_active {
+        let changed = self.poll_jobs(ctx, words);
+        let refocused = window_active && !self.window_active;
+        if changed || refocused {
+            self.check_left_in_place(host);
+        }
+        self.poll_left_in_place();
+        if refocused {
             if self.catalog.is_ready() {
                 self.catalog.rescan_if_changed();
             }
-            self.consent = None;
+            self.consent = [None; 2];
+            self.pending_copies = None;
             self.subsets.read_settings_soon();
         }
         self.window_active = window_active;
@@ -826,24 +970,56 @@ impl FontsPanel {
         }
     }
 
-    fn poll_jobs(&mut self) {
-        for (job, result) in self.jobs.poll() {
+    fn poll_jobs(&mut self, ctx: &Context, words: &FontsPanelWords) -> bool {
+        let mut changed = false;
+        for Completed { job, result, removed } in self.jobs.poll() {
+            let Some(result) = result else {
+                self.notice = Some(Problem::OnlyTheUser);
+                continue;
+            };
+            if job.kind != Kind::Preview {
+                self.pending_copies = None;
+                changed = true;
+            }
             let key = family_key(&job.source, &job.family);
+            self.failed_removals.retain(|(job, _)| !removed.iter().any(|removal| job.removed_by(removal)));
+            if job.kind == Kind::Install {
+                self.retire_removal_failures(&job.source, &job.family);
+            }
+            for removal in &removed {
+                if removal.whole {
+                    self.retire_install_failures(removal);
+                }
+                let target = removal.target.as_ref();
+                let issue = target.map_or_else(|| family_key("", &removal.family), |f| family_key(&f.source, &f.family));
+                if self.system_font_issues.contains_key(&issue)
+                    && !self.catalog.faces().iter().flat_map(|face| self.catalog.versions(face)).any(|face| {
+                        face.source == Source::Store
+                            && target.map_or_else(
+                                || same_family_name(&face.family, &removal.family),
+                                |f| face.path.as_ref().is_some_and(|path| path.starts_with(&f.dir)),
+                            )
+                    })
+                {
+                    self.system_font_issues.remove(&issue);
+                }
+            }
             match result {
-                Ok(Finished::Installed(copied)) => {
+                Ok(Finished::Installed { source, change }) => {
                     self.failed.remove(&key);
-                    self.record_copy(&job.family, copied);
+                    if change.is_some() || job.share == Some(false) {
+                        self.record_system_font_change(family_key(&source, &job.family), change);
+                    }
                 }
-                Ok(Finished::Removed) => {
-                    self.failed.remove(&key);
-                    self.not_copied.remove(&job.family.to_lowercase());
-                }
-                Ok(Finished::Switched(copied)) => self.record_copy(&job.family, copied.map(Ok)),
-                Ok(Finished::SharedAtStart(refused)) => {
-                    self.not_copied.extend(refused.into_iter().map(|(f, c)| (f.to_lowercase(), NotCopied::Refused(c))));
+                Ok(Finished::Removed) => {}
+                Ok(Finished::Switched(change)) => self.record_system_font_change(key, Some(change)),
+                Ok(Finished::SharedAtStart(changes)) => {
+                    for (family, change) in changes {
+                        self.record_system_font_change(family_key(&family.source, &family.family), Some(change));
+                    }
                 }
                 // The family is offered again, without an error.
-                Ok(Finished::Canceled) => {}
+                Ok(Finished::Canceled) => announce(ctx, words.download_canceled.as_str(), Politeness::Polite),
                 Err(e) if job.kind == Kind::SystemFonts => self.notice = Some(Problem::SystemFonts(e.0)),
                 Ok(Finished::Previewed(files)) => {
                     self.failed.remove(&key);
@@ -857,34 +1033,163 @@ impl FontsPanel {
                     self.previewed.insert(key, faces);
                 }
                 Err(e) => {
-                    let position =
-                        self.catalogue.as_ref().ok().and_then(|c| {
-                            c.index.families().iter().position(|f| f.source == job.source && f.family.eq_ignore_ascii_case(&job.family))
-                        });
-                    let retry = position.and_then(|i| match job.kind {
-                        Kind::Install => Some(job.file.clone().map_or(Pending::Install(i, job.share), |path| Pending::InstallFile(i, path))),
-                        Kind::Preview => Some(Pending::Preview(i)),
+                    let action = match job.kind {
+                        Kind::Install => Some(job.file.clone().map_or(RetryAction::Install(job.share), RetryAction::InstallFile)),
+                        Kind::Preview => Some(RetryAction::Preview),
                         Kind::Remove | Kind::SystemFonts => None,
-                    });
+                    };
+                    let retry = action.map(|action| Retry { target: StoreKey { source: job.source.clone(), family: job.family.clone() }, action });
                     log::warn!("{} ({:?}): {e}", job.family, job.kind);
-                    self.failed.insert(key, Failure { kind: job.kind, error: e.0, retry });
+                    let failure = Failure { kind: job.kind, error: e.0, retry };
+                    if job.kind == Kind::Remove {
+                        self.failed_removals.push((job, failure));
+                    } else {
+                        self.failed.insert(key, failure);
+                    }
                 }
             }
         }
         self.poll_sources();
         self.poll_legal();
+        changed
     }
 
-    fn record_copy(&mut self, family: &str, copied: Option<Result<MadeAvailable, StoreError>>) {
-        let not_copied = match copied {
-            Some(Ok(MadeAvailable::Refused(conflicts))) => NotCopied::Refused(conflicts),
-            Some(Err(e)) => NotCopied::Failed(e.0),
-            Some(Ok(MadeAvailable::Done)) | None => {
-                self.not_copied.remove(&family.to_lowercase());
+    fn check_left_in_place(&mut self, host: Option<&Arc<Host>>) {
+        // A later job may have changed the list since the preceding check started.
+        self.left_in_place_check = None;
+        if self.left_in_place.is_empty() {
+            return;
+        }
+        let mut paths = self.left_in_place.clone();
+        let (tx, rx) = channel();
+        self.left_in_place_check = Some(rx);
+        let wake = self.jobs.waker();
+        jobs::spawn(
+            host,
+            "font-copies",
+            Box::new(move || {
+                paths.retain(|_, files| {
+                    files.retain(|file| !jobs::copy_is_missing(file));
+                    !files.is_empty()
+                });
+                let _ = tx.send(paths);
+                wake.wake();
+            }),
+        );
+    }
+
+    fn poll_left_in_place(&mut self) {
+        let Some(check) = &self.left_in_place_check else { return };
+        let paths = match check.try_recv() {
+            Ok(paths) => paths,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.left_in_place_check = None;
                 return;
             }
         };
-        self.not_copied.insert(family.to_lowercase(), not_copied);
+        self.left_in_place_check = None;
+        self.left_in_place = paths;
+    }
+
+    fn retire_removal_failures(&mut self, source: &str, family: &str) {
+        let faces = self.installs.store_faces(source, family);
+        self.failed_removals.retain(|(job, _)| !job.removes_any(&faces));
+    }
+
+    fn retire_install_failures(&mut self, removal: &RemoveRequest) {
+        self.failed.retain(|key, failure| {
+            failure.kind != Kind::Install
+                || !key.split_once('\n').is_some_and(|(source, family)| {
+                    if let Some(target) = &removal.target {
+                        target.source == source && target.family.to_lowercase() == family
+                    } else {
+                        self.installs
+                            .store_faces(source, family)
+                            .iter()
+                            .any(|face| face.path.as_ref().is_some_and(|path| removal.files.contains(path)))
+                    }
+                })
+        });
+    }
+
+    fn record_system_font_change(&mut self, key: String, change: Option<SystemFontChange>) {
+        let issue = match change {
+            Some(SystemFontChange::Copied(Ok(MadeAvailable::Refused(conflicts)), _)) => SystemFontIssue::Refused(conflicts),
+            Some(SystemFontChange::Withdrawn(Ok(files))) => {
+                self.system_font_issues.remove(&key);
+                if !files.is_empty() {
+                    let previous = self.left_in_place.entry(key).or_default();
+                    for file in files {
+                        if !previous.contains(&file) {
+                            previous.push(file);
+                        }
+                    }
+                }
+                return;
+            }
+            Some(SystemFontChange::Copied(Err(e), _)) => SystemFontIssue::CopyFailed(e.0),
+            Some(SystemFontChange::Withdrawn(Err(e))) => SystemFontIssue::WithdrawalFailed(e.0),
+            Some(SystemFontChange::ChoiceFailed(e)) => SystemFontIssue::ChoiceFailed(e.0),
+            Some(SystemFontChange::ChoiceSaved) => {
+                if matches!(self.system_font_issues.get(&key), Some(SystemFontIssue::ChoiceFailed(_))) {
+                    self.system_font_issues.remove(&key);
+                }
+                return;
+            }
+            Some(SystemFontChange::Copied(Ok(MadeAvailable::Done), missing)) => {
+                self.system_font_issues.remove(&key);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = self.left_in_place.entry(key) {
+                    entry.get_mut().retain(|path| !missing.contains(path));
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+                return;
+            }
+            None => {
+                self.system_font_issues.remove(&key);
+                return;
+            }
+        };
+        self.system_font_issues.insert(key, issue);
+    }
+
+    pub(crate) fn removal_failure(&self, faces: &[FaceInfo]) -> Option<&Failure> {
+        self.failed_removals.iter().rev().find_map(|(job, failure)| job.removes_any(faces).then_some(failure))
+    }
+
+    pub(crate) fn installed_failure(&self, family: &InstalledFamily) -> Option<&Failure> {
+        self.removal_failure(&family.faces).or_else(|| {
+            family
+                .faces
+                .iter()
+                .filter_map(|face| self.installs.owner(face))
+                .find_map(|key| self.failed.get(&family_key(&key.source, &key.family)).filter(|failure| failure.kind == Kind::Install))
+        })
+    }
+
+    /// Retries with the origin of the Retry click. If the host disables injected installs, it refuses an injected
+    /// Retry but still accepts a person's click. A person's retry uses their sharing default unless the request
+    /// specifies a choice or the family already has one.
+    ///
+    /// A request waiting at a prompt keeps the origin of the input that made it.
+    pub(crate) fn retry(&mut self, host: Option<&Arc<Host>>, retry: Retry) {
+        let Retry { target, action } = retry;
+        let pending = self.index().and_then(|index| {
+            let (i, family) =
+                index.families().iter().enumerate().find(|(_, f)| f.source == target.source && same_family_name(&f.family, &target.family))?;
+            match action {
+                RetryAction::Install(share) => Some(Pending::Install(i, share)),
+                RetryAction::InstallFile(path) => family.files.iter().any(|file| file.path == path).then_some(Pending::InstallFile(i, path)),
+                RetryAction::Preview => Some(Pending::Preview(i)),
+            }
+        });
+        if let Some(pending) = pending {
+            self.ask(host, pending);
+        } else if let Some(failure) = self.failed.get_mut(&family_key(&target.source, &target.family)) {
+            failure.retry = None;
+        }
     }
 
     /// Sets "Keep fonts in Craft apps only": what a plain Install does from now on. Installed families keep their
@@ -893,19 +1198,26 @@ impl FontsPanel {
         if self.refuses_injected(true) {
             return;
         }
-        self.notice = self.installer.set_craft_apps_only(on).err().map(|e| Problem::CraftAppsOnly(e.0));
+        if let Err(e) = self.installer.set_craft_apps_only(on) {
+            self.notice = Some(Problem::CraftAppsOnly(e.0));
+        } else if matches!(self.notice, Some(Problem::CraftAppsOnly(_))) {
+            self.notice = None;
+        }
         self.craft_apps_only = self.installer.craft_apps_only();
     }
 
     /// Makes a store family available to all apps or keeps it in Craft apps only, as a job, and records that as its
     /// choice.
-    pub(crate) fn set_available_to_all(&mut self, host: Option<&Arc<Host>>, family: &str, files: Vec<PathBuf>, on: bool) {
+    pub(crate) fn set_available_to_all(&mut self, host: Option<&Arc<Host>>, key: StoreKey, files: Vec<PathBuf>, on: bool) {
         if self.refuses_injected(true) {
             return;
         }
-        self.notice = None;
-        let request = Request::AvailableToAll(family.to_owned(), files, on);
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request);
+        let request = Request::AvailableToAll(key, files, on, self.injected);
+        self.start_job(host, request);
+    }
+
+    fn start_job(&mut self, host: Option<&Arc<Host>>, request: Request) {
+        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request, &self.left_in_place);
     }
 
     /// Once per start, copies the store families whose choice is the OS user font folder and that aren't all there
@@ -915,7 +1227,7 @@ impl FontsPanel {
             return;
         }
         if self.installer.available_to_all_supported() {
-            self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), Request::ShareAtStart);
+            self.start_job(host, Request::ShareAtStart);
         }
     }
 
@@ -928,6 +1240,7 @@ impl FontsPanel {
             return;
         }
         self.installed_generation = Some(generation);
+        self.pending_copies = None;
         let faces = self.catalog.faces();
         self.installed = group(&faces);
         self.installs = Installs::new(&self.installed, self.installer.installed_families());
@@ -1013,8 +1326,8 @@ impl FontsPanel {
     /// Runs `pending` if downloads are allowed, or asks first. An install whose family's name, or one of its PostScript
     /// names, is installed already asks about that first ([`SameName`]).
     pub(crate) fn ask(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
-        // An explicit choice of apps belongs to the user, including when the install would open a prompt.
-        if self.refuses_injected(matches!(pending.download(), Pending::Install(_, Some(_)))) {
+        let injected = self.injected;
+        if self.refuses_download(injected, &pending) {
             return;
         }
         if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
@@ -1022,41 +1335,61 @@ impl FontsPanel {
             if let Some(family) = family {
                 // An install of another source's family of the name that hasn't ended isn't in `installs` yet.
                 if let Some(job) = self.jobs.installing_elsewhere(&family.source, &family.family) {
-                    self.same_name = Some(SameName::Busy(pending, job.source.clone()));
+                    self.same_name = Some((SameName::Busy(pending, job.source.clone(), Kind::Install), injected));
                     return;
                 }
                 if let Some(clash) = self.installs.clash(&family) {
-                    self.same_name = Some(match clash {
+                    let question = match clash {
                         Clash::Outside => SameName::Outside(pending),
-                        Clash::Store(others) => SameName::Replace { install: pending, others },
-                    });
+                        Clash::Store(others) => match self.jobs.installing_any(&others) {
+                            Some(job) => SameName::Busy(pending, job.source.clone(), Kind::Install),
+                            None => {
+                                let removing =
+                                    others.iter().find(|key| self.installs.removal(key).is_some_and(|removal| self.jobs.pending_removal(&removal)));
+                                if let Some(key) = removing {
+                                    SameName::Busy(pending, key.source.clone(), Kind::Remove)
+                                } else {
+                                    SameName::Replace { install: pending, others }
+                                }
+                            }
+                        },
+                    };
+                    self.same_name = Some((question, injected));
                     return;
                 }
             }
         }
-        self.consent(host, pending);
+        self.consent(host, pending, injected);
     }
 
     /// Runs `pending` if downloads are allowed, or asks for the consent first.
-    fn consent(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
-        if self.allowed() {
-            self.download(host, pending);
-        } else {
-            self.asking = Some(pending);
+    fn consent(&mut self, host: Option<&Arc<Host>>, pending: Pending, injected: bool) {
+        if self.refuses_download(injected, &pending) {
+            return;
         }
+        if jobs::download_installer(self.installer.as_ref(), injected).downloads_allowed() {
+            self.download(host, pending, injected);
+        } else {
+            self.asking = Some((pending, injected));
+        }
+    }
+
+    fn refuses_download(&mut self, injected: bool, pending: &Pending) -> bool {
+        let personal = pending.personal()
+            || (injected
+                && matches!(pending.download(), Pending::Install(..) | Pending::InstallFile(..))
+                && jobs::install_requires_user(self.installer.as_ref(), self.installer.for_automation()));
+        self.refuses_request(injected, personal)
     }
 
     /// Confirms a replacement, removing the other sources' families and installing as one job after download consent.
     fn answer_same_name(&mut self, host: Option<&Arc<Host>>, automation_command: bool) {
-        if !matches!(self.same_name, Some(SameName::Replace { .. })) {
+        if !matches!(self.same_name, Some((SameName::Replace { .. }, _))) {
             return;
         }
-        let Some(SameName::Replace { install, others }) = self.same_name.take() else { return };
-        if self.refuses_automation(matches!(install.download(), Pending::Install(_, Some(_))), automation_command) {
-            return;
-        }
+        let Some((SameName::Replace { install, others }, injected)) = self.same_name.take() else { return };
         let removals = others.iter().filter_map(|key| self.installs.removal(key)).collect();
-        self.consent(host, Pending::Replace(Box::new(install), removals));
+        self.consent(host, Pending::Replace(Box::new(install), removals), injected || self.injected || automation_command);
     }
 
     /// The name of the source `id` as the panel shows it.
@@ -1065,29 +1398,39 @@ impl FontsPanel {
         index.as_deref().and_then(|index| index.source(id)).map_or_else(|| id.to_owned(), |s| s.name.clone())
     }
 
-    fn download(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
-        if !self.downloads_allowed() {
-            return;
-        }
+    fn download(&mut self, host: Option<&Arc<Host>>, pending: Pending, injected: bool) {
         let Ok(c) = &self.catalogue else { return };
         let index = Arc::clone(&c.index);
         if let Some(f) = index.families().get(pending.family()) {
             self.failed.remove(&family_key(&f.source, &f.family));
+            if matches!(pending.download(), Pending::Install(..) | Pending::InstallFile(..)) {
+                self.retire_removal_failures(&f.source, &f.family);
+            }
         }
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request_of(index, pending));
+        self.start_job(host, request_of(index, pending, injected));
     }
 
     /// Removes store files: a whole family, or the files of some of its styles.
     pub(crate) fn remove(&mut self, host: Option<&Arc<Host>>, family: &str, faces: &[FaceInfo], whole: bool) {
+        if self.refuses_injected(false) || faces.iter().any(|face| self.jobs.removing(face)) {
+            return;
+        }
         let mut files: Vec<_> = faces.iter().filter(|f| f.source == Source::Store).filter_map(|f| f.path.clone()).collect();
         files.sort();
         files.dedup();
-        if files.is_empty() || self.refuses_injected(false) {
+        if files.is_empty() {
+            self.notice = Some(Problem::NoFilesToRemove);
             return;
         }
-        self.failed.remove(&family_key("", family));
-        let request = RemoveRequest { family: family.to_owned(), files, whole };
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), Request::Remove(request));
+        if matches!(self.notice, Some(Problem::NoFilesToRemove)) {
+            self.notice = None;
+        }
+        self.failed_removals.retain(|(job, _)| !job.removes_any(faces));
+        let mut request = RemoveRequest::new(family, files, whole);
+        if whole {
+            request.target = self.installs.owner_of_files(&request.files).cloned();
+        }
+        self.start_job(host, Request::Remove(request, self.injected));
     }
 
     pub(crate) fn index(&self) -> Option<Arc<Index>> {
@@ -1141,12 +1484,12 @@ impl FontsPanel {
 }
 
 /// The job that runs `pending` over `index`.
-fn request_of(index: Arc<Index>, pending: Pending) -> Request {
+fn request_of(index: Arc<Index>, pending: Pending, injected: bool) -> Request {
     match pending {
-        Pending::Install(i, share) => Request::Install(index, i, share),
-        Pending::InstallFile(i, path) => Request::InstallFile(index, i, path),
-        Pending::Preview(i) => Request::Preview(index, i),
-        Pending::Replace(install, removals) => Request::Replace(removals, Box::new(request_of(index, *install))),
+        Pending::Install(i, share) => Request::Install(index, i, share, injected),
+        Pending::InstallFile(i, path) => Request::InstallFile(index, i, path, injected),
+        Pending::Preview(i) => Request::Preview(index, i, injected),
+        Pending::Replace(install, removals) => Request::Replace(removals, Box::new(request_of(index, *install, injected))),
     }
 }
 
@@ -1219,7 +1562,7 @@ impl<'a> FontsPanelView<'a> {
         let browse = env.words::<FontsBrowseWords>();
         let texts = Texts { panel: &words, browse: &browse, format: view.format() };
         let host = view.host().cloned();
-        panel.prepare(host.as_ref(), view.shell().window.active);
+        panel.prepare(host.as_ref(), view.shell().window.active, ui.ctx(), &words);
         let search = ui.scope_id().with("search");
         let folder = env.folder();
         let wake = panel.jobs.waker();
@@ -1242,7 +1585,7 @@ impl<'a> FontsPanelView<'a> {
                     FontsCommand::KeepInstalled => panel.same_name = None,
                 }
             }
-            let replacing = matches!(panel.same_name, Some(SameName::Replace { .. }));
+            let replacing = matches!(panel.same_name, Some((SameName::Replace { .. }, _)));
             root.publish(FontsCommand::Find, CommandState::new());
             root.publish(FontsCommand::ReplaceInstalled, CommandState::new().enabled(replacing));
             root.publish(FontsCommand::KeepInstalled, CommandState::new().enabled(panel.same_name.is_some()));
@@ -1274,6 +1617,7 @@ impl<'a> FontsPanelView<'a> {
                 panel.subsets.request_detail(None, &[]);
             }
             panel.detail_axes.clear();
+            panel.pending_copies = None;
         }
         if let Some(seconds) = panel.subsets.next_wake() {
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), seconds);
@@ -1284,7 +1628,8 @@ impl<'a> FontsPanelView<'a> {
             ui.ctx().request_repaint();
         }
         panel.save_settings(host.as_ref());
-        FontsPanelOutput { response: shown.output, apply: panel.applied.take() }
+        let apply = panel.applied.take().filter(|face| panel.applies(face));
+        FontsPanelOutput { response: shown.output, apply }
     }
 }
 
@@ -1293,8 +1638,8 @@ impl FontsPanel {
     /// where nothing can be replaced. Its answers run [`FontsCommand::ReplaceInstalled`]'s and
     /// [`FontsCommand::KeepInstalled`]'s work.
     fn same_name_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
-        let Some(question) = self.same_name.clone() else { return };
-        let (SameName::Replace { install: pending, .. } | SameName::Outside(pending) | SameName::Busy(pending, _)) = &question;
+        let Some((question, _)) = self.same_name.clone() else { return };
+        let (SameName::Replace { install: pending, .. } | SameName::Outside(pending) | SameName::Busy(pending, ..)) = &question;
         let Some(family) = self.index().and_then(|index| index.families().get(pending.family()).cloned()) else {
             self.same_name = None;
             return;
@@ -1310,7 +1655,7 @@ impl FontsPanel {
                 let mut named: Vec<String> = Vec::new();
                 for key in others {
                     let source_name = self.source_name_of(&key.source);
-                    let entry = if key.family.eq_ignore_ascii_case(name) { source_name } else { format!("{} ({source_name})", key.family) };
+                    let entry = if same_family_name(&key.family, name) { source_name } else { format!("{} ({source_name})", key.family) };
                     if !named.contains(&entry) {
                         named.push(entry);
                     }
@@ -1326,7 +1671,11 @@ impl FontsPanel {
             }
             SameName::Outside(_) | SameName::Busy(..) => {
                 let text = match &question {
-                    SameName::Busy(_, other) => {
+                    SameName::Busy(_, other, Kind::Remove) => {
+                        let installed = self.source_name_of(other);
+                        words.same_name_removing_text.fill(&[("installed", &installed)])
+                    }
+                    SameName::Busy(_, other, _) => {
                         let installed = self.source_name_of(other);
                         words.same_name_busy_text.fill(&[("family", name), ("installed", &installed), ("source", &source)])
                     }
@@ -1349,7 +1698,7 @@ impl FontsPanel {
 
     /// The download consent, while a download waits for the user's answer.
     fn consent_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
-        let Some(pending) = self.asking.clone() else { return };
+        let Some((pending, injected)) = self.asking.clone() else { return };
         let Some((title, text)) = self.consent_text(&pending, words, &env.units()) else { return };
         let common = env.words::<CommonWords>();
         let answers =
@@ -1358,8 +1707,11 @@ impl FontsPanel {
         match out.picked {
             Some(0) => {
                 self.asking = None;
-                if !self.refuses_injected(true) && self.set_downloads_allowed(true).is_ok() {
-                    self.download(host, pending);
+                if !self.refuses_request(self.injected, true)
+                    && !self.refuses_download(injected, &pending)
+                    && self.set_downloads_allowed(true).is_ok()
+                {
+                    self.consent(host, pending, injected);
                 }
             }
             Some(_) => self.asking = None,

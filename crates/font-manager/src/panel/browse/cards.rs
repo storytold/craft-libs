@@ -513,7 +513,7 @@ impl Component for FamilyCard {
         for (piece, rect) in &placed.end {
             let action = piece.event(self.data.cancel);
             let event = with_end!(self, words, *piece, |child| ui.child(("end", *piece as u8), *rect, child).event(action));
-            if event.is_some() {
+            if event.is_some() && (event != Some(CardEvent::Apply) || self.event != Some(CardEvent::Remove)) {
                 self.event = event;
             }
         }

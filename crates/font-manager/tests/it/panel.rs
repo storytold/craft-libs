@@ -22,7 +22,7 @@ use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
 use craft_ui::contract::Role;
 use craft_ui::runtime::windows::WindowHost;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Room, Target, trial};
 use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId};
 
@@ -229,6 +229,10 @@ impl Rig {
     /// Presses the control named `name` as an automation client's injected click.
     fn click_injected(&mut self, name: &str) {
         let target = self.fx.by_label(name).unwrap_or_else(|| panic!("no control `{name}` on screen"));
+        self.click_injected_target(&target);
+    }
+
+    fn click_injected_target(&mut self, target: &Target) {
         let host = WindowHost::of(self.fx.ctx());
         host.inject_click(ViewportId::ROOT, target.rect.center(), PointerButton::Primary, 1, Default::default(), false);
         self.fx.run_injected().settle();
@@ -287,8 +291,19 @@ fn nothing_downloads_without_consent() {
     rig.click_notice_action("Allow downloads");
     assert!(rig.panel.borrow().downloads_allowed());
     assert!(!rig.present("Downloads are off"));
+    rig.store.fail_next("Download failed");
     rig.click("Preview");
-    assert_eq!(rig.store.calls(), [Call::Download("Hack".into())]);
+    rig.store.fail_next("Download failed again");
+    rig.click_injected("Retry");
+    assert!(rig.present("Retry"));
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click_injected("Retry");
+    assert!(rig.present(ONLY_THE_USER));
+    assert_eq!(rig.store.calls().len(), 2);
+    rig.click("Retry");
+    assert!(!rig.present("Retry"));
+    assert!(!rig.present(ONLY_THE_USER));
+    assert_eq!(rig.store.calls(), [Call::Download("Hack".into()), Call::Download("Hack".into()), Call::Download("Hack".into())]);
     assert!(!rig.has_installed("Hack"));
 }
 
@@ -310,6 +325,14 @@ fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
     assert!(rig.store.calls().is_empty());
     assert!(rig.present(ONLY_THE_USER));
 
+    rig.click_injected("Install");
+    assert!(rig.present("Download from Google Fonts?"));
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click("Download");
+    assert!(!rig.panel.borrow().downloads_allowed());
+    assert!(rig.store.calls().is_empty());
+    assert!(rig.present(ONLY_THE_USER));
+
     rig.click("Allow downloads");
     assert!(rig.panel.borrow().downloads_allowed(), "the person's click turns downloads on");
     assert!(!rig.present(ONLY_THE_USER), "the user's change takes the notice away");
@@ -320,9 +343,66 @@ fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
     assert!(rig.present(ONLY_THE_USER));
 
     rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    assert!(!rig.store.craft_apps_only(), "the default shares fonts");
     rig.click_injected("Install");
+    rig.click("Download");
+    assert!(rig.panel.borrow().downloads_allowed(), "the person's click turns downloads on");
     assert!(rig.has_installed("Hack"));
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into())]);
+    assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
     assert!(!rig.present(ONLY_THE_USER));
+
+    rig.open("Hack");
+    rig.click("Remove all");
+    let before = rig.store.calls().len();
+    rig.store.fail_next("Download failed");
+    let install = rig.sheet_button("Install");
+    rig.click_injected_target(&install);
+    assert!(rig.present("Retry"));
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click_injected("Retry");
+    assert!(rig.present(ONLY_THE_USER));
+    assert_eq!(rig.store.calls().len(), before + 1);
+    rig.click("Retry");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"));
+    assert!(!rig.present(ONLY_THE_USER));
+    assert_eq!(
+        rig.store.calls()[before..],
+        [Call::InstallFile("Hack".into(), HACK.into()), Call::InstallFile("Hack".into(), HACK.into()), Call::MakeAvailable("Hack".into())]
+    );
+    assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(true));
+    rig.open("Hack");
+    assert!(rig.present("Available to all apps"));
+}
+
+#[trial]
+fn an_injected_install_requires_an_automation_installer_when_sharing_is_supported() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("missing-automation-installer", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.open("Hack");
+    rig.store.set_automation_installer(false);
+    rig.click_injected("Install all");
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(!rig.panel.borrow().is_busy());
+
+    rig.store.set_automation_installer(true);
+    rig.click_injected("Install all");
+    assert!(rig.panel.borrow().is_busy());
+    rig.store.set_automation_installer(false);
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(!rig.panel.borrow().is_busy());
+    assert!(rig.store.calls().is_empty());
+
+    rig.click("Install all");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
 }
 
 #[trial]
@@ -349,7 +429,7 @@ fn the_open_details_sheet_reports_a_refused_install_choice() {
 #[trial]
 fn a_refused_change_is_told_over_the_filters_of_a_narrow_panel() {
     let mut rig = setup("injected-narrow");
-    rig.fx.in_room(Room::Panel);
+    rig.fx.room(Vec2::new(Room::Panel.size().x, 900.0));
     rig.fx.settle();
     rig.click("Filters");
     rig.click_injected("Allow downloads");
@@ -360,11 +440,12 @@ fn a_refused_change_is_told_over_the_filters_of_a_narrow_panel() {
 #[trial]
 fn injected_source_changes_and_restricted_updates_are_refused() {
     let mut rig = setup("injected-sources");
+    let host = host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     let panel = Rc::clone(&rig.panel);
     rig.fx = Fixture::new(move |ui| {
         FontSources::new(&mut panel.borrow_mut()).show(ui);
     });
-    rig.fx.in_room(Room::Window).settle();
+    rig.fx.in_room(Room::Window).host(Arc::clone(&host)).settle();
     rig.type_into("Index address", "https://example.com/fonts.json");
     rig.click_injected("Add");
     assert!(rig.store.user_sources().is_empty());
@@ -385,6 +466,23 @@ fn injected_source_changes_and_restricted_updates_are_refused() {
     rig.click_injected("Update sources");
     assert!(rig.present(ONLY_THE_USER));
     assert!(!rig.panel.borrow().fetching_sources());
+
+    rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.type_into("Index address", "https://example.com/fonts.json");
+    rig.click("Add");
+    rig.click_injected("Update sources");
+    assert!(!rig.present(ONLY_THE_USER));
+
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontsPanelView::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host).settle();
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click("Try again");
+    assert!(!rig.present(ONLY_THE_USER));
+    rig.click_injected("Try again");
+    assert!(rig.present(ONLY_THE_USER));
 }
 
 #[trial]
@@ -484,28 +582,107 @@ fn installs_are_copied_to_the_system_fonts_folder_unless_kept_in_craft_apps() {
     let mut rig = setup("os-copy");
     rig.allow();
     let conflict = Conflict { postscript: Some("Hack-Regular".into()), path: PathBuf::from("/fonts/Hack-Regular.ttf") };
-    rig.store.refuse_next(vec![conflict]);
-    rig.open("Hack");
-    rig.click("Install all");
+    rig.store.refuse_next(vec![conflict.clone()]);
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
     assert!(rig.has_installed("Hack"));
-    assert!(rig.present("Not copied to your system's fonts folder: /fonts/Hack-Regular.ttf already has the font name Hack-Regular"));
+    let refusal = "Not copied to your system's fonts folder: /fonts/Hack-Regular.ttf already has the font name Hack-Regular";
+    rig.named(Role::ALERT, refusal);
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    rig.open("Ubuntu");
+    rig.named(Role::ALERT, refusal);
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.fx.settle();
+    rig.open("Hack");
+    let sheet = rig.named(Role::DIALOG, "Hack");
+    let alert = rig.named(Role::ALERT, refusal);
+    let tree = rig.fx.tree();
+    assert!(std::iter::successors(tree.parent_of_key(alert.node), |node| tree.parent_of_key(*node)).any(|node| node == sheet.node));
+    assert_eq!(rig.fx.texts().iter().filter(|painted| painted.text == refusal).count(), 1);
 
     // The setting decides what Install does from now on; Hack stays as it is.
     rig.key(Key::Escape);
     rig.click("Keep fonts in Craft apps only");
     assert!(rig.store.craft_apps_only());
+    rig.named(Role::ALERT, refusal);
     assert_eq!(rig.store.calls().len(), 2);
     rig.open("Hack");
     rig.click("Remove all");
+    assert!(!rig.present(refusal));
     rig.click("Install all");
     assert_eq!(rig.store.calls()[2..], [Call::Remove("Hack".into()), Call::Install("Hack".into())]);
     assert!(rig.present("Kept in Craft apps only"));
 
-    // The details switch copies it after all.
+    rig.store.fail_next_sharing_choice("Settings are busy");
+    rig.click("Make available to all apps");
+    assert!(rig.present("Couldn't save where this family should be available: Settings are busy"));
+    assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
+
     rig.click("Make available to all apps");
     assert_eq!(rig.store.calls().last(), Some(&Call::MakeAvailable("Hack".into())));
     assert!(rig.present("Available to all apps"));
+
+    rig.store.fail_next_sharing_choice("Settings are busy");
+    rig.click("Keep in Craft apps only");
+    assert!(rig.present("Couldn't save where this family should be available: Settings are busy"));
+    rig.store.refuse_next(vec![conflict.clone()]);
+    rig.click("Make available to all apps");
+    assert!(rig.store.is_available_to_all("Hack", &[]));
+    assert!(rig.present(refusal));
+    assert!(!rig.present("Available to all apps"));
+    rig.click("Make available to all apps");
+    assert!(rig.present("Available to all apps"));
+
+    rig.store.fail_next_withdrawal("Folder is busy");
+    rig.click("Keep in Craft apps only");
+    let withdrawal = "Couldn't remove copies from your system's fonts folder: Folder is busy";
+    assert!(rig.present(withdrawal));
+    assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
+    rig.key(Key::Escape);
+    rig.named(Role::ALERT, withdrawal);
+    rig.open("Hack");
+    assert!(rig.present(withdrawal));
+    let copies = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("panel/os-copy");
+    let first = copies.join("first.ttf");
+    let second = copies.join("second.ttf");
+    std::fs::write(&first, b"changed").unwrap();
+    std::fs::write(&second, b"changed").unwrap();
+    rig.store.leave_on_next_withdrawal(vec![first.clone(), second.clone()]);
+    rig.click("Keep in Craft apps only");
+    assert!(!rig.store.is_available_to_all("Hack", &[]));
+    let prefix = "Left in your system's fonts folder because the copies changed";
+    let leftovers = format!("{prefix}: {}, {}", first.display(), second.display());
+    assert!(rig.present(&leftovers));
+    assert!(!rig.present("Keep in Craft apps only"));
+
+    rig.store.refuse_next(vec![conflict]);
+    rig.click("Make available to all apps");
+    rig.named(Role::ALERT, refusal);
+    assert!(rig.present(&leftovers));
+    rig.click("Keep in Craft apps only");
+    assert!(!rig.present(refusal));
+    assert!(rig.present(&leftovers));
+
+    rig.fx.frame(vec![Event::WindowFocused(false)]);
+    std::fs::remove_file(first).unwrap();
+    rig.fx.frame(vec![Event::WindowFocused(true)]).settle();
+    assert!(rig.present(&format!("{prefix}: {}", second.display())));
+    assert!(!rig.present("Keep in Craft apps only"));
+
+    std::fs::remove_file(&second).unwrap();
+    let copied = second.clone();
+    rig.store.before_next_copy(move || std::fs::write(copied, b"new copy").unwrap());
+    rig.click("Make available to all apps");
+    assert!(second.is_file());
+    assert!(!rig.present(&format!("{prefix}: {}", second.display())));
+    assert!(rig.present("Available to all apps"));
+    rig.click("Keep in Craft apps only");
+    assert!(rig.present("Kept in Craft apps only"));
+    rig.key(Key::Escape);
+    assert!(!rig.present(withdrawal));
 }
 
 #[trial]
@@ -522,13 +699,230 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
     rig.open("Hack");
     rig.click("More install all options");
     rig.click("Install for Craft apps only");
-    assert_eq!(rig.store.calls()[1..], [Call::Install("Hack".into())]);
+    assert_eq!(rig.store.calls()[1..], [Call::Install("Hack".into()), Call::Withdraw("Hack".into())]);
     assert!(rig.present("Kept in Craft apps only"));
 
     // The next start copies neither: Hack is kept in Craft apps, Ubuntu is there already.
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("panel").join("os-choice");
     let again = start(&root, rig.store.clone(), Arc::new(MemorySections::default()), Arc::new(InlineJobs));
-    assert_eq!(again.store.calls().len(), 2);
+    assert_eq!(again.store.calls().len(), 3);
+
+    rig.store.withdraw("Ubuntu", &[]).unwrap();
+    std::fs::remove_file(root.join("usr/share/fonts/Ubuntu-Light.ttf")).unwrap();
+    rig.store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Ubuntu-Light.ttf") }]);
+    let mut again = start(&root, rig.store.clone(), Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    let refusal = "Not copied to your system's fonts folder: /fonts/Ubuntu-Light.ttf is in the way";
+    again.named(Role::ALERT, refusal);
+    let hack_refusal = "Not copied to your system's fonts folder: /fonts/Hack-Regular.ttf is in the way";
+    again.store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack-Regular.ttf") }]);
+    again.open("Hack");
+    again.click("Make available to all apps");
+    let summary = "The fonts of 2 families couldn't be updated in your system's fonts folder. Open a family to see why.";
+    again.named(Role::ALERT, summary);
+    again.named(Role::ALERT, hack_refusal);
+    again.key(Key::Escape);
+    again.named(Role::ALERT, summary);
+    assert!(!again.present(hack_refusal));
+    again.panel.borrow_mut().set_tab(Tab::Installed);
+    again.fx.settle();
+    again.open("Ubuntu");
+    assert_eq!(again.fx.texts().iter().filter(|painted| painted.text == refusal).count(), 1);
+    again.click("Make available to all apps");
+    assert!(!again.present(refusal));
+    again.key(Key::Escape);
+    assert!(!again.present(refusal));
+    again.named(Role::ALERT, hack_refusal);
+
+    for (name, keep_by_default) in [("injected-share-default", false), ("injected-keep-default", true)] {
+        let mut rig = setup(name);
+        rig.allow();
+        rig.store.set_craft_apps_only(keep_by_default).unwrap();
+        rig.open("Hack");
+        rig.click_injected("Install all");
+        let store = rig.store.clone();
+        assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+        assert_eq!(store.calls(), [Call::Install("Hack".into())]);
+        drop(rig);
+
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("panel").join(name);
+        let mut rig = start(&root, store.clone(), Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+        assert!(rig.has_installed("Hack"));
+        assert!(!store.is_available_to_all("Hack", &[]));
+        assert_eq!(store.calls(), [Call::Install("Hack".into())]);
+        rig.open("Hack");
+        rig.click("Make available to all apps");
+        assert!(store.is_available_to_all("Hack", &[]));
+        assert_eq!(store.available_to_all_choice("Hack", &[]), Some(true));
+        let before = store.calls();
+        rig.click_injected("Remove all");
+        assert!(rig.present("only the user can do this, in the app"));
+        assert!(rig.has_installed("Hack"));
+        assert_eq!(store.calls(), before);
+        rig.click("Keep in Craft apps only");
+        assert!(!store.is_available_to_all("Hack", &[]));
+        assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+        rig.click_injected("Remove all");
+        assert!(!rig.has_installed("Hack"));
+        assert_eq!(store.available_to_all_choice("Hack", &[]), None);
+    }
+}
+
+#[trial]
+fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
+    let root = root("copy-failures-in-dock");
+    let store_dir = root.join("store");
+    for family in ["Hack", "Ubuntu", "Amiri", "Old Serif", "Old Sans"] {
+        let dir = store_dir.join(family);
+        std::fs::create_dir_all(&dir).unwrap();
+        let postscript = format!("{family}-Regular");
+        std::fs::write(dir.join(format!("{postscript}.ttf")), super::picker::named_face(family, "Regular", &postscript, 400, [0; 10])).unwrap();
+    }
+    let store = Arc::new(FakeStore::new(store_dir, HashMap::new()));
+    store.refuse_next_copies((1..=5).map(|n| vec![Conflict { postscript: None, path: PathBuf::from(format!("/fonts/{n}.ttf")) }]));
+    let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    let mut leftovers = Vec::new();
+    for (family, file) in [("Old Serif", "first.ttf"), ("Old Sans", "second.ttf")] {
+        let path = root.join(file);
+        std::fs::write(&path, b"changed").unwrap();
+        rig.open(family);
+        rig.store.leave_on_next_withdrawal(vec![path.clone()]);
+        rig.click("Keep in Craft apps only");
+        rig.click("Remove all");
+        assert!(!rig.has_installed(family));
+        rig.key(Key::Escape);
+        leftovers.push(path);
+    }
+    rig.fx.room(Vec2::new(260.0, 560.0)).settle();
+
+    let summary = "The fonts of 3 families couldn't be updated in your system's fonts folder. Open a family to see why.";
+    let warning = format!("Left in your system's fonts folder because the copies changed: {}, {}", leftovers[0].display(), leftovers[1].display());
+    rig.named(Role::ALERT, &format!("{summary}\n{warning}"));
+    assert_eq!(rig.fx.by_role(Role::ALERT).len(), 1);
+    assert!(!rig.cards().is_empty(), "the notice leaves space for family cards");
+}
+
+#[trial]
+fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
+    let root = root("copy-failure-after-injected-style");
+    let files = HashMap::from([
+        ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        ("ofl/varia/Varia[wght].ttf".to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Hack"))));
+    let mut rig = show(panel, store.clone(), host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.allow();
+    let conflict = "Not copied to your system's fonts folder: /fonts/Hack.ttf is in the way";
+    store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack.ttf") }]);
+    rig.open("Hack");
+    rig.click_in_sheet("Install");
+    assert!(rig.present(conflict));
+    let install = rig.sheet_button("Install");
+    rig.click_injected_target(&install);
+    assert!(rig.present(conflict));
+    assert_eq!(store.available_to_all_choice("Hack", &[]), Some(true));
+    assert!(!store.is_available_to_all("Hack", &[]));
+    rig.click("Keep in Craft apps only");
+    assert!(!rig.present(conflict));
+    assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+
+    rig.click("Remove all");
+    rig.click_in_sheet("Install");
+    assert!(rig.present("Available to all apps"));
+    store.fail_next_withdrawal("Folder is busy");
+    rig.click("More install all options");
+    rig.click("Install for Craft apps only");
+    let withdrawal = "Couldn't remove copies from your system's fonts folder: Folder is busy";
+    assert!(rig.present(withdrawal));
+    assert!(!rig.present("Couldn't install"));
+    assert!(!rig.present("Install all"));
+    assert!(store.is_available_to_all("Hack", &[]));
+    rig.key(Key::Escape);
+    rig.named(Role::ALERT, withdrawal);
+    rig.open("Hack");
+    rig.click("Keep in Craft apps only");
+    assert!(!store.is_available_to_all("Hack", &[]));
+
+    rig.click("Remove all");
+    rig.click_in_sheet("Install");
+    let changed = root.join("changed.ttf");
+    std::fs::write(&changed, b"changed").unwrap();
+    let warning = &format!("Left in your system's fonts folder because the copies changed: {}", changed.display());
+    store.leave_on_next_withdrawal(vec![changed.clone()]);
+    rig.click("More install all options");
+    rig.click("Install for Craft apps only");
+    assert!(rig.present(warning));
+    assert!(!rig.present("Kept in Craft apps only"));
+    rig.key(Key::Escape);
+    rig.open("Hack");
+    assert!(rig.present(warning));
+
+    rig.click("Make available to all apps");
+    assert!(rig.present(warning));
+    store.leave_on_next_withdrawal(vec![changed.clone()]);
+    rig.click("Keep in Craft apps only");
+    assert!(rig.present(warning));
+    assert!(!rig.present("Kept in Craft apps only"));
+    rig.click("Remove all");
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.present(warning));
+    rig.click_injected("Install all");
+    assert!(rig.present(warning));
+
+    rig.click("Remove all");
+    std::fs::remove_file(changed).unwrap();
+    rig.click_injected("Install all");
+    assert!(rig.present("Kept in Craft apps only"));
+    assert!(!rig.present(warning));
+
+    let choice = "Couldn't save where this family should be available: Settings are busy";
+    for injected in [false, true] {
+        rig.click("Remove all");
+        store.fail_next_sharing_choice("Settings are busy");
+        if injected {
+            rig.click_injected("Install all");
+        } else {
+            rig.click("Install all");
+        }
+        assert!(rig.present(choice));
+        assert!(!rig.present("Couldn't install"));
+        assert!(rig.present("Remove all"));
+        assert!(!store.is_available_to_all("Hack", &[]));
+        rig.key(Key::Escape);
+        rig.named(Role::ALERT, choice);
+        rig.open("Hack");
+        rig.click("Keep in Craft apps only");
+        assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+        rig.key(Key::Escape);
+        assert!(!rig.present(choice));
+        rig.open("Hack");
+    }
+
+    store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack.ttf") }]);
+    rig.click("Make available to all apps");
+    assert!(rig.present(conflict));
+    rig.click_in_sheet("Remove");
+    assert!(rig.present(conflict), "the other style is still installed");
+    rig.click_in_sheet("Remove");
+    assert!(!rig.has_installed("Hack"));
+    let install = rig.sheet_button("Install");
+    rig.click_injected_target(&install);
+    assert!(!rig.present(conflict), "removing the last style cleared the conflict");
+
+    store.fail_next_sharing_choice("Settings are busy");
+    rig.click("Make available to all apps");
+    assert!(rig.present(choice));
+    rig.key(Key::Escape);
+    rig.named(Role::ALERT, choice);
+    rig.open("Hack");
+    rig.click_in_sheet("Install");
+    assert!(rig.present("Kept in Craft apps only"));
+    assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+    assert!(!rig.present(choice));
+    rig.key(Key::Escape);
+    assert!(!rig.present(choice));
 }
 
 /// A single click on a card's name area opens its details; a click on its Install control does only its own thing.
@@ -556,10 +950,15 @@ fn a_cards_install_menu_chooses_where_the_fonts_go() {
     assert!(rig.present(ONLY_THE_USER), "the injected menu choice reached the install guard");
     assert!(rig.store.calls().is_empty());
 
+    assert!(!rig.store.is_available_to_all("Hack", &[]));
+    rig.store.fail_next_withdrawal("Could not read the font ledger");
     rig.click("More install options");
     rig.click("Install for Craft apps only");
-    assert_eq!(rig.store.calls(), [Call::Install("Hack".into())]);
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::Withdraw("Hack".into())]);
+    assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
     assert_eq!(rig.panel.borrow().details_family(), None);
+    rig.open("Hack");
+    rig.named(Role::ALERT, "Couldn't remove copies from your system's fonts folder: Could not read the font ledger");
 }
 
 /// A preview service that answers every subset with the same small font, and logs what it answered. While held it
@@ -779,6 +1178,19 @@ fn previews_follow_the_screen_and_the_typed_text() {
     assert!(!answered.is_empty() && answered.iter().all(|n| last.contains(n)), "rows that left were asked for: {answered:?} {last:?}");
 }
 
+#[trial]
+fn a_typed_narrow_no_break_space_requests_its_codepoint() {
+    let service = Arc::new(FakeService::default());
+    let mut rig = service_rig("previews-typed-narrow-space", &service, variable_index("Varia"));
+    rig.set_previews(true);
+    rig.load();
+    service.urls();
+
+    rig.sample("a\u{202f}a");
+    let urls = service.urls();
+    assert!(urls.iter().any(|url| url.ends_with("/list/u/61,202f.woff2")), "the typed space is included in the request: {urls:?}");
+}
+
 /// A resize and a search that keep the cards on screen cancel nothing that is being fetched.
 #[trial]
 fn a_resize_and_a_search_cancel_no_preview() {
@@ -868,7 +1280,25 @@ fn variable_index(family: &str) -> Index {
     ))
 }
 
-/// A document selection outside the stock subsets stays local.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn selected_subsets_survive_trimming_without_becoming_ordinary_fallbacks() {
+    let index = service_index(
+        r#"{"family":"Example","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"OFL",
+            "files":[{"path":"ofl/example/Example-Regular.ttf","size":1000,
+                "sha256":"abababababababababababababababababababababababababababababababab",
+                "style":"normal","weight":400,"axes":[],"postscript":[]}]}"#,
+    );
+    for in_detail in [false, true] {
+        let (kept_selection, trimmed_to_limit, recorded_fallback) =
+            craft_font_manager::testing::selected_subset_after_trim(&index, in_detail).unwrap();
+        assert!(kept_selection, "the selected subset survived");
+        assert!(trimmed_to_limit, "the cache evicted a stale subset");
+        assert!(!recorded_fallback, "the selected subset cannot draw as an ordinary fallback");
+    }
+}
+
+/// A stock subset draws a selection only when it contains all of its glyphs.
 #[trial]
 fn selected_text_uses_stock_subsets_or_the_preset() {
     let service = Arc::new(FakeService::default());
@@ -902,7 +1332,7 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.key(Key::Escape);
     service.held.store(true, Ordering::SeqCst);
     rig.fx.advance(31.0);
-    rig.panel.borrow_mut().set_selected_text(Some("123"));
+    rig.panel.borrow_mut().set_selected_text(Some("A"));
     rig.fx.frame(Vec::new());
     service.held.store(false, Ordering::SeqCst);
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
@@ -919,8 +1349,27 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.fx.advance(31.0);
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == "123" && card.contains(run.rect.center())), "the ASCII subset draws the selection");
+    assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.center())), "the ASCII subset draws the selection");
+    let urls = service.urls();
+    assert!(urls.iter().any(|url| url.ends_with("/list/ascii.woff2")), "the card retried the ASCII subset: {urls:?}");
+
+    let missing_glyph = "A1";
+    rig.panel.borrow_mut().set_selected_text(Some(missing_glyph));
+    rig.fx.settle();
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "a missing glyph falls back to the preset");
     assert!(service.urls().iter().all(|url| !url.contains("/u/")));
+
+    service.failing.store(true, Ordering::SeqCst);
+    rig.panel.borrow_mut().set_selected_text(None);
+    rig.fx.settle();
+    rig.sample(selection);
+    rig.panel.borrow_mut().set_selected_text(Some(missing_glyph));
+    rig.load();
+    let urls = service.urls();
+    assert!(urls.iter().any(|url| url.ends_with("/list/u/e9.woff2")), "the card requested the ordinary sample: {urls:?}");
+    assert!(urls.iter().all(|url| !url.ends_with("/ascii.woff2")), "the card kept the loaded ASCII subset: {urls:?}");
+    assert!(rig.present("Preview"), "the card offers the whole-font preview when neither subset can draw");
 
     rig.panel.borrow_mut().set_selected_text(Some(selection));
     rig.panel.borrow_mut().set_tab(Tab::Installed);
@@ -929,9 +1378,28 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.center())), "the installed card draws the selection");
 }
 
+#[trial]
+fn a_space_in_the_selection_does_not_require_a_glyph_in_the_sample() {
+    let service = Arc::new(FakeService::default());
+    service.no_ascii.store(true, Ordering::SeqCst);
+    let family = format!(
+        r#"{{"family":"Varia","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"OFL","sample_script":"Latn",
+        "files":[{{"path":"ofl/varia/Varia-Regular.ttf","size":1000,"sha256":"{}","style":"normal","weight":400,"axes":[],"postscript":[]}}]}}"#,
+        "ab".repeat(32)
+    );
+    let index = Index::from_json(service_json(&family).replace(SAMPLE, "A").as_bytes()).unwrap();
+    let mut rig = service_rig("previews-selection-space", &service, index);
+    let selection = "A A";
+    rig.panel.borrow_mut().set_selected_text(Some(selection));
+    rig.set_previews(true);
+    rig.load();
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.center())), "the sample subset draws the selection");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[trial]
-fn a_cached_ascii_subset_draws_a_selection_also_covered_by_the_sample() {
+fn a_cached_ascii_subset_draws_when_the_sample_is_unavailable() {
     use craft_font_store::preview::{DiskCache, Instance, PreviewKey, Subset};
 
     let root = root("previews-cached-selection");
@@ -944,13 +1412,44 @@ fn a_cached_ascii_subset_draws_a_selection_also_covered_by_the_sample() {
     store.set_preview_service(Some(SERVICE)).unwrap();
     store.set_previews_enabled(false).unwrap();
     let previews = Previews::new(store.clone()).with_fetcher(service.clone()).with_cache(Some(cache));
-    let mut panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia")))).with_previews(previews);
-    panel.set_selected_text(Some("Sphinx"));
+    let mut panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia A")))).with_previews(previews);
+    panel.set_selected_text(Some("A"));
     let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
     rig.load();
-    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == "Sphinx" && card.contains(run.rect.center())), "the cached ASCII subset draws the selection");
+    let card = rig.named(Role::LIST_ITEM, "Varia A").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.center())), "the cached ASCII subset draws the selection");
     assert_eq!(service.started(), 0, "the panel made no network requests");
+}
+
+/// A retried sample that lacks glyphs in the selection falls through to ASCII.
+#[trial]
+fn the_details_sheet_requests_ascii_when_the_retried_sample_lacks_a_glyph() {
+    let service = Arc::new(FakeService::default());
+    let mut rig = service_rig("previews-selection-retry", &service, variable_index("Varia"));
+    rig.set_previews(true);
+    rig.load();
+    service.urls();
+
+    service.failing.store(true, Ordering::SeqCst);
+    rig.open("Varia");
+    rig.load();
+    assert!(service.urls().iter().any(|url| url.contains("/var/sample-")), "the sheet requested the sample subset");
+
+    service.failing.store(false, Ordering::SeqCst);
+    rig.load();
+    assert!(!service.urls().iter().any(|url| url.contains("/var/")), "the failed request backs off");
+
+    service.held.store(true, Ordering::SeqCst);
+    rig.fx.advance(31.0);
+    rig.panel.borrow_mut().set_selected_text(Some("Sphinx"));
+    rig.fx.settle();
+    // The sheet still offers a whole-font preview while the failed sample is being retried.
+    rig.named(Role::BUTTON, "Preview");
+    service.held.store(false, Ordering::SeqCst);
+    rig.load();
+    let urls = service.urls();
+    assert!(urls.iter().any(|url| url.contains("/var/sample-")), "the sheet retried the sample subset");
+    assert!(urls.iter().any(|url| url.ends_with("/var/ascii.woff2")), "the loaded sample lacks glyphs in the selection: {urls:?}");
 }
 
 /// Every style of a variable file draws from one subset, whatever its axis sliders say.
@@ -1005,19 +1504,77 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     let family = format!(
         r#"{{"family":"Noticed","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"APACHE2","notice_file":{notice},"files":[{file}]}}"#
     );
-    let root = root("notice");
-    let files = HashMap::from([("apache/a/NOTICE".to_owned(), b"Copyright Noticed".to_vec())]);
-    let store = Arc::new(FakeStore::new(root.join("store"), files));
-    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(service_index(&family))));
-    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    let notice_rig = |name: &str, jobs: Arc<dyn Jobs>| {
+        let root = root(name);
+        let files = HashMap::from([("apache/a/NOTICE".to_owned(), b"Copyright Noticed".to_vec())]);
+        let store = Arc::new(FakeStore::new(root.join("store"), files));
+        let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(service_index(&family))));
+        show(panel, store, host_with(Arc::new(MemorySections::default()), jobs))
+    };
+    let mut rig = notice_rig("notice", Arc::new(InlineJobs));
     rig.open("Noticed");
     assert!(!rig.panel.borrow().downloads_allowed());
     rig.named(Role::BUTTON, "Show notice");
     assert!(!rig.present("Copyright Noticed"), "the text is not read");
     assert!(!rig.present("Retry"), "nor was a read refused");
 
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click_injected("Show notice");
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(!rig.present("Retry"));
     rig.allow();
     assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")), "read once downloads are allowed");
+
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = notice_rig("notice-retry", deferred.clone());
+    deferred.runner()();
+    rig.open("Noticed");
+    rig.click_injected("Show notice");
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present(ONLY_THE_USER));
+
+    rig.click("Show notice");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Retry"));
+    assert!(!rig.present(ONLY_THE_USER));
+
+    rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.click_injected("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Retry"));
+
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.allow();
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")));
+
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = notice_rig("notice-reopen", deferred.clone());
+    deferred.runner()();
+    rig.allow();
+    let card = rig.named(Role::LIST_ITEM, "Noticed");
+    let at = Pos2::new(card.rect.left() + 4.0, card.rect.top() + 4.0);
+    WindowHost::of(rig.fx.ctx()).inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, Default::default(), false);
+    rig.fx.run_injected().settle();
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Noticed"));
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(deferred.0.lock().unwrap().iter().all(|(name, _)| name == FACE_JOBS), "the refused sheet did not retry");
+
+    rig.key(Key::Escape);
+    rig.open("Noticed");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")), "reopening reads the notice automatically");
+    assert!(!rig.present(ONLY_THE_USER));
 }
 
 #[trial]
@@ -1068,7 +1625,11 @@ const CRAFT_SOURCE: &str = "storytold/craft-fonts";
 
 /// The test index with a second source, Craft Fonts, that has a Hack of its own and Ubuntu Glow, whose one file has the
 /// PostScript name of the system's Ubuntu Light.
-fn two_source_index() -> Index {
+fn two_source_index(base: Index) -> Index {
+    replacement_index(base, "")
+}
+
+fn replacement_index(base: Index, hack_postscript: &str) -> Index {
     let commit = "45e3d5269e4a17d823f6d84470bc084dc5ae46f6";
     let file = |path: &str, size: usize, postscript: &str| {
         format!(
@@ -1085,10 +1646,10 @@ fn two_source_index() -> Index {
         "languages":[{{"id":"en_Latn","name":"English","script":"Latn","population":1}}],
         "scripts":[{{"id":"Latn","name":"Latin"}}],
         "families":[{},{}]}}"#,
-        family("Hack", file(CRAFT_HACK, epaint_default_fonts::HACK_REGULAR.len(), "")),
+        family("Hack", file(CRAFT_HACK, epaint_default_fonts::HACK_REGULAR.len(), hack_postscript)),
         family("Ubuntu Glow", file("fonts/ubuntuglow/UbuntuGlow-Light.ttf", 1000, r#""Ubuntu-Light""#)),
     );
-    Index::merge([index(), Index::from_json(craft.as_bytes()).unwrap()])
+    Index::merge([base, Index::from_json(craft.as_bytes()).unwrap()])
 }
 
 /// The panel over [`two_source_index`], with Ubuntu Light on the system and an empty store, downloads allowed.
@@ -1107,7 +1668,7 @@ fn two_source_jobs(name: &str, jobs: Arc<dyn Jobs>) -> Rig {
     let hack = epaint_default_fonts::HACK_REGULAR.to_vec();
     let files = HashMap::from([(HACK.to_owned(), hack.clone()), (CRAFT_HACK.to_owned(), hack)]);
     let store = Arc::new(FakeStore::new(store_dir, files));
-    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(two_source_index())));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(two_source_index(index()))));
     let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), jobs));
     rig.allow();
     rig
@@ -1151,6 +1712,7 @@ fn another_sources_install_does_not_mark_this_family_installed() {
 #[trial]
 fn a_same_name_install_asks_and_replace_leaves_one() {
     let mut rig = two_source_rig("same-name-replace");
+    rig.store.set_craft_apps_only(true).unwrap();
     rig.type_into("Search", "Hack");
     rig.only("google/fonts");
     let google = rig.installed_of("google/fonts");
@@ -1167,13 +1729,172 @@ fn a_same_name_install_asks_and_replace_leaves_one() {
     assert!(!rig.present("Replace Hack?"));
     assert_eq!(rig.store.calls().len(), before, "neither answer changed anything");
 
-    rig.click("Install");
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.click_injected("Install");
+    rig.panel.borrow_mut().allow_injected_installs(false);
     rig.click("Replace");
-    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert!(rig.present(ONLY_THE_USER));
+    assert_eq!(rig.store.calls().len(), before);
+    rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.click_injected("Install");
+    rig.click("Replace");
+    rig.click("Download");
+    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into())]);
     let families = rig.store.installed_families();
     assert_eq!(families.len(), 1, "one Hack is installed: {families:?}");
     assert_eq!(families[0].source, CRAFT_SOURCE);
     assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (1, google), "Google Fonts' Hack is gone");
+
+    rig.only("google/fonts");
+    let before = rig.store.calls().len();
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.click("Install");
+    rig.click_injected("Replace");
+    rig.click("Download");
+    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into())]);
+    assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
+    assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (0, google + 1));
+}
+
+#[trial]
+fn an_injected_replacement_keeps_both_families_when_the_second_has_os_copies() {
+    let root = root("replace-with-os-copies");
+    let index = replacement_index(index(), r#""Ubuntu-Light""#);
+    let files = HashMap::from([
+        (HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+        (UBUNTU.to_owned(), epaint_default_fonts::UBUNTU_LIGHT.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    store.allow_downloads(true).unwrap();
+    for (family, shared) in [("Hack", false), ("Ubuntu", true)] {
+        let entry = index.family_from("google/fonts", family).unwrap();
+        store.install(&index, entry, &mut |_| {}).unwrap();
+        store.set_available_to_all_choice(family, &[], shared).unwrap();
+    }
+    store.make_available("Ubuntu", &[]).unwrap();
+
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index)));
+    let mut rig = show(panel, store.clone(), host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.only(CRAFT_SOURCE);
+    rig.open("Hack");
+    rig.click("Install all");
+    assert!(rig.present("Replace Hack?"));
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Ubuntu (Google Fonts)")));
+    let before = store.calls();
+    let installed = store.installed_families();
+    rig.click_injected("Replace");
+    assert!(rig.present("only the user can do this, in the app"));
+    assert_eq!(store.calls(), before);
+    assert_eq!(store.installed_families(), installed);
+    assert!(installed.iter().all(|family| family.dir.is_dir()));
+    assert!(store.is_available_to_all("Ubuntu", &[]));
+}
+
+#[trial]
+fn a_same_name_install_waits_for_a_queued_whole_family_removal() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = two_source_jobs("same-name-queued-removal", deferred.clone());
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    let google = rig.installed_of("google/fonts");
+    rig.click("Install");
+    deferred.runner()();
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+
+    let before = rig.store.calls().len();
+    rig.click("Remove");
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    assert!(rig.present("A font from Google Fonts is being removed. Try again when that finishes."));
+    rig.click("OK");
+
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into())]);
+
+    rig.click("Install");
+    assert!(!rig.present("Hack can't be installed"));
+    assert!(!rig.present("Replace Hack?"));
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls()[before + 1..], [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (1, google));
+}
+
+#[trial]
+fn a_same_name_install_reports_a_queued_style_removal_as_busy() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = two_source_jobs("same-name-queued-style-removal", deferred.clone());
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+
+    rig.open("Hack");
+    rig.click_in_sheet("Remove");
+    rig.key(Key::Escape);
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    assert!(rig.present("Hack can't be installed"));
+    assert!(!rig.present("Replace Hack?"));
+
+    let before = rig.store.calls().len();
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into())]);
+}
+
+#[trial]
+fn a_replacement_retires_a_removal_failure_even_if_its_download_fails() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = two_source_jobs("replace-after-failed-removal", deferred.clone());
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    let conflict = "Not copied to your system's fonts folder: /fonts/Hack.ttf is in the way";
+    rig.store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack.ttf") }]);
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    rig.open("Hack");
+    assert!(rig.present(conflict));
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+
+    rig.click("Remove");
+    let dir = rig.store.installed_families()[0].dir.clone();
+    rig.store.fail_next_removal_with(|| "Removal failed".into());
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Couldn't remove"));
+
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    rig.store.fail_next("Download failed");
+    rig.click("Replace");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!dir.exists(), "the replacement removed the old files");
+    assert!(rig.present("Couldn't install"));
+    assert!(!rig.present(conflict), "the replacement cleared the removed family's notice");
+
+    rig.only("google/fonts");
+    rig.store.set_craft_apps_only(true).unwrap();
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.installed_families()[0].dir, dir);
+    assert!(!rig.present("Couldn't remove"));
+    rig.open("Hack");
+    assert!(!rig.present(conflict), "the failed replacement still removed the family");
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    assert!(rig.present("Remove"));
 }
 
 /// A family that shares a name with a font outside the font store is refused with the reason, and nothing is installed.
@@ -1199,11 +1920,17 @@ fn a_system_font_of_the_same_name_refuses_the_install() {
 }
 
 impl Rig {
-    /// Presses the button `name` of the open details sheet, which comes after the ones of the cards behind it.
-    fn click_in_sheet(&mut self, name: &str) {
+    /// Finds the button `name` in the open details sheet, after the buttons on the cards behind it.
+    fn sheet_button(&self, name: &str) -> Target {
         let mut buttons = self.fx.by_role(Role::BUTTON).into_iter();
-        let button = buttons.rfind(|target| craft_ui::testing::access::name(self.fx.tree(), target.node) == Some(name));
-        self.fx.click(&button.unwrap_or_else(|| panic!("no button `{name}` in the sheet")));
+        buttons
+            .rfind(|target| craft_ui::testing::access::name(self.fx.tree(), target.node) == Some(name))
+            .unwrap_or_else(|| panic!("no button `{name}` in the sheet"))
+    }
+
+    fn click_in_sheet(&mut self, name: &str) {
+        let button = self.sheet_button(name);
+        self.fx.click(&button);
         self.fx.settle();
     }
 }
@@ -1223,6 +1950,131 @@ fn only_a_canceled_download_ends_without_an_error() {
     let cancel = Cancel::new();
     cancel.cancel();
     assert!(matches!(store.download_cancelable(&index, family, &cancel, &mut progress), Ok(None)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn an_automation_install_leaves_the_pending_system_copy_alone() {
+    use craft_font_store::{FontStore, Network, sha256_hex};
+    use serde_json::json;
+
+    let root = root("shared-suite-install");
+    let env =
+        FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), font_store: Some(root.join("store")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+    let user = FontStore::for_user(catalog.env()).unwrap().with_catalog(Arc::clone(&catalog));
+    let suite = Arc::new(SuiteStore::for_user(Arc::clone(&catalog)).unwrap().with_default_network(Network::On));
+    let index = index();
+    user.set_previews_enabled(false).unwrap();
+    let deferred = Arc::new(Deferred::default());
+    let panel = FontsPanel::new(Options::new(Arc::clone(&catalog), suite.clone(), Ok(index.clone())));
+    let store = Arc::new(FakeStore::new(root.join("unused"), HashMap::new()));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    deferred.runner()();
+    let panel = Rc::clone(&rig.panel);
+    let mut sources = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    sources.in_room(Room::Window).settle();
+    let update = sources.by_label("Update sources").unwrap();
+    let host = WindowHost::of(sources.ctx());
+    host.inject_click(ViewportId::ROOT, update.rect.center(), PointerButton::Primary, 1, Default::default(), false);
+    sources.run_injected().settle();
+    assert!(sources.by_label(ONLY_THE_USER).is_some() || sources.texts().iter().any(|painted| painted.text == ONLY_THE_USER));
+    assert!(!rig.panel.borrow().fetching_sources());
+
+    rig.type_into("Search", "Hack");
+    rig.click_injected("Preview");
+    assert!(rig.present("Download from Google Fonts?"));
+    rig.click_injected("Download");
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(!rig.panel.borrow().is_busy());
+
+    let mut family = index.family("Hack").unwrap().clone();
+    let dir = family.dir().to_owned();
+    let file = &mut family.files[0];
+    let bytes = epaint_default_fonts::HACK_REGULAR;
+    file.sha256 = sha256_hex(bytes);
+    let name = file.file_name().to_owned();
+    std::fs::create_dir_all(user.dir().join(&dir)).unwrap();
+    std::fs::write(user.dir().join(&dir).join(&name), bytes).unwrap();
+    let mut manifest = json!({"version": 1, "families": [{
+        "family": family.family, "source": family.source, "dir": dir, "license": "OFL",
+        "license_file": null, "files": [{
+            "name": name, "path": file.path, "size": file.size, "sha256": file.sha256, "commit": ""
+        }]
+    }]});
+    std::fs::write(user.dir().join("manifest.json"), manifest.to_string()).unwrap();
+    let (source, family_name) = (&family.source, &family.family);
+    let copies = user.make_available(source, family_name).unwrap();
+    std::fs::remove_file(&copies[0]).unwrap();
+    assert_eq!(user.pending_files(source, family_name), [name.as_str()]);
+
+    let agent = suite.for_automation().unwrap();
+    assert!(suite.downloads_allowed());
+    assert!(!agent.downloads_allowed());
+    assert!(agent.allow_downloads(true).is_err());
+    suite.allow_downloads(true).unwrap();
+    assert!(agent.downloads_allowed());
+    agent.install(&index, &family, &mut |_| {}).unwrap();
+    assert!(!copies[0].exists());
+    assert_eq!(user.pending_files(source, family_name), [name.as_str()]);
+
+    suite.install(&index, &family, &mut |_| {}).unwrap();
+    assert!(copies[0].is_file());
+    assert!(user.pending_files(source, family_name).is_empty());
+
+    catalog.rescan();
+    rig.fx.settle();
+    rig.open("Hack");
+    for action in ["Remove", "Remove all"] {
+        let button = rig.sheet_button(action);
+        rig.click_injected_target(&button);
+        assert!(rig.panel.borrow().is_busy());
+        deferred.runner()();
+        rig.fx.settle();
+        assert!(copies[0].is_file(), "{action} leaves the system copy in place");
+        assert!(user.dir().join(&dir).join(&name).is_file(), "{action} leaves the store file in place");
+    }
+    let remove_all = rig.sheet_button("Remove all");
+    rig.click_injected_target(&remove_all);
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present(ONLY_THE_USER));
+    rig.key(Key::Escape);
+
+    let extra_name = "Hack-Light.ttf";
+    let extra_bytes = epaint_default_fonts::UBUNTU_LIGHT;
+    std::fs::write(user.dir().join(&dir).join(extra_name), extra_bytes).unwrap();
+    manifest["families"][0]["files"].as_array_mut().unwrap().push(json!({
+        "name": extra_name, "path": "ofl/hack/Hack-Light.ttf", "size": extra_bytes.len(), "sha256": sha256_hex(extra_bytes), "commit": ""
+    }));
+    std::fs::write(user.dir().join("manifest.json"), manifest.to_string()).unwrap();
+    assert_eq!(user.pending_files(source, family_name), [extra_name]);
+    catalog.rescan();
+    rig.fx.settle();
+    rig.open("Hack");
+    assert!(rig.present("Some styles haven't been copied to your system's fonts folder yet"));
+    assert!(rig.present("Make available to all apps"));
+    rig.click("Keep in Craft apps only");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!copies[0].exists());
+    assert!(rig.present("Kept in Craft apps only"));
+    rig.click("Make available to all apps");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Available to all apps"));
+    assert!(user.pending_files(source, family_name).is_empty());
+}
+
+fn canceled_announcements(fx: &Fixture) -> usize {
+    craft_ui::runtime::frame::take_output(fx.ctx())
+        .announcements
+        .iter()
+        .filter(|said| said.trim_end_matches('\u{200b}') == "Download canceled.")
+        .count()
 }
 
 /// Cancel stops the running download, leaves the family uninstalled, and offers Install again.
@@ -1250,9 +2102,91 @@ fn canceling_a_running_install_installs_nothing() {
     ended.expect("Cancel should stop the download while it is still held");
     runner.join().unwrap();
     rig.fx.settle();
+    assert_eq!(canceled_announcements(&rig.fx), 1);
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into())], "the canceled family is not copied to the system fonts");
     assert!(!rig.has_installed("Hack"));
     assert!(rig.fx.by_label("Install").is_some() && rig.fx.by_label("Retry").is_none(), "the card offers the family again, with no error");
+}
+
+#[trial]
+fn an_error_after_canceling_a_download_leaves_no_retry() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-failed-download", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (failing, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    rig.store.fail_next_with(move || {
+        failing.send(()).unwrap();
+        released.recv_timeout(HANG).expect("the trial releases the error");
+        "Download failed".into()
+    });
+
+    rig.click("Install");
+    let runner = std::thread::spawn(deferred.runner());
+    started.recv_timeout(HANG).expect("the download reached the error");
+    rig.click("Cancel");
+    release.send(()).unwrap();
+    runner.join().unwrap();
+    rig.fx.settle();
+
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.present("Install"));
+    assert!(!rig.present("Retry"));
+}
+
+#[trial]
+fn the_panel_stays_busy_until_it_shows_the_install_result() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("busy-install", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (writing, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    rig.store.before_next_write(move || {
+        writing.send(()).unwrap();
+        released.recv_timeout(HANG).expect("the trial releases the write");
+    });
+
+    assert!(!rig.panel.borrow().is_busy());
+    rig.click("Install");
+    assert!(rig.panel.borrow().is_busy(), "the install is queued");
+    let runner = std::thread::spawn(deferred.runner());
+    started.recv_timeout(HANG).expect("the install reached the write");
+    assert!(rig.panel.borrow().is_busy(), "the install is running");
+    release.send(()).unwrap();
+    runner.join().unwrap();
+    assert!(rig.panel.borrow().is_busy(), "the result awaits the next pass");
+
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.panel.borrow().is_busy(), "the panel has shown the result");
+}
+
+#[trial]
+fn an_install_cannot_be_canceled_while_writing_store_files() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-during-write", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (writing, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    rig.store.before_next_write(move || {
+        writing.send(()).unwrap();
+        released.recv_timeout(HANG).expect("the trial releases the write");
+    });
+    rig.click("Install");
+    rig.named(Role::BUTTON, "Cancel");
+    let runner = std::thread::spawn(deferred.runner());
+    started.recv_timeout(HANG).expect("the install reached the write");
+    rig.fx.settle();
+    let can_cancel = rig.fx.by_label("Cancel").is_some();
+    let installed_before_write = rig.has_installed("Hack");
+    release.send(()).unwrap();
+    runner.join().unwrap();
+    rig.fx.settle();
+    assert!(!can_cancel, "the install has stopped accepting cancellation");
+    assert!(!installed_before_write && rig.has_installed("Hack"), "the files are installed after the write resumes");
 }
 
 #[trial]
@@ -1291,10 +2225,11 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     std::fs::create_dir_all(root.join("store")).unwrap();
     let italic = "ofl/varia/Varia-Italic.ttf";
     let store = Arc::new(FakeStore::new(root.join("store"), HashMap::from([(italic.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
-    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Hack"))));
+    let index_name = "Varia";
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index(index_name))));
     let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
     rig.allow();
-    rig.open("Hack");
+    rig.open(index_name);
     // The italic's file, then the upright one's.
     rig.click_in_sheet("Install");
     rig.click_in_sheet("Install");
@@ -1303,7 +2238,7 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     rig.click("Cancel");
     assert!(rig.fx.by_label("Cancel").is_some(), "the other style is still queued after canceling on the card");
 
-    rig.open("Hack");
+    rig.open(index_name);
     rig.click_in_sheet("Install");
     rig.click_in_sheet("Cancel");
     assert!(rig.fx.by_label("Cancel").is_some(), "the other style is still queued after canceling on the row");
@@ -1321,7 +2256,7 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     rig.fx.settle();
     assert!(rig.has_installed("Hack"), "one style is installed");
     let calls = rig.store.calls();
-    assert_eq!(calls.first(), Some(&Call::InstallFile("Hack".into(), italic.into())));
+    assert_eq!(calls.first(), Some(&Call::InstallFile(index_name.into(), italic.into())));
     rig.click_in_sheet("Install");
     rig.key(Key::Escape);
     rig.panel.borrow_mut().set_tab(Tab::Installed);
@@ -1344,6 +2279,48 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     assert!(rig.fx.by_label("Cancel").is_none(), "the Installed card canceled the queued style");
     deferred.runner()();
     assert_eq!(rig.store.calls(), calls, "no second style was downloaded");
+
+    rig.click("Remove");
+    assert!(rig.fx.texts().iter().any(|run| run.text.starts_with("Removing")), "the Installed card shows the queued removal");
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.fx.room(Vec2::new(900.0, 700.0));
+    rig.fx.settle();
+    rig.open(index_name);
+    assert!(rig.fx.texts().iter().any(|run| run.text.starts_with("Removing")), "the index sheet shows the same removal");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.has_installed("Hack"));
+}
+
+#[trial]
+fn system_font_copy_status_follows_the_store_family_without_its_index() {
+    let deferred = Arc::new(Deferred::default());
+    let root = root("copy-status-without-index");
+    let path = "ofl/varia/Varia-Italic.ttf";
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::from([(path.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia"))));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    assert!(!rig.panel.borrow().is_busy(), "startup sharing is queued in the background");
+    rig.allow();
+    rig.store.refuse_next(vec![Conflict { postscript: Some("Hack-Regular".into()), path: PathBuf::from("/fonts/Hack-Regular.ttf") }]);
+    rig.open("Varia");
+    rig.click_in_sheet("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    rig.panel.borrow_mut().set_index(Err("Index unavailable".to_owned()));
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    rig.open("Hack");
+    assert!(rig.fx.texts().iter().any(|run| run.text.contains("Hack-Regular")), "the Installed sheet reports the copy conflict");
+
+    rig.click("Make available to all apps");
+    assert!(rig.fx.by_label("Make available to all apps").is_none(), "the switch waits for its job");
+    assert!(rig.panel.borrow().is_busy(), "the switch is queued");
+    deferred.runner()();
+    assert!(rig.panel.borrow().is_busy(), "the switch result awaits the next pass");
+    rig.fx.settle();
+    assert!(rig.present("Available to all apps"), "the switch updated the store family");
+    assert!(!rig.panel.borrow().is_busy(), "the panel has shown the switch result");
 }
 
 /// Cancel on a card whose install waits takes it out of the queue; the installs after it still run.
@@ -1360,6 +2337,7 @@ fn canceling_a_waiting_install_leaves_the_others_queued() {
     rig.fx.settle();
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
     assert!(rig.has_installed("Hack"));
+    assert_eq!(canceled_announcements(&rig.fx), 1);
 }
 
 /// A whole-family preview appears only on the Browse card for that source.
@@ -1381,7 +2359,126 @@ fn a_same_name_preview_stays_on_its_browse_card() {
     assert!(rig.fx.by_label("Cancel").is_none(), "the installed card cannot cancel the other source's preview");
 }
 
-/// An install that replaces another source's family removes that family first, so its card offers no Cancel.
+#[trial]
+fn canceling_after_the_preview_download_discards_the_files() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-preview-after-download", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (downloaded, ready) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    rig.store.after_next_download(move || {
+        downloaded.send(()).unwrap();
+        released.recv_timeout(HANG).expect("the trial releases the download");
+    });
+
+    rig.click("Preview");
+    let runner = std::thread::spawn(deferred.runner());
+    ready.recv_timeout(HANG).expect("the preview files arrived");
+    rig.click("Cancel");
+    release.send(()).unwrap();
+    runner.join().unwrap();
+    rig.fx.settle();
+
+    assert!(rig.fx.by_label("Preview").is_some(), "the canceled preview can be started again");
+}
+
+#[trial]
+fn a_style_install_failure_retires_another_styles_removal_failure() {
+    let root = root("style-install-after-failed-removal");
+    let regular = "ofl/varia/Varia[wght].ttf";
+    let files = HashMap::from([
+        ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        (regular.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let deferred = Arc::new(Deferred::default());
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia"))));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    rig.allow();
+    rig.open("Varia");
+    rig.click_in_sheet("Install");
+    deferred.runner()();
+    rig.fx.settle();
+
+    rig.click_in_sheet("Remove");
+    rig.store.fail_next_removal_with(|| "Removal failed".into());
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Couldn't remove"));
+
+    rig.store.fail_next("Download failed");
+    rig.click_in_sheet("Install");
+    assert!(!rig.present("Couldn't remove"));
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Couldn't install"));
+    assert!(rig.present("Retry"));
+
+    rig.click("Remove all");
+    rig.store.fail_next_removal_with(|| "Removal failed".into());
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Couldn't remove"));
+
+    rig.click_in_sheet("Remove");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Retry"), "a failed whole-family removal leaves the failed style available to retry");
+
+    rig.key(Key::Escape);
+    let before = rig.store.calls().len();
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls().get(before), Some(&Call::InstallFile("Varia".into(), regular.into())));
+    assert!(!rig.present("Retry"));
+}
+
+/// A retry on the Browse card survives another style's removal and a change in the family's position and capitalization.
+#[trial]
+fn browse_retry_finds_the_style_in_the_refreshed_index() {
+    let root = root("browse-retry");
+    let regular = "ofl/varia/Varia[wght].ttf";
+    let files = HashMap::from([
+        ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        (regular.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let base = variable_index("Väria");
+    let refreshed = two_source_index(variable_index("väria"));
+    assert_ne!(base.families()[0].family.to_lowercase(), refreshed.families()[0].family.to_lowercase());
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(base)));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.allow();
+    rig.open("Väria");
+    rig.click_in_sheet("Install");
+    assert!(rig.has_installed("Hack"));
+    rig.store.fail_next("Download failed");
+    rig.click_in_sheet("Install");
+    assert_eq!(rig.store.calls().last(), Some(&Call::InstallFile("Väria".into(), regular.into())));
+
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    assert!(rig.present("Remove"), "the installed style can still be removed");
+    assert!(!rig.present("Retry"));
+    rig.open("Hack");
+    rig.click_in_sheet("Remove");
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.fx.settle();
+    rig.type_into("Search", "Väria");
+    assert!(rig.present("Retry"), "removing the installed style leaves the failed style available to retry");
+    rig.panel.borrow_mut().set_index(Ok(refreshed));
+    rig.fx.settle();
+    let before = rig.store.calls().len();
+    rig.click("Retry");
+    assert_eq!(rig.store.calls().get(before), Some(&Call::InstallFile("väria".into(), regular.into())));
+    assert!(!rig.present("Retry"), "the retry succeeded");
+}
+
+/// A queued replacement cannot be canceled, and its outgoing family cannot be removed again.
 #[trial]
 fn a_replacing_install_cannot_be_canceled() {
     let deferred = Arc::new(Deferred::default());
@@ -1404,7 +2501,13 @@ fn a_replacing_install_cannot_be_canceled() {
     assert!(rig.fx.by_label("Apply").is_none(), "the family about to be removed can't be applied");
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    assert!(rig.fx.by_label("Remove").is_some(), "the other source's install does not replace the card's controls");
+    assert!(rig.fx.by_label("Remove").is_none(), "the replacement already removes the installed family");
+    rig.open("Hack");
+    assert!(!rig.present("Remove all"));
+    assert!(!rig.present("Remove"));
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls().iter().filter(|call| matches!(call, Call::Remove(_))).count(), 1);
 }
 
 /// A host that offers Apply gets the face of the installed family or style whose Apply was pressed. Without the offer
@@ -1437,7 +2540,7 @@ fn apply_reports_the_installed_face_to_the_host() {
 /// A font whose removal is queued can't be applied, on its card or in its sheet: its file is about to go.
 #[trial]
 fn a_font_being_removed_cannot_be_applied() {
-    for remove in ["Remove", "Remove all"] {
+    for (remove, fails) in [("Remove", false), ("Remove all", false), ("Remove", true)] {
         let deferred = Arc::new(Deferred::default());
         let mut rig = setup_jobs("apply-removed", Arc::new(MemorySections::default()), deferred.clone());
         rig.allow();
@@ -1451,10 +2554,203 @@ fn a_font_being_removed_cannot_be_applied() {
 
         rig.click_in_sheet(remove);
         assert!(rig.fx.by_label("Apply").is_none(), "after {remove}");
+        rig.named(Role::PROGRESS_INDICATOR, "Removing…");
+        if fails {
+            let path = rig.store.installed_families()[0].dir.join("Hack-Regular.ttf");
+            rig.store.fail_next_removal_with(move || {
+                std::fs::remove_file(path).unwrap();
+                "Removal failed".into()
+            });
+        }
         deferred.runner()();
         rig.fx.settle();
+        assert!(rig.fx.by_label("Apply").is_none(), "after {remove} (failed: {fails})");
         assert!(!rig.has_installed("Hack"), "after {remove}");
     }
+}
+
+#[trial]
+fn a_grouped_card_removal_tracks_only_the_target_store_folder() {
+    let root = root("apply-during-grouped-removal");
+    let italic = "ofl/varia/Varia-Italic.ttf";
+    let files = HashMap::from([
+        (italic.to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        (CRAFT_HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let index = two_source_index(variable_index("Varia"));
+    let first = index.families().iter().find(|family| family.family == "Varia").unwrap();
+    let second = index.families().iter().find(|family| family.family == "Hack").unwrap();
+    store.allow_downloads(true).unwrap();
+    store.set_craft_apps_only(true).unwrap();
+    store.install_file(&index, first, italic, &mut |_| {}).unwrap();
+    store.install(&index, second, &mut |_| {}).unwrap();
+    let deferred = Arc::new(Deferred::default());
+    let mut panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index)));
+    panel.set_tab(Tab::Installed);
+    panel.offer_apply(true);
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    assert_eq!(rig.panel.borrow().installed().iter().find(|family| family.name == "Hack").unwrap().faces.len(), 2);
+    rig.click("Remove");
+
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.only(CRAFT_SOURCE);
+    assert!(rig.present("Apply"), "the face in the other store folder can still be applied");
+    rig.store.fail_next_removal_with(|| "Removal failed".into());
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Apply"));
+    assert!(!rig.present("Couldn't remove"));
+    rig.only("google/fonts");
+    assert!(rig.present("Couldn't remove"), "the removal failure belongs to the target folder");
+}
+
+#[trial]
+fn removing_a_font_without_a_store_file_shows_a_notice() {
+    use craft_font_manager::Source;
+    use craft_font_manager::craft_font_catalog::Limits;
+
+    let root = root("remove-without-file");
+    let catalog = catalog(&root);
+    catalog.add_bytes(epaint_default_fonts::HACK_REGULAR.to_vec(), Source::Store, &Limits::default()).unwrap();
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let mut panel = FontsPanel::new(Options::new(catalog, store.clone(), Err("No index".into())));
+    panel.set_tab(Tab::Installed);
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.open("Hack");
+    rig.click_in_sheet("Remove all");
+    assert!(rig.present("There are no font files to remove."));
+    assert!(rig.has_installed("Hack"));
+    assert!(rig.store.calls().is_empty());
+}
+
+#[trial]
+fn removal_suppresses_apply_in_the_same_pass() {
+    for (name, in_sheet, remove) in
+        [("apply-and-remove-all", true, "Remove all"), ("apply-and-remove-style", true, "Remove"), ("apply-and-remove-card", false, "Remove")]
+    {
+        let deferred = Arc::new(Deferred::default());
+        let mut rig = setup_jobs(name, Arc::new(MemorySections::default()), deferred.clone());
+        rig.allow();
+        rig.panel.borrow_mut().offer_apply(true);
+        rig.type_into("Search", "Hack");
+        rig.click("Install");
+        deferred.runner()();
+        rig.fx.settle();
+        if in_sheet {
+            rig.open("Hack");
+        } else {
+            rig.panel.borrow_mut().set_tab(Tab::Installed);
+            rig.fx.settle();
+        }
+
+        let button = |label| if in_sheet { rig.sheet_button(label) } else { rig.fx.by_label(label).unwrap() };
+        let (apply, remove) = (button("Apply"), button(remove));
+        rig.fx.frame(vec![access_request_on(AccessActionKind::Click, &apply), access_request_on(AccessActionKind::Click, &remove)]);
+        assert!(rig.applied.borrow().is_empty(), "{name}: the host did not receive the face being removed");
+        deferred.runner()();
+        rig.fx.settle();
+        assert!(!rig.has_installed("Hack"), "{name}: the removal ran");
+    }
+}
+
+#[trial]
+fn a_style_installed_before_its_queued_family_removal_cannot_be_applied() {
+    late_style_cannot_be_applied("apply-new-style-before-removal", false, true);
+}
+
+#[trial]
+fn a_style_installed_before_a_family_removal_without_a_target_cannot_be_applied() {
+    late_style_cannot_be_applied("apply-new-style-before-removal-without-target", false, false);
+}
+
+#[trial]
+fn a_style_installed_before_its_queued_replacement_cannot_be_applied() {
+    late_style_cannot_be_applied("apply-new-style-before-replacement", true, true);
+}
+
+fn late_style_cannot_be_applied(name: &str, replace: bool, resolve_target: bool) {
+    let deferred = Arc::new(Deferred::default());
+    let root = root(name);
+    let catalog = catalog(&root);
+    let upright = "Varia[wght].ttf";
+    let files = HashMap::from([
+        ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+        ("ofl/varia/Varia[wght].ttf".to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+        (CRAFT_HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+    ]);
+    let store = FakeStore::new(root.join("store"), files);
+    let store = Arc::new(if resolve_target { store } else { store.without_removal_target() });
+    // Without a recorded folder, the panel matches the installed faces by family name.
+    let index_name = if resolve_target { "Varia" } else { "Hack" };
+    let base = variable_index(index_name);
+    let index = if replace { two_source_index(base) } else { base };
+    let panel = FontsPanel::new(Options::new(Arc::clone(&catalog), store.clone(), Ok(index)));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    rig.allow();
+    rig.panel.borrow_mut().offer_apply(true);
+    rig.only("google/fonts");
+    rig.open(index_name);
+    rig.click_in_sheet("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.fx.by_label("Apply").is_some(), "the first installed style has Apply");
+    let dir = root.join("store").join(index_name);
+    let path = dir.join(upright);
+    assert!(!path.exists(), "the second file has yet to be installed");
+
+    let pending_install = if replace {
+        rig.click_in_sheet("Install");
+        rig.key(Key::Escape);
+        rig.only(CRAFT_SOURCE);
+        rig.click("Install");
+        assert!(rig.present("Hack can't be installed"), "the indexed family still has a style waiting to install");
+        rig.click("OK");
+        rig.only("google/fonts");
+        rig.click("Cancel");
+        rig.only(CRAFT_SOURCE);
+        rig.click("Install");
+        rig.click("Replace");
+        rig.only("google/fonts");
+        rig.open(index_name);
+        std::fs::write(&path, epaint_default_fonts::HACK_REGULAR).unwrap();
+        None
+    } else {
+        rig.click_in_sheet("Install");
+        rig.click_in_sheet("Remove all");
+        let (copying, installed) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        rig.store.before_next_copy(move || {
+            copying.send(()).unwrap();
+            released.recv_timeout(HANG).expect("the trial releases the copy");
+        });
+        let runner = std::thread::spawn(deferred.runner());
+        installed.recv_timeout(HANG).expect("the install reached the copy");
+        Some((release, runner))
+    };
+    if !resolve_target {
+        std::fs::remove_file(dir.join("Varia-Italic.ttf")).unwrap();
+        rig.key(Key::Escape);
+        rig.panel.borrow_mut().set_tab(Tab::Installed);
+    }
+    catalog.rescan();
+    rig.fx.settle();
+    let new_face = rig.panel.borrow().installed().iter().flat_map(|family| &family.faces).any(|face| face.path.as_ref() == Some(&path));
+    let apply_offered = rig.fx.by_label("Apply").is_some();
+    let remove_offered = !resolve_target && rig.fx.by_label("Remove").is_some();
+    if let Some((release, runner)) = pending_install {
+        release.send(()).unwrap();
+        runner.join().unwrap();
+    } else {
+        deferred.runner()();
+    }
+    rig.fx.settle();
+
+    assert!(new_face, "the panel sees the new file while removal is still queued");
+    assert!(!apply_offered, "the new file belongs to the family being removed");
+    assert!(!remove_offered, "the Installed card hides Remove while the whole family is being removed");
+    assert!(!path.exists() && !dir.exists(), "the whole-family removal deleted the folder");
+    assert_eq!(rig.has_installed("Hack"), replace, "only a replacement leaves the family installed");
 }
 
 /// A style row too narrow for its name and its buttons on one line has the buttons under the name, all of them inside
@@ -1520,10 +2816,22 @@ fn a_narrow_panel_swaps_the_list_and_the_filters() {
     rig.click("Install");
     assert!(!rig.cards().is_empty() && rig.present(filter), "a wide panel shows both");
 
+    rig.fx.room(Vec2::new(540.0, 700.0));
+    rig.fx.settle();
+    let preset = rig.named(Role::COMBO_BOX, "Sample").rect;
+    let size = rig.named(Role::SPIN_BUTTON, "Size").rect;
+    assert!(preset.y_range().contains(size.center().y), "the preset and size share a line when they fit");
+
     let width = 260.0;
-    rig.fx.room(Vec2::new(width, 700.0));
+    rig.fx.room(Vec2::new(width, 900.0));
     rig.fx.settle();
     assert!(!rig.cards().is_empty() && !rig.present(filter));
+    let preset = rig.named(Role::COMBO_BOX, "Sample").rect;
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let size = rig.named(role, "Size").rect;
+        assert!(size.left() >= 0.0 && size.right() <= width, "Size is cut off at {size:?}");
+        assert!(size.top() >= preset.bottom(), "Size takes a line under the preset");
+    }
     rig.click("Filters");
     assert!(rig.cards().is_empty() && rig.present(filter));
     rig.type_into("Search", "ck");

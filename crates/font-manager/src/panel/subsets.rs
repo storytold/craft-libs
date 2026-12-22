@@ -17,6 +17,8 @@ mod service;
 pub(crate) use none::Subsets;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use service::Subsets;
+#[cfg(all(feature = "suite", not(target_arch = "wasm32")))]
+pub use service::selected_subset_after_trim;
 
 /// A list face with its ordinary sample and optional document selection.
 pub(crate) type Row<'a> = (&'a Family, String, Option<&'a str>);

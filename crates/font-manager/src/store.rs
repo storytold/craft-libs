@@ -35,12 +35,19 @@ pub struct RemoveRequest {
     pub files: Vec<PathBuf>,
     /// The whole family, its licence included; otherwise only `files`.
     pub whole: bool,
+    /// The resolved family for a whole-family removal or a style removal the worker has started.
+    pub(crate) target: Option<StoreFamily>,
 }
 
 impl RemoveRequest {
     /// A request to remove `files` of `family`, or the whole family when `whole`.
     pub fn new(family: impl Into<String>, files: Vec<PathBuf>, whole: bool) -> Self {
-        RemoveRequest { family: family.into(), files, whole }
+        RemoveRequest { family: family.into(), files, whole, target: None }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn file_names(&self) -> Vec<String> {
+        self.files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect()
     }
 }
 
@@ -104,6 +111,18 @@ impl Downloaded {
 pub struct StoreError(pub String);
 
 impl StoreError {
+    #[cfg(feature = "ui")]
+    pub(crate) fn os_font_removal_not_allowed() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            err(craft_font_store::Error::NotAllowed)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::new("only the user can do this, in the app")
+        }
+    }
+
     /// An error that reads `message`.
     pub fn new(message: impl Into<String>) -> Self {
         StoreError(message.into())
@@ -136,6 +155,22 @@ fn err(e: impl std::fmt::Display) -> StoreError {
 /// The font store. Calls block; the app makes the downloading ones on a worker thread. What the preview pool reads
 /// (the preview service, the previews setting, the HTTP client and the cache folder) is its [`PreviewStore`] part.
 pub trait Installer: PreviewStore {
+    /// The installer for automation-requested downloads, including installs and their replacement removals.
+    /// It honors saved download consent, keeps new families in Craft apps only, and leaves OS font copies and
+    /// existing choices to the user. Return an installer that leaves the OS font folder alone.
+    /// With `None`, this installer handles both kinds of input, and injected installs are refused
+    /// when [`Installer::available_to_all_supported`] is true. An installer wrapping another
+    /// must forward this method.
+    fn for_automation(&self) -> Option<&dyn Installer> {
+        None
+    }
+
+    /// Whether the automation installer handles the sharing choice for a newly installed family.
+    /// Return false to let the panel save that choice after installing.
+    fn records_automation_sharing_choice(&self) -> bool {
+        true
+    }
+
     /// Has the user allowed downloads? The setting is the whole suite's.
     fn downloads_allowed(&self) -> bool;
 
@@ -151,6 +186,16 @@ pub trait Installer: PreviewStore {
     /// Deletes a family's files from the store.
     fn remove(&self, request: &RemoveRequest) -> Result<(), StoreError>;
 
+    /// Whether removing the requested files would withdraw a copy from the OS user font folder.
+    fn removal_affects_os_fonts(&self, request: &RemoveRequest) -> Result<bool, StoreError> {
+        Ok(self.is_available_to_all(&request.family, &request.files))
+    }
+
+    /// Resolves the store family a removal affects, when the store can identify it.
+    fn removal_target(&self, _request: &RemoveRequest) -> Option<StoreFamily> {
+        None
+    }
+
     /// Downloads and verifies `family`'s files without installing them.
     fn download(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError>;
 
@@ -161,8 +206,8 @@ pub trait Installer: PreviewStore {
         false
     }
 
-    /// [`Installer::install`], which stops and installs nothing once `cancel` is set: `None` then. A flag set after the
-    /// last file arrived may come too late: the install then ends well.
+    /// [`Installer::install`], returning `None` if canceled before committing. A cancelable installer calls
+    /// [`Cancel::begin_commit`] before committing and stops if it returns false.
     fn install_cancelable(
         &self,
         index: &Index,
@@ -285,9 +330,8 @@ pub trait Installer: PreviewStore {
         Vec::new()
     }
 
-    /// The user's choice for the store family `family`: available to all apps (`true`) or kept
-    /// in Craft apps only (`false`). `None` when none is recorded (installed before the choice
-    /// existed, or by an agent): [`Installer::craft_apps_only`] decides.
+    /// The recorded choice for the store family `family`: available to all apps (`true`) or kept
+    /// in Craft apps only (`false`). With no recorded value, [`Installer::craft_apps_only`] decides.
     fn available_to_all_choice(&self, _family: &str, _files: &[PathBuf]) -> Option<bool> {
         None
     }
@@ -339,26 +383,31 @@ const NOT_HERE: &str = "fonts can't be made available to all apps here";
 /// craft-font-store's store, in the user's font store folder.
 pub struct SuiteStore {
     store: FontStore,
+    automation: Option<Box<SuiteStore>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SuiteStore {
     /// The store the catalog's environment names, rescanning `catalog` after each change.
     pub fn for_user(catalog: Arc<Catalog>) -> Option<SuiteStore> {
-        let store = FontStore::for_user(catalog.env())?.with_catalog(catalog);
-        Some(SuiteStore { store })
+        let store = FontStore::for_user(catalog.env())?.with_catalog(Arc::clone(&catalog));
+        let agent = FontStore::for_agent(catalog.env())?.with_client(store.client()).with_catalog(catalog);
+        Some(SuiteStore { store, automation: Some(Box::new(SuiteStore { store: agent, automation: None })) })
     }
 
     /// Uses `url` as the preview service while neither [`PREVIEW_SERVICE_ENV`] nor the user's
     /// setting names one; see [`FontStore::with_default_preview_service`]. Never saved.
     pub fn with_default_preview_service(self, url: &str) -> SuiteStore {
-        SuiteStore { store: self.store.with_default_preview_service(url) }
+        SuiteStore {
+            store: self.store.with_default_preview_service(url),
+            automation: self.automation.map(|agent| Box::new(agent.with_default_preview_service(url))),
+        }
     }
 
     /// Uses `network` for "Allow font downloads" while the user hasn't chosen; see
     /// [`FontStore::with_default_network`]. Never saved.
     pub fn with_default_network(self, network: Network) -> SuiteStore {
-        SuiteStore { store: self.store.with_default_network(network) }
+        SuiteStore { store: self.store.with_default_network(network), automation: self.automation }
     }
 
     /// The store's HTTP client. Clones share the preview service's down state with installs;
@@ -401,6 +450,10 @@ fn unless_canceled<T>(ended: Result<T, craft_font_store::Error>) -> Result<Optio
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Installer for SuiteStore {
+    fn for_automation(&self) -> Option<&dyn Installer> {
+        self.automation.as_deref().map(|agent| agent as &dyn Installer)
+    }
+
     fn downloads_allowed(&self) -> bool {
         self.store.network() == Network::On
     }
@@ -446,12 +499,26 @@ impl Installer for SuiteStore {
     }
 
     fn remove(&self, request: &RemoveRequest) -> Result<(), StoreError> {
-        let (source, name) = self.found(&request.family, &request.files)?;
         if request.whole {
-            return self.store.remove_family(&source, &name).map_err(err);
+            let target = self.removal_target(request).ok_or_else(|| err(craft_font_store::Error::NotInstalled(request.family.clone())))?;
+            return self.store.remove_family(&target.source, &target.family).map_err(err);
         }
-        let files: Vec<String> = request.files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect();
-        self.store.remove_files(&source, &name, &files).map_err(err)
+        let (source, name) = self.found(&request.family, &request.files)?;
+        self.store.remove_files(&source, &name, &request.file_names()).map_err(err)
+    }
+
+    fn removal_affects_os_fonts(&self, request: &RemoveRequest) -> Result<bool, StoreError> {
+        let Some(target) = self.removal_target(request) else { return Ok(false) };
+        let files = (!request.whole).then(|| request.file_names());
+        self.store.has_copies_for_removal(&target.source, &target.family, files.as_deref()).map_err(err)
+    }
+
+    fn removal_target(&self, request: &RemoveRequest) -> Option<StoreFamily> {
+        if let Some(target) = &request.target {
+            return Some(target.clone());
+        }
+        let entry = self.installed_entry(&request.family, &request.files)?;
+        Some(StoreFamily::new(entry.source, entry.family, self.store.dir().join(entry.dir)))
     }
 
     fn download(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError> {

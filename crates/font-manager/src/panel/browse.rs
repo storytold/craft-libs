@@ -18,10 +18,11 @@ use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Access, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry, ItemOutput,
     MeasureCx, Name, NoValue, Outcome, PartsCx, Politeness, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, clicked,
+    Sizing, WrapWidth, clicked,
 };
 use craft_ui::display::{Badge, Progress, Shade, Spinner, Text};
 use craft_ui::form::{SliderField, SliderFieldLayout};
+use craft_ui::layout::place_in_flow;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
@@ -35,6 +36,7 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
 use crate::index::{Category, Family, Index, ProblemKind, source_label};
+use crate::installed::same_family_name;
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
@@ -361,8 +363,7 @@ impl FontsPanel {
         });
     }
 
-    /// The toolbar (on two lines in a `column`), the notices and the cards; the positions of the catalogue cards on
-    /// screen, or `None` while it shows none.
+    /// Shows the toolbar, notices and cards. Returns the range of visible catalogue cards, if any.
     pub(crate) fn main(&mut self, ui: &mut Ui, texts: &Texts<'_>, folder: &Folder, host: Option<&Arc<Host>>, column: bool) -> Option<Range<usize>> {
         let shown = Stack::new().fill().show(ui, |ui, _| {
             self.toolbar(ui, texts.browse, column);
@@ -389,7 +390,7 @@ impl FontsPanel {
 
     fn toolbar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, column: bool) {
         if column {
-            Row::new().fill_width().show(ui, |ui, _| {
+            Row::new().fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
                 self.preset_field(ui, browse);
                 self.size_field(ui, browse);
             });
@@ -430,21 +431,27 @@ impl FontsPanel {
 
     fn size_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
         let mut size = f64::from(self.settings.size);
-        SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0)
-            .unit_kind(UnitKind::Points)
-            .layout(SliderFieldLayout::Inline)
-            .show(ui);
+        let mut field =
+            SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0).unit_kind(UnitKind::Points).layout(SliderFieldLayout::Inline);
+        if ui.layout().main_wrap() {
+            let mut extent = field.measure_in(ui, Proposal::Ideal);
+            extent.x = extent.x.min(ui.max_rect().width());
+            let rect = place_in_flow(ui, extent);
+            field.show_at(ui, rect);
+        } else {
+            field.show(ui);
+        }
         self.settings.size = size as f32;
     }
 
-    /// The last problem that belongs to no family, above the list, or above the filters of a narrow panel.
+    /// The last problem, above the list or above the filters of a narrow panel.
     pub(crate) fn problem_notice(&self, ui: &mut Ui, words: &FontsPanelWords) {
-        // The details sheet over the list says a refusal itself.
-        if self.detail.is_some() && self.refused() {
+        if self.detail.is_some() {
             return;
         }
-        let Some(problem) = &self.notice else { return };
-        Notice::new(Tone::Bad, problem.label(words)).announce(Politeness::Assertive).show(ui);
+        for (id, label) in self.notice_labels(ui, words, None).into_iter().flatten() {
+            Notice::new(Tone::Bad, label).id_salt(id).announce(Politeness::Assertive).show(ui);
+        }
     }
 
     fn download_note(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
@@ -489,7 +496,7 @@ impl FontsPanel {
         };
         for event in shown.events {
             match event {
-                CollectionEvent::Activate(i) => self.detail = Some(Detail::Family(i)),
+                CollectionEvent::Activate(i) => self.open_detail(Detail::Family(i)),
                 CollectionEvent::Item(i, CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
                 CollectionEvent::Item(i, CardEvent::Preview) => self.ask(host, Pending::Preview(i)),
                 CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
@@ -503,7 +510,7 @@ impl FontsPanel {
                         .and_then(|f| self.failed.get(&family_key(&f.source, &f.family)))
                         .and_then(|failure| failure.retry.clone());
                     if let Some(retry) = retry {
-                        self.ask(host, retry);
+                        self.retry(host, retry);
                     }
                 }
                 _ => {}
@@ -618,14 +625,15 @@ impl FontsPanel {
             match event {
                 CollectionEvent::Activate(i) => {
                     if let Some(family) = self.installed.get(i).cloned() {
-                        // A store family opens as its own source's family; another's of the name, as the first.
+                        // Use the recorded owner when known. Older stores can only match by the displayed name.
                         let owner = family.faces.iter().find_map(|f| self.installs.owner(f));
                         let in_index = self.index().and_then(|index| {
-                            let named = |f: &&Family| f.family.eq_ignore_ascii_case(&family.name);
-                            let own = owner.as_ref().and_then(|o| index.families().iter().position(|f| f.source == o.source && f.family == o.family));
-                            own.or_else(|| index.families().iter().position(|f| named(&f)))
+                            index.families().iter().position(|f| match &owner {
+                                Some(key) => f.source == key.source && same_family_name(&f.family, &key.family),
+                                None => same_family_name(&f.family, &family.name),
+                            })
                         });
-                        self.detail = Some(match in_index {
+                        self.open_detail(match in_index {
                             Some(i) if family.source == Source::Store => Detail::Family(i),
                             _ => Detail::Installed(family.name.clone(), family.source),
                         });
@@ -660,16 +668,17 @@ impl FontsPanel {
     fn catalogue_card(&self, index: &Index, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = index.families().get(i) else { return CardData::empty() };
         let key = family_key(&family.source, &family.family);
-        let installed = regular(&self.installs.faces(&family.source, &family.family)).cloned();
+        let faces = self.installs.faces(&family.source, &family.family);
+        let installed = regular(&faces).cloned();
         let previewed = self.previewed.get(&key).and_then(|f| regular(f)).cloned();
         let row = self.subset_row(index, i, self.selected_text.as_deref());
         let drawn = row.as_ref().is_some_and(|row| self.subsets.draws(index, row));
-        let job = self.jobs.of(&family.source, &family.family);
+        let job = self.jobs.related(&faces, |job| job.matches(&family.source, &family.family)).next();
         let cancel = job.filter(|job| job.can_cancel()).map(|job| job.id);
         let apply = installed.as_ref().is_some_and(|face| self.applies(face));
         let state = if let Some(job) = job {
-            CardState::Running(job.kind, job.fraction())
-        } else if let Some(failure) = self.failed.get(&key) {
+            CardState::Running(job.kind_for(&faces), job.fraction())
+        } else if let Some(failure) = self.removal_failure(&faces).or_else(|| self.failed.get(&key)) {
             CardState::Failed(failure.kind, failure.error.clone(), failure.retry.is_some())
         } else if self.installs.outside_only(&family.source, &family.family) {
             CardState::SameName
@@ -711,12 +720,10 @@ impl FontsPanel {
     fn installed_card(&self, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = self.installed.get(i) else { return CardData::empty() };
         let meta = [texts.styles(family.faces.len()), source_name(texts.panel, family.source).as_str().to_owned()].join(" · ");
-        let owner = family.faces.iter().find_map(|face| self.installs.owner(face));
-        let source = owner.as_ref().map_or("", |key| key.source.as_str());
-        let job = self.jobs.all(source, &family.name).find(|job| job.kind != Kind::Preview);
+        let job = self.jobs.related(&family.faces, |job| self.installs.installed_job(family, job)).next();
         let state = match job {
-            Some(job) => CardState::Running(job.kind, job.fraction()),
-            None => match self.failed.get(&family_key("", &family.name)) {
+            Some(job) => CardState::Running(job.kind_for(&family.faces), job.fraction()),
+            None => match self.removal_failure(&family.faces) {
                 Some(failure) => CardState::Failed(failure.kind, failure.error.clone(), false),
                 None if family.removable() => CardState::Removable,
                 None => CardState::System,

@@ -1077,6 +1077,38 @@ mod store {
     fn none(_: Progress) {}
 
     #[test]
+    fn canceling_an_install_stops_waiting_for_the_store_lock() {
+        const HANG: Duration = Duration::from_secs(10);
+
+        let server = Server::start();
+        let fixture = fixture();
+        server.serve_fixture(&fixture);
+        let index = index_of(&fixture.index).unwrap();
+        let dir = temp("cancel-lock");
+        let mut store = user_store(&server, &dir).with_preview_env(None);
+        let lock = store.lock().unwrap();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let (contended, waiting) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        store.lock_contended = Some(contended);
+        let installer = std::thread::spawn(move || {
+            let family = index.family("Test Sans").unwrap();
+            let result = store.install_family(&index, family, &flag, &mut none);
+            done.send(result).unwrap();
+        });
+
+        waiting.recv_timeout(HANG).expect("the installer reached the held lock");
+        cancel.cancel();
+        let result = finished.recv_timeout(HANG).expect("the installer stopped while the lock was held");
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        drop(lock);
+        installer.join().unwrap();
+        assert_no_family_files(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn preview_service_is_a_mirror_tried_first() {
         let server = Server::start();
         let f = fixture();
@@ -1763,10 +1795,21 @@ mod store {
         assert!(!shared.exists(), "nothing copied");
         assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
 
-        // The same file is no conflict: the system has it, so it isn't copied or recorded.
+        // The ledger records a reference to the identical system file.
         std::fs::write(&other, std::fs::read(dir.join("testsans/TestSans-Bold.ttf")).unwrap()).unwrap();
         let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
         assert_eq!(copies, ["TestSans-Italic.ttf", "TestSans-Regular.ttf"].map(|n| shared.join("testsans").join(n)));
+
+        assert!(store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", None).unwrap());
+        assert!(!store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", Some(&["TestSans-Bold.ttf".into()])).unwrap());
+        assert!(store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", Some(&["TestSans-Italic.ttf".into()])).unwrap());
+
+        let pending_removal = copies[0].with_file_name(".craft-TestSans-Italic.ttf.removing");
+        std::fs::rename(&copies[0], &pending_removal).unwrap();
+        agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Bold.ttf".into()]).unwrap();
+        assert!(other.is_file());
+        assert!(pending_removal.is_file());
+        assert!(!copies[0].exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1892,6 +1935,31 @@ mod store {
     }
 
     #[test]
+    fn reinstalling_an_available_family_checks_cancellation_before_restoring_a_copy() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let index = index_of(&fixture().index).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let (mut store, dir, root, _) = shared_store(&server, "os-fonts-reinstall");
+        let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        std::fs::remove_file(&copies[0]).unwrap();
+
+        let canceled = Cancel::new();
+        canceled.cancel();
+        assert!(matches!(store.install_family(&index, family, &canceled, &mut none), Err(Error::Cancelled)));
+        assert!(!copies[0].exists());
+
+        store.after_share = Some(Cancel::cancel);
+        let cancel = Cancel::new();
+        store.install_family(&index, family, &cancel, &mut none).unwrap();
+        assert!(cancel.is_cancelled());
+        assert!(copies[0].is_file());
+        assert!(store.pending_files(GOOGLE_FONTS, "Test Sans").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn an_agent_never_changes_the_os_font_folder() {
         let server = Server::start();
         server.serve_fixture(&fixture());
@@ -1906,7 +1974,9 @@ mod store {
         // An agent's install stays in the store, listed as not yet available.
         let agent =
             FontStore::new(dir.clone(), Caller::Agent).with_client(server.client()).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
-        agent.install_face(&index, index.find_face("Test Sans", "Italic").unwrap(), &Cancel::new(), &mut none).unwrap();
+        let italic = index.find_face("Test Sans", "Italic").unwrap();
+        let installed = agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(installed.available_to_all, None);
         assert_eq!(entries(&family), before);
         assert_eq!(store.pending_files(GOOGLE_FONTS, "Test Sans"), ["TestSans-Italic.ttf"]);
 
@@ -1917,10 +1987,40 @@ mod store {
         assert_eq!(entries(&family), before);
         agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Italic.ttf".into()]).unwrap();
 
-        store.install_face(&index, index.find_face("Test Sans", "Italic").unwrap(), &Cancel::new(), &mut none).unwrap();
+        store.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
         assert_eq!(entries(&family), ["TestSans-Bold.ttf", "TestSans-Italic.ttf", "TestSans-Regular.ttf"], "the user's install copies it");
         assert!(store.pending_files(GOOGLE_FONTS, "Test Sans").is_empty());
         store.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!family.exists());
+
+        let choice = || store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap().available_to_all;
+        let regular = index.find_face("Test Sans", "Regular").unwrap();
+        let bold = index.find_face("Test Sans", "Bold").unwrap();
+        agent.install_face(&index, regular, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        store.install_face(&index, bold, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        assert!(!family.exists());
+        assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
+        agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Italic.ttf".into()]).unwrap();
+
+        store.set_available_to_all_choice(GOOGLE_FONTS, "Test Sans", true).unwrap();
+        store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        let before = ledger(&dir);
+        agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(true));
+        assert_eq!(entries(&family), ["TestSans-Bold.ttf", "TestSans-Regular.ttf"]);
+        assert_eq!(ledger(&dir), before);
+        assert_eq!(store.pending_files(GOOGLE_FONTS, "Test Sans"), ["TestSans-Italic.ttf"]);
+
+        store.set_available_to_all_choice(GOOGLE_FONTS, "Test Sans", false).unwrap();
+        store.withdraw(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!family.exists());
+        assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
+        agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(store.installed_family(GOOGLE_FONTS, "Test Sans").is_none());
         assert!(!family.exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);

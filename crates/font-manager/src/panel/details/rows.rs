@@ -3,7 +3,7 @@
 //! in the style's face under them.
 
 use craft_behavior::{DisplayOrder, Flow, Insets, ItemSource, Proposal, Selection, SpanLayout};
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
     Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, ItemOutput, MeasureCx, NoValue, Outcome, PaintUi,
     Props as _, Role, SelectMode, Sizing, Styled as _, clicked,
@@ -17,6 +17,7 @@ use egui::{Pos2, Rect, Response, Vec2};
 use super::DetailsWords;
 use crate::FaceInfo;
 use crate::axes::AxisValues;
+use crate::panel::jobs::Kind;
 use crate::panel::lines;
 use crate::panel::specimen::{FontSample, HeldFace};
 
@@ -28,8 +29,8 @@ pub(super) enum Action {
     Install(String),
     /// Remove this installed face.
     Remove(Box<FaceInfo>),
-    /// A job runs for the row; the fraction when known.
-    Running(Option<f32>),
+    /// A job runs for the row, with its operation and fraction when known.
+    Running(Kind, Option<f32>),
     /// A cancelable download's job ID and progress fraction, when known.
     Downloading(u64, Option<f32>),
 }
@@ -239,7 +240,7 @@ impl<'r> StyleRow<'r> {
             Action::None => &[],
             Action::Install(_) => &[Piece::Install],
             Action::Remove(_) => &[Piece::Remove],
-            Action::Running(_) => &[Piece::Progress],
+            Action::Running(..) => &[Piece::Progress],
             Action::Downloading(..) => &[Piece::Progress, Piece::Cancel],
         };
         self.line.apply.iter().map(|_| Piece::Apply).chain(action.iter().copied()).collect()
@@ -298,15 +299,16 @@ impl<'r> StyleRow<'r> {
     }
 
     fn progress(&self) -> Progress {
-        let fraction = match &self.line.action {
-            Action::Running(fraction) | Action::Downloading(_, fraction) => *fraction,
-            _ => None,
+        let (label, fraction) = match &self.line.action {
+            Action::Running(Kind::Remove, fraction) => (&self.words.removing, *fraction),
+            Action::Running(_, fraction) | Action::Downloading(_, fraction) => (&self.words.installing, *fraction),
+            _ => (&self.words.installing, None),
         };
         match fraction {
             Some(fraction) => Progress::new(fraction),
             None => Progress::indeterminate(),
         }
-        .label(self.words.installing.clone())
+        .label(label.clone())
     }
 
     fn sample_leaf(&self) -> FontSample<'r> {
@@ -365,7 +367,7 @@ impl Component for StyleRow<'_> {
         for (piece, slot) in &slots {
             let slot = *slot;
             let id = ("end", *piece as u8);
-            let action = |button: Response| clicked(&button).then_some(Pressed::Action);
+            let action = |button: ButtonOutput| button.clicked().then_some(Pressed::Action);
             let answer = match piece {
                 Piece::Apply => clicked(&ui.child(id, slot, self.apply_button())).then_some(Pressed::Apply),
                 Piece::Install => action(ui.child(id, slot, self.install_button())),
@@ -376,7 +378,11 @@ impl Component for StyleRow<'_> {
                     None
                 }
             };
-            pressed = pressed.or(answer);
+            if *piece == Piece::Remove {
+                pressed = answer.or(pressed);
+            } else {
+                pressed = pressed.or(answer);
+            }
         }
         self.pressed = pressed;
         let name = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();

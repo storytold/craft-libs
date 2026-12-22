@@ -17,10 +17,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_font_store::preview::{Codepoints, Instance, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
+use skrifa::{FontRef, MetadataProvider as _};
 
 use super::{PreviewText, Row, SubsetFont};
 use crate::index::{Family, FontFile, Index};
@@ -49,6 +50,23 @@ const IN_USE: u64 = 2;
 struct Held {
     bytes: Arc<[u8]>,
     used: u64,
+    /// The most recent selection checked against this subset.
+    selection_coverage: Mutex<Option<(String, bool)>>,
+}
+
+impl Held {
+    fn covers_selection(&self, text: &str) -> bool {
+        let mut coverage = self.selection_coverage.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, covers)) = coverage.as_ref().filter(|(selection, _)| selection == text) {
+            return *covers;
+        }
+        let covers = FontRef::from_index(&self.bytes, 0).is_ok_and(|font| {
+            let map = font.charmap();
+            glyph_chars(text).all(|c| map.map(c).is_some())
+        });
+        *coverage = Some((text.to_owned(), covers));
+        covers
+    }
 }
 
 pub(crate) struct Subsets {
@@ -73,7 +91,7 @@ pub(crate) struct Subsets {
     sample_missing: HashSet<PreviewKey>,
     /// Asked for and not back yet, at this priority.
     asked: HashMap<PreviewKey, u32>,
-    /// The subset each face (by sha256 and instance) was last drawn with, drawn while the next one loads.
+    /// The last subset each face (by sha256 and instance) drew for ordinary text, reused while the next one loads.
     shown: HashMap<(String, Instance), PreviewKey>,
     /// Asked for by the details sheet; the list leaves them be.
     detail: HashSet<PreviewKey>,
@@ -148,7 +166,7 @@ impl Subsets {
     pub(crate) fn draws(&self, index: &Index, (family, ordinary, selected): &Row<'_>) -> bool {
         self.previewing()
             && list_file(family).is_some_and(|file| {
-                self.can_draw(self.selection_key(index, family, file, Instance::List, *selected))
+                self.can_draw(self.selection_key(index, family, file, Instance::List, *selected, false))
                     || self.can_draw(self.ordinary_key(index, family, file, Instance::List, ordinary))
             })
     }
@@ -159,7 +177,7 @@ impl Subsets {
         self.previewing()
             && family.files.iter().all(|file| {
                 let instance = detail_instance(file);
-                self.can_draw(self.selection_key(index, family, file, instance, text.selected))
+                self.can_draw(self.selection_key(index, family, file, instance, text.selected, false))
                     || self.can_draw(self.ordinary_key(index, family, file, instance, text.ordinary))
                     || self.can_draw(self.sample_key(index, family, file, instance))
             })
@@ -213,7 +231,7 @@ impl Subsets {
                 Ok(font) => {
                     self.unreachable = None;
                     self.failed.remove(&preview.key);
-                    self.fonts.insert(preview.key, Held { bytes: font.into(), used: self.pass });
+                    self.fonts.insert(preview.key, Held { bytes: font.into(), used: self.pass, selection_coverage: Mutex::default() });
                 }
                 Err(e) => {
                     log::debug!("preview {}: {e}", preview.key.path());
@@ -288,9 +306,7 @@ impl Subsets {
         instance: Instance,
         text: PreviewText<'_>,
     ) -> Option<(PreviewKey, bool)> {
-        let held = |key: &PreviewKey| self.fonts.contains_key(key);
-        let selection = text.selected.and_then(|selected| stock_key(index, family, file, instance, selected, |key| !held(key), true));
-        if let Some(key) = selection.filter(held) {
+        if let Some(key) = self.selection_key(index, family, file, instance, text.selected, true) {
             return Some((key, true));
         }
         let ordinary = self.ordinary_key(index, family, file, instance, text.ordinary)?;
@@ -312,11 +328,13 @@ impl Subsets {
         self.fonts.get(key).map(|held| SubsetFont { key: key.path(), bytes: Arc::clone(&held.bytes) })
     }
 
-    /// Takes in that this pass drew the subset `key`.
-    fn note_drawn(&mut self, key: PreviewKey) {
+    /// Marks the drawn subset as used and remembers it for ordinary text when it drew that text.
+    fn note_drawn(&mut self, key: PreviewKey, selected: bool) {
         if let Some(held) = self.fonts.get_mut(&key) {
             held.used = self.pass;
-            self.shown.insert(face_of(&key), key);
+            if !selected {
+                self.shown.insert(face_of(&key), key);
+            }
         }
     }
 
@@ -327,6 +345,7 @@ impl Subsets {
         self.pass += 1;
         let Some((index, family, text)) = shown.filter(|_| self.available) else {
             self.detail.clear();
+            self.trim();
             return;
         };
         let mut asking = HashMap::new();
@@ -335,7 +354,7 @@ impl Subsets {
             if let Some(sample) = self.sample_key(index, family, file, instance) {
                 self.want(&mut asking, sample, DETAIL);
             }
-            if let Some(key) = self.selection_key(index, family, file, instance, text.selected) {
+            if let Some(key) = self.selection_key(index, family, file, instance, text.selected, false) {
                 self.want(&mut asking, key, DETAIL);
             }
             if let Some(want) = self.ordinary_key(index, family, file, instance, text.ordinary) {
@@ -345,12 +364,14 @@ impl Subsets {
                     self.want(&mut asking, want, DETAIL);
                 }
             }
-            if let Some((key, false)) = self.detail_drawn(index, family, file, text) {
-                self.note_drawn(key);
+            if let Some((key, selected)) = self.detail_drawn(index, family, file, text) {
+                self.note_drawn(key, selected);
             }
         }
         self.detail = asking.keys().cloned().collect();
         self.ask(asking);
+        // Both the list and the sheet have now marked the subsets they drew.
+        self.trim();
     }
 
     /// The rows to pass to [`Subsets::request`] when `visible` of `count` rows are on screen: those and one screen above
@@ -385,10 +406,10 @@ impl Subsets {
                 latin.push(ascii);
             }
             let text = PreviewText { ordinary, selected: *selected };
-            if let Some((drawn, false)) = self.preview_drawn(index, family, file, Instance::List, text) {
-                self.note_drawn(drawn);
+            if let Some((key, selected)) = self.preview_drawn(index, family, file, Instance::List, text) {
+                self.note_drawn(key, selected);
             }
-            if let Some(key) = self.selection_key(index, family, file, Instance::List, *selected) {
+            if let Some(key) = self.selection_key(index, family, file, Instance::List, *selected, false) {
                 self.want(&mut wanted, key, VISIBLE);
             }
             let Some(key) = self.ordinary_key(index, family, file, Instance::List, ordinary) else { continue };
@@ -423,7 +444,6 @@ impl Subsets {
         }
         wanted.retain(|key, _| !detail.contains(key));
         self.ask(wanted);
-        self.trim();
     }
 
     /// Sends `wanted` to the pool, where it does not know them at this priority.
@@ -444,26 +464,52 @@ impl Subsets {
         if self.sample_missing.contains(&sample) { sample_fallback(index, family, file, instance) } else { Some(sample) }
     }
 
-    fn selection_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, selected: Option<&str>) -> Option<PreviewKey> {
-        stock_key(
-            index,
-            family,
-            file,
-            instance,
-            selected?,
-            |key| {
-                self.sample_missing.contains(key)
-                    || self.failed.contains_key(key)
-                    || (!self.fetching && !self.fonts.contains_key(key) && !self.can_load(key))
-            },
-            true,
-        )
+    /// The stock subset for the selection, allowing one that can still load unless drawing now.
+    fn selection_key(
+        &self,
+        index: &Index,
+        family: &Family,
+        file: &FontFile,
+        instance: Instance,
+        selected: Option<&str>,
+        loaded_only: bool,
+    ) -> Option<PreviewKey> {
+        let selected = selected?;
+        let usable = |key: &PreviewKey| match self.fonts.get(key) {
+            Some(held) => held.covers_selection(selected),
+            None => !loaded_only && !self.sample_missing.contains(key) && !self.has_failed(key) && self.can_load(key),
+        };
+        if let Some(sample) = index.sample_text(family, file)
+            && glyph_chars(selected).all(|c| sample.contains(c) || family.family.contains(c))
+            && let Some(key) = sample_subset(index, family, file, instance).filter(usable)
+        {
+            return Some(key);
+        }
+        if covers_latin(family) && glyph_chars(selected).all(|c| c.is_ascii_graphic()) {
+            return key_of(family, file, instance, Subset::Ascii).filter(usable);
+        }
+        None
     }
 
-    /// Only the ordinary sample can supply codepoints for a request.
+    /// Uses the sample subset, ASCII, or the typed text's own codepoints.
     fn ordinary_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
-        stock_key(index, family, file, instance, ordinary, |key| self.sample_missing.contains(key), false)
-            .or_else(|| key_of(family, file, instance, Subset::Codepoints(Codepoints::from_text(ordinary))))
+        let sample = index.sample_text(family, file);
+        let in_sample = |c: char| c == ' ' || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
+        if sample == Some(ordinary) || (sample.is_some() && ordinary.chars().all(in_sample)) {
+            let key = sample_subset(index, family, file, instance)?;
+            if !self.sample_missing.contains(&key) {
+                return Some(key);
+            }
+            if let Some(fallback) = sample_fallback(index, family, file, instance) {
+                return Some(fallback);
+            }
+        }
+        let subset = if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) {
+            Subset::Ascii
+        } else {
+            Subset::Codepoints(Codepoints::from_text(ordinary))
+        };
+        key_of(family, file, instance, subset)
     }
 
     /// Adds `key` to `wanted` at `priority` unless it is here, failed lately, or can't load: with previews off, only
@@ -541,28 +587,8 @@ fn sample_subset(index: &Index, family: &Family, file: &FontFile, instance: Inst
     key_of(family, file, instance, Subset::Sample(SampleHash::of(text)))
 }
 
-/// The stock subset that covers `text`.
-fn stock_key(
-    index: &Index,
-    family: &Family,
-    file: &FontFile,
-    instance: Instance,
-    text: &str,
-    sample_unavailable: impl FnOnce(&PreviewKey) -> bool,
-    selected: bool,
-) -> Option<PreviewKey> {
-    let sample = index.sample_text(family, file);
-    let in_sample = |c: char| (!selected && c == ' ') || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
-    if sample == Some(text) || (sample.is_some() && text.chars().all(in_sample)) {
-        let key = sample_subset(index, family, file, instance)?;
-        if !sample_unavailable(&key) {
-            return Some(key);
-        }
-        if !selected && let Some(fallback) = sample_fallback(index, family, file, instance) {
-            return Some(fallback);
-        }
-    }
-    (covers_latin(family) && text.chars().all(|c| matches!(c, ' '..='~'))).then(|| key_of(family, file, instance, Subset::Ascii)).flatten()
+fn glyph_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| !c.is_whitespace() && !c.is_control())
 }
 
 /// The subset of the sample text's characters and the family name, which the sample subset holds too. `None` when that
@@ -570,4 +596,33 @@ fn stock_key(
 fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance) -> Option<PreviewKey> {
     let text = index.sample_text(family, file)?;
     key_of(family, file, instance, Subset::Codepoints(Codepoints::from_text(&format!("{text}{}", family.family))))
+}
+
+#[cfg(feature = "suite")]
+/// Runs a list or details pass with a full subset cache and an older subset that draws the selection.
+/// Returns whether the selection survived, the cache reached its limit, and an ordinary fallback was recorded.
+pub fn selected_subset_after_trim(index: &Index, in_detail: bool) -> Option<(bool, bool, bool)> {
+    let family = index.families().first()?;
+    let key = key_of(family, family.files.first()?, Instance::List, Subset::Ascii)?;
+    let text = PreviewText { ordinary: "é", selected: Some("A") };
+
+    let installer = Arc::new(crate::store::FakeStore::new(std::env::temp_dir(), HashMap::new()));
+    let mut subsets = Subsets::new(installer);
+    subsets.pool = None;
+    subsets.available = true;
+    subsets.pass = IN_USE + 2;
+    for n in 0..MAX_HELD {
+        let other = PreviewKey::new(&format!("{n:064x}"), Instance::List, Subset::Ascii)?;
+        subsets.fonts.insert(other, Held { bytes: Arc::from([]), used: 1, selection_coverage: Mutex::default() });
+    }
+    subsets.fonts.insert(key.clone(), Held { bytes: Arc::from([]), used: 0, selection_coverage: Mutex::new(Some(("A".to_owned(), true))) });
+    if in_detail {
+        subsets.request(index, 0, &[], 0..0);
+        subsets.request_detail(Some((index, family, text)), &[0]);
+    } else {
+        subsets.request(index, 0, &[Some((family, text.ordinary.to_owned(), text.selected))], 0..1);
+        subsets.request_detail(None, &[]);
+    }
+
+    Some((subsets.fonts.contains_key(&key), subsets.fonts.len() == MAX_HELD, !subsets.shown.is_empty()))
 }

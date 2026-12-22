@@ -1,10 +1,16 @@
 //! The font store's on-disk transaction: the lock, the manifest, staging and committing files.
 
+use std::fs::TryLockError;
+use std::time::Duration;
+
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
 };
+use crate::cancel::Cancel;
 use crate::language_packs::PackRemovalRoot;
+
+const LOCK_POLL: Duration = Duration::from_millis(10);
 
 impl FontStore {
     pub(super) fn rescan(&self) {
@@ -14,9 +20,35 @@ impl FontStore {
     }
 
     pub(crate) fn lock(&self) -> Result<File, Error> {
+        self.lock_with_cancel(None)
+    }
+
+    pub(crate) fn lock_with_cancel(&self, cancel: Option<&Cancel>) -> Result<File, Error> {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
         let file = File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK)).map_err(io("locking the font store"))?;
-        file.lock().map_err(io("locking the font store"))?;
+        if let Some(cancel) = cancel {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                match file.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) => {
+                        #[cfg(test)]
+                        if let Some(contended) = &self.lock_contended {
+                            let _ = contended.send(());
+                        }
+                        std::thread::sleep(LOCK_POLL);
+                    }
+                    Err(TryLockError::Error(e)) => return Err(io("locking the font store")(e)),
+                }
+            }
+        } else {
+            file.lock().map_err(io("locking the font store"))?;
+        }
         self.sweep_committed_pack_removals();
         Ok(file)
     }
@@ -65,7 +97,13 @@ impl FontStore {
 }
 
 /// The family's manifest entry after installing `files`, merged into `manifest`.
-pub(super) fn merge_entry(manifest: &mut Manifest, index: &Index, family: &Family, files: &[&FontFile]) -> InstalledFamily {
+pub(super) fn merge_entry(
+    manifest: &mut Manifest,
+    index: &Index,
+    family: &Family,
+    files: &[&FontFile],
+    initial_choice: Option<bool>,
+) -> InstalledFamily {
     let pos = match manifest.families.iter().position(|f| f.is(&family.source, &family.family)) {
         Some(p) => p,
         None => {
@@ -76,7 +114,7 @@ pub(super) fn merge_entry(manifest: &mut Manifest, index: &Index, family: &Famil
                 license: family.license.clone(),
                 license_file: None,
                 files: Vec::new(),
-                available_to_all: None,
+                available_to_all: initial_choice,
             });
             manifest.families.len() - 1
         }

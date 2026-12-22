@@ -2,19 +2,35 @@
 //! time.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::FaceInfo;
+use craft_font_catalog::{FaceInfo, Source};
 use craft_host::{Host, Wake};
 
 use crate::Catalog;
-use crate::index::Index;
-use crate::store::{Cancel, Conflict, Downloaded, Installer, MadeAvailable, Progress, RemoveRequest, StoreError};
+use crate::index::{Family, Index};
+use crate::installed::same_family_name;
+use crate::panel::app::family_key;
+use crate::panel::installs::StoreKey;
+use crate::store::{Cancel, Downloaded, Installer, MadeAvailable, Progress, RemoveRequest, StoreError, StoreFamily};
 
 type Task = Box<dyn FnOnce() + Send>;
+
+/// None when the current input policy refused the job before it started.
+pub(crate) type JobResult<T> = Option<Result<T, StoreError>>;
+
+/// Selects the installer whose download permission and operations apply to this input.
+pub(crate) fn download_installer(installer: &dyn Installer, injected: bool) -> &dyn Installer {
+    if injected { installer.for_automation().unwrap_or(installer) } else { installer }
+}
+
+pub(crate) fn install_requires_user(installer: &dyn Installer, automation: Option<&dyn Installer>) -> bool {
+    automation.is_none() && installer.available_to_all_supported()
+}
 
 /// Runs `task` as a job of `host`, or of the Host builder's default jobs without one.
 pub fn spawn(host: Option<&Arc<Host>>, name: &str, task: Task) {
@@ -62,8 +78,16 @@ pub struct Running {
     pub file: Option<String>,
     /// An install's choice of the OS user font folder (see [`Request::Install`]).
     pub share: Option<bool>,
-    /// The installed files the job removes: a removal's, or those a replacement removes first.
+    /// Exact paths named by removals and replacements.
     removes: Vec<PathBuf>,
+    /// The folders this job removes in full.
+    pub(crate) removes_families: Vec<StoreFamily>,
+    /// Whole store families whose folders could not be resolved when the job was queued.
+    removes_by_name: Vec<String>,
+    /// Store files whose availability this job changes.
+    switches: Vec<PathBuf>,
+    /// Whether the panel must stay alive to show this job's result.
+    busy: bool,
     /// The latest report of the installer.
     pub progress: Progress,
     /// Stops the download; none for a job that can't be canceled.
@@ -71,9 +95,46 @@ pub struct Running {
 }
 
 impl Running {
-    /// Whether the user can cancel the job: a download of an installer that stops one, not canceled yet.
+    pub(crate) fn matches(&self, source: &str, family: &str) -> bool {
+        self.source == source && same_family_name(&self.family, family)
+    }
+
+    /// Whether this job removes the store face.
+    fn removes_file(&self, face: &FaceInfo) -> bool {
+        face.source == Source::Store && self.removes(&face.family, face.path.as_slice(), None)
+    }
+
+    /// Whether this job removes any of the files, overlaps the folder, or removes the whole family by name.
+    fn removes(&self, family: &str, files: &[PathBuf], folder: Option<&Path>) -> bool {
+        self.removes_by_name.iter().any(|name| same_family_name(name, family))
+            || self.removes.iter().any(|path| files.contains(path) || folder.is_some_and(|dir| path.starts_with(dir)))
+            || self.removes_families.iter().any(|target| {
+                files.iter().any(|path| path.starts_with(&target.dir))
+                    || folder.is_some_and(|dir| dir.starts_with(&target.dir) || target.dir.starts_with(dir))
+            })
+    }
+
+    pub(crate) fn removes_any(&self, faces: &[FaceInfo]) -> bool {
+        faces.iter().any(|face| self.removes_file(face))
+    }
+
+    /// Whether this job overlaps the removal request.
+    pub(crate) fn removed_by(&self, removal: &RemoveRequest) -> bool {
+        if let Some(target) = removal.target.as_ref().filter(|_| removal.whole) {
+            self.removes(&removal.family, &[], Some(&target.dir))
+        } else {
+            self.removes(&removal.family, &removal.files, None)
+        }
+    }
+
+    /// A replacement appears as a removal for the faces it will remove.
+    pub(crate) fn kind_for(&self, faces: &[FaceInfo]) -> Kind {
+        if self.removes_any(faces) { Kind::Remove } else { self.kind }
+    }
+
+    /// Whether the job still accepts cancellation.
     pub fn can_cancel(&self) -> bool {
-        self.cancel.as_ref().is_some_and(|cancel| !cancel.is_cancelled())
+        self.cancel.as_ref().is_some_and(Cancel::can_cancel)
     }
 
     /// How far along, when the size is known.
@@ -82,45 +143,73 @@ impl Running {
     }
 }
 
+/// The outcome of updating a family's system font copies or its sharing choice.
+pub(crate) enum SystemFontChange {
+    /// The copy result and the leftover paths that were missing before copying.
+    Copied(Result<MadeAvailable, StoreError>, Vec<PathBuf>),
+    /// On success, the copies left in place because they had changed.
+    Withdrawn(Result<Vec<PathBuf>, StoreError>),
+    ChoiceSaved,
+    ChoiceFailed(StoreError),
+}
+
+pub(crate) fn copy_is_missing(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn copy_to_system(installer: &dyn Installer, family: &str, files: &[PathBuf], leftovers: &[PathBuf]) -> SystemFontChange {
+    let missing = leftovers.iter().filter(|path| copy_is_missing(path)).cloned().collect();
+    SystemFontChange::Copied(installer.make_available(family, files), missing)
+}
+
 /// How a job ended well.
 #[non_exhaustive]
-pub enum Finished {
-    /// The family or file is installed, with what copying the family into the OS user font folder did, when it was
-    /// copied.
-    Installed(Option<Result<MadeAvailable, StoreError>>),
+pub(crate) enum Finished {
+    /// The family or file is installed, with the result of any change to its copies.
+    Installed {
+        /// The source recorded by the store, empty for a store without source information.
+        source: String,
+        change: Option<SystemFontChange>,
+    },
     /// The files are removed.
     Removed,
     /// The preview faces were downloaded.
     Previewed(Vec<Downloaded>),
-    /// What a family's switch did: copied it, with the outcome, or withdrew it (`None`).
-    Switched(Option<MadeAvailable>),
-    /// The families a conflict kept out of the OS user font folder at start.
-    SharedAtStart(Vec<(String, Vec<Conflict>)>),
+    /// What a family's switch did.
+    Switched(SystemFontChange),
+    /// The result of copying each family at startup.
+    SharedAtStart(Vec<(StoreKey, SystemFontChange)>),
     /// The user canceled the download before it ended: nothing is installed or previewed.
     Canceled,
 }
 
 enum Msg {
     Progress(u64, Progress),
-    InstallReturned(u64),
-    Done(u64, Result<Finished, StoreError>),
+    Done(u64, JobResult<Finished>, Vec<RemoveRequest>),
+}
+
+pub(crate) struct Completed {
+    pub job: Running,
+    pub result: JobResult<Finished>,
+    pub removed: Vec<RemoveRequest>,
 }
 
 /// What to start.
 #[non_exhaustive]
 pub enum Request {
     /// A family of the index, by position, and whether to copy it into the OS user font folder (and record that as its
-    /// choice); `None` keeps its recorded choice, else takes the default.
-    Install(Arc<Index>, usize, Option<bool>),
-    /// One file of a family of the index, by its path in the index.
-    InstallFile(Arc<Index>, usize, String),
-    /// Installed files to remove.
-    Remove(RemoveRequest),
+    /// choice); `None` keeps its recorded choice, else takes the default. Injected input keeps new
+    /// families in Craft apps only and preserves existing choices.
+    Install(Arc<Index>, usize, Option<bool>, bool),
+    /// One file of a family of the index, by its path in the index, and whether injected input triggered the install.
+    InstallFile(Arc<Index>, usize, String, bool),
+    /// Installed files to remove, and whether injected input requested it.
+    Remove(RemoveRequest, bool),
     /// A family of the index, by position.
-    Preview(Arc<Index>, usize),
+    Preview(Arc<Index>, usize, bool),
     /// Records a store family's choice, by name and store files, then copies it into the OS user font folder (`true`)
-    /// or withdraws it.
-    AvailableToAll(String, Vec<PathBuf>, bool),
+    /// or withdraws it, with the last flag marking injected input.
+    AvailableToAll(StoreKey, Vec<PathBuf>, bool, bool),
     /// Copies the store families whose choice is the OS user font folder and that aren't all there yet: those
     /// installed before installs copied, or whose copy failed.
     ShareAtStart,
@@ -134,6 +223,7 @@ pub struct Jobs {
     /// Jobs run one at a time in request order: an install and a removal of one family, and the
     /// catalog rescans after them, never overlap.
     queue: Arc<Mutex<Queue>>,
+    injected_installs: Arc<AtomicBool>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     next: u64,
@@ -146,7 +236,26 @@ impl Jobs {
     /// An empty queue.
     pub fn new() -> Jobs {
         let (tx, rx) = channel();
-        Jobs { queue: Arc::default(), tx, rx, next: 0, running: BTreeMap::new(), wake: None }
+        Jobs { queue: Arc::default(), injected_installs: Arc::new(AtomicBool::new(true)), tx, rx, next: 0, running: BTreeMap::new(), wake: None }
+    }
+
+    pub(crate) fn allow_injected_installs(&self, allow: bool) {
+        self.injected_installs.store(allow, Ordering::Relaxed);
+    }
+
+    pub(crate) fn refuses(&self, injected: bool, personal: bool) -> bool {
+        refuses(&self.injected_installs, injected, personal)
+    }
+
+    /// Checks the input policy when the worker takes the task.
+    pub(crate) fn guarded(&self, injected: bool, personal: bool, task: impl FnOnce(bool) + Send + 'static) -> Task {
+        let policy = Arc::clone(&self.injected_installs);
+        Box::new(move || task(refuses(&policy, injected, personal)))
+    }
+
+    /// Whether a user-started job awaits its result.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.running.values().any(|job| job.busy)
     }
 
     /// Sets what the job threads call when a report or a result is ready, so the UI runs a pass: `make` runs once, on
@@ -162,26 +271,36 @@ impl Jobs {
         self.wake.clone().unwrap_or_else(Wake::none)
     }
 
-    /// The first queued or running job for `family` of `source` (any source when empty).
-    pub fn of(&self, source: &str, family: &str) -> Option<&Running> {
-        self.all(source, family).next()
-    }
-
-    /// The jobs, queued or running, for `family` of `source` (any source when empty), in request order.
-    pub fn all<'a, 'b>(&'a self, source: &'b str, family: &'b str) -> impl Iterator<Item = &'a Running> + use<'a, 'b> {
-        self.running
-            .values()
-            .filter(move |r| r.family.eq_ignore_ascii_case(family) && (source.is_empty() || r.source.is_empty() || r.source == source))
+    /// The jobs for a card or sheet, in request order. Removals follow the affected files across views.
+    pub(crate) fn related<'a, 'b, F>(&'a self, faces: &'b [FaceInfo], matches: F) -> impl Iterator<Item = &'a Running> + use<'a, 'b, F>
+    where
+        F: Fn(&Running) -> bool + 'b,
+    {
+        self.running.values().filter(move |job| match job.kind {
+            Kind::Remove => job.removes_any(faces),
+            Kind::SystemFonts => faces.iter().any(|face| face.path.as_ref().is_some_and(|path| job.switches.contains(path))),
+            Kind::Install => job.removes_any(faces) || matches(job),
+            Kind::Preview => matches(job),
+        })
     }
 
     /// Whether a job, queued or running, removes the file of `face`.
     pub(crate) fn removing(&self, face: &FaceInfo) -> bool {
-        face.path.as_ref().is_some_and(|path| self.running.values().any(|job| job.removes.contains(path)))
+        self.running.values().any(|job| job.removes_file(face))
     }
 
     /// The install, queued or running, of a family named `family` from a source other than `source`, if any.
     pub fn installing_elsewhere(&self, source: &str, family: &str) -> Option<&Running> {
-        self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && r.family.eq_ignore_ascii_case(family))
+        self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && same_family_name(&r.family, family))
+    }
+
+    pub(crate) fn installing_any(&self, families: &[StoreKey]) -> Option<&Running> {
+        self.running.values().find(|job| job.kind == Kind::Install && families.iter().any(|key| job.matches(&key.source, &key.family)))
+    }
+
+    /// Whether a queued or running job removes any part of this family.
+    pub(crate) fn pending_removal(&self, removal: &RemoveRequest) -> bool {
+        self.running.values().any(|job| job.removed_by(removal))
     }
 
     /// Cancels the download with this ID if it can still be canceled. A queued job is dropped at once. A running
@@ -191,105 +310,227 @@ impl Jobs {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(at) = queue.tasks.iter().position(|(queued, _)| *queued == id) {
             queue.tasks.remove(at);
-            self.running.remove(&id);
+            drop(queue);
+            let _ = self.tx.send(Msg::Done(id, Some(Ok(Finished::Canceled)), Vec::new()));
+            self.waker().wake();
         } else {
             cancel.cancel();
         }
     }
 
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
-    /// the family's choice and copies it into the OS user font folder when that is the choice.
-    pub fn start(&mut self, host: Option<&Arc<Host>>, installer: Arc<dyn Installer>, catalog: Arc<Catalog>, request: Request) {
+    /// the family's choice and copies it into the OS user font folder when that is the choice and the user started
+    /// the install.
+    pub fn start(
+        &mut self,
+        host: Option<&Arc<Host>>,
+        installer: Arc<dyn Installer>,
+        catalog: Arc<Catalog>,
+        mut request: Request,
+        leftovers: &HashMap<String, Vec<PathBuf>>,
+    ) {
         let id = self.next;
         self.next += 1;
         let install = match &request {
             Request::Replace(_, install) => install.as_ref(),
             other => other,
         };
-        let share = if let Request::Install(_, _, share) = install { *share } else { None };
+        let share = if let Request::Install(_, _, share, _) = install { *share } else { None };
+        let injected = match install {
+            Request::Install(.., injected)
+            | Request::InstallFile(.., injected)
+            | Request::Preview(.., injected)
+            | Request::Remove(_, injected)
+            | Request::AvailableToAll(.., injected) => *injected,
+            Request::ShareAtStart | Request::Replace(..) => false,
+        };
+        let personal = share.is_some() || matches!(install, Request::AvailableToAll(..));
         let (source, family, kind, file, total) = match install {
-            Request::Install(index, i, _) | Request::Preview(index, i) => {
+            Request::Install(index, i, ..) | Request::Preview(index, i, _) => {
                 let Some(f) = index.families().get(*i) else { return };
                 let kind = if matches!(install, Request::Install(..)) { Kind::Install } else { Kind::Preview };
                 (f.source.clone(), f.family.clone(), kind, None, f.size())
             }
-            Request::InstallFile(index, i, path) => {
+            Request::InstallFile(index, i, path, _) => {
                 let Some(f) = index.families().get(*i) else { return };
                 let size = f.files.iter().find(|x| &x.path == path).map_or(0, |x| x.size);
                 (f.source.clone(), f.family.clone(), Kind::Install, Some(path.clone()), size)
             }
-            Request::Remove(r) => {
+            Request::Remove(r, _) => {
                 let file = if r.whole { None } else { r.files.first().map(|p| p.display().to_string()) };
                 (String::new(), r.family.clone(), Kind::Remove, file, 0)
             }
-            Request::AvailableToAll(family, ..) => (String::new(), family.clone(), Kind::SystemFonts, None, 0),
+            Request::AvailableToAll(key, ..) => (key.source.clone(), key.family.clone(), Kind::SystemFonts, None, 0),
             Request::ShareAtStart | Request::Replace(..) => (String::new(), String::new(), Kind::SystemFonts, None, 0),
         };
         // Canceling a replacement could leave the family it removed first missing, so it runs to its end.
-        let downloads = matches!(kind, Kind::Install | Kind::Preview) && !matches!(request, Request::Replace(..));
-        let flag = Cancel::new();
-        let cancel = (downloads && installer.can_cancel()).then(|| flag.clone());
-        let removes = match &request {
-            Request::Remove(r) => r.files.clone(),
-            Request::Replace(removals, _) => removals.iter().flat_map(|r| r.files.iter().cloned()).collect(),
+        let active = download_installer(installer.as_ref(), injected);
+        let cancelable = matches!(kind, Kind::Install | Kind::Preview) && !matches!(request, Request::Replace(..)) && active.can_cancel();
+        let wake = self.waker();
+        let cancel = cancelable.then(|| {
+            let on_commit = wake.clone();
+            Cancel::with_commit_notification(move || on_commit.wake())
+        });
+        let flag = cancel.clone().unwrap_or_default();
+        let switches = match &request {
+            Request::AvailableToAll(_, files, ..) => files.clone(),
             _ => Vec::new(),
         };
-        self.running.insert(id, Running { id, source, family, kind, file, share, removes, progress: Progress { done: 0, total }, cancel });
+        let removals: &mut [RemoveRequest] = match &mut request {
+            Request::Remove(r, _) => std::slice::from_mut(r),
+            Request::Replace(removals, _) => removals,
+            _ => &mut [],
+        };
+        let mut removes = Vec::new();
+        let mut removes_families = Vec::new();
+        let mut removes_by_name = Vec::new();
+        for removal in removals {
+            if removal.whole {
+                if removal.target.is_none() {
+                    removal.target = active.removal_target(removal);
+                }
+                if let Some(target) = &removal.target {
+                    removes_families.push(target.clone());
+                    continue;
+                }
+                removes_by_name.push(removal.family.clone());
+            }
+            removes.extend(removal.files.iter().cloned());
+        }
+        let leftovers = if matches!(kind, Kind::Install | Kind::SystemFonts) { leftovers.clone() } else { HashMap::new() };
+        self.running.insert(
+            id,
+            Running {
+                id,
+                source,
+                family,
+                kind,
+                file,
+                share,
+                removes,
+                removes_families,
+                removes_by_name,
+                switches,
+                busy: !matches!(request, Request::ShareAtStart),
+                progress: Progress { done: 0, total },
+                cancel,
+            },
+        );
         let tx = self.tx.clone();
-        let wake = self.waker();
-        let task: Task = Box::new(move || {
+        let task = self.guarded(injected, personal, move |refused| {
+            let user_installer = installer.as_ref();
+            let automation = if injected && !refused { user_installer.for_automation() } else { None };
+            if refused || (injected && kind == Kind::Install && install_requires_user(user_installer, automation)) {
+                let _ = tx.send(Msg::Done(id, None, Vec::new()));
+                wake.wake();
+                return;
+            }
+            let save_automation_choice =
+                automation.is_some_and(|installer| installer.available_to_all_supported() && !installer.records_automation_sharing_choice());
+            let installer = automation.unwrap_or(user_installer);
+            let leftovers_for = |source: &str, name: &str| leftovers.get(&family_key(source, name)).map_or(&[][..], Vec::as_slice);
             let mut progress = |p: Progress| {
                 let _ = tx.send(Msg::Progress(id, p));
                 wake.wake();
             };
             let family = |index: &Index, i: usize| index.families().get(i).cloned().ok_or_else(|| StoreError("no such family".into()));
             let installed = Cell::new(false);
-            let finish_install = |done: Result<Option<()>, StoreError>, name: &str, share: Option<bool>| {
-                let _ = tx.send(Msg::InstallReturned(id));
-                wake.wake();
+            // When the panel saves an automation choice, only new families get one.
+            let already_installed = |family: &Family| {
+                if !save_automation_choice {
+                    return false;
+                }
+                let recorded = installer.installed_families();
+                recorded.iter().any(|f| f.source == family.source && same_family_name(&f.family, &family.family))
+                    || installer.store_families().iter().any(|(name, files)| {
+                        same_family_name(name, &family.family) && !recorded.iter().any(|f| files.iter().any(|path| path.starts_with(&f.dir)))
+                    })
+            };
+            let finish_install = |done: Result<Option<()>, StoreError>, family: &Family, share: Option<bool>, existing: bool| {
                 if done?.is_none() {
                     return Ok(Finished::Canceled);
                 }
+                // An installer can return successfully without reporting its commit.
+                flag.begin_commit();
                 installed.set(true);
-                if !installer.available_to_all_supported() {
-                    return Ok(Finished::Installed(None));
+                if (injected && (!save_automation_choice || existing)) || !installer.available_to_all_supported() {
+                    return Ok(Finished::Installed { source: family.source.clone(), change: None });
                 }
-                let share = share.unwrap_or_else(|| installer.shares(name, &[]));
-                installer.set_available_to_all_choice(name, &[], share)?;
-                Ok(Finished::Installed(share.then(|| installer.make_available(name, &[]))))
+                let files: Vec<_> = installer
+                    .installed_families()
+                    .into_iter()
+                    .filter(|entry| entry.source == family.source && same_family_name(&entry.family, &family.family))
+                    .map(|entry| entry.dir)
+                    .collect();
+                let name = &family.family;
+                let source = if files.is_empty() { String::new() } else { family.source.clone() };
+                let available = !injected && share.unwrap_or_else(|| installer.shares(name, &files));
+                let change = if injected && installer.available_to_all_choice(name, &files).is_some() {
+                    None
+                } else if let Err(error) = installer.set_available_to_all_choice(name, &files, available) {
+                    Some(SystemFontChange::ChoiceFailed(error))
+                } else if share == Some(false) {
+                    Some(SystemFontChange::Withdrawn(installer.withdraw(name, &files)))
+                } else if available {
+                    Some(copy_to_system(installer, name, &files, leftovers_for(&source, name)))
+                } else {
+                    Some(SystemFontChange::ChoiceSaved)
+                };
+                Ok(Finished::Installed { source, change })
             };
+            let preflight = if injected { check_injected_removals(user_installer, &request) } else { Ok(()) };
             let (removals, request) = match request {
                 Request::Replace(removals, install) => (removals, *install),
                 request => (Vec::new(), request),
             };
-            let removed = removals.iter().try_for_each(|r| installer.remove(r));
-            let result = removed.and_then(|()| match request {
-                Request::Install(index, i, share) => {
+            let mut attempted_removal = false;
+            let mut removed = Vec::new();
+            let mut remove = |mut request: RemoveRequest| {
+                if request.target.is_none() {
+                    request.target = installer.removal_target(&request);
+                }
+                attempted_removal = true;
+                installer.remove(&request)?;
+                removed.push(request);
+                Ok(())
+            };
+            let replacements = preflight.and_then(|()| removals.into_iter().try_for_each(&mut remove));
+            let result = replacements.and_then(|()| match request {
+                Request::Install(index, i, share, _) => {
                     let f = family(&index, i)?;
+                    let existing = already_installed(&f);
                     let done = installer.install_cancelable(&index, &f, &flag, &mut progress);
-                    finish_install(done, &f.family, share)
+                    finish_install(done, &f, share, existing)
                 }
-                Request::InstallFile(index, i, path) => {
+                Request::InstallFile(index, i, path, _) => {
                     let f = family(&index, i)?;
+                    let existing = already_installed(&f);
                     let done = installer.install_file_cancelable(&index, &f, &path, &flag, &mut progress);
-                    finish_install(done, &f.family, None)
+                    finish_install(done, &f, None, existing)
                 }
-                Request::Remove(r) => installer.remove(&r).map(|()| Finished::Removed),
-                Request::Preview(index, i) => {
+                Request::Remove(r, _) => remove(r).map(|()| Finished::Removed),
+                Request::Preview(index, i, _) => {
                     let files = installer.download_cancelable(&index, &family(&index, i)?, &flag, &mut progress)?;
-                    Ok(files.map_or(Finished::Canceled, Finished::Previewed))
+                    Ok(files.filter(|_| flag.begin_commit()).map_or(Finished::Canceled, Finished::Previewed))
                 }
-                Request::AvailableToAll(name, files, on) => installer.set_available_to_all_choice(&name, &files, on).and_then(|()| {
-                    if on { installer.make_available(&name, &files).map(Some) } else { installer.withdraw(&name, &files).map(|_| None) }
-                        .map(Finished::Switched)
-                }),
-                Request::ShareAtStart => share_at_start(installer.as_ref()).map(Finished::SharedAtStart),
+                Request::AvailableToAll(key, files, on, _) => {
+                    let change = if let Err(error) = installer.set_available_to_all_choice(&key.family, &files, on) {
+                        SystemFontChange::ChoiceFailed(error)
+                    } else if on {
+                        copy_to_system(installer, &key.family, &files, leftovers_for(&key.source, &key.family))
+                    } else {
+                        SystemFontChange::Withdrawn(installer.withdraw(&key.family, &files))
+                    };
+                    Ok(Finished::Switched(change))
+                }
+                Request::ShareAtStart => Ok(Finished::SharedAtStart(share_at_start(installer))),
                 Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
             });
-            if !removals.is_empty() || installed.get() || matches!(result, Ok(Finished::Removed)) {
+            let result = if result.is_err() && flag.is_cancelled() { Ok(Finished::Canceled) } else { result };
+            if attempted_removal || installed.get() {
                 catalog.rescan();
             }
-            let _ = tx.send(Msg::Done(id, result));
+            let _ = tx.send(Msg::Done(id, Some(result), removed));
             wake.wake();
         });
         let start_runner = {
@@ -321,7 +562,7 @@ impl Jobs {
     }
 
     /// Takes the progress reports, and returns the jobs that ended.
-    pub fn poll(&mut self) -> Vec<(Running, Result<Finished, StoreError>)> {
+    pub(crate) fn poll(&mut self) -> Vec<Completed> {
         let mut done = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -330,14 +571,9 @@ impl Jobs {
                         job.progress = p;
                     }
                 }
-                Msg::InstallReturned(id) => {
-                    if let Some(job) = self.running.get_mut(&id) {
-                        job.cancel = None;
-                    }
-                }
-                Msg::Done(id, result) => {
+                Msg::Done(id, result, removed) => {
                     if let Some(job) = self.running.remove(&id) {
-                        done.push((job, result));
+                        done.push(Completed { job, result, removed });
                     }
                 }
             }
@@ -346,17 +582,41 @@ impl Jobs {
     }
 }
 
-/// The work of [`Request::ShareAtStart`]: returns the families a conflict refused.
-fn share_at_start(installer: &dyn Installer) -> Result<Vec<(String, Vec<Conflict>)>, StoreError> {
-    let mut refused = Vec::new();
+fn refuses(injected_installs: &AtomicBool, injected: bool, personal: bool) -> bool {
+    injected && (personal || !injected_installs.load(Ordering::Relaxed))
+}
+
+fn check_injected_removals(installer: &dyn Installer, request: &Request) -> Result<(), StoreError> {
+    let removals = match request {
+        Request::Replace(removals, _) => removals.as_slice(),
+        Request::Remove(removal, _) => std::slice::from_ref(removal),
+        _ => &[],
+    };
+    for removal in removals {
+        if installer.removal_affects_os_fonts(removal)? {
+            return Err(StoreError::os_font_removal_not_allowed());
+        }
+    }
+    Ok(())
+}
+
+/// The work of [`Request::ShareAtStart`]: copy each family whose choice is to share it.
+fn share_at_start(installer: &dyn Installer) -> Vec<(StoreKey, SystemFontChange)> {
+    let mut changes = Vec::new();
+    let recorded = installer.installed_families();
     for (family, files) in installer.store_families() {
         let there = installer.is_available_to_all(&family, &files) && installer.not_yet_available(&family, &files).is_empty();
         if there || !installer.shares(&family, &files) {
             continue;
         }
-        if let MadeAvailable::Refused(conflicts) = installer.make_available(&family, &files)? {
-            refused.push((family, conflicts));
+        let result = installer.make_available(&family, &files);
+        if !matches!(result, Ok(MadeAvailable::Done)) {
+            let key = recorded
+                .iter()
+                .find(|entry| files.iter().any(|path| path.starts_with(&entry.dir)))
+                .map_or_else(|| StoreKey { source: String::new(), family }, StoreKey::from);
+            changes.push((key, SystemFontChange::Copied(result, Vec::new())));
         }
     }
-    Ok(refused)
+    changes
 }

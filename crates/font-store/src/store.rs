@@ -213,9 +213,9 @@ pub struct InstalledFamily {
     pub license_file: Option<String>,
     /// The installed files: all of the family's, or some faces.
     pub files: Vec<InstalledFile>,
-    /// The user's choice for this family: copied into the OS user font folder for all apps
-    /// (`true`) or kept in Craft apps only (`false`). `None` when none is recorded (installed
-    /// before the choice existed, or by an agent): [`FontStore::craft_apps_only`] decides.
+    /// Whether to copy this family into the OS user font folder (`true`) or keep it in Craft
+    /// apps only (`false`). New families installed by an agent start with `false`.
+    /// With no recorded value, [`FontStore::craft_apps_only`] decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_to_all: Option<bool>,
 }
@@ -322,6 +322,12 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
+    /// Signals that an install tried the lock while it was held.
+    #[cfg(test)]
+    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
+    /// Runs after sharing finishes copying the files.
+    #[cfg(test)]
+    pub(crate) after_share: Option<fn(&Cancel)>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -361,6 +367,10 @@ impl FontStore {
             ledger_cache: os_fonts::LedgerCache::default(),
             #[cfg(test)]
             preview_env: None,
+            #[cfg(test)]
+            lock_contended: None,
+            #[cfg(test)]
+            after_share: None,
         }
     }
 
@@ -467,7 +477,7 @@ impl FontStore {
         let wanted: Vec<&FontFile> = files.iter().copied().filter(|f| !have(f) || !folder.join(f.file_name()).is_file()).collect();
         let license_missing = family.license_file_name().is_some_and(|name| !folder.join(name).is_file());
         if wanted.is_empty() && !license_missing {
-            self.reshare(&family.source, &family.family);
+            self.reshare(&family.source, &family.family, Some(cancel))?;
             return installed.ok_or_else(|| Error::NotInstalled(family.family.clone()));
         }
         self.require_network()?;
@@ -500,15 +510,15 @@ impl FontStore {
             let bytes = self.fetch_or_unpack(&want, &mut archives, cancel, &mut |_| {}, &check)?;
             staged.push((name.to_string(), stage.write(name, &bytes)?));
         }
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-
         let result = {
-            let _lock = self.lock()?;
+            let _lock = self.lock_with_cancel(Some(cancel))?;
+            if !cancel.begin_commit() {
+                return Err(Error::Cancelled);
+            }
             let mut manifest = self.read_manifest();
             let commit = Commit::apply(&folder, &stage.dir, &staged)?;
-            let entry = merge_entry(&mut manifest, index, family, &wanted);
+            let initial_choice = (self.caller == Caller::Agent).then_some(false);
+            let entry = merge_entry(&mut manifest, index, family, &wanted, initial_choice);
             match self.write_manifest(&manifest) {
                 Ok(()) => {
                     commit.keep();
@@ -523,7 +533,7 @@ impl FontStore {
         drop(stage);
         self.rescan();
         if result.is_ok() {
-            self.reshare(&family.source, &family.family);
+            let _ = self.reshare(&family.source, &family.family, None);
         }
         result
     }

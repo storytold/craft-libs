@@ -70,6 +70,7 @@ The panel follows the `craft_host::Host` installed in the egui context (`Host::b
 its strings and numbers are in `host.lang()` each frame (English without a Host, or when the panel
 has no catalog for the language), its settings section is `fonts_panel`, and installs, removals and
 previews run through `host.jobs()`, one at a time in request order (without a Host, on craft-host's default job service: a thread per runner, inline on wasm32).
+Cancel is available for cancelable installs until the store begins committing the installation.
 
 Native code (`SuiteStore` is not built for wasm32):
 
@@ -102,9 +103,10 @@ panel.ui(ui);
 | `with_previews(previews)` | The preview service's client (craft-font-store's `preview::Previews`), for a host that builds its own (native only) |
 | `reload_preview_settings()` | Reads the preview service and the previews setting again, after a host's settings page changed them. The panel also reads them when it first shows and when its window regains focus |
 | `loading_previews()` | Whether previews are being fetched |
-| `offer_apply(true)` | For a host with a document: an Apply button on each installed family's card and on each installed style in the details sheet. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
+| `is_busy()` | Whether installs, removals, whole-font downloads, source fetches, or user-requested changes in system font availability are queued, running, or awaiting their next panel pass. Keep the panel while this is true so it can show the result when reopened. Subset previews and startup sharing do not count |
+| `offer_apply(true)` | For a host with a document: an Apply button on installed families' cards and installed styles in the details sheet. Faces covered by a queued or running removal are unavailable for Apply. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
 | `set_selected_text(text)` | Uses the host's selected document text for installed and whole-font previews. Subset previews use the selection when a stock subset covers it and otherwise show the typed sample or preset. Preview requests never derive codepoints from the selection. Pass `None` to restore the typed sample or preset for all faces. Line breaks show as spaces, and at most 200 characters show |
-| `allow_injected_installs(false)` | Disables font downloads, installs, removals, and source updates triggered by injected input. On by default. Injected input never adds or removes a source. Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the user has allowed downloads. Reading them creates no saved copy |
+| `allow_injected_installs(false)` | Disables font downloads, installs, removals, and source updates triggered by injected input. On by default. Injected input never adds or removes a source. Installs triggered by injected input skip copying fonts to the OS user font folder and recording which apps the fonts are for. Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the user has allowed downloads. Reading them creates no saved copy |
 | `show_downloads_switch(false)` | For a host with the switch in its own settings |
 | `sources_ui(ui)` | The font sources, for a host's settings page |
 | `set_index(index)` | The indexes, after the host fetched them |
