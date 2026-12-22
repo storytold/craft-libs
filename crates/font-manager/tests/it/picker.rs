@@ -462,6 +462,36 @@ fn a_served_family_lists_without_a_sample_and_is_reported_rested_once() {
     assert_eq!(seen.borrow().rested, ["Inter", "Gotham"]);
 }
 
+/// Duplicate served and favorite names keep one row per family, in the same ranking order.
+#[trial]
+fn duplicate_served_names_keep_one_row_and_its_favorite() {
+    let mut settings = FontPickerSettings::default();
+    settings.favorites = vec!["Inter".into(), "Gotham".into(), "Gotham".into()];
+    let served: Vec<_> = ["Inter", "Gotham", "Gotham", "Zulu"].into_iter().map(str::to_owned).collect();
+    for only_favorites in [false, true] {
+        let mut filters = FontFilters::default();
+        filters.favorites = only_favorites;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), served.clone(), settings.clone(), Some(filters));
+        open(&mut fx);
+        let expected = if only_favorites { &["Gotham", "Inter"][..] } else { &["Gotham", "Inter", "Zulu"][..] };
+        // A row's name is also on nodes inside the row, so only the row nodes count.
+        let rows = fx.by_role(craft_ui::runtime::access::Role::TREE_ITEM);
+        let names: Vec<_> = rows.iter().filter_map(|row| fx.tree().name_of(row.node)).collect();
+        assert_eq!(names, expected, "one row for each shown family, in alphabetical order");
+        assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()), "the rows stand in that order on screen");
+        // Inter is installed as well as served, and its installed row is the one that lists.
+        for (row, name) in rows.iter().zip(expected) {
+            let marked = fx.texts().iter().any(|painted| row.rect.contains_rect(painted.rect) && painted.text == "Not installed");
+            assert_eq!(marked, *name != "Inter", "the served mark in the row of {name}");
+        }
+        for name in expected {
+            let star = fx.by_label(&format!("Favorite {name}")).expect("the row's star");
+            let starred = craft_behavior::Mixed::Same(*name != "Zulu");
+            assert_eq!(fx.tree().toggled_of(star.node), Some(starred), "the star of {name}");
+        }
+    }
+}
+
 #[trial]
 fn similar_fonts_put_the_reference_family_first_and_leave_the_list_alone_without_a_reference() {
     let catalog = catalog_of(&[epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT, INTER_REGULAR]);
@@ -845,6 +875,7 @@ pub(crate) fn classified_face(family: &str, style: &str, weight: u16, panose: [u
 /// [`classified_face`] with the PostScript name `postscript`, which tells apart two faces of one family and style.
 pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
     use write_fonts::FontBuilder;
+    use write_fonts::tables::head::Head;
     use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{Name, NameRecord};
     use write_fonts::tables::os2::Os2;
@@ -860,6 +891,7 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
     builder.add_table(&Name::new(records)).expect("name");
     builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
     builder.add_table(&Maxp::new(1)).expect("maxp");
+    builder.add_table(&Head { units_per_em: 1000, ..Default::default() }).expect("head");
     builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
     builder.build()
 }
@@ -2833,6 +2865,70 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     fx.settle();
     assert_eq!(state.borrow().family, "Inter", "scrolling to the recent group does not make it the keyboard choice");
     assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "Enter picked the current family");
+}
+
+/// A keyboard lead in a fitted resizable popup belongs to the visible, scrollable list.
+#[trial]
+fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
+    use craft_ui::contract::SaveKey;
+
+    for kind in [FontPickerKind::Library, FontPickerKind::Plain] {
+        for resizable in [false, true] {
+            let catalog = catalog_of(&[INTER_REGULAR]);
+            // Use names short enough to paint in the narrow Library row even beside its availability badge.
+            let served: Vec<_> = (0..30).map(|i| format!("Zulu {i:02}")).collect();
+            let mut settings = FontPickerSettings::default();
+            let mut filters = FontFilters::default();
+            let selected = Rc::new(RefCell::new(Seen { family: "Inter".to_owned(), ..Seen::default() }));
+            let shown = Rc::clone(&selected);
+            let mut fx = Fixture::new(move |ui| {
+                ui.add_space(250.0);
+                let mut seen = shown.borrow_mut();
+                let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog)
+                    .kind(kind)
+                    .settings(Bind::bound(&mut settings))
+                    .filters(Bind::bound(&mut filters))
+                    .served(&served);
+                if resizable {
+                    picker = picker.remember_popup_size(SaveKey::new("craft_font_manager_tests.font_picker_keyboard_viewport"));
+                }
+                let out = picker.show(ui);
+                match out.preview {
+                    Preview::Shows(family) => seen.preview = Some(family),
+                    Preview::Ended => seen.preview = None,
+                    _ => {}
+                }
+            });
+            fx.in_room(Room::Window);
+            fx.window(egui::vec2(780.0, 620.0)).settle();
+            open(&mut fx);
+            for _ in 0..12 {
+                fx.key(Key::ArrowDown, Modifiers::NONE).settle();
+            }
+            let active = selected.borrow().preview.clone().expect("the keyboard previews a family beyond the first rows");
+            assert!(active.starts_with("Zulu "), "the keyboard reached the served rows: {active}");
+            // Read both the painted shapes and accessibility bounds from the same frame.
+            let shapes = fx.frame_clipped_shapes();
+            let row = fx.by_label(&active).expect("the active row is accessible").rect;
+            assert!(row.height() > 0.0, "the active row is visible in the list: {kind:?}, resizable={resizable}, {active}, {row:?}");
+            // A row's text is painted with the row's visible part as its clip, so that clip holds the whole row only when no edge is cut off.
+            assert!(
+                shapes.iter().any(|(clip, shape)| {
+                    let egui::Shape::Text(text) = shape else { return false };
+                    let ink = text.visual_bounding_rect();
+                    text.galley.job.text == active && row.expand(0.01).contains_rect(ink) && clip.expand(0.01).contains_rect(row)
+                }),
+                "the whole active row and its text are painted inside the viewport: {kind:?}, resizable={resizable}, {active}, {row:?}, {:?}",
+                shapes
+                    .iter()
+                    .filter_map(|(clip, shape)| match shape {
+                        egui::Shape::Text(text) => Some((text.galley.job.text.as_str(), text.visual_bounding_rect(), clip)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }
 
 #[trial]
