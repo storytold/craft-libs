@@ -8,11 +8,12 @@ pub(crate) mod stories;
 use std::sync::Arc;
 
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, Mixed};
+use craft_keymap::Trigger;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, clicked,
 };
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{ChordWrite, DisplayWords, Kbd, Shade, Text};
 use craft_ui::layout::CellAlign;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::pickers::Select;
@@ -246,7 +247,7 @@ impl<'a> LevelsPanel<'a> {
             framed,
         } = self;
         let words = Env::of(ui).words::<AdjustWords>();
-        let entries: Vec<Entry<usize>> = channels.as_slice().iter().enumerate().map(|(at, channel)| Entry::new(at, channel.label(&words))).collect();
+        let (os, key_words) = (Env::of(ui).view().os(), Env::of(ui).words::<DisplayWords>());
         let (mut edit, mut picker, mut clipping) = (EditEvents::new(), None, None);
         let mut shown = 0;
         let stack = Stack::new().label(label).enabled(enabled);
@@ -282,6 +283,24 @@ impl<'a> LevelsPanel<'a> {
             let color = channels.as_slice().get(channel).map_or(ChannelColor::Channel(DataChannel::Luma), |c| c.color());
             let data = counts.map(|counts| HistogramData::tone(counts, color).scale(HistogramScale::ClipSpikes));
             let name = channels.as_slice().get(channel).map(|c| c.label(&words)).unwrap_or(craft_ui::runtime::env::Label::Empty);
+
+            // In a dialog an entry shows the key that picks it: its command's binding in the platform's key names, so
+            // a rebound key shows its new binding and an unbound one shows none. A screen reader hears the spoken
+            // names, not macOS's modifier glyphs.
+            let keys = |at: usize| {
+                let command = channels.command_of(at).filter(|_| context.is_dialog())?;
+                let chord = cx.resolve_command(command)?.chord?;
+                Some((Kbd::text(&Trigger::from(chord), os, &key_words, ChordWrite::default()), chord.spoken(os)))
+            };
+            let entries: Vec<Entry<usize>> = (channels.as_slice().iter().enumerate())
+                .map(|(at, channel)| {
+                    let entry = Entry::new(at, channel.label(&words));
+                    match keys(at) {
+                        Some((shown, spoken)) => entry.shortcut(shown).spoken_shortcut(spoken),
+                        None => entry,
+                    }
+                })
+                .collect();
 
             let mut picked = channel;
             // The host's Auto acts as the row's would: only on a panel that takes input, over a histogram with samples.

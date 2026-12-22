@@ -22,8 +22,8 @@ use crate::server::{self, Listening};
 /// freeing a taken port is enough. A refused token file is not tried again: see [`AgentLink::sync`].
 pub const RETRY: Duration = Duration::from_secs(5);
 
-/// A timed-out token check may recover, but repeating Windows owner-only tools at the port
-/// retry cadence would stall the UI every few seconds (photocraft#17006).
+/// A token check that Windows ended with a timeout may recover, but repeating a slow check at the
+/// port retry cadence would stall the UI every few seconds (photocraft#17006).
 const TOKEN_RETRY: Duration = Duration::from_secs(60);
 
 /// How long recovery keeps the refusal of an unchanged token file before checking it again. A
@@ -42,7 +42,8 @@ pub enum LinkProblem {
     NoSettingsFolder,
     /// The token file could not be read or written.
     TokenFile(String),
-    /// A token-file operation exceeded its bounded wait; a later attempt must check it again.
+    /// The system ended a token-file operation with a timeout, as it does for a network drive that
+    /// gave up; a later attempt must check it again. The operations have no time limit of their own.
     TokenFileTimeout(String),
     /// The control server could not listen on `port`.
     Listen {
@@ -143,20 +144,20 @@ pub struct AgentLink {
     retry_at: Option<Instant>,
     retry: Duration,
     /// The token a failed start already read and checked, for its retries with the same settings;
-    /// cleared once a start succeeds or the settings change. On Windows the check starts `whoami` and PowerShell (`owner_only`), about 300 ms
-    /// on the UI thread, which every retry of a taken port would otherwise pay again.
+    /// cleared once a start succeeds or the settings change. The check reads the file on the UI
+    /// thread, which every retry of a taken port would otherwise do again.
     checked_token: Option<String>,
     /// The token file as the last check that accepted it found it. Recovery ([`Self::republish`])
     /// checks the file's permissions again only when its size, time, mode or attributes, or
-    /// contents differ, so the UI thread does not start `whoami` and PowerShell every [`RETRY`].
+    /// contents differ, so the UI thread does not read them every [`RETRY`].
     /// On Windows a change to the file's access list alone is checked at the next start.
     token_verified: Option<TokenStamp>,
     /// The token file as the last recovery check that refused it found it, the refusal, and when
     /// that check ran; recovery checks that unchanged file again after [`REFUSED_RECHECK`]. Kept apart from
     /// [`Self::token_verified`], so a refused file is never published. The later check sees a
     /// change to a Windows access list alone. On Unix a file open to group or others has no stamp
-    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode and
-    /// starts no process. A check that failed for a passing reason (`whoami` did not run) holds the
+    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode
+    /// only. A check that failed for a passing reason (another program had the file open) holds the
     /// refusal for at most [`REFUSED_RECHECK`] as well.
     token_refused: Option<(TokenStamp, String, Instant)>,
     /// [`REFUSED_RECHECK`], or a test's replacement.
@@ -230,9 +231,8 @@ impl AgentLink {
     /// equals the last call's and no retry of a failed start is due. A token file refused as it is
     /// (open to others, a damaged token) is replaced by a new one (`fresh_token`). One that still
     /// can't be used (a folder in its place, a folder that can't be written) schedules no retry:
-    /// that lasts until someone changes it, and on Windows each check blocks the UI thread for
-    /// about 300 ms (`owner_only` starts `whoami` and PowerShell), which a retry every [`RETRY`]
-    /// turned into a stall every few seconds (photocraft#17006). A timed-out check is transient:
+    /// that lasts until someone changes it, and each check runs on the UI thread, where a slow one
+    /// retried every [`RETRY`] was a stall every few seconds (photocraft#17006). A timed-out check is transient:
     /// it leaves the token untouched and schedules a slower retry. Changing the settings tries again.
     pub fn sync(&mut self, want: Option<&AgentSettings>, host: &WindowHost) -> LinkUpdate {
         let mut update = LinkUpdate::default();

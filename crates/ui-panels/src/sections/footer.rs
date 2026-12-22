@@ -631,7 +631,8 @@ impl FooterButton {
 
     /// Stands the button at `place` in a row, counted from the start edge, on every OS whatever its role. A row whose
     /// buttons all have a place stands them by it; otherwise the places are ignored. A column ignores them. The
-    /// unsaved-changes question asks in one order everywhere with them; apps cannot set them.
+    /// unsaved-changes question asks in one order everywhere with them; an app's own prompt takes them through
+    /// `StandardPrompt::preserve_button_order`.
     #[must_use]
     pub(crate) const fn fixed_place(mut self, place: u8) -> Self {
         self.fixed_place = Some(place);
