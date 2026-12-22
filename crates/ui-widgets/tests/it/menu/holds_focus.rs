@@ -612,7 +612,20 @@ impl ShownRig {
 /// enabled row: the menu had none as it opened, or its last one is dimmed or goes away while it has the focus.
 #[trial]
 fn every_key_does_in_a_menu_of_disabled_rows_what_it_does_with_an_enabled_row() {
-    let keys = [Key::Escape, Key::Enter, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Tab];
+    let keys = [
+        Key::Escape,
+        Key::Enter,
+        Key::Space,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::Home,
+        Key::End,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Tab,
+    ];
     let clips = [egui::Event::Copy, egui::Event::Cut, egui::Event::Paste("text".to_owned())];
     let mut inputs: Vec<Sent> = keys.into_iter().map(|key| Sent::Key(key, Modifiers::NONE)).collect();
     inputs.push(Sent::Key(Key::Tab, Modifiers::SHIFT));
