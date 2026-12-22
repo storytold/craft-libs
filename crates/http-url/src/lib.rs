@@ -181,7 +181,7 @@ impl Url {
 /// where `*` as the total length yields `None`.
 #[must_use]
 pub fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
-    let v = v.trim().strip_prefix("bytes")?.trim();
+    let v = v.trim().strip_prefix("bytes ")?.trim();
     let (range, total) = v.split_once('/')?;
     let (a, b) = range.split_once('-')?;
     let (a, b) = (digits(a)?, digits(b)?);
@@ -323,6 +323,8 @@ mod tests {
         // unknown total is in contract; unsatisfied-range and total=0 are not
         assert_eq!(parse_content_range("bytes 0-299/*"), Some((0, None)));
         assert_eq!(parse_content_range("bytes */300"), None);
+        assert_eq!(parse_content_range("bytes100-299/300"), None);
+        assert_eq!(parse_content_range("bytes\t100-299/300"), None);
         assert_eq!(parse_content_range("bytes 0-0/0"), None);
         assert_eq!(parse_content_range("bytes 0-99999999999999999999/300"), None);
     }
