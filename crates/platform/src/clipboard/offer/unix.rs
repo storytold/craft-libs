@@ -24,6 +24,7 @@ use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_t
 use wl_clipboard_rs::utils::is_text;
 
 use super::{Content, Plan};
+use crate::clipboard::backend::{SystemPaste, unix_copied_files};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
@@ -379,27 +380,43 @@ pub(in crate::clipboard) struct WaylandOffer {
 #[cfg(target_os = "linux")]
 impl WaylandOffer {
     pub(in crate::clipboard) fn read_files(&self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        use crate::clipboard::backend::unix_copied_files;
-
         let end = Instant::now() + x11::PIECES_WAIT;
-        let read = |mime, cap| match self.client.read_offer(&self.receipt, mime, cap, end).map_err(|error| wayland_read_error(error, cap))? {
+        self.read_files_until(limit, end)
+    }
+
+    pub(in crate::clipboard) fn read_paste(&self, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
+        let end = Instant::now() + x11::PIECES_WAIT;
+        let mut text = None;
+        for mime in &TEXT_ALIASES[..2] {
+            if let Some(bytes) = self.read(mime, text_limit, end)? {
+                text = Some(decode_clipboard_text(bytes)?);
+                break;
+            }
+        }
+        let svg = self.read(SVG, text_limit, end)?;
+        let files = if svg.is_none() { self.read_files_until(file_limit, end)? } else { None };
+        Ok(SystemPaste { svg, text, files })
+    }
+
+    fn read(&self, mime: &str, cap: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+        match self.client.read_offer(&self.receipt, mime, cap, end).map_err(|error| wayland_read_error(error, cap))? {
             OfferRead::Changed => Err(ClipboardError::Changed),
             OfferRead::Current(bytes) => Ok(bytes),
-        };
+        }
+    }
+
+    fn read_files_until(&self, limit: usize, end: Instant) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
         let files = unix_copied_files(
             &mut (),
             limit,
-            |_| read(URI_LIST, FILE_LIST_BYTES),
-            |_| read(GNOME_COPIED_FILES, FILE_LIST_BYTES),
+            |_| self.read(URI_LIST, FILE_LIST_BYTES, end),
+            |_| self.read(GNOME_COPIED_FILES, FILE_LIST_BYTES, end),
             |_| {
-                let key = read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES)?.as_deref().and_then(parse_portal_key);
+                let key = self.read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES, end)?.as_deref().and_then(parse_portal_key);
                 key.as_deref().map(|key| portal_retrieve_files(key, limit)).transpose()
             },
         )?;
-        if files.as_ref().is_some_and(|paths| paths.len() > limit) {
-            return Err(ClipboardError::TooManyFiles { limit });
-        }
-        Ok(files)
+        bounded_files(files, limit)
     }
 }
 
@@ -409,12 +426,47 @@ pub(in crate::clipboard) struct X11Offer {
 }
 
 pub(in crate::clipboard) fn read_x11_files(state: &mut State, offer: &X11Offer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-    use crate::clipboard::backend::unix_copied_files;
+    with_x11_offer(state, offer, |state| x11_files(state, limit))
+}
 
+pub(in crate::clipboard) fn read_x11_paste(
+    state: &mut State,
+    offer: &X11Offer,
+    text_limit: u64,
+    file_limit: usize,
+) -> Result<SystemPaste, ClipboardError> {
+    with_x11_offer(state, offer, |state| {
+        let (formats, cut) = state.content_targets();
+        let mut text = None;
+        for mime in ["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"] {
+            if let Some(target) = x11_target(&formats, cut, mime)
+                && let Some(bytes) = state.read_content(target, text_limit)?
+            {
+                text = Some(if mime == "STRING" { bytes.into_iter().map(char::from).collect() } else { decode_clipboard_text(bytes)? });
+                break;
+            }
+        }
+        let svg = x11_target(&formats, cut, SVG).map(|target| state.read_content(target, text_limit)).transpose()?.flatten();
+        let files = if svg.is_none() { x11_files(state, file_limit)? } else { None };
+        Ok(SystemPaste { svg, text, files })
+    })
+}
+
+fn with_x11_offer<T>(state: &mut State, offer: &X11Offer, read: impl FnOnce(&mut State) -> Result<T, ClipboardError>) -> Result<T, ClipboardError> {
     let end = Instant::now() + x11::PIECES_WAIT;
     if !offer.client.validate(&offer.receipt, end) {
         return Err(ClipboardError::Changed);
     }
+    let previous = state.read_end.replace(end);
+    let result = read(state);
+    state.read_end = previous;
+    if !offer.client.validate(&offer.receipt, end) {
+        return Err(ClipboardError::Changed);
+    }
+    result
+}
+
+fn x11_files(state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
     let read = |state: &mut State, mime| {
         let (formats, cut) = state.content_targets();
         match x11_target(&formats, cut, mime) {
@@ -422,17 +474,19 @@ pub(in crate::clipboard) fn read_x11_files(state: &mut State, offer: &X11Offer, 
             None => Ok(None),
         }
     };
-    let previous = state.read_end.replace(end);
-    let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None));
-    state.read_end = previous;
-    if !offer.client.validate(&offer.receipt, end) {
-        return Err(ClipboardError::Changed);
-    }
-    let files = files?;
+    let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None))?;
+    bounded_files(files, limit)
+}
+
+fn bounded_files(files: Option<Vec<PathBuf>>, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
     if files.as_ref().is_some_and(|paths| paths.len() > limit) {
         return Err(ClipboardError::TooManyFiles { limit });
     }
     Ok(files)
+}
+
+fn decode_clipboard_text(bytes: Vec<u8>) -> Result<String, ClipboardError> {
+    String::from_utf8(bytes).map_err(|error| ClipboardError::Other(error.to_string()))
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.

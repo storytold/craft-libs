@@ -116,6 +116,20 @@ impl Offer {
         }
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn read_unix_paste(
+        &mut self,
+        offer: &UnixOffer,
+        text_limit: u64,
+        file_limit: usize,
+    ) -> Result<super::backend::SystemPaste, ClipboardError> {
+        match offer {
+            #[cfg(target_os = "linux")]
+            UnixOffer::Wayland(offer) => offer.read_paste(text_limit, file_limit),
+            UnixOffer::X11(offer) => platform::read_x11_paste(&mut self.state, offer, text_limit, file_limit),
+        }
+    }
+
     /// Marks this offer as running off the UI thread (for `try_read_later`), allowing longer
     /// incremental X11 reads.
     pub(super) fn set_deferred(&mut self, deferred: bool) {

@@ -365,6 +365,18 @@ pub struct SystemClipboardOffer {
     native: offer::UnixOffer,
 }
 
+/// The text, artwork format and file paths read from one captured offer.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[derive(Default)]
+pub struct SystemPaste {
+    /// Advertised SVG, when present.
+    pub svg: Option<Vec<u8>>,
+    /// Plain clipboard text, when present.
+    pub text: Option<String>,
+    /// Native file list, when present.
+    pub files: Option<Vec<PathBuf>>,
+}
+
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
@@ -435,22 +447,8 @@ impl SystemClipboard {
     /// Reads the files from a previously captured offer, with the normal file count limits.
     /// Returns [`ClipboardError::Changed`] if that offer has been replaced. Call from the paste worker.
     pub fn read_files_from(&mut self, captured: &SystemClipboardOffer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        // The session prevents another writer while the file list is copied. Delayed
-        // rendering can advance Windows' sequence during that same session.
-        #[cfg(windows)]
-        let _session = if offer::in_session() { None } else { Some(offer::ClipboardSession::open()?) };
         #[cfg(any(windows, target_os = "macos"))]
-        {
-            if offer::sequence() != Some(captured.sequence) {
-                return Err(ClipboardError::Changed);
-            }
-            let result = self.read_files(limit);
-            #[cfg(target_os = "macos")]
-            if offer::sequence() != Some(captured.sequence) {
-                return Err(ClipboardError::Changed);
-            }
-            result
-        }
+        return self.with_captured_offer(captured, |clipboard| clipboard.read_files(limit));
         #[cfg(all(unix, not(target_os = "macos")))]
         return self.offer.read_unix_files(&captured.native, limit);
         #[cfg(not(any(windows, unix)))]
@@ -458,6 +456,46 @@ impl SystemClipboard {
             let _ = (captured, limit);
             Err(ClipboardError::Unavailable)
         }
+    }
+
+    /// Reads the SVG, text and file list of one captured offer on the paste worker.
+    /// Each field uses its ordinary format limits. A stale offer fails the whole read.
+    pub fn read_paste_from(&mut self, captured: &SystemClipboardOffer, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return self.with_captured_offer(captured, |clipboard| {
+            let text = clipboard.read(&[TEXT], text_limit)?.and_then(|text| String::from_utf8(text.data).ok());
+            let svg = clipboard.read(&[SVG], text_limit)?.map(|svg| svg.data);
+            let files = if svg.is_none() { clipboard.read_files(file_limit)? } else { None };
+            Ok(SystemPaste { svg, text, files })
+        });
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.offer.read_unix_paste(&captured.native, text_limit, file_limit);
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (captured, text_limit, file_limit);
+            Err(ClipboardError::Unavailable)
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn with_captured_offer<T>(
+        &mut self,
+        captured: &SystemClipboardOffer,
+        read: impl FnOnce(&mut Self) -> Result<T, ClipboardError>,
+    ) -> Result<T, ClipboardError> {
+        // The session prevents another writer while the file list is copied. Delayed
+        // rendering can advance Windows' sequence during that same session.
+        #[cfg(windows)]
+        let _session = if offer::in_session() { None } else { Some(offer::ClipboardSession::open()?) };
+        if offer::sequence() != Some(captured.sequence) {
+            return Err(ClipboardError::Changed);
+        }
+        let result = read(self);
+        #[cfg(target_os = "macos")]
+        if offer::sequence() != Some(captured.sequence) {
+            return Err(ClipboardError::Changed);
+        }
+        result
     }
 
     /// Read a Windows DIB bitmap without retrying an already rejected registered PNG.
