@@ -329,8 +329,10 @@ fn write_pages(
             let p = doc.pages().get(page).ok_or(FlattenDocumentError::Read { page, source: ReadError::NoPage(page) })?;
             match cut_page(doc, page, opts, &color) {
                 Ok(CutPage { list, notes, read, prepared: Prepared { flat, pictures, regions } }) => {
+                    let blending = settings_of(page, &opts.settings, &opts.per_page).blending;
                     let mut raster =
-                        Rasterizer::new(&list, color.settings.clone(), color.condition.clone(), &color.cms, opts.settings.cut.raster_dpi);
+                        Rasterizer::new(&list, color.settings.clone(), color.condition.clone(), &color.cms, opts.settings.cut.raster_dpi)
+                            .with_blending(blending);
                     // The writer asks for the pictures in painting order, which is theirs.
                     let mut pictures = pictures.iter();
                     let mut picture = |region: &ComplexRegion| {

@@ -133,6 +133,15 @@ regions: rectangle, vector or picture, why, and the resolution. `analyze_pages` 
 report without making pictures, for a preview. `pdfx1a::flatten_x1a_pages` makes a PDF/X-1a file
 with the same options.
 
+## What transparent art blends with
+
+By default objects blend with the paper, so a Screen object over bare paper vanishes from the plates.
+`Blending::PageGroup` blends as ISO 32000-1 has it: the page is an isolated group that goes onto the
+paper when it is finished (11.4.7), Difference and Exclusion act as Normal on spot inks (11.7.4.2), and
+an ink that an overprinting paint leaves alone keeps its amount (11.7.4.3). Take it in `plates_with`
+and in `FlattenSettings::blending` together, so that a flattened page separates as the live one does.
+On plates, tiling pattern cells and the elements of knockout groups still blend as by default.
+
 ## Coverage and TAC
 
 Every reading takes `enabled`, indexed by `InkId::index` like a Separations Preview's

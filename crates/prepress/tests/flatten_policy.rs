@@ -29,7 +29,7 @@ use craft_prepress::pdfx1a::flatten_x1a_pages;
 use craft_prepress::{Alternate, CmsConversion, Ink, InkColor, InkId, InkSet, Options, Overprint, Process, Spot, plates, to_pdf_color};
 use craft_testkit::rng::XorShift64;
 
-const CELL: f64 = 10.0;
+pub(super) const CELL: f64 = 10.0;
 /// Cells on a side of a scene, and of the place it has on the page: scenes don't touch.
 const SCENE: usize = 6;
 const PLACE: usize = 8;
@@ -41,7 +41,7 @@ fn alternate(spot: usize) -> [f32; 4] {
     [[0.0, 0.2, 0.8, 0.1], [0.6, 0.1, 0.0, 0.0], [0.0, 0.8, 0.2, 0.0], [0.4, 0.0, 0.6, 0.2], [0.1, 0.5, 0.0, 0.3], [0.7, 0.0, 0.3, 0.0]][spot % 6]
 }
 
-fn inks(spots: usize) -> InkSet {
+pub(super) fn inks(spots: usize) -> InkSet {
     let mut inks = InkSet::new();
     for i in 0..spots {
         inks.add(Ink::Spot(Spot { name: format!("Spot {i}"), alternate: Alternate::Cmyk(alternate(i)), solidity: None })).unwrap();

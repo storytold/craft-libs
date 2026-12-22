@@ -30,6 +30,7 @@ use super::notes::PageNotes;
 use super::policy::{Cut, ItemTrace, Leaf, ListTrace, RegionTrace, Trace, overlaps, shown};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
+use crate::plates::Blending;
 
 /// How [`flatten`] cuts transparent art.
 ///
@@ -332,13 +333,18 @@ fn flatten_group(
             complex.push((ComplexRegion { path: r.path, items, at: 0, whole: None }, RegionTrace { step, leaf, overlap }));
             continue;
         }
-        let c = Composer { sources: &r.sources, paints: &b.paints };
+        let c = Composer { sources: &r.sources, paints: &b.paints, blending: cut.blending };
         if nodes.iter().fold(0.0, |a, n| union(a, c.alpha(n))) < 0.5 / 255.0 {
             continue;
         }
-        // The page group composites over paper: no ink, opaque.
-        let paper = Px { c: vec![0.0; list.inks.len()], a: 1.0 };
-        let px = nodes.iter().fold(paper, |acc, n| c.draw(n, acc));
+        // The page starts as paper, no ink and opaque, or as an empty group that goes onto the
+        // paper when it is finished.
+        let isolated = cut.blending == Blending::PageGroup;
+        let start = Px { c: vec![0.0; list.inks.len()], a: if isolated { 0.0 } else { 1.0 } };
+        let mut px = nodes.iter().fold(start, |acc, n| c.draw(n, acc));
+        if isolated {
+            px.c.iter_mut().for_each(|v| *v *= px.a);
+        }
         let top = r.sources.last().and_then(|&s| b.paints[s].as_ref());
         let (color, overprint) = match top {
             Some(t) if px.c.iter().zip(&t.value).all(|(a, b)| (a - b).abs() < 1e-4) => (t.color.clone(), t.overprint),
@@ -756,6 +762,7 @@ struct Composer<'a> {
     /// The shapes covering the region, ascending.
     sources: &'a [usize],
     paints: &'a [Option<Source>],
+    blending: Blending,
 }
 
 impl Composer<'_> {
@@ -794,7 +801,7 @@ impl Composer<'_> {
         }
         let g = match n {
             Node::Leaf(s) => match &self.paints[*s] {
-                Some(p) => return composite(&acc, &p.value, p.named.as_deref(), 1.0, BlendMode::Normal),
+                Some(p) => return composite(&acc, &p.value, p.named.as_deref(), 1.0, (BlendMode::Normal, self.blending)),
                 None => return acc,
             },
             Node::Group(g) => g,
@@ -822,23 +829,28 @@ impl Composer<'_> {
             let k = init.a / ag - init.a;
             cn.c.iter().zip(&init.c).map(|(n, b)| unit(n + (n - b) * k)).collect()
         };
-        composite(&acc, &c, None, ag * g.opacity, g.blend)
+        composite(&acc, &c, None, ag * g.opacity, (g.blend, self.blending))
     }
 }
 
 /// `s` with alpha `a_s` composited over `b` with blend mode `mode` (§11.3.3). Inks that `named`
-/// leaves out keep the backdrop's value (`CompatibleOverprint`, §11.7.4.3).
-fn composite(b: &Px, s: &[f32], named: Option<&[bool]>, a_s: f32, mode: BlendMode) -> Px {
+/// leaves out keep the backdrop's value (`CompatibleOverprint`, §11.7.4.3): as a blend function
+/// that counts only as far as the backdrop covers, or with [`Blending::OnPaper`] outright.
+fn composite(b: &Px, s: &[f32], named: Option<&[bool]>, a_s: f32, (mode, blending): (BlendMode, Blending)) -> Px {
     let a_r = union(b.a, a_s);
     if a_r <= 0.0 {
         return b.clone();
     }
-    let mixed = blend(mode, &b.c, s);
+    let mixed = blend(mode, &b.c, s, blending);
     let t = a_s / a_r;
     let c = (0..b.c.len())
         .map(|i| {
             let (cb, cs) = (b.c[i], s[i]);
-            if named.is_some_and(|n| !n[i]) { cb } else { unit((1.0 - t) * cb + t * ((1.0 - b.a) * cs + b.a * mixed[i])) }
+            let kept = named.is_some_and(|n| !n[i]);
+            if kept && blending == Blending::OnPaper {
+                return cb;
+            }
+            unit((1.0 - t) * cb + t * ((1.0 - b.a) * cs + b.a * if kept { cb } else { mixed[i] }))
         })
         .collect();
     Px { c, a: a_r }
@@ -846,8 +858,9 @@ fn composite(b: &Px, s: &[f32], named: Option<&[bool]>, a_s: f32, mode: BlendMod
 
 /// B(c_b, c_s) per ink, on subtractive values: the additive formulas on complemented values
 /// (§11.3.5). Non-separable modes blend C, M and Y as RGB, keep the backdrop's K (the source's
-/// for Luminosity), and act as Normal on spot inks (§11.3.5.3).
-fn blend(mode: BlendMode, b: &[f32], s: &[f32]) -> Vec<f32> {
+/// for Luminosity), and act as Normal on spot inks (§11.3.5.3), as Difference and Exclusion do
+/// with [`Blending::PageGroup`] (§11.7.4.2).
+fn blend(mode: BlendMode, b: &[f32], s: &[f32], blending: Blending) -> Vec<f32> {
     if mode == BlendMode::Normal {
         return s.to_vec();
     }
@@ -863,7 +876,11 @@ fn blend(mode: BlendMode, b: &[f32], s: &[f32]) -> Vec<f32> {
         return out;
     }
     let f = separable(mode);
-    b.iter().zip(s).map(|(b, s)| 1.0 - f(1.0 - unit(*b), 1.0 - unit(*s))).collect()
+    let mut out: Vec<f32> = b.iter().zip(s).map(|(b, s)| 1.0 - f(1.0 - unit(*b), 1.0 - unit(*s))).collect();
+    if blending == Blending::PageGroup && matches!(mode, BlendMode::Difference | BlendMode::Exclusion) {
+        out.iter_mut().zip(s).skip(Process::ALL.len()).for_each(|(o, s)| *o = *s);
+    }
+    out
 }
 
 fn separable(mode: BlendMode) -> fn(f32, f32) -> f32 {

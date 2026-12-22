@@ -89,6 +89,22 @@ impl Default for Options {
     }
 }
 
+/// What a page's transparent art blends with, on plates and in the flattener. Use the same one for
+/// both, so that a flattened page separates as the live page does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Blending {
+    /// Objects blend with the paper as an opaque color without ink, and every separable blend mode
+    /// applies to every ink. A Screen object over bare paper vanishes.
+    #[default]
+    OnPaper,
+    /// As ISO 32000-1 has it. The page is an isolated group: objects blend with each other only,
+    /// and the finished page goes onto the paper (11.4.7). Difference and Exclusion act as Normal
+    /// on spot inks (11.7.4.2), as the non-separable modes do. An ink that an overprinting paint
+    /// leaves alone keeps its amount while the paint covers the page (11.7.4.3).
+    PageGroup,
+}
+
 /// How process color that isn't CMYK already became CMYK.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -169,9 +185,14 @@ pub enum Error {
 /// [`MAX_SPOT_INKS`] spot inks the page paints. Spot inks only soft masks use are left out
 /// (masks don't print). [`plates_in_bands`] separates at higher resolutions. Never panics.
 pub fn plates(pdf: &[u8], page: usize, dpi: f32, opts: &Options) -> Result<Plates, Error> {
+    plates_with(pdf, page, dpi, opts, Blending::default())
+}
+
+/// [`plates`] with a choice of `blending`.
+pub fn plates_with(pdf: &[u8], page: usize, dpi: f32, opts: &Options, blending: Blending) -> Result<Plates, Error> {
     let mut whole = None;
     // One band of the whole page: `plate_scale` keeps it within `MAX_PLATE_PIXELS`.
-    separate(pdf, page, dpi, opts, plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }, &mut |band: Band| {
+    separate(pdf, page, dpi, (opts, blending), plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }, &mut |band: Band| {
         whole = Some(band.plates);
         ControlFlow::Break(())
     })?;
@@ -197,8 +218,20 @@ pub struct Band {
 ///
 /// `each` gets the bands in order and returns [`ControlFlow::Break`] to stop. Each band renders
 /// the page again, clipped to its rows. Never panics.
-pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, mut each: impl FnMut(Band) -> ControlFlow<()>) -> Result<(), Error> {
-    separate(pdf, page, dpi, opts, banded_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }, &mut each)
+pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, each: impl FnMut(Band) -> ControlFlow<()>) -> Result<(), Error> {
+    plates_in_bands_with(pdf, page, dpi, opts, Blending::default(), each)
+}
+
+/// [`plates_in_bands`] with a choice of `blending`.
+pub fn plates_in_bands_with(
+    pdf: &[u8],
+    page: usize,
+    dpi: f32,
+    opts: &Options,
+    blending: Blending,
+    mut each: impl FnMut(Band) -> ControlFlow<()>,
+) -> Result<(), Error> {
+    separate(pdf, page, dpi, (opts, blending), banded_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }, &mut each)
 }
 
 /// The printing condition page `page` (from 0) of `pdf` separates through with `opts`: the CMYK
@@ -231,7 +264,7 @@ fn separate(
     pdf: &[u8],
     page: usize,
     dpi: f32,
-    opts: &Options,
+    (opts, blending): (&Options, Blending),
     scale_of: impl Fn(f32, f32, f32) -> f32,
     limit: BandLimit,
     each: &mut dyn FnMut(Band) -> ControlFlow<()>,
@@ -269,7 +302,7 @@ fn separate(
         let mut planes = Vec::with_capacity(separated.len());
         for ink in &separated {
             let plate = Plate { ink: ink.clone(), overprint: opts.overprint, simulation: simulation.clone(), spots_as_process: false };
-            let settings = InterpreterSettings { plate: Some(plate), ..Default::default() };
+            let settings = InterpreterSettings { plate: Some(plate), plate_page_group: blending == Blending::PageGroup, ..Default::default() };
             let viewport = raster::Options { size: Some([width, height]), offset: [0.0, top as f32], ..film(scale) };
             let film = raster::render(p, &cache, &settings, &viewport)?;
             // The film is gray on white: its red channel is the paper left uncovered.

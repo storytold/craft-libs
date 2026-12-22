@@ -47,6 +47,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `pdfx1a::flatten_x1a_pages` is `flatten_x1a` with these options.
 - `flatten_document`, `flatten_page` and `flatten_x1a` write the same files as before.
 
+### craft-prepress: transparent art can blend as the PDF standard has it
+
+- `Blending::PageGroup`, for `plates_with`, `plates_in_bands_with` and `FlattenSettings::blending`: objects blend with
+  each other and not with the paper, so a Screen or Difference object over bare paper keeps its color; Difference and
+  Exclusion act as Normal on spot inks; and an ink that an overprinting paint leaves alone keeps its amount over
+  partly transparent art. The default, `Blending::OnPaper`, is the output of before.
+
 ### craft-font-marks: the user's font library data, read only
 
 - New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and

@@ -2,7 +2,7 @@
 //! flattens one page of a PDF.
 //!
 //! A region's image is its items written alone as a small PDF ([`page_pdf`]) and separated with
-//! [`plates`], overprint on: one plane per ink, so spot inks stay spot inks and overprint applies
+//! [`plates_with`], overprint on: one plane per ink, so spot inks stay spot inks and overprint applies
 //! per plate as on press. The planes map to the list's inks by name and come back as an
 //! [`ImageSpace::Inks`] image, which the writer clips to the region and writes as DeviceN.
 //!
@@ -49,7 +49,7 @@ use super::{
     Mask, MaskKind, Paint,
 };
 use crate::ink::{Ink, InkColor, InkId, Overprint, Process};
-use crate::plates::{Fallback, MAX_SPOT_INKS, Options, plates};
+use crate::plates::{Blending, Fallback, MAX_SPOT_INKS, Options, plates_with};
 
 /// Pixels per complex region's image. A larger region rasterizes at a lower resolution;
 /// [`RasterReport::lowest_dpi`] says how low.
@@ -80,6 +80,7 @@ pub struct Rasterizer<'a> {
     printing: Fallback,
     cms: &'a dyn CmykConversion,
     dpi: f32,
+    blending: Blending,
     report: RasterReport,
 }
 
@@ -89,7 +90,12 @@ impl<'a> Rasterizer<'a> {
     /// for every region, and separated with `printing` as the fallback.
     pub fn new(list: &'a DisplayList, settings: SerializeSettings, printing: Fallback, cms: &'a dyn CmykConversion, dpi: f32) -> Self {
         let settings = SerializeSettings { output_intent: None, ..settings };
-        Self { list, settings, printing, cms, dpi, report: RasterReport::default() }
+        Self { list, settings, printing, cms, dpi, blending: Blending::default(), report: RasterReport::default() }
+    }
+
+    /// This rasterizer with pictures that blend by `blending`.
+    pub fn with_blending(self, blending: Blending) -> Self {
+        Self { blending, ..self }
     }
 
     /// What the rasterizer has produced so far.
@@ -151,7 +157,7 @@ impl<'a> Rasterizer<'a> {
     /// [`Self::region_at`] for a region of `list` instead of the rasterizer's list.
     pub(super) fn region_of(&mut self, list: &DisplayList, region: &ComplexRegion, dpi: f32) -> Result<Option<ImageItem>, WriteError> {
         let (settings, printing) = (self.settings.clone(), self.printing.clone());
-        let mut other = Rasterizer { list, settings, printing, cms: self.cms, dpi, report: self.report.clone() };
+        let mut other = Rasterizer { list, settings, printing, cms: self.cms, dpi, blending: self.blending, report: self.report.clone() };
         let image = other.region_at(region, dpi)?;
         self.report = other.report;
         Ok(image)
@@ -271,7 +277,7 @@ impl<'a> Rasterizer<'a> {
                 let tile = Rect::new(x0, y0, x0 + rw as f64 / grid.scale + extra, y0 + rh as f64 / grid.scale + extra);
                 let sub = DisplayList { page: tile, inks: self.list.inks.clone(), items: items.to_vec() };
                 let pdf = page_pdf(&sub, self.settings.clone(), self.cms)?;
-                let p = plates(&pdf, 0, dpi, &Options { overprint, fallback: self.printing.clone() })
+                let p = plates_with(&pdf, 0, dpi, &Options { overprint, fallback: self.printing.clone() }, self.blending)
                     .map_err(|e| WriteError::Region(format!("separating a complex region: {e}")))?;
                 if !p.unseparated.is_empty() {
                     let spots = p.inks.iter().filter(|(_, ink)| matches!(ink, Ink::Spot(_))).count();

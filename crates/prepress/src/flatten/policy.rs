@@ -18,6 +18,7 @@ use super::{
     ComplexReason, ComplexRegion, DisplayList, FlattenError, FlattenOptions, FlattenSweepLimits, Flattened, ImageItem, ImageSpace, Item, Paint,
 };
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
+use crate::plates::Blending;
 
 /// How [`flatten_pages`](super::flatten_pages) flattens a page. The default flattens as
 /// [`flatten_document`](super::flatten_document) does.
@@ -59,6 +60,9 @@ pub struct FlattenSettings {
     /// What happens to a color or picture with more inks than the output's PDF version takes
     /// ([`max_colorants`]).
     pub over_limit: OverLimit,
+    /// What transparent art blends with, in regions and pictures alike. Separate the flattened
+    /// page and the live one with the same value ([`plates_with`](crate::plates_with)).
+    pub blending: Blending,
 }
 
 impl Default for FlattenSettings {
@@ -71,6 +75,7 @@ impl Default for FlattenSettings {
             outline_text: false,
             spot_overlaps: SpotOverlaps::Keep,
             over_limit: OverLimit::Fail,
+            blending: Blending::OnPaper,
         }
     }
 }
@@ -261,6 +266,7 @@ pub(super) fn overlaps<'l>(leaves: impl IntoIterator<Item = &'l Leaf>) -> bool {
 pub(super) struct Cut<'a> {
     pub limits: FlattenSweepLimits,
     pub notes: &'a PageNotes,
+    pub blending: Blending,
     /// Regions with and without a gradient don't merge.
     pub gradients_apart: bool,
     /// Overlaps with a spot ink and other regions don't merge.
@@ -270,7 +276,7 @@ pub(super) struct Cut<'a> {
 
 impl<'a> Cut<'a> {
     pub fn new(limits: FlattenSweepLimits, notes: &'a PageNotes) -> Self {
-        Self { limits, notes, gradients_apart: false, spots_apart: false, trace: Trace::default() }
+        Self { limits, notes, blending: Blending::default(), gradients_apart: false, spots_apart: false, trace: Trace::default() }
     }
 
     /// Regions of one class merge where they touch. Classes are painted in ascending order.
@@ -344,8 +350,12 @@ pub(super) fn prepare(
 ) -> Result<Prepared, FlattenError> {
     let line_dpi = settings.cut.raster_dpi;
     let gradient_dpi = settings.gradient().unwrap_or(line_dpi);
-    let mut cut =
-        Cut { gradients_apart: gradient_dpi != line_dpi, spots_apart: settings.spot_overlaps == SpotOverlaps::ToProcess, ..Cut::new(*limits, notes) };
+    let mut cut = Cut {
+        blending: settings.blending,
+        gradients_apart: gradient_dpi != line_dpi,
+        spots_apart: settings.spot_overlaps == SpotOverlaps::ToProcess,
+        ..Cut::new(*limits, notes)
+    };
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.leaf.reach.gradient { gradient_dpi } else { line_dpi };
