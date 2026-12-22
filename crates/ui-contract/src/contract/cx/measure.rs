@@ -1,7 +1,7 @@
 //! `MeasureCx`: step 5's read view of a component.
 
 use crate::contract::{Component, Resolved, Show, ValueOf};
-use crate::primitives::{LeastLayout, TextEnv, TextLayout, TextRun};
+use crate::primitives::{LeastLayout, TextEnv, TextLayout, TextRun, Wrap};
 use crate::runtime::commands::{self, CommandRef, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::layout_memory;
@@ -158,7 +158,7 @@ impl<C: Component> MeasureCx<'_, C> {
     pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout {
         let layout = run.layout(self.ui.ctx(), &self.text_env(), width);
         // Its lines break at the width it is given: a label step measures it again where that width changes.
-        if run.wrap == crate::primitives::text::Wrap::Wrap && width.is_finite() {
+        if matches!(run.wrap, Wrap::Wrap | Wrap::Clamp(_)) && width.is_finite() {
             crate::runtime::access::scope::record_control_wraps(self.ui.ctx());
         }
         // A text laid out at its scope's line length that broke a line there (not at a newline of its own) would take

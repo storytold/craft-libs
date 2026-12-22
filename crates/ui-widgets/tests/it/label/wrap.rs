@@ -1,8 +1,8 @@
-//! A row of controls that wraps at its width, under a hidden label or beside a label, in a group whose label column
-//! widens after the row: the row takes the lines it shows at the group's final column.
+//! A row of controls that wraps at its width, under a hidden label or beside a label, and a button whose label wraps, in
+//! a group whose label column widens after the row: the row takes the lines it shows at the group's final column.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, LabelKind, Show as _, ShowContainer as _, SideLabel, WrapWidth};
+use craft_ui::contract::{Bind, LabelKind, Props as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing, WrapWidth};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
@@ -63,4 +63,27 @@ fn a_wrapping_row_in_a_label_group_takes_the_lines_it_shows() {
         assert!(long.top().min(field.top()) >= choices - SLACK, "at {room}: the last row starts under Note's: {choices} {long:?} {field:?}");
     }
     assert!(status_wrapped && note_wrapped, "some width wraps both rows: status {status_wrapped}, note {note_wrapped}");
+}
+
+/// A button whose label wraps onto a limited number of lines keeps to its row in such a group too: at every width the
+/// next row starts under it, and some width wraps its label.
+#[trial]
+fn a_button_whose_label_wraps_in_a_label_group_takes_the_lines_it_shows() {
+    const LABEL: &str = "Mow the lawn, feed the hens and dig up the beds";
+    let mut fixture = Fixture::new(|ui| {
+        FieldGroup::new("Group").show(ui, |ui, _| {
+            Field::new("Note").show(ui, |ui, _| Button::new(LABEL).label_lines(3).sizing(Sizing::FillWidth).show(ui));
+            Field::new(LONG).show(ui, |ui, _| NumberField::new(LONG, Bind::given(Some(2.0))).show(ui));
+        });
+    });
+    let (mut least, mut most) = (f32::INFINITY, 0.0_f32);
+    for room in (0..=32).map(|step| 200.0 + 10.0 * step as f32) {
+        fixture.room(Vec2::new(room, 600.0));
+        fixture.settle();
+        let button = fixture.by_role(Role::BUTTON)[0].rect;
+        let next = caption(&fixture, LONG).top().min(rect(&fixture, LONG).top());
+        assert!(next >= button.bottom() - SLACK, "at {room}: the next row starts under the button: {next} {button:?}");
+        (least, most) = (least.min(button.height()), most.max(button.height()));
+    }
+    assert!(most > least + SLACK, "some width wraps the label: the button is {least} to {most} tall");
 }
