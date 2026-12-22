@@ -13,13 +13,15 @@ use egui::{Color32, Rect, Shape};
 /// The default smart guide colour of the app that measured the reference.
 const MAGENTA: Color32 = Color32::from_rgb(255, 74, 255);
 
-/// Where the lines lie, in document units: an upright one at x and a level one at y. No other line of the frame is near.
+/// The document point the lines cross at.
 const X: f64 = 300.0;
 const Y: f64 = 250.0;
 
 /// A tool that paints an upright and a level smart line, or the same two as distances.
 struct Lines {
     measured: bool,
+    /// How far after `X` and `Y` the lines lie, in document units.
+    past: f64,
 }
 
 impl CanvasTool for Lines {
@@ -34,7 +36,8 @@ impl CanvasTool for Lines {
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
 
     fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
-        let ends = [(Point::new(X, 200.0), Point::new(X, 300.0)), (Point::new(250.0, Y), Point::new(350.0, Y))];
+        let (x, y) = (X + self.past, Y + self.past);
+        let ends = [(Point::new(x, y - 50.0), Point::new(x, y + 50.0)), (Point::new(x - 50.0, y), Point::new(x + 50.0, y))];
         let lines = ends.map(|(a, b)| SmartLine::new(a, b));
         let measures = ends.map(|(a, b)| Measure::new(a, b).labelled("100 px"));
         let guides = if self.measured { SmartGuides::new(&[], &measures) } else { SmartGuides::new(&lines, &[]) };
@@ -46,7 +49,7 @@ impl CanvasTool for Lines {
     }
 }
 
-/// The view at `zoom` that puts the crossing of the two lines on the same whole screen point at every zoom.
+/// The view at `zoom` that puts the document point (`X`, `Y`) on the same whole screen point at every zoom.
 fn view_at(zoom: f64) -> impl Fn(Rect) -> CanvasView + 'static {
     move |room: Rect| {
         let centre = room.center();
@@ -57,8 +60,8 @@ fn view_at(zoom: f64) -> impl Fn(Rect) -> CanvasView + 'static {
 
 /// The long upright and level strokes a frame paints: per direction, each one's distance from the line's document
 /// position to its middle and its width, both in physical pixels, and its colour.
-fn strokes(measured: bool, zoom: f64, ppp: f32) -> [Vec<(f32, f32, Color32)>; 2] {
-    let mut fixture = ToolFixture::with_view("Document", Lines { measured }, view_at(zoom), |_, _| {});
+fn strokes(measured: bool, zoom: f64, past: f64, ppp: f32) -> [Vec<(f32, f32, Color32)>; 2] {
+    let mut fixture = ToolFixture::with_view("Document", Lines { measured, past }, view_at(zoom), |_, _| {});
     fixture.fixture().pixels_per_point(ppp);
     let mut found: [Vec<(f32, f32, Color32)>; 2] = [Vec::new(), Vec::new()];
     let shapes = fixture.fixture().frame_shapes();
@@ -72,13 +75,13 @@ fn strokes(measured: bool, zoom: f64, ppp: f32) -> [Vec<(f32, f32, Color32)>; 2]
         })
         .filter(|(a, b, _)| a.distance(*b) > 60.0)
         .collect();
-    // The two lines cross in the middle of each other, on a whole point.
+    // The two lines cross in the middle of each other, and a line is never moved along itself.
     let upright = |a: egui::Pos2, b: egui::Pos2| (a.x - b.x).abs() < 0.01;
     let middle = |along_y: bool| {
         let (a, b, _) = segments.iter().find(|(a, b, _)| upright(*a, *b) == along_y).expect("a line in each direction");
         if along_y { (a.y + b.y) / 2.0 } else { (a.x + b.x) / 2.0 }
     };
-    let (x, y) = (middle(false).round(), middle(true).round());
+    let (x, y) = (middle(false), middle(true));
     for (a, b, stroke) in &segments {
         let (index, off) = if upright(*a, *b) { (0, a.x - x) } else { (1, a.y - y) };
         found[index].push((off * ppp, stroke.width * ppp, stroke.color));
@@ -98,7 +101,7 @@ fn over(ink: Color32, under: [u8; 3]) -> [f32; 3] {
 #[trial]
 fn a_smart_line_covers_half_of_the_pixel_on_each_side_of_the_edge() {
     for zoom in [1.0, 2.0] {
-        for (direction, list) in ["upright", "level"].into_iter().zip(strokes(false, zoom, 1.0)) {
+        for (direction, list) in ["upright", "level"].into_iter().zip(strokes(false, zoom, 0.0, 1.0)) {
             let what = format!("{direction} at {zoom}x: {list:?}");
             let [before, after] = list[..] else { panic!("a stroke on each side of the edge, {what}") };
             for (stroke, side) in [(before, -0.5), (after, 0.5)] {
@@ -116,11 +119,27 @@ fn a_smart_line_covers_half_of_the_pixel_on_each_side_of_the_edge() {
     }
 }
 
+/// Where the line lies off a pixel boundary (the middle of a layer an odd number of pixels wide, an edge at a zoom that is
+/// not whole) it stays centred there: one opaque pixel on a pixel's middle, else the nearer pixel is the stronger one.
+#[trial]
+fn a_smart_line_off_a_pixel_boundary_stays_centred_on_its_place() {
+    for past in [0.25, 0.5, 0.75] {
+        for list in strokes(false, 1.0, past, 1.0) {
+            let what = format!("{past} past a boundary: {list:?}");
+            let alpha: f32 = list.iter().map(|(_, _, color)| f32::from(color.a())).sum();
+            let centre = list.iter().map(|(off, _, color)| off * f32::from(color.a())).sum::<f32>() / alpha;
+            assert!(centre.abs() < 0.02, "centred on its place, not {centre} off it, {what}");
+            assert!((alpha - 255.0).abs() <= 2.0, "as strong as one opaque pixel in all, {what}");
+            assert!(past != 0.5 || list.len() == 1, "one pixel on a pixel's middle, {what}");
+        }
+    }
+}
+
 /// A distance's own line, and a line at two pixels per point, stay one opaque stroke.
 #[trial]
 fn a_distance_and_a_line_at_another_scale_stay_one_opaque_stroke() {
     for (measured, ppp) in [(true, 1.0), (false, 2.0)] {
-        for list in strokes(measured, 1.0, ppp) {
+        for list in strokes(measured, 1.0, 0.0, ppp) {
             assert!(matches!(list[..], [(_, _, MAGENTA)]), "distance {measured}, {ppp} px/pt: {list:?}");
         }
     }

@@ -271,10 +271,11 @@ pub(crate) fn paint_lines(
     }
 }
 
-/// The solid line from `a` to `b`, centred on the pixel boundary its document position lies on: a level or upright line
-/// one physical pixel wide covers half of the pixel on each side, so it is drawn on both at half strength and what is
-/// under it shows through. [`Rule::shapes`] would put it opaque on the one pixel after the boundary. A slanted line, a
-/// wider one and any other scale than one pixel per point are drawn as [`Rule::shapes`] draws them.
+/// The solid line from `a` to `b`, centred on its document position: a level or upright line one physical pixel wide is
+/// drawn on the two pixels it reaches into, each as strong as the share of the line on it, so what is under it shows
+/// through. On a pixel boundary, where a layer's edge lies, that is half on each side; on a pixel's middle it is that
+/// one pixel, opaque. [`Rule::shapes`] would put it opaque on one pixel wherever it lies. A slanted line, a wider one
+/// and any other scale than one pixel per point are drawn as [`Rule::shapes`] draws them.
 fn line_on_edge(line: &RuleLook, a: Pos2, b: Pos2, ppp: f32) -> Vec<egui::Shape> {
     /// How far (points) the ends of a level or upright line may be apart across it: the view's rounding.
     const STRAIGHT: f32 = 0.01;
@@ -283,19 +284,17 @@ fn line_on_edge(line: &RuleLook, a: Pos2, b: Pos2, ppp: f32) -> Vec<egui::Shape>
     if !one_to_one || level == upright {
         return Rule::shapes(line, a, b, ppp);
     }
-    let half = RuleLook { color: line.color.gamma_multiply(0.5), width: line.width };
-    [-0.5, 0.5]
+    // The line's near side, the pixel it lies in, and how much of the line reaches into the next one.
+    let near = if level { a.y } else { a.x } - 0.5;
+    let pixel = near.floor();
+    let next = near - pixel;
+    [(pixel + 0.5, 1.0 - next), (pixel + 1.5, next)]
         .into_iter()
-        .flat_map(|side| {
-            // The middle of the pixel on this side of the boundary.
-            let (from, to) = if level {
-                let y = a.y.round() + side;
-                (Pos2::new(a.x, y), Pos2::new(b.x, y))
-            } else {
-                let x = a.x.round() + side;
-                (Pos2::new(x, a.y), Pos2::new(x, b.y))
-            };
-            Rule::shapes(&half, from, to, ppp)
+        // A share too small to show is the view's rounding.
+        .filter(|(_, share)| *share > STRAIGHT)
+        .flat_map(|(middle, share)| {
+            let (from, to) = if level { (Pos2::new(a.x, middle), Pos2::new(b.x, middle)) } else { (Pos2::new(middle, a.y), Pos2::new(middle, b.y)) };
+            Rule::shapes(&RuleLook { color: line.color.gamma_multiply(share), width: line.width }, from, to, ppp)
         })
         .collect()
 }
