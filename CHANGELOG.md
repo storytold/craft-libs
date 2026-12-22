@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a click on an option with a field beside it always counts
+
+- `ParamKind::radio` options with a row beside them (`under_option` with `beside_previous`) keep their radio in a pass that
+  also measures the row, so a click in that pass picks the option.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
