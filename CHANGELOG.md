@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
+
+- Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
+  floats the panel or group expanded and closes the flyout. When the flyout showed all of the column, the window used to
+  stay collapsed: its strip of icons moved to the pointer with the open flyout beside it. The flyout's Float button and
+  the Float rows of its menu do the same. A group floats with the tab the flyout showed selected. A column dragged by
+  its icons or its grip still floats collapsed.
+- `DockArea` closes the open flyout (`DockEvent::FlyoutChanged` with no panel) in the pass that finds its panel out of a
+  collapsed column: the panel floated or closed, or the column expanded. The flyout used to open again by itself when
+  that column collapsed. The Float button's close now comes in that pass too, once the workspace holds the float.
+- `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
+  `DockDropped::action` itself applies them in order after its workspace accepts that action.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -35,6 +48,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
   and `os_activation_count` and `SystemReader::activation_count` count the activations.
 
+### craft-font-marks: the user's font library data, read only
+
+- New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and
+  smart filters of the user's font library. It does not watch the file: call `LibraryReader::refresh` to read a changed
+  file again. It never writes, locks or moves the file. A missing, damaged, oversized or newer file gives empty data
+  with the reason in `Library::state`.
+- `FaceIndex` finds the faces those name among a `craft-font-catalog` catalog's fonts. `ResolvedMembers::missing` lists
+  the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
+  scan.
+
+### craft-font-catalog: reading parts of a cataloged font file
+
+- `FaceInfo::is_file_current` says whether a face's file is still the one the catalog read.
+- `open_font_file` opens a font file, and only a regular file. On systems with a known nonblocking flag it does not wait
+  on a named pipe.
+- `read_suitcase_fonts` gives up to 256 fonts of a Mac suitcase font from one read of at most 256 MiB of its resource
+  fork. A damaged fork can give only some of its fonts. Off macOS it gives none. It returns an error when the file or
+  its fork can't be read at the moment.
+- `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
+  `FontFileError::NotAFont`.
+- `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -44,6 +79,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
+
+### craft-window: macOS displays have a work area
+
+- On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
+  each display the part of the screen that the menu bar and a visible Dock leave free as `Monitor::work_px`. Placement
+  used to take 48 points off the display's height instead, so a window as tall as the screen allows reopened with a
+  strip of the desktop under it. Displays of different scales are still not listed.
+- `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
+  on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
+  than the work area, its title bar included. A window laid across displays keeps its size as before.
 
 ### craft-pdf: a decode pays for the encoded bytes it reads
 

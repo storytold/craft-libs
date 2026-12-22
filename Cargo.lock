@@ -1888,6 +1888,7 @@ dependencies = [
  "craft-font-features",
  "craft-font-info",
  "craft-font-manager",
+ "craft-font-marks",
  "craft-font-metrics",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
@@ -3037,6 +3038,19 @@ dependencies = [
  "skrifa 0.47.0",
  "tempfile",
  "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-marks"
+version = "0.1.0"
+dependencies = [
+ "craft-font-catalog",
+ "craft-settings",
+ "serde",
+ "skrifa 0.47.0",
+ "tempfile",
+ "write-fonts 0.54.1",
+ "xxhash-rust",
 ]
 
 [[package]]
