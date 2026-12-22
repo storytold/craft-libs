@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a printer picked in the sections layout is filed for the app
+
+- `HostedPrint::take_printer_chosen` returns the printer picked in the list with `PrintLayout::Sections`, as it does with the
+  other layouts.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
