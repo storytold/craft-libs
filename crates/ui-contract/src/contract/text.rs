@@ -670,7 +670,8 @@ fn apply_ime_before(
         crate::runtime::ime::take_before(ctx, widget, place)
     };
     let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
-    if adapter::apply_ime(ctx, state, &mut text, widget, edits, decl.options.max_utf16_units, changes) {
+    let room = adapter::ImeRoom { max_utf16_units: decl.options.max_utf16_units, limit: decl.options.limit, filter: &*decl.filter };
+    if adapter::apply_ime(ctx, state, &mut text, widget, edits, &room, changes) {
         state.draft = Some(text);
         state.dirty = true;
     }
@@ -956,6 +957,7 @@ fn prepare(
             options: &decl.options,
             arrow_only_step_separator: decl.arrow_only_step_separator,
             escape_leaves: decl.escape_leaves,
+            filter: &*decl.filter,
             filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
