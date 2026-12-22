@@ -120,11 +120,11 @@ fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory 
         return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
-    let pointed = layer
-        .overlay
-        .opener
-        .as_ref()
-        .is_some_and(|first| first.all().any(|opener| opener.fired && opener.trigger == Trigger::Context && opener.opening == Opening::Pointer));
+    let pointed = layer.overlay.opener.as_ref().is_some_and(|first| {
+        first
+            .all()
+            .any(|opener| opener.fired && opener.trigger == Trigger::Context && matches!(opener.opening, Opening::Pointer | Opening::PointerAt(_)))
+    });
     if pointed {
         memory.opening = None;
         memory.pointer_at = None;
@@ -669,7 +669,7 @@ impl Nudge {
         if self.shakes || self.left <= 0.0 || (self.through() * NUDGE_FLASHES * 2.0).floor() % 2.0 != 0.0 {
             return;
         }
-        let stroke = egui::Stroke::new(env.tokens.stroke.medium, crate::style::rgba_color(env.tokens.color.accent.solid));
+        let stroke = egui::Stroke::new(env.tokens.stroke.medium, crate::style::rgba_color(env.tokens.color.accent.indicator));
         let radius = egui::CornerRadius::from(env.tokens.shape.radius.window);
         ctx.layer_painter(shown.layer).rect_stroke(shown.rect, radius, stroke, egui::StrokeKind::Inside);
     }

@@ -490,8 +490,13 @@ impl<'a> Notice<'a> {
         if self.layout != NoticeLayout::Line {
             return None;
         }
-        let parts: Vec<String> = self.title.iter().chain(&self.lines).map(|text| env.resolve(text).as_str().to_owned()).collect();
-        (!parts.is_empty()).then(|| parts.join("\n"))
+        let mut parts = self.title.iter().chain(&self.lines);
+        let mut tip = env.resolve(parts.next()?).as_str().to_owned();
+        for text in parts {
+            tip.push('\n');
+            tip.push_str(env.resolve(text).as_str());
+        }
+        Some(tip)
     }
 
     fn icon_spec(&self) -> Option<IconSpec<'a>> {
@@ -660,11 +665,15 @@ impl<'a> Notice<'a> {
             ((icon_width + text_width + dismiss_width + action_width).max(lines_width), with_actions)
         } else {
             let parts = [icon, title.map(|size| size.y), Some(message.y), (!actions.is_empty()).then_some(actions_height)];
-            let shown: Vec<f32> = parts.into_iter().flatten().chain(self.content_sizes.iter().map(|size| size.y)).collect();
+            let (count, height) = parts
+                .into_iter()
+                .flatten()
+                .chain(self.content_sizes.iter().map(|size| size.y))
+                .fold((0usize, -0.0_f32), |(count, height), size| (count + 1, height + size));
             // The message is always shown, so the actions never come first: the gap above them is the lead.
             let (step, lead) = column_gaps(cx.style, gap);
-            let gaps = step * shown.len().saturating_sub(1) as f32 + if actions.is_empty() { 0.0 } else { lead - step };
-            (text_width.max(icon.unwrap_or(0.0)), shown.iter().sum::<f32>() + gaps)
+            let gaps = step * count.saturating_sub(1) as f32 + if actions.is_empty() { 0.0 } else { lead - step };
+            (text_width.max(icon.unwrap_or(0.0)), height + gaps)
         };
         let lines = line_sizes.iter().map(|size| size.y).collect();
         Plan {
@@ -778,7 +787,7 @@ impl Component for Notice<'_> {
                 Tone::Good => colors.status.good.solid,
                 Tone::Warn => colors.status.warn.solid,
                 Tone::Bad => colors.status.bad.solid,
-                Tone::Accent => colors.accent.solid,
+                Tone::Accent => colors.accent.fill,
                 _ => colors.text.on_inverse,
             };
             cx.color(craft_theme::ensure_contrast(solid, colors.surface.inverse, craft_theme::text_contrast_min(cx.contrast())))
@@ -803,10 +812,10 @@ impl Component for Notice<'_> {
                 let colors = &cx.tokens.color;
                 let ink = if key.tone == Tone::Neutral { normal } else { cx.color(key.tone.on_soft(cx.tokens)) };
                 let fill = match key.tone {
-                    Tone::Info => colors.status.info.bg,
-                    Tone::Good => colors.status.good.bg,
-                    Tone::Warn => colors.status.warn.bg,
-                    Tone::Bad => colors.status.bad.bg,
+                    Tone::Info => colors.status.info.soft,
+                    Tone::Good => colors.status.good.soft,
+                    Tone::Warn => colors.status.warn.soft,
+                    Tone::Bad => colors.status.bad.soft,
                     Tone::Accent => colors.accent.soft,
                     _ => colors.surface.panel,
                 };

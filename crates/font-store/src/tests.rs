@@ -391,6 +391,17 @@ fn format_1_3_reads_entry_urls_sha256_templates_archives_and_more_licences() {
     assert!(host(&archive_only).is_err());
 }
 
+/// The compiled-in copy is the pinned `sources.json` and every index it lists, and each reads.
+#[cfg(feature = "bundled-index")]
+#[test]
+fn the_bundled_indexes_are_the_pinned_ones_and_load() {
+    let index = Index::bundled().unwrap();
+    let listed = SourcesFile::from_json(include_bytes!("../index/sources.json")).unwrap();
+    let ids: Vec<&str> = index.sources().iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, listed.indexes.iter().map(|e| e.source.as_str()).collect::<Vec<_>>());
+    assert!(index.problems().is_empty() && index.sources().iter().all(|s| s.families > 0));
+}
+
 const NOTO_COMMIT: &str = "93fac8abebe6c7fed0c5b7d2456d8fa484fa146c";
 const VAR_PATH: &str = "fonts/NotoSerifTest/full/variable-ttf/NotoSerifTest[wdth,wght].ttf";
 const CJK_PATH: &str = "Sans/OTF/Japanese/NotoSansCJKtest-Regular.otf";

@@ -262,7 +262,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
+            // Rows that scroll in the collection fill its height as any child fills its body's: it takes its share of a
+            // `Stack` beside the other children that fill, never less than its least.
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) if !self.from_content.1 && !self.capped => {
+                self.tell_least(ui.ctx(), place, id);
                 crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true, weight)
             }
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) => size.y.min(self.room.y),
@@ -573,6 +576,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
+        let height_key = layout.height_cache_key();
         // What this pass measured of the rows it builds, before any of them is built: (width and height, widths).
         // Section stops build no item row, so they take no place among the item keys.
         let hashes: Vec<Option<u64>> =
@@ -580,7 +584,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let fresh: Vec<(Option<Vec2>, Option<Vec2>)> = rows::measured_this_pass(&ctx, id, |fresh| {
             hashes
                 .iter()
-                .map(|hash| hash.map_or((None, None), |hash| (fresh(rows::measured_id(id, hash)), fresh(rows::measured_width_id(id, hash)))))
+                .map(|hash| {
+                    hash.map_or((None, None), |hash| (fresh(rows::measured_id(id, hash, height_key)), fresh(rows::measured_width_id(id, hash))))
+                })
                 .collect()
         });
         let mut row_groups = Vec::with_capacity(order.len());
@@ -770,11 +776,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         let size = item.measure_in(measure_ui, Proposal::Width(row.width()));
                         let measured = size.y;
                         #[cfg(feature = "testing")]
-                        crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, item_hash));
+                        crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, item_hash, height_key));
                         if detail.is_some() {
                             leaf_height = Some(measured);
                         } else {
-                            rows::record_measure(&ctx, id, rows::measured_id(id, item_hash), Vec2::new(row.width(), measured));
+                            rows::record_measure(&ctx, id, rows::measured_id(id, item_hash, height_key), Vec2::new(row.width(), measured));
                             if measured_size.is_some_and(|before| (before.y - measured).abs() > tolerance) {
                                 layout_memory::ask_discard(&ctx);
                             }
@@ -817,7 +823,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     body_ui.set_clip_rect(clip);
                     body(&mut body_ui);
                     let total = leaf.height() + body_ui.min_rect().height();
-                    rows::record_measure(&ctx, id, rows::measured_id(id, item_hash), Vec2::new(row.width(), total));
+                    rows::record_measure(&ctx, id, rows::measured_id(id, item_hash, height_key), Vec2::new(row.width(), total));
                     if (total - row.height()).abs() > tolerance {
                         Arc::make_mut(&mut layout).set_height(at, total);
                         // The rows after this one were placed by the old height: the frame's discard pass places them by the new one.
@@ -1516,6 +1522,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Goes on renaming after a Shift+Enter commit: the field holds the applied name `name`, selected whole when focus
     /// is requested again, and the next commit is its own undo step.
     fn continue_rename(&mut self, ctx: &Context, name: String) {
+        self.renaming.original = Some(name.clone());
         self.renaming.draft = name;
         self.renaming.focused = false;
         self.renaming.proposed = false;
@@ -1550,10 +1557,40 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            let accepted_name = editor.events.iter().rev().find_map(|event| match event {
+                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
+                _ => None,
+            });
+            if let Some(proposal) = accepted_name.or_else(|| editor.submitted.then_some(self.renaming.draft.as_str()))
+                && (self.renaming.proposed || self.renaming.original.as_deref() != Some(proposal))
+                && let Some(message) = comp.rename_problem(key, proposal)
+            {
+                self.renaming.proposed = self.renaming.original.as_deref() != Some(proposal);
+                self.renaming.draft = proposal.to_owned();
+                self.renaming.focused = false;
+                self.refocus = false;
+                let message = Env::of(row_ui).view().resolve(&message);
+                crate::runtime::access::announce(ctx, message.as_str(), crate::contract::Politeness::Polite);
+                focus::request_now(ctx, focus::FocusTarget::Id(editor.response.id));
+                // The validation follows the editor's submitted value, so attach its immediate
+                // framework tooltip to the response that already exists.
+                let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
+                crate::contract::tooltip::attach(&editor.response, &tip);
+                return;
+            }
             let gesture = self.renaming.gesture;
             let shifted = editor.submitted && editor.submit_mods.shift;
-            let before = Mixed::Same(Rename { key: key.clone(), name: name.clone() });
+            let before = Mixed::Same(Rename { key: key.clone(), name: self.renaming.original.clone().unwrap_or_default() });
             let (end, escaped) = rename_input(ctx, &editor, rtl, &mut self.renaming.focused, &mut self.refocus);
+            if !escaped
+                && focus::is_focused(ctx, editor.response.id)
+                && (self.renaming.proposed || self.renaming.original.as_deref() != Some(self.renaming.draft.as_str()))
+                && let Some(message) = comp.rename_problem(key, &self.renaming.draft)
+            {
+                let message = Env::of(row_ui).view().resolve(&message);
+                let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
+                crate::contract::tooltip::attach(&editor.response, &tip);
+            }
             // A pass that only measures keeps no focus, so it neither opens nor ends the hold.
             let real = !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx);
             let has_focus = focus::is_focused(ctx, editor.response.id);
@@ -1916,6 +1953,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             layout.set_columns(&self.header.columns(width));
         }
         let ctx = ui.ctx();
+        let height_key = layout.height_cache_key();
         // The rows out of view are read without recording their keys: only the rows a pass builds take places.
         // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
         let source = &*self.source;
@@ -1923,14 +1961,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && source.revision().is_some_and(|revision| {
                 layout.measured_indexed(&mut || {
                     rows::measured_heights(ctx, id, |height| {
-                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash)))
+                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash, height_key)))
                     })
                 })
             });
         super::members::with_item_hashes(ctx, id, |hash| {
             let hash = |at: usize| hash(&source.key(at));
             if !restored {
-                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at)))));
+                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at), height_key))));
             }
             rows::restore_fits(ctx, id, &mut layout, source.len(), hash);
             if layout.auto_widths() {
@@ -1955,6 +1993,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let props = comp.items();
         let row = props.row_height.of(scx);
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
+        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
         let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
         self.columns = layout.column_count() as u32;
         self.layout = Some(Arc::new(layout));
@@ -1994,6 +2033,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y, fixed)),
         }
+    }
+
+    /// Tells the `Stack` body the collection fills along y its least height (`least_height`), as a leaf that fills
+    /// tells its `Proposal::Min` answer: the body's share never cuts the collection below it (`layout::fill_least`).
+    fn tell_least(&self, ctx: &egui::Context, place: &Env, id: Id) {
+        if place.fill_body.is_none_or(|(_, along)| along != Axis::Y) {
+            return;
+        }
+        let least = Vec2::new(0.0, self.least_height);
+        let call = layout_memory::Call { proposal: Proposal::Min, room: None, inputs: layout_memory::Inputs::default(), took: least };
+        layout_memory::leaf_call(ctx, id, &mut [call], |_, _| least);
     }
 
     /// `height` within `room`: where the rows run past the room, the height down to the last row that fits whole, so

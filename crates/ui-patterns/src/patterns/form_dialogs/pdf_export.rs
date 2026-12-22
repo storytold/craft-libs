@@ -216,7 +216,7 @@ pub struct PdfExportOutput {
     pub presets: Vec<PdfPresetEvent>,
     /// Custom… beside the flattener select was pressed this pass.
     pub custom_flattener: bool,
-    /// Save Summary… under the Summary groups was pressed this pass, with the summary text.
+    /// Save Summary… above the Summary groups was pressed this pass, with the summary text.
     pub save_summary: Option<String>,
     /// The preset editor's name and description, when they changed this pass.
     pub draft: Option<PresetDraft>,

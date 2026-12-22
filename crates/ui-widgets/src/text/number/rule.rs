@@ -439,8 +439,16 @@ impl<V: NumberValue> Ruled<V> {
 
     /// A typed number outside the range in a field whose such entries wait for the commit (`outside_waits`).
     fn waits(&self, text: &str) -> bool {
-        self.outside_waits
-            && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
+        self.outside_waits && matches!(self.read_draft(text, None), Ok((Some(number), _)) if !(self.rule.low..=self.rule.high).contains(&number))
+    }
+
+    fn check_unrounded_range(&self) -> bool {
+        self.outside_waits && self.round_trip_f32 && self.stored_range.is_some()
+    }
+
+    fn read_draft(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        let text = self.unwritten(text);
+        if self.check_unrounded_range() { self.inner.parse_unrounded(text, start) } else { self.inner.parse_tagged(text, &start) }
     }
 
     /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
@@ -517,17 +525,25 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.in_shown_units(start))?;
+        let (read, mut note) = self.read_draft(text, self.in_shown_units(start))?;
         match read {
-            Some(number) => {
+            Some(typed) => {
+                let number = if self.check_unrounded_range() { f64::from(typed as f32) } else { typed };
+                if self.check_unrounded_range() && !number.is_finite() {
+                    return Err(NotAValue);
+                }
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
-                let outside = number < self.rule.low || number > self.rule.high;
+                let outside = typed < self.rule.low || typed > self.rule.high;
                 let fraction = self.whole_only && number.fract() != 0.0;
                 let rounds = self.keeps_on_rounding && !outside && self.decimals.is_some_and(|places| round_to(number, places) != number);
-                note.held = (outside || fraction || rounds).then_some(number);
-                let kept = if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number));
+                note.held = if outside { Some(typed) } else { (fraction || rounds).then_some(number) };
+                let kept = if self.check_unrounded_range() && outside && !self.whole_only {
+                    self.rule.settle(typed)
+                } else {
+                    if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number))
+                };
                 let stored = if self.round_trip_f32 {
                     in_f32_range(kept / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?
                 } else {

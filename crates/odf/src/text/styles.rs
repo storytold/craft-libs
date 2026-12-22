@@ -1635,22 +1635,20 @@ impl Styles {
         Some(p.map(|v| v.unwrap_or(0.0)))
     }
 
-    /// A graphic style's frame placement (whole chain, falling back to the graphic default style).
+    /// A graphic style's frame placement (whole chain).
     pub(super) fn graphic(&self, name: &str) -> super::frames::Graphic {
-        self.chain(name)
-            .iter()
-            .filter_map(|(_, s)| s.graphic.as_ref())
-            .fold(super::frames::Graphic::default(), |g, p| g.or(p))
-            .or(&self.default_graphic)
+        self.chain(name).iter().filter_map(|(_, s)| s.graphic.as_ref()).fold(super::frames::Graphic::default(), |g, p| g.or(p))
+    }
+
+    /// Mirroring from `<style:default-style style:family="graphic">`, if stated.
+    pub(super) fn default_graphic_mirror(&self) -> Option<(bool, bool)> {
+        self.default_graphic.mirror
     }
 
     /// The graphic properties of drawing shape style `name` (none stated: the default style's),
     /// over its chain and then the default graphic style.
     pub(super) fn shape_graphic(&self, name: Option<&str>) -> super::frames::Graphic {
-        match name {
-            Some(n) => self.graphic(n),
-            None => self.default_graphic.clone(),
-        }
+        name.map(|n| self.graphic(n)).unwrap_or_default().or(&self.default_graphic)
     }
 
     /// The Word date-time picture of date or time style `name`.

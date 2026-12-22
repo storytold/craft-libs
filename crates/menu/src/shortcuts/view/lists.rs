@@ -106,8 +106,9 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
     // The list shows the rows only, without the table's headers: a row's position is its place among the rows.
-    let order = row_keys(&state.lines(env).lines).map(|(_, key)| key.to_owned()).collect::<Vec<_>>();
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), order.iter().map(String::as_str).enumerate());
+    let order = row_keys(&state.lines(env).lines).map(|(_, key, _)| key.to_owned()).collect::<Vec<_>>();
+    let stamp =
+        stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), order.iter().enumerate().map(|(at, key)| (at, key.as_str(), None)));
     // A category of the app's own that holds no command says so; a search that found nothing says that instead.
     let empty = if state.lines(env).category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let out = List::<usize>::new(words.commands.clone())

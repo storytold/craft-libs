@@ -413,19 +413,21 @@ pub fn inspect(path: &PathData, p: Point, tol: f64) -> Option<Inspection> {
     let c = sp.segment(seg);
     let anchor = [(seg, c.p0), ((seg + 1) % sp.anchors.len(), c.p3)]
         .into_iter()
-        .filter(|(_, q)| q.distance(p) <= tol)
-        .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
+        .map(|(i, q)| (i, q.distance(p)))
+        .filter(|(_, distance)| *distance <= tol)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
         .and_then(|(i, _)| inspect_anchor(sp, i));
+    let segment_length = c.arclen(ACCURACY);
     Some(Inspection {
         subpath: si,
         closed: sp.closed,
         anchors: sp.anchors.len(),
-        length: (0..sp.segment_count()).map(|s| sp.segment(s).arclen(ACCURACY)).sum(),
+        length: (0..sp.segment_count()).map(|s| if s == seg { segment_length } else { sp.segment(s).arclen(ACCURACY) }).sum(),
         area: sp.signed_area().abs(),
         segment: seg,
         t,
         point,
-        segment_length: c.arclen(ACCURACY),
+        segment_length,
         tangent: angle_of(tangent_at(&c, t)),
         radius: radius_at(&c, t),
         anchor,

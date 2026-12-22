@@ -29,9 +29,10 @@ web-time = "1.1"
 craft-atomic = { workspace = true }
 dirs = "7"
 
-# `LocalStorageFiles`: the browser's localStorage.
+# `LocalStorage`: the browser's localStorage.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Storage", "Window"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["DomException", "Storage", "Window"] }
 
 [dev-dependencies]
 craft-settings = { path = ".", features = ["testing"] }

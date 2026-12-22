@@ -390,6 +390,7 @@ fn build_place(
         room,
         clip: ui.clip_rect(),
         layer,
+        parent: ui.unique_id(),
         layout: *ui.layout(),
         pixels_per_point: ctx.pixels_per_point(),
         atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
@@ -556,7 +557,7 @@ fn flow_around(ui: &Ui, env: &Env, memo: bool, id: egui::Id, sizing: bool, room_
         return env.flow();
     }
     let ctx = ui.ctx();
-    let line = env.row_line.filter(|_| children_on_line(ctx, env, id, sizing)).map(|line| (line.centre, line.height));
+    let line = env.row_line.filter(|_| children_on_line(ctx, env, id, sizing));
     // Only a view whose content filled the axis the body shares takes the body's share into its place.
     let share = env
         .shares()

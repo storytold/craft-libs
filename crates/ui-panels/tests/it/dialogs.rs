@@ -1350,6 +1350,68 @@ fn a_footer_cancel_is_a_filled_button_beside_the_accent_answer() {
     assert!(!seen.contains(&Variant::SECONDARY), "no outlined button in the footer: {seen:?}");
 }
 
+#[trial]
+fn a_standard_prompt_can_preserve_its_button_order_without_moving_its_default() {
+    let wanted = ["Apply", "Cancel", "Continue Without Applying"];
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start), Some(craft_ui::sections::DialogFooterLook::End)] {
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let answer = Rc::new(Cell::new(None));
+            let received = Rc::clone(&answer);
+            let mut fixture = Fixture::new(move |ui| {
+                let output = StandardPrompt::custom("Apply the pending change?")
+                    .button(PromptChoice::Proceed, wanted[0])
+                    .button(PromptChoice::Cancel, wanted[1])
+                    .button(PromptChoice::Alternate, wanted[2])
+                    .alternate_role(DialogRole::Other)
+                    .preserve_button_order(true)
+                    .show(ui);
+                if let Some(output) = output.answer {
+                    received.set(Some(output.choice));
+                }
+            });
+            fixture.os(os).room(vec2(900.0, 600.0));
+            if let Some(look) = look {
+                fixture.root_value(look);
+            }
+            fixture.settle();
+            assert_eq!(left_to_right(&fixture, &wanted), wanted, "{os:?} {look:?}: the declared order");
+            assert_eq!(fixture.tree().focused_key(), fixture.by_label(wanted[0]).unwrap().node, "{os:?} {look:?}: Apply has default focus");
+            fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+            assert_eq!(answer.get(), Some(PromptChoice::Proceed), "{os:?} {look:?}: Enter still applies");
+        }
+    }
+}
+
+/// A prompt that keeps its button order still answers Cancel to Escape, and in a window too narrow for one row its
+/// wrapped buttons read in the declared order, line by line.
+#[trial]
+fn a_prompt_that_keeps_its_button_order_cancels_on_escape_and_wraps_in_order() {
+    let wanted = ["Apply", "Cancel", "Continue Without Applying"];
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let answer = Rc::new(Cell::new(None));
+        let received = Rc::clone(&answer);
+        let mut fixture = Fixture::new(move |ui| {
+            let output = StandardPrompt::custom("Apply the pending change?")
+                .button(PromptChoice::Proceed, wanted[0])
+                .button(PromptChoice::Cancel, wanted[1])
+                .button(PromptChoice::Alternate, wanted[2])
+                .alternate_role(DialogRole::Other)
+                .preserve_button_order(true)
+                .show(ui);
+            if let Some(output) = output.answer {
+                received.set(Some(output.choice));
+            }
+        });
+        fixture.os(os).window(vec2(360.0, 600.0)).settle();
+        let mut shown = wanted.map(|name| (fixture.by_label(name).expect("the button shows").rect, name));
+        shown.sort_by(|(a, _), (b, _)| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+        assert!(shown[2].0.top() >= shown[0].0.bottom(), "{os:?}: the buttons take more than one line: {shown:?}");
+        assert_eq!(shown.map(|(_, name)| name), wanted, "{os:?}: the declared order, line by line");
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(answer.get(), Some(PromptChoice::Cancel), "{os:?}: Escape still cancels");
+    }
+}
+
 /// The left edges of a Save anyway / Save as… / Cancel prompt's buttons on Linux, with the Alternate's role set to
 /// `role` when it names one.
 fn alternate_edges(role: Option<DialogRole>) -> (f32, f32, f32) {
@@ -2251,6 +2313,40 @@ fn escape_in_a_closing_dialog_ends_a_bar_fields_typing_as_a_plain_fields() {
     fixture.key(egui::Key::A, Modifiers::COMMAND).type_text("7").settle();
     fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
     assert_eq!(radius.get(), Some(2.0), "Escape drops the typing back to the value before it");
+}
+
+/// Escape while the button that pressed a number field is still down cancels that press and the wheel edit under it, and
+/// the dialog stays open, whatever the app lets a drag in the body do.
+#[trial]
+fn escape_under_a_fields_held_press_cancels_its_wheel_edit_and_keeps_the_dialog() {
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::text::NumberField;
+    for policy in [ScrubDrags::FieldAndLabel, ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        let radius = Rc::new(Cell::new(Some(1.0)));
+        let open = Rc::new(Cell::new(true));
+        let (held, shown) = (Rc::clone(&radius), Rc::clone(&open));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut is_open = shown.get();
+            Dialog::new("Blur")
+                .opened(Bind::bound(&mut is_open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    TextField::new("Name", Bind::bound(&mut String::from("Layer 1"))).show(ui);
+                    let mut value = held.get();
+                    NumberField::new("Radius", Bind::bound(&mut value)).show(ui);
+                    held.set(value);
+                });
+            shown.set(is_open);
+        });
+        fixture.root_value(policy).settle();
+        let at = fixture.by_label("Radius").expect("the number field").center();
+        fixture.frame(vec![pointer::moved(at), pointer::press(at)]).frame(vec![pointer::wheel_lines(1.0)]);
+        assert_eq!(radius.get(), Some(2.0), "{policy:?}: the wheel steps the pressed field");
+        fixture.key(egui::Key::Escape, Modifiers::NONE);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        assert_eq!(radius.get(), Some(1.0), "{policy:?}: Escape puts the value back");
+        assert!(open.get(), "{policy:?}: the dialog stays open");
+    }
 }
 
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes keeps the focus after Enter, as
@@ -3393,7 +3489,12 @@ fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
 #[trial]
 fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_resizable() {
     for resizable in [true, false] {
-        let windows = craft_ui_test_kit::windows::Windows::new();
+        // The rule is Linux's: the shell runs on Linux whatever the OS the trial runs on.
+        let shell = craft_host::target::ShellInfo::default().os(Os::Linux).caps(craft_host::target::Caps::native(Os::Linux));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
         windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
         let first = options_window_frame(&windows, resizable);
         let (window, builder) =
