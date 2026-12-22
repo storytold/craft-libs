@@ -126,7 +126,7 @@ fn a_layer_in_a_locked_group_is_locked() {
     let (trees, oak, pine) = (rig.id("Trees"), rig.id("Oak"), rig.id("Pine"));
     {
         let mut tree = rig.tree.borrow_mut();
-        tree.layer_mut(trees).info.locks = LayerLocks { all: true, ..LayerLocks::default() };
+        tree.layer_mut(trees).info.locks.all = true;
         tree.layer_mut(oak).info.inherited_lock = true;
         tree.layer_mut(pine).info.inherited_lock = true;
     }
