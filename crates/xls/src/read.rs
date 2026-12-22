@@ -148,6 +148,10 @@ impl Budget {
         }
         fits
     }
+    /// Releases `len` ranges charged by a sheet that is discarded before it is kept.
+    fn release_condition_ranges(&mut self, len: usize) {
+        self.condition_ranges = self.condition_ranges.saturating_sub(len);
+    }
     fn text(&mut self, len: usize) -> Result<(), Error> {
         self.text = self.text.saturating_add(len);
         if self.text > self.limits.max_text {
@@ -694,7 +698,10 @@ fn worksheet<'g>(
                 continue;
             }
             _ if depth > 1 => continue,
-            WSBOOL if rec.parts.first().and_then(|p| p.first()).is_some_and(|b| b & WSBOOL_DIALOG != 0) => return Ok(None),
+            WSBOOL if rec.parts.first().and_then(|p| p.first()).is_some_and(|b| b & WSBOOL_DIALOG != 0) => {
+                budget.release_condition_ranges(st.sheet.conditional_formats.iter().map(|cf| cf.ranges.len()).sum());
+                return Ok(None);
+            }
             _ => {}
         }
         sheet_record(&rec, &mut st, budget, report)?;
