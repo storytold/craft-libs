@@ -8,18 +8,19 @@ pub(crate) mod stories;
 use std::ops::RangeInclusive;
 
 use craft_behavior::kurbo::Point;
-use craft_behavior::{Axis, Metrics, PartKey, PressPhase};
+use craft_behavior::{Axis, Flow, Metrics, PartKey, PressPhase};
 use craft_ui::canvas::{RulerMargins, Rulers, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Role, WordSetCx as _,
 };
-use craft_ui::docking::divider::{self, Divider};
+use craft_ui::docking::divider::{self, Divider, Drag};
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
-use egui::{Pos2, Rangef, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 use crate::setup::Margins;
 use crate::ui::view::PlacedPage;
@@ -303,42 +304,16 @@ pub struct MarginHandlesStyle {
     active: StyleColor,
 }
 
-/// `bar`, the grab area of an edge at `at` along `axis`, kept off the `handles` on its strip: where they cover the
-/// edge's line it moves past them to the edge's outer side (towards lower coordinates when `outer_is_lower`), keeping
-/// its width, as the release's margin zone reached into the margin; either way it stops short of the next handle.
-fn clear_of(bar: Rect, axis: Axis, at: f32, outer_is_lower: bool, handles: &[Rect]) -> Rect {
-    type Range = fn(&Rect) -> Rangef;
-    let (along, across): (Range, Range) = if axis == Axis::X { (Rect::x_range, Rect::y_range) } else { (Rect::y_range, Rect::x_range) };
-    let strip = across(&bar);
-    let mut covered: Vec<Rangef> = handles.iter().filter(|handle| across(handle).intersects(strip)).map(along).collect();
-    covered.sort_by(|a, b| a.min.total_cmp(&b.min));
-    // The handles' stretches along the strip, touching ones merged.
-    let mut merged: Vec<Rangef> = Vec::new();
-    for stretch in covered {
-        match merged.last_mut() {
-            Some(last) if stretch.min <= last.max => last.max = last.max.max(stretch.max),
-            _ => merged.push(stretch),
-        }
-    }
-    let span = along(&bar);
-    let (keep, lo, hi) = match merged.iter().find(|stretch| stretch.contains(at)) {
-        Some(stretch) if outer_is_lower => (stretch.min, stretch.min - span.span(), stretch.min),
-        Some(stretch) => (stretch.max, stretch.max, stretch.max + span.span()),
-        None => (at, span.min, span.max),
-    };
-    let lo = merged.iter().filter(|stretch| stretch.max <= keep).fold(lo, |lo, stretch| lo.max(stretch.max));
-    let hi = merged.iter().filter(|stretch| stretch.min >= keep).fold(hi, |hi, stretch| hi.min(stretch.min));
-    let keep = Rangef::new(lo, hi);
-    if axis == Axis::X { Rect::from_x_y_ranges(keep, strip) } else { Rect::from_x_y_ranges(strip, keep) }
-}
+/// The press that began a drag: the edges, and the pointer's start.
+#[derive(Clone, Copy, Default)]
+struct Anchor(PageEdges);
 
 /// The margin edges of one page on the horizontal and vertical ruler strips of the canvas.
 ///
 /// - The edges lie on the rulers' strips (the canvas rect outside `Rulers::content_rect`): show the handles after the
 ///   rulers in the canvas body so a press on an edge reaches them before the strip. The rulers paint the margin shade
 ///   themselves: the app gives them [`spans`](MarginHandles::spans) through `Rulers::margins`.
-/// - Each edge grabs within a slop of it on its strip, short of the rulers' own handles on it
-///   ([`keep_clear_of`](MarginHandles::keep_clear_of)); the cursor is a resize cursor; the tooltip names it, and while
+/// - Each edge grabs within a slop of it on its strip; the cursor is a resize cursor; the tooltip names it, and while
 ///   dragging the value shows beside the pointer in the [`unit`](MarginHandles::unit).
 /// - A drag is one edit gesture: Begin, Update per move, Commit on release with [`dragged_margin`]'s value; Escape
 ///   cancels. Alt drags without snapping.
@@ -370,11 +345,9 @@ pub struct MarginHandles<'a> {
     /// The unit the drag readout and the AccessKit value show (the app's ruler unit).
     #[prop]
     unit: UnitKind,
-    /// Where the rulers' own handles sit, screen rects (`TextRulerOutput::handles`, `VerticalRulerOutput::handles`): an
-    /// edge never takes a press over them, so a marker on an edge keeps it; where they cover the edge, its grab area
-    /// lies past them in the margin.
+    /// Screen rects the edges leave to the control drawn under them (the ruler's indent markers and stops).
     #[prop]
-    keep_clear_of: &'a [Rect],
+    clear_of: &'a [Rect],
 }
 
 impl<'a> MarginHandles<'a> {
@@ -390,7 +363,7 @@ impl<'a> MarginHandles<'a> {
             snap: SNAP,
             min_text: MIN_TEXT,
             unit: UnitKind::Inches,
-            keep_clear_of: &[],
+            clear_of: &[],
         }
         .label(label)
         .ltr_axis()
@@ -468,7 +441,7 @@ impl Component for MarginHandles<'_> {
             metrics: Metrics::new(),
             grab: cx.tokens.size.hit.target,
             strip: Rulers::content_rect(cx, Rect::ZERO).min.x,
-            active: cx.color(cx.tokens.color.accent.solid),
+            active: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 
@@ -488,11 +461,18 @@ impl Component for MarginHandles<'_> {
         let rules = self.rules(edges, 0.0);
         let (grab, strip) = (cx.style.grab, cx.style.strip);
         let words = cx.words::<MarginHandlesWords>();
+        // A hole round each marker's press area leaves the marker to the ruler: a disc as wide as the area's larger side,
+        // so its corners stay the edge's. An edge the holes cut into is widened to a grab past the widest hole on each
+        // side (at least three grabs), so it stays grabbable beside a marker at the margin (indent 0).
+        let holes: Vec<(Pos2, f32)> = self.clear_of.iter().map(|clear| (clear.center(), clear.width().max(clear.height()) / 2.0)).collect();
+        let beside = holes.iter().fold(3.0 * grab, |width, &(_, radius)| width.max(2.0 * (radius + grab)));
         for &visible in self.edges_shown() {
             let mut divider = self.divider(&rules, visible, rect, (grab, strip));
-            let outer_is_lower = matches!(visible, MarginEdge::Left | MarginEdge::Top | MarginEdge::Header);
-            divider.bar = clear_of(divider.bar, divider.axis, divider.at, outer_is_lower, self.keep_clear_of);
-            divider::declare_focusing(cx, rect, EDGE, visible.index(), &divider).tooltip(visible.name(&words).clone());
+            let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
+            if holes.iter().any(|&(centre, radius)| bar.distance_to_pos(centre) < radius) {
+                divider = self.divider(&rules, visible, rect, (beside, strip));
+            }
+            divider::declare_focusing_excluding(cx, rect, EDGE, visible.index(), &divider, holes.clone()).tooltip(visible.name(&words).clone());
         }
     }
 
@@ -509,20 +489,25 @@ impl Component for MarginHandles<'_> {
             let divider = self.divider(&rules, visible, rect, (grab, strip));
             dividers.push((visible.index(), divider));
             let press = cx.part(EDGE.at(visible.index())).press;
-            match press.phase {
-                PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
-                    // The grab can sit beside a marker, off the edge. Move the original edge by the travel since the press.
-                    let anchor = cx.gesture_before().and_then(|before| before.same().copied()).unwrap_or(edges);
-                    let drag_rules = self.rules(anchor, if press.mods.alt { 0.0 } else { self.snap });
-                    let from = drag_rules.position(visible, anchor.get(stored));
-                    let travel = pos - start.origin;
-                    let by = if visible.horizontal() { travel.x } else { travel.y };
-                    let change = dragged_margin(visible, from + f64::from(by) / scale, &drag_rules);
+            let snap = if press.mods.alt { 0.0 } else { self.snap };
+            let origin = if visible.horizontal() { self.page.rect.min.x } else { self.page.rect.min.y };
+            let dragged = divider::pointer(cx, EDGE, visible.index(), &divider);
+            if let Some(Drag::Start(_)) = dragged {
+                *cx.press_slot::<Anchor>() = Some(Anchor(edges));
+                cx.begin();
+            }
+            // The drag's start moves the edge as each later move does, in the same pass.
+            match dragged {
+                Some(Drag::Start(coord) | Drag::To(coord)) => {
+                    let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
+                    let change = dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap));
                     cx.propose(anchor.with(change));
-                    let name = visible.name(&words).clone();
-                    readout(cx, pos, &[(name, self.shown(&units, change.points))]);
+                    if let PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } = press.phase {
+                        let name = visible.name(&words).clone();
+                        readout(cx, pos, &[(name, self.shown(&units, change.points))]);
+                    }
                 }
-                PressPhase::Release { .. } => cx.commit(),
+                Some(Drag::Release) => cx.commit(),
                 _ => {}
             }
             if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {

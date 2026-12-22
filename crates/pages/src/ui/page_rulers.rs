@@ -11,7 +11,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_text::ui::DocUnit;
-use craft_text::ui::ruler::{RulerValues, TabAlign, TextRuler, TextRulerOutput, nudge_size, ruler_text, snap_step, snap_stop};
+use craft_text::ui::ruler::{MARKER_SCALE, RulerValues, TabAlign, TextRuler, TextRulerOutput, nudge_size, ruler_text, snap_step, snap_stop};
 use craft_ui::canvas::{RulerTick, Rulers, TickRule};
 use craft_ui::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, IdSource, Input, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _,
@@ -62,8 +62,6 @@ pub struct VerticalRulerOutput {
     pub response: Response,
     /// A table row grip dragged ([`VerticalRuler::rows`]).
     pub row: Option<RowDrag>,
-    /// Where the row grips sit, screen rects: the margin edges keep clear of them ([`MarginHandles::keep_clear_of`]).
-    pub handles: Vec<Rect>,
 }
 
 impl Outcome for VerticalRulerOutput {
@@ -103,6 +101,8 @@ pub struct VerticalRulerStyle {
     pad: f32,
     /// The height of a row grip.
     grip: f32,
+    /// The least height of a row grip's press area, centred on the grip.
+    grab: f32,
     /// The gap between the grip lines.
     grip_gap: f32,
     /// How far a grip line reaches to each side of the grip's middle.
@@ -197,11 +197,12 @@ impl Component for VerticalRuler<'_> {
             tick: cx.color(colors.text.muted),
             marker: cx.color(colors.text.normal),
             label: TextLook::new(TypeRole::Caption, craft_ui::style::Stateful::new(cx.color(colors.text.muted))),
-            thickness: tokens.typography.get(TypeRole::Caption).line_height,
+            thickness: tokens.typography.get(TypeRole::Body).line_height,
             pad: tokens.space.gap.tight,
-            grip: tokens.size.handle.md,
+            grip: tokens.size.handle.md * MARKER_SCALE,
+            grab: tokens.size.hit.grab,
             grip_gap: tokens.space.gap.tight,
-            grip_reach: tokens.size.handle.sm,
+            grip_reach: tokens.size.handle.sm * MARKER_SCALE,
             length: tokens.size.length.track,
         }
     }
@@ -221,7 +222,7 @@ impl Component for VerticalRuler<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let handle = HitPriority::new(HitLevel::Handle, 1);
         for (index, row) in self.rows.iter().enumerate() {
-            cx.part(GRIP.at(index as u64), self.grip_rect(rect, cx.style, *row))
+            cx.part(GRIP.at(index as u64), self.grip_rect(rect, cx.style, *row).expand2(vec2(0.0, (cx.style.grab - cx.style.grip).max(0.0) / 2.0)))
                 .sense(Sense::DRAG)
                 .priority(handle)
                 .cursor(CursorIcon::ResizeVertical)
@@ -393,8 +394,7 @@ impl Component for VerticalRuler<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> VerticalRulerOutput {
-        let handles = self.rows.iter().map(|row| self.grip_rect(cx.rect, cx.style, *row)).collect();
-        VerticalRulerOutput { response: cx.response.clone(), row: self.report, handles }
+        VerticalRulerOutput { response: cx.response.clone(), row: self.report }
     }
 }
 
@@ -604,15 +604,12 @@ impl<'a> PageRulers<'a> {
         }
         let vertical = vertical.show_at(ui, left_strip);
 
-        // The margin edges come after the rulers, so they take a press before the ruler's strip; the rulers' markers,
-        // stops, borders and row grips keep it where they sit on an edge.
-        let handles: Vec<Rect> = ruler_out.handles.iter().chain(&vertical.handles).copied().collect();
         let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
         let margins = MarginHandles::new(margins_label, page, edges)
             .gutter(gutter)
             .mirrored_even(mirrored_even)
             .unit(unit.kind)
-            .keep_clear_of(&handles)
+            .clear_of(&ruler_out.items)
             .show_at(ui, canvas_rect);
         PageRulersOutput { ruler: ruler_out, margins, row: vertical.row }
     }

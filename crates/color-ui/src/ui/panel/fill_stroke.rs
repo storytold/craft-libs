@@ -3,8 +3,8 @@
 //! same `Body` as the Photoshop layout and shares its rows, wells, warnings and ramp helpers.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_theme::Srgba;
-use craft_ui::choice::{Swatch, SwatchSpacing};
+use craft_theme::{ModelValues, Srgba};
+use craft_ui::choice::{Swatch, SwatchFill, SwatchSpacing};
 use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
@@ -15,7 +15,7 @@ use craft_ui::text::{HexField, TextField};
 use egui::Ui;
 
 use super::{Body, ColorPanelMode, ColorPanelShown, PanelTarget, TintRow};
-use crate::ui::{ChannelRow, ChannelRule, ChannelUnit, ColorRamp, PickedColor, RampKind, SwatchPalette};
+use crate::ui::{ChannelRow, ChannelRule, ChannelUnit, ColorRamp, PaletteCell, PickedColor, RampKind, SwatchPalette};
 
 impl Body<'_> {
     /// The layout. The options (rows, quick wells, recent colours) go when the state hides them; the proxy and the
@@ -43,8 +43,9 @@ impl Body<'_> {
         }
     }
 
-    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, so the
-    /// layout under them holds still when one appears.
+    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, and their
+    /// column keeps a chip's width without one, so neither the layout under them nor the rows beside them move when
+    /// one appears.
     fn top(&mut self, ui: &mut Ui, hidden: bool) {
         let enabled = self.enabled();
         let shown = self.inputs.shown;
@@ -95,15 +96,15 @@ impl Body<'_> {
         self.tint = events.into_iter().last().map(|event| event.map(|value| value as f32));
     }
 
-    /// The None, Black and White wells and the hex field. Alt on a well sets the colour not edited.
+    /// The None, Black and White wells and the hex field. The None well shows the No Color face (the sunken well with
+    /// the diagonal), not a transparent colour. Alt on a well sets the colour not edited.
     fn quick_wells(&mut self, ui: &mut Ui) {
         let (words, enabled) = (self.words, self.enabled());
-        let wells =
-            [(&words.none, Srgba::new(0.0, 0.0, 0.0, 0.0)), (&words.black, Srgba::rgb(0.0, 0.0, 0.0)), (&words.white, Srgba::rgb(1.0, 1.0, 1.0))];
+        let wells = [(&words.none, None), (&words.black, Some(Srgba::rgb(0.0, 0.0, 0.0))), (&words.white, Some(Srgba::rgb(1.0, 1.0, 1.0)))];
         let mut hit = None;
         Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
             for (at, (label, color)) in wells.iter().enumerate() {
-                let out = Swatch::new((*label).clone(), *color).well().show(ui);
+                let out = Swatch::with_fill((*label).clone(), SwatchFill::optional(Mixed::Same(*color))).well().show(ui);
                 if out.clicked {
                     hit = Some((at, out.activation.is_some_and(|activation| activation.mods.alt)));
                 }
@@ -113,27 +114,27 @@ impl Body<'_> {
         if let Some((at, other)) = hit {
             let target = if other { self.target.other() } else { self.target };
             match wells.get(at) {
-                Some((_, color)) if at > 0 => self.set_color(target, *color),
+                Some((_, Some(color))) => self.set_color(target, *color),
                 _ => self.none = Some(target),
             }
         }
     }
 
-    /// The hex field: an entry sets the colour with the edited colour's alpha.
+    /// The hex field: an entry sets the colour with the edited colour's alpha. It is empty for a host's `edited(None)`.
     fn hex(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let words = self.words;
+        let (words, shown) = (self.words, self.shown(color.to_rgba()));
         let edit = Field::new(words.hex_color.clone())
-            .side(HexField::hash_label())
-            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
+            .side(HexField::hash_label_in(ui))
+            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(shown)).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {
-            self.push(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
         }
     }
 
     /// The Spectrum ramp (gray in Grayscale) with a tooltip naming the shown mode, at least as tall as its square end
-    /// boxes. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
+    /// boxes and at most four times that, so the rows under it stay next to it in a tall panel. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
     fn spectrum(&mut self, ui: &mut Ui) {
         let mode = self.shown_mode();
         let kind = if mode == ColorPanelMode::GrayscaleSlider { RampKind::Grayscale } else { RampKind::Spectrum };
@@ -156,8 +157,8 @@ impl Body<'_> {
         }
     }
 
-    /// The Recent Colors caption over a spaced palette; a pick sets the color. The caption shows while the host's list
-    /// is empty, where the first applied color will go.
+    /// The Recent Colors caption over a spaced palette; a pick sets the color, in the chip's model when the host gave it.
+    /// The caption shows while the host's list is empty, where the first applied color will go.
     // PLAN: Alt on a recent colour or a warning chip should set the other colour; `SwatchPaletteOutput` and
     // `ColorWarningChipOutput` report no modifiers (color-w1 for the palette, the owner of warning.rs for the chip).
     fn recent(&mut self, ui: &mut Ui) {
@@ -165,26 +166,66 @@ impl Body<'_> {
             return;
         };
         Text::new(self.words.recent_colors.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        if recent.is_empty() {
+        let room = self.inputs.recent_room;
+        if recent.is_empty() && room == 0 {
             return;
         }
-        let swatches: Vec<(Label, Srgba)> = recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
+        let labels = self.inputs.recent_labels;
+        let swatches: Vec<(Label, Srgba)> = recent
+            .iter()
+            .enumerate()
+            .map(|(at, color)| (labels.get(at).cloned().flatten().unwrap_or_else(|| Label::from(color.to_hex())), *color))
+            .collect();
+        let drawn = self.inputs.recent_drawn;
         let mut current = self.color();
-        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches).spacing(SwatchSpacing::Spaced);
+        // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
+        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
+            .spacing(SwatchSpacing::Spaced)
+            .wells(false)
+            .follow_width(true)
+            .room_for(room)
+            .drawn(move |cell| match cell {
+                PaletteCell::Swatch(at) => drawn.get(at).copied(),
+                PaletteCell::Recent(_) => None,
+            });
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }
-        if let Some(event) = palette.show(ui).edit
+        let out = palette.show(ui);
+        let values = match out.cell {
+            Some(PaletteCell::Swatch(at)) => self.inputs.recent_models.get(at).copied().flatten(),
+            _ => None,
+        };
+        if let (Some(color), Some(values)) = (out.picked, values) {
+            self.set_in_model(color, values);
+        } else if let Some(event) = out.edit
             && let Some(color) = event.value()
         {
             self.set_color(self.target, *color);
         }
     }
 
+    /// Sets the edited color to `color` in the model of `values`, keeping its alpha. It sets nothing when the host's
+    /// color already has those values and shows that color.
+    fn set_in_model(&mut self, color: Srgba, values: ModelValues) {
+        let before = self.picked().copied().unwrap_or_else(|| PickedColor::rgb(self.colors[self.target.index()]));
+        let after = PickedColor::in_model(color.with_alpha(before.color.a), values);
+        if before.model == after.model && before.color.to_rgba() == after.color.to_rgba() {
+            return;
+        }
+        // The rows' kept values in the chip's model would win over a host that keeps only sRGB (a grey's HSB hue).
+        self.kept.values[self.target.index()].retain(|v| v.model != values.model);
+        let name = self.words.title.as_str();
+        self.push(self.target, EditEvent::set(Mixed::Same(before), after, name.into(), None));
+    }
+
     /// Sets `target`'s colour to `color`, keeping its alpha.
     fn set_color(&mut self, target: PanelTarget, color: Srgba) {
         let before = self.colors[target.index()];
         let name = self.words.title.as_str();
-        self.push(target, EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None));
+        self.push_from_complete(
+            target,
+            EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None),
+        );
     }
 }

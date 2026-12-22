@@ -5,6 +5,28 @@ use crate::runtime::egui::access::node_key;
 use craft_behavior::PartRef;
 use egui::{Context, Id};
 
+/// Marks the node of `node`, registered in the running pass, inert: it sits behind the pass's modal layer, so the
+/// requests of the next pass that name it reach no one.
+pub(crate) fn mark_inert(ctx: &Context, node: Id) {
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.inert = true;
+        }
+    });
+}
+
+/// Marks inert the nodes of `viewport`'s running pass keyed `keys` (AccessKit node numbers): controls inside a
+/// container that sits behind the pass's modal.
+pub(crate) fn mark_inert_in(ctx: &Context, viewport: egui::ViewportId, keys: &[u64]) {
+    super::with(ctx, viewport, |stage| {
+        for key in keys {
+            if let Some(entry) = stage.nodes.get_mut(key) {
+                entry.inert = true;
+            }
+        }
+    });
+}
+
 /// Makes `owner` the receiver of the requests that target the node of `node` (registered by `register_node`) and names
 /// `part` as the target: the row of a collection is a node of the row's component, and the collection acts on it.
 pub(crate) fn redirect_node(ctx: &Context, node: Id, owner: Id, part: PartRef) {
@@ -14,6 +36,7 @@ pub(crate) fn redirect_node(ctx: &Context, node: Id, owner: Id, part: PartRef) {
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
         if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.item = Some(node);
             entry.owner = owner;
             entry.part = Some(part);
         }
@@ -37,15 +60,28 @@ pub(crate) fn register_expanded(ctx: &Context, node: Id, expanded: Option<bool>,
     });
 }
 
+/// Marks the node registered by `register_node` as disabled: a request that would act on it (`Action::acts`) reaches
+/// no one, while Focus, the scroll requests and a text selection still go to its owner.
+pub(crate) fn register_disabled(ctx: &Context, node: Id) {
+    crate::runtime::replay::journal(ctx, || node, |ctx, &node| register_disabled(ctx, node));
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.enabled = false;
+        }
+    });
+}
+
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
-pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool) {
+pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool, numeric: bool) {
     crate::runtime::replay::journal(
         ctx,
-        || (node, owner, part, focusable),
-        |ctx, &(node, owner, part, focusable)| register_node(ctx, node, owner, part, focusable),
+        || (node, owner, part, focusable, numeric),
+        |ctx, &(node, owner, part, focusable, numeric)| register_node(ctx, node, owner, part, focusable, numeric),
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, expanded: None, toggle: None });
+        stage
+            .nodes
+            .insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None, item: None, inert: false });
     });
 }
