@@ -28,6 +28,8 @@ mod vml;
 
 const INK_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingInk";
 const INK_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+/// The `a:graphicData` URI of a 3D model (`am3d:model3d`).
+pub(crate) const MODEL_3D_URI: &str = "http://schemas.microsoft.com/office/drawing/2017/model3d";
 /// The `a:graphicData` URI of an Office 2016 chart (`cx:chart`).
 const CHARTEX_URI: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 

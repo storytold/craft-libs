@@ -60,6 +60,15 @@ impl Embedded {
     pub fn is_odf_object(&self) -> bool {
         self.xml.trim_start().starts_with(Self::ODF_OBJECT)
     }
+
+    /// The root element of a 3D model's markup ([MS-ODRAWXML] 2.31): how the model is placed, seen
+    /// and lit. The picture that holds it shows the model as it was last drawn.
+    pub const MODEL_3D: &'static str = "<am3d:model3d";
+
+    /// Is it a 3D model, whose file is a part this object refers to?
+    pub fn is_model_3d(&self) -> bool {
+        self.xml.trim_start().starts_with(Self::MODEL_3D)
+    }
 }
 
 /// One relationship an [`Embedded`] object uses.
