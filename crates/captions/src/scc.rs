@@ -12,7 +12,7 @@
 //! starting at its timecode. **Reading** runs a channel-1
 //! CEA-608 decoder (pop-on, roll-up, paint-on; redundant control codes ignored) and emits a cue
 //! whenever the displayed memory changes or an End of Caption swaps it, so neighbours with the
-//! same text stay separate cues. **Writing** produces pop-on captions: for each cue the
+//! same text stay separate cues; italics and underline become `<i>` and `<u>`. **Writing** produces pop-on captions: for each cue the
 //! load (RCL, ENM, PAC + tab offset per row, text) is scheduled into free frames before the cue so
 //! its End of Caption lands exactly on the cue start; an Erase Displayed Memory clears it at the
 //! cue end (omitted when the next caption replaces it). A caption that cannot be loaded before it
@@ -55,7 +55,29 @@ pub fn format_timecode(frame: i64, drop_frame: bool) -> String {
 // Decoder
 // ------------------------------------------------------------------------------------------------
 
-type Memory = [[Option<char>; COLS]; 15];
+type Memory = [[Option<Cell>; COLS]; 15];
+
+/// The style a preamble or mid-row code gives the text after it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Pen {
+    italic: bool,
+    underline: bool,
+}
+
+impl Pen {
+    /// The style in the low five bits of a preamble code or the low four of a mid-row code: an
+    /// underline bit, and seven colours or italics (a preamble with an indent has neither).
+    fn of(b2: u8) -> Self {
+        Self { italic: b2 & 0x1e == 0x0e, underline: b2 & 1 != 0 }
+    }
+}
+
+/// A character shown, and its style.
+#[derive(Clone, Copy)]
+struct Cell {
+    ch: char,
+    pen: Pen,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -64,27 +86,79 @@ enum Mode {
     PaintOn,
 }
 
+/// The cue being shown.
+struct Open {
+    start: i64,
+    /// Its characters.
+    plain: String,
+    /// The same as cue text.
+    text: String,
+}
+
 struct Decoder {
     displayed: Memory,
     hidden: Memory,
     mode: Mode,
     row: usize,
     col: usize,
+    pen: Pen,
     /// Last control pair (for redundancy filtering).
     last_ctrl: Option<(u8, u8)>,
     /// Channel of the current data (true = channel 1).
     ch1: bool,
-    /// Cue being shown: (start frame, text).
-    open: Option<(i64, String)>,
+    /// Cue being shown.
+    open: Option<Open>,
     cues: Vec<(i64, i64, String)>,
 }
 
+/// The rows of a memory that show something, without the empty cells round their text.
+fn text_rows(m: &Memory) -> impl Iterator<Item = &[Option<Cell>]> {
+    let shows = |c: &Option<Cell>| c.is_some_and(|c| !c.ch.is_whitespace());
+    m.iter().filter_map(move |r| {
+        let (first, last) = (r.iter().position(shows)?, r.iter().rposition(shows)?);
+        r.get(first..=last)
+    })
+}
+
+/// The characters a memory shows.
 fn memory_text(m: &Memory) -> String {
-    m.iter()
-        .map(|r| r.iter().map(|c| c.unwrap_or(' ')).collect::<String>().trim().to_string())
-        .filter(|r| !r.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    text_rows(m).map(|r| r.iter().map(|c| c.map_or(' ', |c| c.ch)).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+/// The text a memory shows as cue text: italic and underlined runs in tags, a `<` as an entity.
+fn memory_markup(m: &Memory) -> String {
+    let mut out = String::new();
+    let mut pen = Pen::default();
+    let close = |out: &mut String, pen: Pen| {
+        out.push_str(if pen.underline { "</u>" } else { "" });
+        out.push_str(if pen.italic { "</i>" } else { "" });
+    };
+    for (n, row) in text_rows(m).enumerate() {
+        // Spaces between two runs, and a line break, go outside the tags unless both have them.
+        let mut gap = String::from(if n > 0 { "\n" } else { "" });
+        for cell in row {
+            let Some(cell) = cell.filter(|c| !c.ch.is_whitespace()) else {
+                gap.push(cell.map_or(' ', |c| c.ch));
+                continue;
+            };
+            let same = cell.pen == pen;
+            if !same {
+                close(&mut out, pen);
+            }
+            out.push_str(&std::mem::take(&mut gap));
+            if !same {
+                out.push_str(if cell.pen.italic { "<i>" } else { "" });
+                out.push_str(if cell.pen.underline { "<u>" } else { "" });
+                pen = cell.pen;
+            }
+            match cell.ch {
+                '<' => out.push_str("&lt;"),
+                c => out.push(c),
+            }
+        }
+    }
+    close(&mut out, pen);
+    out
 }
 
 impl Decoder {
@@ -95,6 +169,7 @@ impl Decoder {
             mode: Mode::PopOn,
             row: 14,
             col: 0,
+            pen: Pen::default(),
             last_ctrl: None,
             ch1: true,
             open: None,
@@ -108,7 +183,8 @@ impl Decoder {
 
     fn put(&mut self, c: char) {
         let (r, col) = (self.row, self.col.min(COLS - 1));
-        self.target()[r][col] = Some(c);
+        let pen = self.pen;
+        self.target()[r][col] = Some(Cell { ch: c, pen });
         self.col = (self.col + 1).min(COLS - 1);
     }
 
@@ -117,30 +193,31 @@ impl Decoder {
     /// characters.
     fn sync(&mut self, f: i64) {
         let now = memory_text(&self.displayed);
-        let cur = self.open.as_ref().map(|o| o.1.clone()).unwrap_or_default();
-        if now == cur {
-            return;
+        let grows = |open: &Open| now == open.plain || self.mode == Mode::PaintOn && now.starts_with(&open.plain);
+        if self.open.as_ref().is_none_or(|open| !grows(open)) {
+            self.close(f);
+            if now.is_empty() {
+                return;
+            }
+            self.open = Some(Open { start: f, plain: String::new(), text: String::new() });
         }
-        if self.mode == Mode::PaintOn
-            && !cur.is_empty()
-            && now.starts_with(&cur)
-            && let Some(open) = self.open.as_mut()
-        {
-            open.1 = now;
-            return;
-        }
-        self.close(f);
-        if !now.is_empty() {
-            self.open = Some((f, now));
+        self.show(now);
+    }
+
+    /// Give the cue being shown the text of the displayed memory, whose characters are `plain`.
+    fn show(&mut self, plain: String) {
+        if let Some(open) = self.open.as_mut().filter(|open| open.plain != plain) {
+            open.text = memory_markup(&self.displayed);
+            open.plain = plain;
         }
     }
 
     /// End the cue being shown at frame `f` (dropped if it never reached a frame).
     fn close(&mut self, f: i64) {
-        if let Some((s, text)) = self.open.take()
-            && f > s
+        if let Some(open) = self.open.take()
+            && f > open.start
         {
-            self.cues.push((s, f, text));
+            self.cues.push((open.start, f, open.text));
         }
     }
 
@@ -218,6 +295,7 @@ impl Decoder {
                         }
                         self.displayed[self.row] = [None; COLS];
                         self.col = 0;
+                        self.pen = Pen::default();
                     }
                 }
                 _ => {}
@@ -242,12 +320,9 @@ impl Decoder {
             self.col = self.col.saturating_sub(1);
             let set = if b1 == 0x12 { &cea608::EXT_12 } else { &cea608::EXT_13 };
             self.put(set[(b2 - 0x20) as usize]);
-            if self.mode == Mode::PaintOn
-                && let Some(open) = self.open.as_mut()
-                && open.1 == before
-            {
+            if self.mode == Mode::PaintOn && self.open.as_ref().is_some_and(|open| open.plain == before) {
                 // the same character painted on, not a correction: the caption goes on
-                open.1 = memory_text(&self.displayed);
+                self.show(memory_text(&self.displayed));
                 return;
             }
             if self.mode != Mode::PopOn {
@@ -257,6 +332,7 @@ impl Decoder {
         }
         if b1 == 0x11 && (0x20..=0x2f).contains(&b2) {
             // mid-row style change: shown as a space
+            self.pen = Pen::of(b2 & 0x0f);
             self.put(' ');
             return;
         }
@@ -276,6 +352,7 @@ impl Decoder {
             }
             self.row = row;
             self.col = indent;
+            self.pen = Pen::of(b2 & 0x1f);
         }
     }
 }
@@ -291,9 +368,9 @@ pub fn decode_pairs(pairs: impl IntoIterator<Item = (i64, u8, u8)>, rate: FrameR
         last_frame = last_frame.max(f + 1);
     }
     let one_second = rate.frame_at(Tick(crate::time::TICKS_PER_SECOND)).max(1);
-    if let Some((s, text)) = dec.open.take() {
-        let end = last_frame.max(s + 1) + one_second;
-        dec.cues.push((s, end, text));
+    if let Some(Open { start, text, .. }) = dec.open.take() {
+        let end = last_frame.max(start + 1) + one_second;
+        dec.cues.push((start, end, text));
     }
     dec.cues.into_iter().map(|(s, e, text)| Cue { start: rate.tick_of(s), end: rate.tick_of(e), text, ..Default::default() }).collect()
 }
@@ -327,9 +404,9 @@ pub fn parse(text: &str) -> Result<Document> {
         }
     }
     // a caption still showing at the end of the file stays up for 1 s more
-    if let Some((s, text)) = dec.open.take() {
-        let end = last_frame.max(s + 1) + 30;
-        dec.cues.push((s, end, text));
+    if let Some(Open { start, text, .. }) = dec.open.take() {
+        let end = last_frame.max(start + 1) + 30;
+        dec.cues.push((start, end, text));
     }
     doc.cues = dec.cues.into_iter().map(|(s, e, text)| Cue { start: RATE.tick_of(s), end: RATE.tick_of(e), text, ..Default::default() }).collect();
     Ok(doc)
@@ -699,6 +776,28 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Italics (a thought, a voice off screen) and underline are control codes, which were read as
+    /// a space or not at all.
+    #[test]
+    fn preamble_and_mid_row_codes_give_italics_and_underline() {
+        let rows = [
+            // PAC row 14 italic, "ALL OF", PAC row 15 italic, "IT"
+            ("9420 9420 94ae 94ae 94ce 94ce c14c 4c20 4f46 946e 946e 4954 942f 942f", "<i>ALL OF\nIT</i>"),
+            // PAC, "SEE", mid-row italics, "JAWS", mid-row white, "< NOW"
+            ("9420 9420 94ae 94ae 94e0 94e0 d345 4580 91ae 91ae 4ac1 57d3 9120 9120 bc20 ce4f 5780 942f 942f", "SEE <i>JAWS</i> &lt; NOW"),
+            // PAC underlined, "UNDER"
+            ("9420 9420 94ae 94ae 9461 9461 d5ce c445 5280 942f 942f", "<u>UNDER</u>"),
+            // PAC with an indent, "PLAIN"
+            ("9420 9420 94ae 94ae 9470 9470 d04c c149 ce80 942f 942f", "PLAIN"),
+            // Painted on: RDC, PAC italic, "AB", "CD"
+            ("9429 9429 946e 946e c1c2 43c4", "<i>ABCD</i>"),
+        ];
+        for (words, want) in rows {
+            let d = parse(&format!("Scenarist_SCC V1.0\n\n00:00:00:00\t{words}\n\n00:00:02:00\t942c 942c\n")).unwrap();
+            assert_eq!(d.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), [want]);
+        }
     }
 
     #[test]
