@@ -432,6 +432,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
+### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
+
+- On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
+  it for up to 10 seconds, and answered `false` when that did not finish. An app can now call it on its UI thread.
+- `owner_only::TOOL_LIMIT`, the time limit of the tools the module ran, is removed: it runs none.
+
 ### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
 
 - `SystemClipboard`'s `read_later`, `try_read_later` and `try_read_later_with_text` leave text and HTML to their
