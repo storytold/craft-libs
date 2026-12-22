@@ -414,7 +414,9 @@ fn transition_and_hf(w: &mut Writer, raw: Option<&str>) {
     if let Some(t) = d.root.child(Local("transition")) {
         timing::kept_transition(w, t);
     }
-    if let Some(hf) = d.root.child(Local("hf")) {
+    if let Some(hf) = d.root.child(Local("hf"))
+        && !timing::has_unbound_prefix(hf)
+    {
         w.raw(&hf.to_xml());
     }
 }
