@@ -677,6 +677,10 @@ fn a_capped_start_keeps_both_title_targets_beside_the_tools() {
         let Some(active) = title_tab(&fixture, first) else { panic!("the active title keeps its name") };
         let Some(other) = title_tab(&fixture, second) else { panic!("the other title keeps its name") };
         let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu shows") };
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+        assert_eq!(fixture.tree().focused_key(), active.node, "the active title remains the first focus stop");
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+        assert_eq!(fixture.tree().focused_key(), draw.node, "the tool follows the title for keyboard navigation");
         fixture.click(&other).settle();
         assert!(picked.get(), "the other title still picks its panel");
         (draw.rect, active.rect, other.rect, menu.rect)

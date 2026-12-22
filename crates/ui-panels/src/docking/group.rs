@@ -1215,6 +1215,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     };
                     // A capped region reserves its share of a crowded header for tools. Cut the title cells
                     // inside the remaining band, keeping their full tab names and hints, and leave short titles alone.
+                    let mut tools_before = None;
                     let mut crowded = false;
                     if let HeaderPlace::End { share, when: HeaderShare::Always } | HeaderPlace::StartCapped { share } = self.place
                         && extra.is_some()
@@ -1233,12 +1234,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         crowded = ideal > limit;
                         let kept = if crowded { limit.max(width(Proposal::Min)) } else { ideal };
                         let flow = craft_behavior::Flow::new(band, rtl);
-                        if matches!(self.place, HeaderPlace::StartCapped { .. })
-                            && band.width().is_finite()
-                            && let Some(hook) = extra.take()
-                        {
-                            // Mirror the capped title and tool regions, leaving Close at the trailing edge. Run the
-                            // tools first so keyboard traversal follows the header and the hook runs only once.
+                        if matches!(self.place, HeaderPlace::StartCapped { .. }) && band.width().is_finite() {
+                            // Mirror the capped title and tool regions, leaving Close at the trailing edge.
                             let close = if self.closable && panel.closable {
                                 gap + Self::close_face(panel, &heading_words).measure_in(ui, Proposal::Ideal).x
                             } else {
@@ -1246,16 +1243,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             };
                             let (titles, before) = flow.take_end(close).1.take_end(kept);
                             band = titles;
-                            let room = before.take_end(gap).1.rect();
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                                Row::new()
-                                    .fill_width()
-                                    .least_height(LeastHeight::Points(line))
-                                    .wrap(true)
-                                    .wrap_width(WrapWidth::Room)
-                                    .gap(Gap::Item)
-                                    .show(ui, |ui, _| hook.run(ui, cx));
-                            });
+                            tools_before = Some(before.take_end(gap).1.rect());
                         } else if crowded {
                             band = flow.take_start(kept).0;
                         }
@@ -1294,6 +1282,20 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             titles(ui);
                         }
                     });
+                    // The active title remains the pane entry for focus cycling. Register tools after the
+                    // titles even when their reserved room comes first on the line.
+                    if let (Some(room), Some(hook)) = (tools_before, extra.as_mut()) {
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                            Row::new()
+                                .fill_width()
+                                .least_height(LeastHeight::Points(line))
+                                .wrap(true)
+                                .wrap_width(WrapWidth::Room)
+                                .gap(Gap::Item)
+                                .show(ui, |ui, _| hook.run(ui, cx));
+                        });
+                        extra = None;
+                    }
                 }
                 // A titled group has no tab row to follow, so its items stay before the close button. Placed at the end,
                 // they take the line the title leaves, less the close button, each line aligned to its end; where they
