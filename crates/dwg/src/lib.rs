@@ -241,12 +241,16 @@ mod proc_memory {
 
     /// `MemAvailable`, and no more than this process's cgroup leaves: inside a container
     /// `/proc/meminfo` shows the host's memory, and a process that takes more than its cgroup
-    /// allows is killed, not refused.
+    /// allows is killed, not refused. `None` when a limited group's usage can't be read, since
+    /// the room under it can't be established either.
     pub(super) fn free() -> Option<u64> {
         let available = kb_field(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable")?;
         let dir = std::fs::read_to_string("/proc/self/cgroup").ok().and_then(|t| cgroup_dir(&t));
-        let room = dir.and_then(|d| cgroup_room(&d, |p| std::fs::read_to_string(p).ok()));
-        Some(room.map_or(available, |r| r.min(available)))
+        match dir.map_or(Room::Unlimited, |d| cgroup_room(&d, |p| std::fs::read_to_string(p).ok())) {
+            Room::Unlimited => Some(available),
+            Room::Left(room) => Some(room.min(available)),
+            Room::Unknown => None,
+        }
     }
 
     /// The memory this process holds: its resident set (`VmRSS` in `/proc/self/status`).
@@ -268,23 +272,38 @@ mod proc_memory {
         Some(Path::new(CGROUP_ROOT).join(path.trim_start_matches('/')))
     }
 
+    /// What the cgroup limits of a process leave: the room, if some group has a limit, or that
+    /// none does, or that the room can't be established.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Room {
+        /// No group above the process has a limit (`memory.max` reads `max`, or the root group,
+        /// which has none).
+        Unlimited,
+        /// The least room under the limited groups.
+        Left(u64),
+        /// A limited group's usage can't be read, so its room is unknown: an unreadable usage is
+        /// not an empty group.
+        Unknown,
+    }
+
     /// The memory left under the limits of cgroup `dir` and the groups above it: the least of each
     /// limited group's `memory.max` less what it uses. `memory.current` counts the file cache too,
     /// which the kernel reclaims before it refuses memory, so its inactive part (`inactive_file`
     /// in `memory.stat`) doesn't count as used, as `MemAvailable` doesn't count it either. On a
     /// workstation whose slice had a 96 GB limit, `memory.current` read 85 GB, 74 GB of it
-    /// inactive cache. `None` when no group has a limit (`memory.max` reads `max`, or the root
-    /// group, which has none). `read` reads a file.
-    pub(super) fn cgroup_room(dir: &Path, read: impl Fn(&Path) -> Option<String>) -> Option<u64> {
-        dir.ancestors()
-            .take_while(|d| d.starts_with(CGROUP_ROOT))
-            .filter_map(|d| {
-                let max = read(&d.join("memory.max"))?.trim().parse::<u64>().ok()?;
-                let current = read(&d.join("memory.current")).and_then(|c| c.trim().parse::<u64>().ok()).unwrap_or(0);
-                let cache = read(&d.join("memory.stat")).and_then(|s| stat_field(&s, "inactive_file")).unwrap_or(0);
-                Some(max.saturating_sub(current.saturating_sub(cache)))
-            })
-            .min()
+    /// inactive cache. `read` reads a file.
+    pub(super) fn cgroup_room(dir: &Path, read: impl Fn(&Path) -> Option<String>) -> Room {
+        let mut least: Option<u64> = None;
+        for d in dir.ancestors().take_while(|d| d.starts_with(CGROUP_ROOT)) {
+            let Some(max) = read(&d.join("memory.max")).and_then(|m| m.trim().parse::<u64>().ok()) else { continue };
+            let Some(current) = read(&d.join("memory.current")).and_then(|c| c.trim().parse::<u64>().ok()) else {
+                return Room::Unknown;
+            };
+            let cache = read(&d.join("memory.stat")).and_then(|s| stat_field(&s, "inactive_file")).unwrap_or(0);
+            let room = max.saturating_sub(current.saturating_sub(cache));
+            least = Some(least.map_or(room, |l| l.min(room)));
+        }
+        least.map_or(Room::Unlimited, Room::Left)
     }
 
     /// A field of a cgroup's `memory.stat` (`inactive_file 79922778112`), in bytes.
@@ -3952,7 +3971,7 @@ mod tests {
         use std::collections::HashMap;
         use std::path::Path;
 
-        use proc_memory::{cgroup_dir, cgroup_room, kb_field};
+        use proc_memory::{Room, cgroup_dir, cgroup_room, kb_field};
 
         let meminfo = "MemTotal:       131072000 kB\nMemFree:          1 kB\nMemAvailable:   104857600 kB\n";
         assert_eq!(kb_field(meminfo, "MemAvailable"), Some(100 << 30));
@@ -3972,14 +3991,24 @@ mod tests {
         ]
         .into();
         let room = |files: &HashMap<&str, &str>| cgroup_room(&dir, |p| files.get(p.to_str()?).map(|s| (*s).to_string()));
-        assert_eq!(room(&files), Some(2 << 30));
+        assert_eq!(room(&files), Room::Left(2 << 30));
         // Inactive file cache the kernel can reclaim isn't used memory: 6 GB of it leaves 8 GB.
         files.insert("/sys/fs/cgroup/app.slice/memory.stat", "anon 1073741824\nfile 7516192768\ninactive_file 6442450944\n");
-        assert_eq!(room(&files), Some(8 << 30));
+        assert_eq!(room(&files), Room::Left(8 << 30));
+        // A limited group whose usage can't be read has no room that can be established, rather
+        // than the whole of its limit: a missing usage file is not an empty group.
+        let mut unread = files.clone();
+        unread.insert("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "4294967296\n");
+        unread.remove("/sys/fs/cgroup/app.slice/run-1.scope/memory.current");
+        assert_eq!(room(&unread), Room::Unknown, "a finite limit with unreadable usage");
         let read = |p: &Path| files.get(p.to_str()?).map(|s| (*s).to_string());
-        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), read), None, "no limit anywhere");
+        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), read), Room::Unlimited, "no limit anywhere");
         let over: HashMap<&str, &str> = [("/sys/fs/cgroup/memory.max", "100"), ("/sys/fs/cgroup/memory.current", "200")].into();
-        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup"), |p| over.get(p.to_str()?).map(|s| (*s).to_string())), Some(0), "over its limit");
+        assert_eq!(
+            cgroup_room(Path::new("/sys/fs/cgroup"), |p| over.get(p.to_str()?).map(|s| (*s).to_string())),
+            Room::Left(0),
+            "over its limit"
+        );
     }
 
     /// Both directions take the limit they are given. An exceeded limit that came from the free
