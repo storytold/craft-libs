@@ -589,6 +589,31 @@ fn fallback_font_bytes_are_charged_before_copying() {
     assert_eq!(error, "out of memory");
 }
 
+// The app tells the user which text is missing or drawn in another font: one warning per font however often it shows
+// text and under whichever name the program re-encodes it, and none for a font that shows nothing.
+#[test]
+fn text_in_a_font_the_file_does_not_embed_gives_one_warning_per_font() {
+    // The fallback font has a box and no names, so the program names it A.
+    let body = "/Absent findfont /CharStrings get /A 1 put \
+         /Absent findfont dup length dict begin { 1 index /FID ne { def } { pop pop } ifelse } forall currentdict end \
+         /Absent-Latin1 exch definefont pop 10 20 moveto \
+         /Absent-Latin1 findfont 10 scalefont setfont (A) show /Absent findfont 12 scalefont setfont (A) show \
+         /Other findfont 10 scalefont setfont (B) show";
+    let convert = |body: &str, fallback_font| eps_to_pdf(&eps(body), Limits { fallback_font, ..Limits::default() }).unwrap().warnings;
+
+    let missing = convert(body, None);
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing[0].contains("Absent ") && missing[1].contains("Other "), "each names the font the file asks for: {missing:?}");
+
+    let stood_in = convert(body, Some(fallback_tiny_ttf as FallbackFont));
+    assert_eq!(stood_in.len(), 2, "{stood_in:?}");
+    assert_ne!(stood_in[0], missing[0], "text a stand-in draws is told apart from text nothing draws");
+    assert_eq!(stood_in[1], missing[1], "a stand-in without the glyph draws no text");
+
+    let unused = convert("/Absent findfont 10 scalefont setfont (A) stringwidth pop pop 10 20 moveto (  ) show 0 0 1 1 rectfill", None);
+    assert!(unused.is_empty(), "{unused:?}");
+}
+
 #[test]
 fn actual_text_uses_the_selected_encoding_and_omits_unknown_names() {
     let (content, _) = run("/F /Helvetica findfont def F /Encoding get 65 /B put F 10 scalefont setfont 10 20 moveto (A) show");

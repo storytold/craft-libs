@@ -13,11 +13,41 @@ fn font_matrix(d: &PDict) -> M {
     }
 }
 
+/// The entry of a stand-in font that holds the name of the font the file doesn't carry. A program that
+/// re-encodes a font copies its entries, so the copy keeps it.
+const MISSING_FONT: &[u8] = b"CraftPsMissingFont";
+
+/// Warns that the glyph of `code` shows in a font the file names but doesn't carry, when `font` is a stand-in: once per
+/// font for text the stand-in draws, and once for text nothing draws. A program that only looks a font up gets no
+/// warning, as nothing on the page is wrong.
+fn warn_missing(ip: &mut Interp, font: &PDict, code: u8) -> R {
+    let Some(missing) = font.get_name(MISSING_FONT) else { return Ok(()) };
+    let glyph = glyph_name(font, code);
+    if glyph == b"space" {
+        return Ok(());
+    }
+    let drawn = font.get_name(b"CraftPsSubstitute").is_none() && crate::read::type42::glyph_index(font, &glyph) != 0;
+    let missing = (crate::read::ops::basic::text_of(&missing), drawn);
+    if ip.missing_fonts.contains(&missing) {
+        return Ok(());
+    }
+    ip.alloc(missing.0.len().saturating_mul(2).saturating_add(256))?;
+    let name = String::from_utf8_lossy(&missing.0);
+    ip.warnings.push(if drawn {
+        format!("the font {name} is not embedded: text is drawn in a stand-in font")
+    } else {
+        format!("the font {name} is not embedded: text is not drawn")
+    });
+    ip.missing_fonts.insert(missing);
+    Ok(())
+}
+
 /// A stand-in for a font the file doesn't carry: a Type 1 shell with StandardEncoding.
 fn substitute(ip: &mut Interp, font_name: &[u8]) -> R<PDict> {
     if let Some(bytes) = ip.limits.fallback_font.and_then(|provider| provider(font_name))
         && let Some(d) = substitute_type42(ip, font_name, bytes)?
     {
+        d.put_name(MISSING_FONT, Obj::lit(font_name));
         add_fid(ip, &d);
         return Ok(d);
     }
@@ -33,6 +63,7 @@ fn substitute(ip: &mut Interp, font_name: &[u8]) -> R<PDict> {
     d.put_name(b"CharStrings", Obj::Dict(PDict::new(1)));
     d.put_name(b"Private", Obj::Dict(PDict::new(1)));
     d.put_name(b"CraftPsSubstitute", Obj::Bool(true));
+    d.put_name(MISSING_FONT, Obj::lit(font_name));
     add_fid(ip, &d);
     Ok(d)
 }
@@ -524,6 +555,9 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                         _ => None,
                     };
                     let origin = vmetrics.map_or((0.0, 0.0), |(_, v)| v);
+                    if let Some(c) = key_code(code).filter(|_| draw && ip.gs.cur.is_some() && !ip.gs.nulldev) {
+                        warn_missing(ip, &leaf, c)?;
+                    }
                     match g {
                         Some(g) => {
                             if draw && !g.path.is_empty() && ip.gs.cur.is_some() {

@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ps: a warning for text in a font the EPS doesn't embed
+
+- `eps_to_pdf` adds a warning for each font that shows text but isn't in the EPS, naming the font and saying whether `Limits::fallback_font` drew the text in a stand-in or the text is not drawn. A font that is only looked up gets none.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

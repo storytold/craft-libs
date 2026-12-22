@@ -194,6 +194,8 @@ pub struct Interp {
     pub next_space_id: u64,
     pub main: usize,
     pub warnings: Vec<String>,
+    /// The fonts the file names but doesn't carry that a warning has named, each with whether a stand-in drew the text.
+    pub missing_fonts: std::collections::HashSet<(Vec<u8>, bool)>,
     /// Tiling pattern cells already written, by pattern, colour, the spot space an uncoloured
     /// one paints in (by its id, 0 for none) and overprint (the cell's paints carry it).
     pub cells: std::collections::HashMap<(crate::read::obj::Key, Vec<u64>, u64, bool), usize>,
@@ -249,6 +251,7 @@ impl Interp {
             next_space_id: 1,
             main,
             warnings: Vec::new(),
+            missing_fonts: std::collections::HashSet::new(),
             recent: std::collections::VecDeque::new(),
             glyphs: std::collections::HashMap::new(),
             charpath: false,
