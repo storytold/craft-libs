@@ -9,7 +9,7 @@
 //! drops other tags, rounds times to a tenth of a second, writes `|` in text as `｜`, and writes
 //! a leading `/` in non-italic text as `／`.
 
-use crate::text::{escape_markup, ms_to_tick, number, plain_text, round_ticks, whole_line_style, wrap_style};
+use crate::text::{escape_markup, ms_to_tick, number, plain_text, round_ticks, styled_lines, whole_line_style, wrap_style};
 use crate::{Cue, Document, Error, Result, TICKS_PER_SECOND, Tick};
 
 /// `[a][b]text` as its parts.
@@ -67,8 +67,8 @@ pub fn write(doc: &Document) -> String {
         let start = ds(c.start);
         let end = ds(c.end).max(start + 1);
         let mut lines = Vec::new();
-        for line in c.text.lines() {
-            let (style, inner) = whole_line_style(line);
+        for line in styled_lines(&c.text) {
+            let (style, inner) = whole_line_style(&line);
             let mut text = plain_text(inner).trim().replace('|', "\u{ff5c}");
             if !style.italic && text.starts_with('/') {
                 text.replace_range(..1, "\u{ff0f}");

@@ -152,6 +152,21 @@ fn styles_survive_where_the_format_has_them() {
     assert_eq!(parse(&write(&doc, Format::Sami, WriteOptions::default()), Format::Sami).expect("parse").cues[0].text, doc.cues[0].text);
 }
 
+/// MicroDVD and MPL2 style whole lines. A style around several lines styled none of them.
+#[test]
+fn a_style_around_several_lines_styles_each_of_them() {
+    let read = |text: &str, format: Format| {
+        let doc = Document { cues: vec![Cue { start: ms(1000), end: ms(3000), text: text.into(), ..Default::default() }], ..Default::default() };
+        parse(&write(&doc, format, WriteOptions::default()), format).unwrap().cues.remove(0).text
+    };
+    for format in [Format::MicroDvd, Format::Mpl2] {
+        assert_eq!(read("<i>one\ntwo</i>\nthree", format), "<i>one</i>\n<i>two</i>\nthree", "{format:?}");
+        // Only part of the first line is italic, and all of the second.
+        assert_eq!(read("one <i>two\nthree</i>", format), "one two\n<i>three</i>", "{format:?}");
+    }
+    assert_eq!(read("<b><i>one\ntwo</i>\nthree</b>", Format::MicroDvd), "<i><b>one</b></i>\n<i><b>two</b></i>\n<b>three</b>");
+}
+
 #[test]
 fn microdvd_counts_frames_at_the_given_rate() {
     let doc = Document { cues: vec![Cue { start: Tick(2 * T), end: Tick(4 * T), text: "x".into(), ..Default::default() }], ..Default::default() };

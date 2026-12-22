@@ -144,6 +144,31 @@ pub(crate) struct LineStyle {
     pub underline: bool,
 }
 
+/// The lines of cue text, each with the `<i>`, `<b>` and `<u>` that are open across its ends closed
+/// at its end and opened again on the next line, so that a line has all its style.
+pub(crate) fn styled_lines(text: &str) -> Vec<String> {
+    const TAGS: [(&str, &str); 3] = [("<i>", "</i>"), ("<b>", "</b>"), ("<u>", "</u>")];
+    let mut open: Vec<(&str, &str)> = Vec::new();
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut out: String = open.iter().map(|t| t.0).collect();
+        out.push_str(line);
+        for (i, _) in line.match_indices('<') {
+            let rest = line.get(i..).unwrap_or("");
+            if let Some(tag) = TAGS.iter().find(|t| rest.starts_with(t.0)) {
+                if !open.contains(tag) {
+                    open.push(*tag);
+                }
+            } else if let Some(tag) = TAGS.iter().find(|t| rest.starts_with(t.1)) {
+                open.retain(|t| t != tag);
+            }
+        }
+        out.extend(open.iter().rev().map(|t| t.1));
+        lines.push(out);
+    }
+    lines
+}
+
 /// The style that wraps the whole of `line`, and the line without it. `<i>a</i> b <i>c</i>` is not
 /// italic as a whole.
 pub(crate) fn whole_line_style(line: &str) -> (LineStyle, &str) {
