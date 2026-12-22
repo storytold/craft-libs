@@ -16,6 +16,7 @@ use craft_ui::patterns::presets::{NamedPresetEvent, PresetError, PresetRow};
 use craft_ui::primitives::TextureCache;
 use craft_ui::runtime::env::{Direction, Label, Scale};
 use craft_ui::runtime::overlay::{self, CloseReason};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
@@ -947,9 +948,11 @@ fn the_preview_view_steps_by_a_click_and_by_the_keyboard() {
         assert_eq!(shown_view(&host), Some(next));
     }
 
+    // A click on a segment leaves the keyboard focus where it was.
     let standard = fixture.by_label("Standard").expect("the view's button");
-    fixture.click(&standard);
-    fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::Space, Modifiers::NONE).settle();
+    fixture.access(AccessActionKind::Focus, &standard).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
     assert_eq!(shown_view(&host), Some(PrintPreviewView::Text), "the arrow keys and Space pick a view");
 }
 
