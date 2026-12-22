@@ -1127,9 +1127,9 @@ mod x11 {
     pub(super) const PIECES_WAIT: Duration = Duration::from_secs(30);
     /// Most targets looked at: a longer list is cut short, not refused.
     const MAX_TARGETS: u32 = super::MAX_TYPES as u32;
-    // Separate bound for the same-offer marker check: a marker may follow the
-    // ordinary probing cap. A missing marker in a truncated reply is inconclusive.
-    const MARKED_TARGETS: u32 = 4096;
+    // Read the same-offer targets in chunks and bound the total atom scan.
+    const MARKED_TARGET_PAGE: u32 = 4096;
+    const MARKED_TARGET_LIMIT: u32 = 4 * MARKED_TARGET_PAGE;
 
     fn atom<C: Connection>(conn: &C, name: &[u8]) -> Option<Atom> {
         conn.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom)
@@ -1786,13 +1786,31 @@ mod x11 {
         if reply.type_ != pair || reply.bytes_after != 0 || !reply.value32().is_some_and(|pairs| pairs.eq(expected)) {
             return Ok(None);
         }
-        let get = |property, units| reader.conn.get_property(false, reader.window, property, AtomEnum::ANY, 0, units).ok()?.reply().ok();
-        let Some(list) = get(list_property, MARKED_TARGETS) else { return Ok(None) };
-        if list.type_ != u32::from(AtomEnum::ATOM) || !list.value32().is_some_and(|mut types| types.any(|kind| kind == marker)) {
+        let get = |property, offset, units| reader.conn.get_property(false, reader.window, property, AtomEnum::ANY, offset, units).ok()?.reply().ok();
+        let mut offset = 0;
+        loop {
+            if offset >= MARKED_TARGET_LIMIT || Instant::now() >= end {
+                return Ok(None);
+            }
+            let page = MARKED_TARGET_PAGE.min(MARKED_TARGET_LIMIT - offset);
+            let Some(list) = get(list_property, offset, page) else { return Ok(None) };
+            if list.type_ != u32::from(AtomEnum::ATOM) {
+                return Ok(None);
+            }
+            let Some(mut types) = list.value32() else { return Ok(None) };
+            if types.any(|kind| kind == marker) {
+                break;
+            }
+            if list.bytes_after == 0 || list.value_len != page {
+                return Ok(None);
+            }
+            offset += page;
+        }
+        if Instant::now() >= end {
             return Ok(None);
         }
         let cap = usize::try_from(limit).unwrap_or(usize::MAX);
-        let Some(data) = get(data_property, u32::try_from(cap / 4 + 1).unwrap_or(u32::MAX)) else { return Ok(None) };
+        let Some(data) = get(data_property, 0, u32::try_from(cap / 4 + 1).unwrap_or(u32::MAX)) else { return Ok(None) };
         // Incremental transfers use a different property type. Leave them to ordinary reads.
         if Instant::now() >= end || data.type_ != target || data.format != 8 {
             return Ok(None);
