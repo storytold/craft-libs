@@ -183,7 +183,7 @@ pub(super) fn hover_cursor(
     if source == Some(PathTool::ConvertPoint)
         && (matches!(tool, BezierTool::Convert | BezierTool::DirectConvert) || (tool == BezierTool::Direct && mods.cmd))
     {
-        // Match Cx::set's resolved refusal: a locked/read-only or disabled target cannot convert.
+        // Match the resolved press refusal: a locked, disabled or beyond-reach target cannot convert.
         let shown_point = editable
             && match hit {
                 BezierHit::Anchor { path, knot } | BezierHit::Handle { path, knot, .. } => selection.shows(path, knot.subpath),

@@ -1440,6 +1440,55 @@ fn a_convert_anchor_reach_in_device_pixels_holds_on_every_display_scale() {
     assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, side: HandleSide::Out, .. })), "{:?}", h.last_change());
 }
 
+/// The opted-in caret follows the same device-pixel admission as a real Convert press, not the wider theme hit part.
+#[trial]
+fn the_convert_point_caret_matches_the_anchor_press_reach_without_narrowing_handles() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let anchor = p(60.0, 60.0);
+    for ppp in [1.0, 2.0] {
+        let mut h = two_paths();
+        h.fixture.pixels_per_point(ppp);
+        h.update(|st| {
+            st.resolved_from = Some(PathTool::ConvertPoint);
+            st.canvas_tool = Some(PathTool::ConvertPoint);
+            st.convert_point_hover_cursor = true;
+            st.anchor_reach_px = Some(5.01);
+            st.selection = sel(1, &[(0, 0)]);
+        });
+        let outside = h.screen(anchor) - vec2(6.0 / ppp, 0.0);
+        h.move_to(outside);
+        h.fixture.frame(Vec::new());
+        assert!(matches!(h.state.borrow().hover, Some(BezierHit::Anchor { .. })), "the theme part still owns the ring");
+        h.drag(outside, vec2(0.0, FAR));
+        assert!(h.last_change().is_none(), "the press in the ring does not convert");
+        h.move_to(outside);
+        h.fixture.frame(Vec::new());
+        assert_eq!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::arrow(false))));
+        let inside = h.screen(anchor) - vec2(5.0 / ppp, 0.0);
+        h.move_to(inside);
+        h.fixture.frame(Vec::new());
+        assert!(matches!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+        h.drag(inside, vec2(0.0, FAR));
+        assert!(matches!(h.last_change(), Some(PathEdit::Convert { path: 1, knot, out: Some(_), .. }) if knot == kr(0)));
+    }
+
+    let mut h = two_paths();
+    h.fixture.pixels_per_point(2.0);
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::ConvertPoint);
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.convert_point_hover_cursor = true;
+        st.anchor_reach_px = Some(5.01);
+        st.selection = sel(1, &[(0, 2)]);
+    });
+    let at = h.screen(p(290.0, 100.0)) + vec2(6.0, 0.0);
+    h.move_to(at);
+    h.fixture.frame(Vec::new());
+    assert!(matches!(craft_ui::runtime::cursor::current(h.fixture.ctx()), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    h.drag(at, vec2(0.0, FAR));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, side: HandleSide::Out, .. })));
+}
+
 /// With a revision the overlay keeps its parts from pass to pass; the Convert reach in device pixels is part of what
 /// they were kept for, so after the display scale changes the anchors' parts cover the new reach.
 #[trial]

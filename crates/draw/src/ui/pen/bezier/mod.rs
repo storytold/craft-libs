@@ -882,16 +882,19 @@ impl<'a> BezierOverlay<'a> {
         out
     }
 
+    /// The wider theme hit part still takes a press in this ring, but Convert refuses the edit.
+    /// Both the actual press and its caret use the same device-pixel boundary.
+    fn beyond_convert_anchor_reach(&self, item: &Item, at: Pos2) -> bool {
+        match self.anchor_reach_px {
+            Some(px) if self.tool == BezierTool::Convert && item.kind == Kind::Anchor => item.at.distance(at) > px / self.pixels_per_point.max(0.01),
+            _ => false,
+        }
+    }
+
     /// What a press on `item` that hit `hit` takes: [`press_target`](Self::press_target), or nothing for a press on an
     /// anchor past the Convert reach ([`anchor_reach_px`](Self::anchor_reach_px)).
     fn item_press_target(&mut self, item: &Item, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
-        let beyond = match self.anchor_reach_px {
-            Some(px) if self.tool == BezierTool::Convert && item.kind == Kind::Anchor => {
-                item.at.distance(start.origin) > px / self.pixels_per_point.max(0.01)
-            }
-            _ => false,
-        };
-        if beyond { Target::Nothing } else { self.press_target(hit, start, mods, paths) }
+        if self.beyond_convert_anchor_reach(item, start.origin) { Target::Nothing } else { self.press_target(hit, start, mods, paths) }
     }
 
     /// Whether the press on `item` is the tool's.
@@ -1287,7 +1290,7 @@ impl<'a> BezierOverlay<'a> {
         let snap = canvas_snap(&cx.env);
         let view = &self.view_of(space);
         let space_held = space.space_held();
-        let mut hovered: Option<(u8, BezierHit, Mods)> = None;
+        let mut hovered: Option<(u8, BezierHit, Mods, bool)> = None;
         let mut pressed = false;
         for item in &scene.items {
             if !self.takes(item) {
@@ -1303,7 +1306,7 @@ impl<'a> BezierOverlay<'a> {
                     Kind::Segment => 0,
                 };
                 if hovered.is_none_or(|(best, ..)| rank > best) {
-                    hovered = Some((rank, item.hit(paths, view, at), press.mods));
+                    hovered = Some((rank, item.hit(paths, view, at), press.mods, self.beyond_convert_anchor_reach(item, at)));
                 }
             }
             if let Some(at) = context_click(&press) {
@@ -1375,7 +1378,7 @@ impl<'a> BezierOverlay<'a> {
         if !pressed && cx.press_slot::<Held>().is_some() {
             *cx.press_slot::<Held>() = None;
         }
-        if let Some((_, hit, mods)) = hovered {
+        if let Some((_, hit, mods, beyond_reach)) = hovered {
             self.report.hover = Some(hit);
             self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
             if let Some(cursor) = tools::hover_cursor(
@@ -1384,7 +1387,7 @@ impl<'a> BezierOverlay<'a> {
                 hit,
                 mods,
                 space.precise(),
-                cx.resolved.enabled && !cx.resolved.read_only,
+                cx.resolved.enabled && !cx.resolved.read_only && !beyond_reach,
                 self.selection,
             ) {
                 cx.cursor(cursor, CursorPriority::Part);
