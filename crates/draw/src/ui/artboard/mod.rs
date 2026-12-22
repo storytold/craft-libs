@@ -19,6 +19,8 @@ mod background;
 pub(crate) mod bar;
 #[cfg(test)]
 pub(crate) mod label_hit_area_tests;
+#[cfg(test)]
+pub(crate) mod label_selected_width_tests;
 pub(crate) mod overlay;
 pub(crate) mod properties;
 #[cfg(test)]
