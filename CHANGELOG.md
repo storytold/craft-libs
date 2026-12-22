@@ -4,16 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-color-ui: a gradient editor of opacity stops alone
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
-- `StopRows::OpacityOnly` gives `GradientEditor` one row of opacity stops and no colour: the stops hang below the ramp
-  with their midpoints above it, the ramp is black at the stops' opacity over the checkerboard, and the selected stop has
-  Opacity, Location and Delete but no Color. The pointer, the keys and the accessible names are those of the opacity row
-  under `Split`. `GradientStops::color` may be empty; nothing shows or edits it. The other layouts are unchanged.
-- `GradientEditorOutput::removal_refused` is true, in every layout, in the pass where a stop released past the tear-off
-  distance or a Delete or Backspace press on a stop was refused because the row is at `StopRules::min`, so the host can
-  say why. The Delete button is disabled there, as before.
-- `stops::remove` no longer underflows when `StopRules::min` is 0 and the row's only stop is removed.
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
@@ -285,6 +281,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-color-ui: a gradient editor of opacity stops alone
+
+- `StopRows::OpacityOnly` gives `GradientEditor` one row of opacity stops and no colour: the stops hang below the ramp
+  with their midpoints above it, the ramp is black at the stops' opacity over the checkerboard, and the selected stop has
+  Opacity, Location and Delete but no Color. The pointer, the keys and the accessible names are those of the opacity row
+  under `Split`. `GradientStops::color` may be empty; nothing shows or edits it. The other layouts are unchanged.
+- `GradientEditorOutput::removal_refused` is true, in every layout, in the pass where a stop released past the tear-off
+  distance or a Delete or Backspace press on a stop was refused because the row is at `StopRules::min`, so the host can
+  say why. The Delete button is disabled there, as before.
+- `stops::remove` no longer underflows when `StopRules::min` is 0 and the row's only stop is removed.
 
 ### craft-draw: Pulled String Mode disables the catch-up options
 
