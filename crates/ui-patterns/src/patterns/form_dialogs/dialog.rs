@@ -1938,8 +1938,19 @@ impl HostedParamDialog {
     /// The rows the user sees, the host's labels and shown states over every tab's rows, and whether the dialog is
     /// read-only.
     fn shown_rows(&self) -> (Vec<Param>, bool) {
-        let mut fields = self.fields.clone();
-        let mut dialog = (self.build)(&mut fields);
+        self.rows_built_on(&mut self.fields.clone())
+    }
+
+    /// [`Self::shown_rows`], keeping what `build` writes to the dialog's own fields, as a pass does.
+    fn shown_rows_mut(&mut self) -> (Vec<Param>, bool) {
+        let mut fields = std::mem::take(&mut self.fields);
+        let shown = self.rows_built_on(&mut fields);
+        self.fields = fields;
+        shown
+    }
+
+    fn rows_built_on(&self, fields: &mut DialogFields) -> (Vec<Param>, bool) {
+        let mut dialog = (self.build)(fields);
         self.rows.apply(&mut dialog);
         let ParamDialog { params, tabs, read_only, .. } = dialog;
         (every_param(params, &tabs).into_owned(), read_only)
@@ -2707,7 +2718,7 @@ impl StackDialog for HostedParamDialog {
     /// Sets the fields on a clone of the values and commits the clone only when every field is accepted. The rows are
     /// those the user sees: the host's labels and shown states over every tab's rows; a read-only dialog refuses all.
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let (params, read_only) = self.shown_rows();
+        let (params, read_only) = self.shown_rows_mut();
         let mut staged = self.fields.clone();
         let mut preview = self.preview_on;
         for (field, value) in fields {

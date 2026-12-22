@@ -1498,6 +1498,41 @@ fn automation_stores_a_number_at_its_rows_decimals() {
     assert_eq!(fields.number("amount"), Some(42.0), "an unchanged radius resets nothing");
 }
 
+// Proposes a name when the destination changes, as a dialog that remembers what it last proposed for does.
+fn destination_dialog<'a>(fields: &'a mut DialogFields, proposed_for: &Cell<&'static str>) -> ParamDialog<'a> {
+    let destination = if fields.text("destination") == Some("new") { "new" } else { "same" };
+    if proposed_for.replace(destination) != destination {
+        fields.set("name", FieldValue::Text(format!("copy for {destination}")));
+    }
+    let destinations = vec![("same".into(), "Same".into()), ("new".into(), "New".into())];
+    let rows = vec![
+        Param::new("destination", "Destination", ParamKind::choice(destinations, Some("same".into()))),
+        Param::new("name", "Name", ParamKind::text("")),
+        Param::new("title", "Title", ParamKind::text("")),
+    ];
+    ParamDialog::new("destination", "Destination", rows).values(Bind::bound(fields))
+}
+
+// Automation keeps what the dialog's build writes while it sets the next field, as a pass keeps it, also before the
+// dialog's first pass.
+#[trial]
+fn automation_keeps_what_the_build_writes_between_fields() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let ctx = fixture.ctx().clone();
+    let proposed_for = Cell::new("same");
+    let dialog = HostedParamDialog::new(&ctx, "destination", DialogFields::new(), move |fields| destination_dialog(fields, &proposed_for));
+    let id = host.borrow_mut().open(dialog);
+    host.borrow_mut().set_json_field(&ctx, id, "destination", json!("new")).expect("the choice takes New");
+    host.borrow_mut().set_json_field(&ctx, id, "title", json!("Card")).expect("the text row takes a title");
+    fixture.settle();
+    let host = host.borrow();
+    let fields = host.get_by_id::<HostedParamDialog>(id).expect("open").fields();
+    assert_eq!(fields.text("name"), Some("copy for new"));
+    assert_eq!(fields.text("title"), Some("Card"));
+}
+
 // With Cancel focused, Enter cancels: the footer's Enter goes to the focused button, not to OK.
 #[trial]
 fn enter_on_a_focused_cancel_cancels_the_form() {
