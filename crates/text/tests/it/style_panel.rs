@@ -278,11 +278,9 @@ fn painted_italics(shapes: &[egui::Shape], label: &str) -> Vec<bool> {
 /// upright, even one called None (photocraft#27595).
 #[trial]
 fn only_the_built_in_style_row_is_italic() {
-    for (kind, first, overridden) in [
-        (TextStyleKind::Character, "None", false),
-        (TextStyleKind::Character, "None", true),
-        (TextStyleKind::Paragraph, "Basic Paragraph", false),
-    ] {
+    for (kind, first, overridden) in
+        [(TextStyleKind::Character, "None", false), (TextStyleKind::Character, "None", true), (TextStyleKind::Paragraph, "Basic Paragraph", false)]
+    {
         let mut selection = Selection::<u64>::default();
         let mut fixture = Fixture::new(move |ui| {
             let rows = [TextStyleRow::new(0, first), TextStyleRow::new(1, "None"), TextStyleRow::new(2, "Emphasis")];
