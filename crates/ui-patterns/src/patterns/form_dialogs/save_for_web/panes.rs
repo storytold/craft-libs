@@ -1,7 +1,8 @@
 //! The panes of Save for Web: the view tabs, the animation row, the zoom row and the preview panes with their captions.
 
+use super::options::color_table_name;
 use super::{
-    Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
+    Animation, Dither, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
     download_seconds, four_up_variants,
 };
 use crate::buttons::Button;
@@ -201,12 +202,14 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
 
 /// One pane with its two caption lines.
 fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usize, reported: &mut Reported) {
-    let (first, second) = captions(panes, pane);
-    let name = Label::from(panes.words.pane_name.fill(&[
-        ("pane", pane_title(panes.words, pane).as_str()),
-        ("first", first.as_str()),
-        ("second", second.as_str()),
-    ]));
+    let (first, second) = captions(panes, live, pane);
+    let name = Label::from(match pane {
+        // The Original's first line already starts with the pane's title.
+        WebPane::Original => panes.words.original_pane_name.fill(&[("first", first.as_str()), ("second", second.as_str())]),
+        WebPane::Encoded(_) => {
+            panes.words.pane_name.fill(&[("pane", pane_title(panes.words, pane).as_str()), ("first", first.as_str()), ("second", second.as_str())])
+        }
+    });
     let state = state_of(panes, pane);
     // Among four panes the one whose settings are the dialog's (Optimized, which a click on an alternative adopts into)
     // is outlined; Original never is, though a click selects it.
@@ -314,26 +317,28 @@ fn state_of(panes: &Panes<'_>, pane: WebPane) -> PreviewState {
     }
 }
 
-/// The pane's two caption lines: format, size and proxy mark; download time and colour count.
-fn captions(panes: &Panes<'_>, pane: WebPane) -> (String, String) {
+/// The pane's two caption lines. Original: its name, then its uncompressed size. An encoded pane: the format, the
+/// size and the proxy mark, then the download time and the settings summary. The summary is of the dialog's settings,
+/// so it is left out while the encode shown was made with earlier ones: its revision is an earlier one, or the host
+/// changed the settings since the last pass and the revision moves only at the end of this one.
+fn captions(panes: &Panes<'_>, live: &Live, pane: WebPane) -> (String, String) {
     let words = panes.words;
     match pane {
         WebPane::Original => {
-            let second = words.original_caption.fill(&[
-                ("name", panes.name),
-                ("width", panes.size.width.to_string().as_str()),
-                ("height", panes.size.height.to_string().as_str()),
-            ]);
-            (words.original.as_str().to_owned(), second)
+            let first = words.original_named.fill(&[("name", panes.name)]);
+            // Three bytes a pixel: the size of the document as 8-bit RGB.
+            let bytes = (u64::from(panes.size.width) * u64::from(panes.size.height)).saturating_mul(3);
+            (first, pane_size(words, panes.units, bytes))
         }
         WebPane::Encoded(index) => {
             let Some(variant) = panes.pictures.variants.get(index).and_then(Option::as_ref) else {
                 return (words.pane_pending.as_str().to_owned(), String::new());
             };
-            let format = pane_format(panes.options, index);
-            let mut first = words
-                .encoded_caption
-                .fill(&[("format", format.extension().to_uppercase().as_str()), ("size", panes.units.file_size(variant.bytes).as_str())]);
+            let settings = pane_options(panes.options, index);
+            let mut first = words.encoded_caption.fill(&[
+                ("format", settings.format.extension().to_uppercase().as_str()),
+                ("size", pane_size(words, panes.units, variant.bytes).as_str()),
+            ]);
             if variant.proxy {
                 first.push_str(words.proxy.as_str());
             }
@@ -341,18 +346,63 @@ fn captions(panes: &Panes<'_>, pane: WebPane) -> (String, String) {
                 ("seconds", download_seconds(variant.bytes, panes.speed).to_string().as_str()),
                 ("speed", speed_label(words, panes.units, panes.speed).as_str()),
             ]);
-            if let (Some(colors), true) = (variant.colors, format.indexed()) {
-                second.push_str(&words.color_count.fill(&[("count", colors.to_string().as_str())]));
+            let asked = live.preview_options.as_ref().is_none_or(|asked| asked == panes.options);
+            if variant.revision == live.revision && asked {
+                for part in summary(words, &settings, variant.colors) {
+                    second.push_str(words.summary_join.as_str());
+                    second.push_str(&part);
+                }
             }
             (first, second)
         }
     }
 }
 
-/// The format the encoded pane `index` is encoded in.
-fn pane_format(options: &SaveForWebOptions, index: usize) -> WebFormat {
+/// A size as the captions write it: in bytes below 1 K, in K of 1024 bytes with three decimals below 10 K and with one
+/// decimal up to the last size that rounds below 1024 K, and larger sizes in the shared file-size words.
+fn pane_size(words: &SaveForWebWords, units: &Units, bytes: u64) -> String {
+    const K: u64 = 1024;
+    let decimals = match bytes {
+        0..K => return units.file_size(bytes),
+        K..10240 => 3,
+        // 1_048_525 bytes would round to 1024.0 K.
+        10240..1_048_525 => 1,
+        _ => return units.file_size(bytes),
+    };
+    words.size_k.fill(&[("n", units.number_ungrouped(bytes as f64 / K as f64, decimals..=decimals).as_str())])
+}
+
+/// The settings summary of an encode with `settings` and `colors` palette colours: for GIF and PNG-8 the diffusion
+/// dither amount, the palette method and the colour count (with the Lossy amount of a lossy GIF); for JPEG the quality.
+fn summary(words: &SaveForWebWords, settings: &SaveForWebOptions, colors: Option<u16>) -> Vec<String> {
+    let mut parts = Vec::new();
+    match settings.format {
+        WebFormat::Gif | WebFormat::Png8 => {
+            if settings.dither == Dither::Diffusion {
+                parts.push(words.dither_summary.fill(&[("n", settings.dither_amount.to_string().as_str())]));
+            }
+            let table = color_table_name(words, settings.color_table);
+            parts.push(words.palette_summary.fill(&[("name", table.as_str())]));
+            let lossy = (settings.format == WebFormat::Gif && settings.lossy > 0).then(|| settings.lossy.to_string());
+            match (colors.map(|colors| colors.to_string()), lossy) {
+                (Some(count), Some(lossy)) => {
+                    parts.push(words.colors_lossy_summary.fill(&[("count", count.as_str()), ("lossy", lossy.as_str())]));
+                }
+                (Some(count), None) => parts.push(words.colors_summary.fill(&[("count", count.as_str())])),
+                (None, Some(lossy)) => parts.push(words.lossy_summary.fill(&[("lossy", lossy.as_str())])),
+                (None, None) => {}
+            }
+        }
+        WebFormat::Jpeg => parts.push(words.quality_summary.fill(&[("n", settings.quality.to_string().as_str())])),
+        _ => {}
+    }
+    parts
+}
+
+/// The settings the encoded pane `index` is encoded with.
+fn pane_options(options: &SaveForWebOptions, index: usize) -> SaveForWebOptions {
     match index {
-        0 => options.format,
-        _ => four_up_variants(options)[(index - 1).min(1)].format,
+        0 => options.clone(),
+        _ => four_up_variants(options).into_iter().nth((index - 1).min(1)).unwrap_or_else(|| options.clone()),
     }
 }
