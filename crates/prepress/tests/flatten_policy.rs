@@ -619,6 +619,8 @@ fn a_spot_that_hides_the_art_under_it_in_its_group_is_no_overlap() {
         vec![with(halves(5), 0.5, false, false)],
         vec![with(halves(5), 0.5, true, true)],
         vec![with(faint_top, 1.0, true, true)],
+        // The group on top shows nothing.
+        vec![halves(5).remove(1), group(0.0, false, vec![halves(4).remove(0)])],
     ];
     let source = drawn(&inks, &pages);
     let (out, report) = flattened(&source, overlaps_to_process());

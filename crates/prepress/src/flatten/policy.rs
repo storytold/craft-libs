@@ -213,7 +213,7 @@ pub(super) struct Leaf {
     pub fades: bool,
     /// The inks it puts on the page somewhere.
     pub inks: BTreeSet<InkId>,
-    /// Nothing under it shows.
+    /// Nothing under it in its group shows.
     pub hides: bool,
 }
 
@@ -262,7 +262,7 @@ impl Leaf {
                 stops.iter().for_each(|(_, color)| color_inks(color, set, &mut inks));
             }
         }
-        Self { reach: Reach { gradient, image: false, soft_mask: masked.any }, fades: masked.fades, inks, hides: !masked.any && !overprint.fill }
+        Self { reach: Reach { gradient, image: false, soft_mask: masked.any }, fades: masked.fades, inks, hides: !overprint.fill }
     }
 
     pub fn image(im: &ImageItem, masked: Masked, set: &InkSet, notes: &PageNotes) -> Self {
@@ -275,7 +275,7 @@ impl Leaf {
         // A shading's alpha is the shape it paints; a placed image's is a soft mask.
         let reach = Reach { gradient: shading, image: !shading, soft_mask: masked.any || (im.smask.is_some() && !shading) };
         let fades = masked.fades || im.smask.as_ref().is_some_and(|a| notes.is_fading(a));
-        Self { reach, fades, inks, hides: !masked.any && im.smask.is_none() && !im.overprint.fill }
+        Self { reach, fades, inks, hides: im.smask.is_none() && !im.overprint.fill }
     }
 
     pub fn join(&mut self, other: &Self) {
