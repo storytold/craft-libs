@@ -589,15 +589,17 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let name = name.map_or(Label::Empty, Label::Shared);
         let bar_name = cx.words::<RailWords>().tear_off.clone();
         let layer = menu::layer(false).place(Place::anchored(Anchor::Response, self.opens, Align::Start));
-        // The rows show their tools' icons at the size of the rail they open from.
-        let icon_scale = MenuIconScale::new(cx.env.get::<RailDensity>().percent());
+        // The rows show their tools' icons at the size of a scaled rail they open from, else at the scope's own.
+        let percent = cx.env.get::<RailDensity>().percent();
         // PLAN: dp.T2 asks the flyout to bring `reveal_row` into view, but a menu row has no reveal request of its own
         // (`MenuItem` calls no `Focus::reveal`); the rows show from the top, which holds a tool group in every window
         // the rail fits. Owner of the menu rows: ui-widgets.
         let shown_rows = ui.show(popup, layer, |ui, _| {
             let row = Row::new().show(ui, |ui, _| {
                 let scaled = |overrides: &mut Overrides| {
-                    overrides.values.set(icon_scale);
+                    if percent != 100 {
+                        overrides.values.set(MenuIconScale::new(percent));
+                    }
                 };
                 let menu = Menu::inline(name.clone());
                 let rows = with_env(ui, scaled, |ui| {

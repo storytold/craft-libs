@@ -12,6 +12,7 @@ use crate::contract::ShowContainer as _;
 use crate::contract::Tracked;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout_components::Stack;
+use crate::menu::MenuIconScale;
 use crate::runtime::env::ThemeScope;
 use crate::style::StyleCx;
 use crate::testing::pointer::secondary;
@@ -173,6 +174,45 @@ fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
         assert_eq!(base.scaled(0).percent(), *RailDensity::PERCENT.start());
         assert_eq!(base.scaled(u16::MAX).percent(), *RailDensity::PERCENT.end());
     }
+}
+
+/// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
+/// click on it is reported once.
+#[trial]
+fn a_scaled_rails_edit_toolbar_button_keeps_its_size_while_edited() {
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        let clicks = Rc::new(Cell::new(0_usize));
+        let seen = Rc::clone(&clicks);
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = ToolRail::new("Tools", &slots, &0, &last).density(base.scaled(150)).edit_toolbar("Edit Toolbar").editing();
+            let out = rail.show_rail(ui, |_, _| {});
+            seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+        });
+        fixture.room(Vec2::new(200.0, 800.0)).settle();
+        let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
+        assert!((edit.size() - tool.size()).length() < 0.1, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
+        fixture.click_at(edit.center()).settle();
+        assert_eq!(clicks.get(), 1, "{base:?}: the click is reported once");
+    }
+}
+
+/// The rows of a flyout under an unscaled rail follow the icon scale its scope sets, as the scope's other menus do.
+#[trial]
+fn an_unscaled_rails_flyout_rows_keep_the_scopes_icon_scale() {
+    let row = |scale: MenuIconScale| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[1, 2]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &1, &last).show_rail(ui, |_, _| {});
+        });
+        fixture.root_value(scale).room(Vec2::new(400.0, 400.0)).settle();
+        let button = rect(&fixture, "Brush").center();
+        fixture.frame(vec![secondary(button, true), secondary(button, false)]);
+        fixture.settle();
+        rect(&fixture, "Pencil").height()
+    };
+    let (regular, large) = (row(MenuIconScale::default()), row(MenuIconScale::new(200)));
+    assert!(large > regular, "the row follows the scope's icon scale: {large} against {regular}");
 }
 
 /// The rows of a slot's flyout grow with the rail they open from: their larger icons make them higher.

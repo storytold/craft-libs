@@ -71,7 +71,10 @@ impl RailDensity {
 
     /// This density with its buttons at `percent` of their unscaled side: 100 is the unscaled density. The gaps between
     /// the buttons and the rail's padding keep their size, and the rows of a slot's flyout take their icons at the same
-    /// percentage. The app sizes the glyph on the buttons itself.
+    /// percentage. At 100 those rows keep the icon scale of the scope they are in ([`MenuIconScale`]). The app sizes the
+    /// glyph on the buttons itself.
+    ///
+    /// [`MenuIconScale`]: crate::menu::MenuIconScale
     #[must_use]
     pub fn scaled(self, percent: u16) -> RailDensity {
         let dense = self.is_dense();
@@ -636,12 +639,18 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             }
                                             // While the toolbar is edited the cell stays the plain Edit Toolbar button.
                                             None if editing => {
-                                                let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
-                                                edit_toolbar = Some(more.response.id);
-                                                if !crate::runtime::measure::active(ui.ctx()) {
-                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                // On a scaled rail it keeps the scaled cell's size, as a slot without a flyout.
+                                                let response = if Env::of(ui).get::<RailDensity>().percent() == 100 {
+                                                    IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui).response
                                                 } else {
-                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                    let more = FlyoutButton::<T>::new(&[], current).id_salt("edit-toolbar");
+                                                    more.label(label).idle_icon(icon).show(ui).response
+                                                };
+                                                edit_toolbar = Some(response.id);
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(response));
                                                 }
                                             }
                                             // Without extra tools the cell is a slot of its own (photocraft#17831): a click reports
