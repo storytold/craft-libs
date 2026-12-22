@@ -869,8 +869,9 @@ fn read_until_end(
         if now >= end || now >= stall_deadline {
             return Ok(None);
         }
-        match read_pipe_available(fd, &mut out, &mut buf, limit)? {
+        match read_pipe_available(fd, &mut out, &mut buf, limit, end)? {
             PipeRead::Done => return Ok(Some(out)),
+            PipeRead::TimedOut => return Ok(None),
             PipeRead::Progress => stall_deadline = Instant::now() + stall,
             PipeRead::WouldBlock => {}
         }
@@ -880,17 +881,27 @@ fn read_until_end(
 
 enum PipeRead {
     Done,
+    TimedOut,
     Progress,
     WouldBlock,
 }
 
-fn read_pipe_available(fd: std::os::fd::BorrowedFd<'_>, out: &mut Vec<u8>, buf: &mut [u8; READ_CHUNK], limit: u64) -> Result<PipeRead, ReadError> {
+fn read_pipe_available(
+    fd: std::os::fd::BorrowedFd<'_>,
+    out: &mut Vec<u8>,
+    buf: &mut [u8; READ_CHUNK],
+    limit: u64,
+    end: Instant,
+) -> Result<PipeRead, ReadError> {
     let mut progressed = false;
     loop {
+        if Instant::now() >= end {
+            return Ok(PipeRead::TimedOut);
+        }
         let remaining = limit.saturating_sub(out.len() as u64);
         let max_read = remaining.saturating_add(1).min(buf.len() as u64) as usize;
         match rustix::io::read(fd, &mut buf[..max_read]) {
-            Ok(0) => return Ok(PipeRead::Done),
+            Ok(0) => return Ok(if Instant::now() < end { PipeRead::Done } else { PipeRead::TimedOut }),
             Ok(n) => {
                 progressed = true;
                 out.extend_from_slice(&buf[..n]);
