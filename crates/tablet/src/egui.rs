@@ -574,7 +574,7 @@ fn add_places(
     held: &mut [bool; BUTTONS.len()],
     last: &mut Option<(f64, f64)>,
 ) -> Vec<crate::pen_path::Place> {
-    use crate::pen_path::{SAME_PLACE, first_touch, nearest};
+    use crate::pen_path::{SAME_PLACE, first_touch, nearest, this_stroke};
     let mut moves = moves;
     let mut out = Vec::with_capacity(events.len());
     let screen = |pos: egui::Pos2, origin: (i32, i32)| (f64::from(pos.x * ppp) + f64::from(origin.0), f64::from(pos.y * ppp) + f64::from(origin.1));
@@ -590,7 +590,14 @@ fn add_places(
                 if let Some(origin) = origin {
                     let at = screen(pos, origin);
                     // A press that starts a stroke is where the pen first touched there, not a later visit or its lift.
-                    let found = if pressed && !down { first_touch(&places, at).or_else(|| nearest(&places, at)) } else { nearest(&places, at) };
+                    // A button during a stroke is in that stroke, not a later one that came back to the same place.
+                    let found = if pressed && !down {
+                        first_touch(&places, at).or_else(|| nearest(&places, at))
+                    } else if down {
+                        nearest(&places[..this_stroke(&places)], at)
+                    } else {
+                        nearest(&places, at)
+                    };
                     if let Some(nr) = found {
                         let used: Vec<_> = places.drain(..=nr).collect();
                         // A stroke under way draws the pen's places up to the button; before a stroke's press they are
@@ -636,8 +643,8 @@ fn add_places(
                     moves = &moves[nr + 1..];
                     origin = Some(here);
                     // With no button held, a move is a hover: it can only pass the hover before a stroke's first touch,
-                    // which the stroke's press is to find.
-                    let reach = if down { places.len() } else { places.iter().position(|p| p.contact).unwrap_or(places.len()) };
+                    // which the stroke's press is to find. A stroke's move is in that stroke.
+                    let reach = if down { this_stroke(&places) } else { places.iter().position(|p| p.contact).unwrap_or(places.len()) };
                     if let Some(nr) = nearest(&places[..reach], screen(pos, here)) {
                         let used: Vec<_> = places.drain(..=nr).collect();
                         if down && let Some((place, before)) = used.split_last() {
@@ -1551,6 +1558,34 @@ mod reading_tests {
         let (down, rest) = places_for(&[window_move(30, 30)], places, None, &mut events, false);
         assert!(!down && rest.is_empty());
         assert_eq!(client(&events), [Some((300, 300)), None, Some((360, 330)), Some((400, 350)), None]);
+    }
+
+    /// Two quick strokes in one late frame, the second over the first one's start: each keeps its own places.
+    #[test]
+    fn two_strokes_in_one_frame_keep_their_own_places() {
+        let places = vec![
+            place(30.0, 30.0, true),
+            place(40.0, 35.0, true),
+            place(50.0, 40.0, true),
+            place(50.0, 40.0, false),
+            place(30.0, 30.0, true),
+            place(40.0, 35.0, true),
+            place(60.0, 45.0, true),
+            place(60.0, 45.0, false),
+        ];
+        let mut events = vec![
+            button(30.0, 30.0, true),
+            moved(40.0, 35.0),
+            button(50.0, 40.0, false),
+            button(30.0, 30.0, true),
+            moved(40.0, 35.0),
+            button(60.0, 45.0, false),
+        ];
+        let moves = [window_move(40, 35), window_move(40, 35)];
+        let (down, rest) = places_for(&moves, places, Some(ORIGIN), &mut events, false);
+        assert!(!down && rest.is_empty());
+        assert_eq!(client(&events), [None, Some((400, 350)), Some((500, 400)), None, None, Some((400, 350)), Some((600, 450)), None]);
+        assert_eq!(button_places(&events), [(300, 300), (500, 400), (300, 300), (600, 450)]);
     }
 
     /// A barrel button pressed and let go during a stroke does not end it.

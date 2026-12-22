@@ -98,6 +98,14 @@ pub(crate) fn first_touch(places: &[Place], at: (f64, f64)) -> Option<usize> {
     places.iter().position(|place| place.contact && (place.at.0 - at.0).hypot(place.at.1 - at.1) <= SAME_PLACE)
 }
 
+/// How many of `places` a stroke under way can use: its touches, its lift and any hover after it, up to where the pen
+/// next touches, which is a later stroke's.
+#[cfg(feature = "egui")]
+pub(crate) fn this_stroke(places: &[Place]) -> usize {
+    let lift = places.iter().position(|place| !place.contact).unwrap_or(places.len());
+    places[lift..].iter().position(|place| place.contact).map_or(places.len(), |nr| lift + nr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
