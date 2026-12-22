@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::Fill;
 use crate::table::Table;
-use crate::{Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, walk};
+use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, walk};
 use craft_drawingml::Xfrm;
 
 use craft_drawingml::write::{self as dml, emu, emu_pos};
@@ -185,12 +185,11 @@ fn nv_pr(w: &mut Writer, x: &mut Exp, o: &mut Out, s: &Shape) {
 
 /// Locking attributes. Lock writes the full set PowerPoint writes for the element's kind (and
 /// reads back as locked): see `read::shapes::is_locked`.
-/// `aspect`: also `noChangeAspect` (pictures).
-fn locks(w: &mut Writer, tag: &str, s: &Shape, aspect: bool) {
-    if !aspect && s.ph.is_none() && !s.locked {
+fn locks(w: &mut Writer, tag: &str, s: &Shape, aspect: Option<bool>) {
+    if aspect.is_none() && s.ph.is_none() && !s.locked {
         return;
     }
-    let a = A::new().t("noChangeAspect", aspect).t("noGrp", s.ph.is_some() || s.locked);
+    let a = A::new().b("noChangeAspect", aspect).t("noGrp", s.ph.is_some() || s.locked);
     let a = match tag {
         "a:grpSpLocks" => a.t("noUngrp", s.locked).t("noRot", s.locked).t("noMove", s.locked).t("noResize", s.locked),
         _ => {
@@ -206,6 +205,23 @@ fn locks(w: &mut Writer, tag: &str, s: &Shape, aspect: bool) {
         }
     };
     w.tag(tag).list(a).empty();
+}
+
+/// The `noChangeAspect` of a shape that has no default: written only when set explicitly.
+fn explicit_aspect(s: &Shape) -> Option<bool> {
+    match s.aspect_lock {
+        Some(AspectLock::Explicit(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// The `noChangeAspect` of a picture or media shape: locked unless the shape says otherwise.
+fn picture_aspect(s: &Shape) -> Option<bool> {
+    match s.aspect_lock {
+        None => Some(true),
+        Some(AspectLock::Omitted) => None,
+        Some(AspectLock::Explicit(value)) => Some(value),
+    }
 }
 
 fn style(w: &mut Writer, st: &ShapeStyle) {
@@ -299,7 +315,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             w.open("p:nvPicPr", &[]);
             cnvpr(w, x, o, id, s);
             w.open("p:cNvPicPr", &[]);
-            locks(w, "a:picLocks", s, true);
+            locks(w, "a:picLocks", s, picture_aspect(s));
             w.close();
             nv_pr(w, x, o, s);
             w.close();
@@ -325,7 +341,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             w.open("p:nvGrpSpPr", &[]);
             cnvpr(w, x, o, id, s);
             w.open("p:cNvGrpSpPr", &[]);
-            locks(w, "a:grpSpLocks", s, false);
+            locks(w, "a:grpSpLocks", s, explicit_aspect(s));
             w.close();
             nv_pr(w, x, o, s);
             w.close();
@@ -362,11 +378,12 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             cnvpr(w, x, o, id, s);
             let st = start.and_then(|(sid, site)| cx.ids.get(sid).map(|i| (i, site)));
             let en = end.and_then(|(sid, site)| cx.ids.get(sid).map(|i| (i, site)));
-            if st.is_none() && en.is_none() && !s.locked {
+            let aspect = explicit_aspect(s);
+            if st.is_none() && en.is_none() && !s.locked && aspect.is_none() {
                 w.empty("p:cNvCxnSpPr", &[]);
             } else {
                 w.open("p:cNvCxnSpPr", &[]);
-                locks(w, "a:cxnSpLocks", s, false);
+                locks(w, "a:cxnSpLocks", s, aspect);
                 if let Some((i, site)) = st {
                     w.tag("a:stCxn").attr("id", i).attr("idx", site).empty();
                 }
@@ -656,10 +673,10 @@ fn sp(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, math: bool) 
     if s.text_box {
         cnv = cnv.a("txBox", "1");
     }
-    let lock = s.ph.is_some() || s.locked;
-    if lock {
+    let aspect = explicit_aspect(s);
+    if aspect.is_some() || s.ph.is_some() || s.locked {
         w.tag("p:cNvSpPr").list(cnv).open();
-        locks(w, "a:spLocks", s, false);
+        locks(w, "a:spLocks", s, aspect);
         w.close();
     } else {
         w.tag("p:cNvSpPr").list(cnv).empty();
@@ -700,6 +717,7 @@ fn frame_open(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     w.open("p:cNvGraphicFramePr", &[]);
     w.tag("a:graphicFrameLocks")
         .attr("noGrp", "1")
+        .attr_opt("noChangeAspect", explicit_aspect(s).map(u8::from))
         .attr_opt("noDrilldown", (s.locked).then_some(1))
         .attr_opt("noMove", (s.locked).then_some(1))
         .attr_opt("noResize", (s.locked).then_some(1))
@@ -817,7 +835,9 @@ fn media(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, m: &crate
     }
     cnvpr(w, x, o, id, &s2);
     w.open("p:cNvPicPr", &[]);
-    w.tag("a:picLocks").attr("noChangeAspect", "1").empty();
+    if let Some(aspect) = picture_aspect(s) {
+        w.tag("a:picLocks").attr("noChangeAspect", u8::from(aspect)).empty();
+    }
     w.close();
     w.open("p:nvPr", &[]);
     if let Some(ph) = &s.ph {
@@ -932,7 +952,9 @@ fn shape_with_id(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Sha
         w.open("p:nvPicPr", &[]);
         cnvpr(w, x, o, id, s);
         w.open("p:cNvPicPr", &[]);
-        w.tag("a:picLocks").attr("noChangeAspect", "1").empty();
+        if let Some(aspect) = picture_aspect(s) {
+            w.tag("a:picLocks").attr("noChangeAspect", u8::from(aspect)).empty();
+        }
         w.close();
         w.empty("p:nvPr", &[]);
         w.close();

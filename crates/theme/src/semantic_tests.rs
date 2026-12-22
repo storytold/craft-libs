@@ -15,6 +15,9 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         id: ThemeId::parse(id).unwrap(),
         name: id.to_owned(),
         version: 1,
+        based_on: None,
+        author: None,
+        description: None,
         seeds: Seeds {
             neutral: hex(neutral),
             accent: hex(accent),
@@ -27,6 +30,7 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         high_contrast: ModePins::default(),
         contrast_intent: ContrastIntent::Standard,
         icon_pack: None,
+        app_icons: None,
         apps: BTreeMap::new(),
     }
 }
@@ -115,8 +119,8 @@ pub(super) fn over(fg: Rgba, bg: Rgba) -> Rgba {
     Rgba::rgb(ch(0), ch(1), ch(2))
 }
 
-const TEXT_BGS: [T; 7] =
-    [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken, T::StateHover, T::StatePressed];
+const TEXT_BGS: [T; 8] =
+    [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceTitle, T::StateHover, T::StatePressed];
 const CONTROL_BGS: [T; 3] = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken];
 
 /// The §3 pairs, written out independently of the pass's own table: (fg, bg, standard, high).
@@ -129,20 +133,26 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p.push((T::TextOnInverse, T::SurfaceInverse, 4.5, 7.0));
     p.extend(CONTROL_BGS.map(|bg| (T::AccentText, bg, 4.5, 7.0)));
     p.push((T::AccentOnSoft, T::AccentSoft, 4.5, 7.0));
-    p.extend([T::AccentSolid, T::AccentHover, T::AccentPressed].map(|bg| (T::TextOnAccent, bg, 4.5, 7.0)));
-    p.extend([T::AccentStrong, T::AccentStrongHover, T::AccentStrongPressed].map(|bg| (T::TextOnStrong, bg, 4.5, 7.0)));
+    // The check, dash and dot marks are graphics: the non-text minimum.
+    p.extend([T::AccentIndicator, T::AccentIndicatorHover, T::AccentIndicatorPressed].map(|bg| (T::TextOnAccentIndicator, bg, 3.0, 4.5)));
+    p.extend([T::AccentFill, T::AccentFillHover, T::AccentFillPressed].map(|bg| (T::TextOnAccentFill, bg, 4.5, 7.0)));
     for (fg, bg, solids) in [
-        (T::StatusGoodFg, T::StatusGoodBg, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
-        (T::StatusWarnFg, T::StatusWarnBg, [T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed]),
-        (T::StatusBadFg, T::StatusBadBg, [T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed]),
-        (T::StatusInfoFg, T::StatusInfoBg, [T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed]),
+        (T::StatusGoodText, T::StatusGoodSoft, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
+        (T::StatusWarnText, T::StatusWarnSoft, [T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed]),
+        (T::StatusBadText, T::StatusBadSoft, [T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed]),
+        (T::StatusInfoText, T::StatusInfoSoft, [T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed]),
     ] {
         p.extend([T::SurfacePanel, T::SurfaceRaised, bg].map(|b| (fg, b, 4.5, 7.0)));
         p.extend(solids.map(|solid| (T::TextOnStatus, solid, 4.5, 7.0)));
     }
     p.extend([T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::LineFocus, bg, 3.0, 4.5)));
-    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentSolid, bg, 3.0, 4.5)));
+    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentIndicator, bg, 3.0, 4.5)));
     p
+}
+
+/// The colour `bg` presents: a translucent fill over `surface.panel`, as the contrast pass measures it.
+fn presented(t: &crate::Tokens, bg: T) -> Rgba {
+    over(t.color(bg), t.color(T::SurfacePanel))
 }
 
 fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
@@ -150,7 +160,7 @@ fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     let high = contrast == Contrast::High;
     for (fg, bg, std, hi) in spec_pairs() {
         let min = if high { hi } else { std };
-        let ratio = contrast_ratio(t.color(fg), t.color(bg));
+        let ratio = contrast_ratio(t.color(fg), presented(t, bg));
         assert!(ratio >= min, "{name} {contrast:?}: {} on {} is {ratio:.2}, needs {min}", fg.path(), bg.path());
     }
     let min = if high { 4.5 } else { 3.0 };
@@ -161,6 +171,19 @@ fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     }
     let ratio = contrast_ratio(t.color(T::OverlayHandleStroke), t.color(T::OverlayHandleFill));
     assert!(ratio >= min, "{name} {contrast:?}: overlay.handle_stroke on overlay.handle_fill is {ratio:.2}");
+}
+
+/// Every ink the variant table draws on a fill is a pair of the contrast pass at the text minimum, so the pass corrects
+/// it like any other text. A pair counts in either order: the neutral solid's panel-coloured text on the muted fill is
+/// the muted text on the panel.
+#[test]
+fn every_variant_pair_is_a_contrast_pair() {
+    use crate::values::{Bg, RULES, TEXT_MIN};
+    let measured =
+        |fg: T, bg: T| RULES.iter().any(|rule| (rule.standard, rule.high) == TEXT_MIN && rule.fgs.contains(&fg) && rule.bgs.contains(&Bg::Token(bg)));
+    for (ink, fill) in crate::variant::variant_pairs() {
+        assert!(measured(ink, fill) || measured(fill, ink), "{} on {} has no contrast rule", ink.path(), fill.path());
+    }
 }
 
 #[test]
@@ -177,6 +200,72 @@ fn samples_resolve_and_derived_tokens_meet_every_minimum() {
                 assert!(r.warnings.is_empty(), "{} {a:?}: {:?}", def.name, r.warnings);
             }
             assert_meets_spec(&def.name, &r, a.contrast);
+        }
+    }
+}
+
+#[test]
+fn builtin_app_sections_meet_every_minimum() {
+    use crate::values::ControlDerivation;
+
+    for def in crate::builtins() {
+        for app_id in def.apps.keys() {
+            let controls = ControlDerivation::for_app(def, Some(app_id));
+            for a in appearances() {
+                let (r, steps) = resolve::resolve_with_steps(def, a, Some(app_id), &AppSizes::default());
+                let name = format!("{} / {} / {a:?}", def.name, app_id.as_str());
+                let t = &r.tokens;
+                if controls == ControlDerivation::Distinct || a.contrast == Contrast::High {
+                    assert_meets_spec(&name, &r, a.contrast);
+                    assert!(r.warnings.is_empty(), "{name}: {:?}", r.warnings);
+                } else {
+                    // Only a reported failure of this pinned foreground on this background is preserved.
+                    let preserved = |fg, bg| {
+                        controls == ControlDerivation::Preserve
+                            && a.contrast == Contrast::Standard
+                            && steps.color.pins.contains_key(&fg)
+                            && r.warnings.iter().any(|warning| warning.fg == fg && warning.bg == bg)
+                    };
+                    let check = |fg, bg, minimum| {
+                        let ratio = contrast_ratio(t.color(fg), presented(t, bg));
+                        assert!(ratio >= minimum || preserved(fg, bg), "{name}: {fg:?} on {bg:?} is {ratio}, needs {minimum}");
+                    };
+                    for (fg, bg, standard, _) in spec_pairs() {
+                        check(fg, bg, standard);
+                    }
+                    // PLAN: Preserve has no standard handle minimum; Distinct supplies the 3:1 requirement.
+                    let handle = steps
+                        .color
+                        .pairs
+                        .iter()
+                        .find(|pair| pair.fg == T::OverlayHandleStroke && pair.bg == T::OverlayHandleFill)
+                        .expect("the handle boundary has a contrast rule");
+                    check(handle.fg, handle.bg, handle.minimum);
+                    for backdrop in [Rgba::BLACK, Rgba::WHITE] {
+                        assert!(contrast_ratio(t.color(T::OverlayStroke), over(t.color(T::OverlayHalo), backdrop)) >= 3.0, "{name}: overlay halo");
+                    }
+                    for pair in &steps.color.pairs {
+                        assert!(pair.passes() || preserved(pair.fg, pair.bg), "{name}: {pair:?}");
+                    }
+                }
+
+                if controls == ControlDerivation::Distinct {
+                    for bg in [T::SurfacePanel, T::SurfaceRaised] {
+                        assert!(
+                            contrast_ratio(t.color(T::LineControlEdge), t.color(bg)) >= 3.0,
+                            "{name}: the control edge identifies its boundary on {bg:?}"
+                        );
+                    }
+                    let pins = &def.apps[app_id].pins.get(r.variant_used).colors;
+                    if pins.contains_key(&T::StateHover) || pins.contains_key(&T::StatePressed) {
+                        let rest = t.color(T::SurfaceControl);
+                        let hover = contrast_ratio(rest, t.color(T::StateHover));
+                        let pressed = contrast_ratio(rest, t.color(T::StatePressed));
+                        assert!(hover > 1.0, "{name}: hover differs from rest");
+                        assert!(pressed > hover, "{name}: pressed lies farther from rest than hover");
+                    }
+                }
+            }
         }
     }
 }
