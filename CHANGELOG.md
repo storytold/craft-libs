@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-material-graph: pattern repeats much closer together than the pattern is wide
+
+- A pattern whose repeat box is so small that one pattern would need more than 4,294,967,296 samples of its own
+  overlapping repeats is an error. A short graph could make evaluation run for hours.
+- Drawing over a window or a repeat box samples only the repeats that reach a pixel, and looks at the cancel flag while
+  it goes through them, not only once a row.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
