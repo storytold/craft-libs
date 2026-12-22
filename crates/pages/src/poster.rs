@@ -64,6 +64,21 @@ impl PosterGrid {
         Ok(Self { columns, rows, first: [x, y], step })
     }
 
+    /// Cover an artwork as [`PosterGrid::new`] does from its top-left corner, with the same number of
+    /// tiles but with their overlap lengthened so that the last column and row end at the artwork's
+    /// right and bottom edges. `overlap` is the least overlap. Each direction gets its own: the
+    /// tile's side less the distance between two neighbours' offsets. A direction with one tile
+    /// keeps it at the artwork's edge.
+    pub fn justified(extent: [f64; 2], tile: [f64; 2], overlap: f64, limit: usize) -> Result<Self, PosterError> {
+        let mut grid = Self::new(extent, tile, overlap, None, limit)?;
+        for (axis, count) in [grid.columns, grid.rows].into_iter().enumerate() {
+            if count > 1 {
+                grid.step[axis] = (extent[axis] - tile[axis]) / (count - 1) as f64;
+            }
+        }
+        Ok(grid)
+    }
+
     /// The left and top of the tile at this column and row, counted from zero.
     pub fn offset(&self, column: usize, row: usize) -> [f64; 2] {
         [self.first[0] + column as f64 * self.step[0], self.first[1] + row as f64 * self.step[1]]
@@ -86,6 +101,35 @@ pub(crate) mod tests {
             assert_eq!(grid.offset(0, 0), [-45.0, 0.0]);
             assert_eq!(grid.offset(3, 1), [225.0, 90.0]);
         }
+    }
+
+    #[trial]
+    fn justified_tiles_end_at_the_artwork_edges_and_overlap_by_at_least_the_minimum() {
+        const NEAR: f64 = 1e-6;
+        let tile = [612.0, 792.0];
+        // One tile, exactly one tile, just over one, exact and partly used last tiles, and many.
+        for extent in [[300.0, 400.0], tile, [612.5, 800.0], [1188.0, 1548.0], [841.89, 1190.55], [6000.0, 700.0]] {
+            for overlap in [0.0, 36.0, 300.0] {
+                let plain = PosterGrid::new(extent, tile, overlap, None, 1024).unwrap();
+                let grid = PosterGrid::justified(extent, tile, overlap, 1024).unwrap();
+                assert_eq!((grid.columns, grid.rows), (plain.columns, plain.rows));
+                assert_eq!(grid.offset(0, 0), [0.0; 2]);
+                let last = grid.offset(grid.columns - 1, grid.rows - 1);
+                let next = grid.offset(1, 1);
+                for (axis, count) in [grid.columns, grid.rows].into_iter().enumerate() {
+                    if count == 1 {
+                        assert!(extent[axis] <= tile[axis]);
+                    } else {
+                        assert!((last[axis] + tile[axis] - extent[axis]).abs() < NEAR);
+                        assert!(next[axis] > 0.0 && tile[axis] - next[axis] >= overlap - NEAR);
+                    }
+                }
+            }
+        }
+        let refused = |extent, overlap| PosterGrid::justified(extent, [100.0; 2], overlap, 1024).unwrap_err();
+        assert_eq!(refused([f64::NAN, 100.0], 0.0), PosterError::Geometry);
+        assert_eq!(refused([100.0; 2], f64::NAN), PosterError::Overlap);
+        assert_eq!(refused([f64::INFINITY, 100.0], 0.0), PosterError::SheetLimit);
     }
 
     #[trial]
