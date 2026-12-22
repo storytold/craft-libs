@@ -8,8 +8,8 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{
-    ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow, ValueMark,
-    menu_rows,
+    ContextMenuShortcuts, GroupItem, Menu, MenuHeadingLook, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu,
+    PanelRow, ValueMark, menu_rows,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
@@ -673,6 +673,11 @@ fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
     assert!(fills_in(&shapes, current).is_empty(), "the default value menu paints no fill on its current row");
 
     let (mut fixture, fit, current) = value_menu(ValueMark::Fill);
+    for (name, selected) in [("Fit", false), ("100%", true)] {
+        let row = fixture.by_label(name).expect("value row");
+        assert_eq!(fixture.tree().role_of(row.node), Some(craft_ui::contract::Role::MENU_ITEM_RADIO));
+        assert_eq!(fixture.tree().toggled_of(row.node), Some(craft_behavior::Mixed::Same(selected)));
+    }
     let shapes = fixture.frame_shapes();
     assert!(!paints_circle(&shapes), "a filled value menu paints no radio marks");
     assert_eq!(fills_in(&shapes, current).len(), 1, "the current row paints the selection fill");
@@ -1109,6 +1114,42 @@ fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
     assert!(new_hidden < new_shown, "hidden, the icon column is gone: {new_hidden} against {new_shown}");
     assert!(rulers_hidden < rulers_shown, "and every row's label moves with it: {rulers_hidden} against {rulers_shown}");
     assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
+}
+
+/// The texts an open menu with the heading "Add effect" over a row paints under the root value `look`, and the heading's
+/// accessible name.
+fn heading_texts(look: MenuHeadingLook) -> (bool, bool, bool) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| {
+                let opener = Button::new("Effects").show(ui);
+                Menu::new("Effects menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::heading("Add effect").show(ui);
+                    MenuItem::new("Blur").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Effects").expect("the opener");
+    fixture.click(&opener).settle();
+    let named = fixture.by_label("Add effect").is_some();
+    (run(&fixture, "Add effect").is_some(), run(&fixture, "ADD EFFECT").is_some(), named)
+}
+
+/// An app whose menu headings are overlines (`MenuHeadingLook::Overline`, TextureCraft's) paints a heading in capitals
+/// and keeps its accessible name as written; by default it reads as written.
+#[trial]
+fn overline_menu_headings_read_in_capitals_and_keep_their_name() {
+    let (written, capitals, _) = heading_texts(MenuHeadingLook::Caption);
+    assert!(written && !capitals, "by default the heading reads as written");
+    let (written, capitals, named) = heading_texts(MenuHeadingLook::Overline);
+    assert!(capitals && !written, "an overline heading reads in capitals");
+    assert!(named, "its accessible name stays as written");
 }
 
 /// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.

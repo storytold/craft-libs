@@ -254,6 +254,15 @@ fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
     assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
 }
 
+/// Under `PickListHeading::ItalicCaption` (TextureCraft's) a group's heading is the same caption over its options, set in
+/// italics: the caption role, where the options keep theirs.
+#[trial]
+fn an_italic_caption_heading_is_still_a_caption_over_its_options() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::ItalicCaption);
+    assert!(roles.contains(&TypeRole::Caption), "a heading row takes the caption role: {roles:?}");
+    assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
+}
+
 /// By default a group's heading in the open list is a list heading row, in no caption role.
 #[trial]
 fn a_heading_in_the_open_list_is_a_heading_row_by_default() {
