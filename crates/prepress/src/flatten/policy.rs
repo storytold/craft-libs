@@ -321,15 +321,26 @@ impl Leaf {
 
     pub fn image(im: &ImageItem, masked: Masked, set: &InkSet, notes: &PageNotes) -> Self {
         let shading = notes.is_shading(&im.samples);
-        let inks = match &im.space {
-            ImageSpace::Gray => BTreeSet::from([InkId::process(Process::Black)]),
-            ImageSpace::Rgb | ImageSpace::Cmyk => Process::ALL.map(InkId::process).into(),
-            ImageSpace::Inks(ids) => ids.iter().copied().filter(|id| set.get(*id).is_some()).collect(),
+        // An image has the inks its samples have, not all its color space names.
+        let (named, empty) = match &im.space {
+            ImageSpace::Gray => (vec![InkId::process(Process::Black)], Some(255)),
+            ImageSpace::Rgb => (Process::ALL.map(InkId::process).into(), None),
+            ImageSpace::Cmyk => (Process::ALL.map(InkId::process).into(), Some(0)),
+            ImageSpace::Inks(ids) => (ids.clone(), Some(0)),
         };
+        let used = empty.map_or_else(|| vec![true; named.len()], |empty| used_channels(&im.samples, named.len(), empty));
+        let (mut inks, mut clears) = (BTreeSet::new(), BTreeSet::new());
+        for (id, used) in named.into_iter().zip(used).filter(|(id, _)| set.get(*id).is_some()) {
+            if used {
+                inks.insert(id);
+            } else if im.overprint.fill {
+                clears.insert(id);
+            }
+        }
         // A shading's alpha is the shape it paints; a placed image's is a soft mask.
         let reach = Reach { gradient: shading, image: !shading, soft_mask: masked.any || (im.smask.is_some() && !shading) };
         let fades = masked.fades || im.smask.as_ref().is_some_and(|a| notes.is_fading(a));
-        Self { reach, fades, inks, clears: BTreeSet::new(), hides: im.smask.is_none() && !im.overprint.fill }
+        Self { reach, fades, inks, clears, hides: im.smask.is_none() && !im.overprint.fill }
     }
 
     pub fn join(&mut self, other: &Self) {
@@ -349,6 +360,18 @@ impl Leaf {
     fn has_spot(&self) -> bool {
         self.inks.iter().any(|id| process::is_spot(*id))
     }
+}
+
+/// Which of the `channels` of interleaved `samples` have a value other than `empty`.
+fn used_channels(samples: &[u8], channels: usize, empty: u8) -> Vec<bool> {
+    let mut used = vec![false; channels];
+    for pixel in samples.chunks_exact(channels.max(1)) {
+        used.iter_mut().zip(pixel).for_each(|(used, v)| *used |= *v != empty);
+        if used.iter().all(|u| *u) {
+            break;
+        }
+    }
+    used
 }
 
 fn color_inks(color: &InkColor, set: &InkSet, out: &mut BTreeSet<InkId>) {

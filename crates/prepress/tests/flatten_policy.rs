@@ -1074,6 +1074,26 @@ fn spots_a_picture_does_not_show_are_not_past_its_limit() {
     }
 }
 
+/// An image counts with the inks its samples have: here black, although its space is DeviceCMYK.
+#[test]
+fn a_picture_with_an_image_of_one_ink_keeps_its_spots() {
+    let inks = inks(5);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let photo = |pixel: [u8; 4]| {
+        let Item::Image(im) = image(ImageSpace::Cmyk, &pixel, (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
+        Item::Image(ImageItem { overprint: Overprint::default(), ..im })
+    };
+    let veils = || (4..9).map(|i| group(0.5, false, vec![fill(all(), solid(&inks, i, 0.6), true)]));
+    let pages = [[0, 0, 0, 120], [40, 40, 40, 120]].map(|pixel| [photo(pixel)].into_iter().chain(veils()).collect::<Vec<_>>());
+    let source = drawn(&inks, &pages);
+    let opts = FlattenPagesOptions { settings: limited(), version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() };
+    let (out, report) = flatten_pages(&source, &opts, &mut |_, _| {}).unwrap();
+    // Six inks fit PDF 1.4, nine don't.
+    assert_eq!(report.regions.iter().map(|(_, r)| r.spots.regions).collect::<Vec<_>>(), [0, 1]);
+    let plain = flattened(&source, settings()).0;
+    assert_eq!(values(&out, 0, &inks, [(50, 50)]), values(&plain, 0, &inks, [(50, 50)]));
+}
+
 /// Difference and Exclusion make ink on plates no paint names. The limit setting keeps it, also when
 /// the picture takes such art in with its rectangle, and doesn't count spots it has no plate of.
 #[test]
