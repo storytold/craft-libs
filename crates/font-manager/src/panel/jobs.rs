@@ -178,7 +178,7 @@ pub(crate) enum Finished {
     /// What a family's switch did.
     Switched(SystemFontChange),
     /// The result of copying each family at startup.
-    SharedAtStart(Vec<(StoreKey, SystemFontChange)>),
+    SharedAtStart { changes: Vec<(StoreKey, SystemFontChange)>, interrupted: bool },
     /// The user canceled the download before it ended: nothing is installed or previewed.
     Canceled,
 }
@@ -417,6 +417,7 @@ impl Jobs {
             },
         );
         let tx = self.tx.clone();
+        let injected_installs = Arc::clone(&self.injected_installs);
         let task = self.guarded(injected, personal, move |refused| {
             let user_installer = installer.as_ref();
             let automation = if injected && !refused { user_installer.for_automation() } else { None };
@@ -458,11 +459,10 @@ impl Jobs {
                 }
                 let entries = installer.installed_families();
                 let tracks_sources = !entries.is_empty() || installer.tracks_installed_sources();
-                let files: Vec<_> = entries
-                    .into_iter()
-                    .filter(|entry| entry.source == family.source && same_family_name(&entry.family, &family.family))
-                    .map(|entry| entry.dir)
-                    .collect();
+                let mut matching =
+                    entries.iter().filter(|entry| entry.source == family.source && same_family_name(&entry.family, &family.family)).peekable();
+                let target = matching.peek().copied();
+                let files: Vec<_> = matching.map(|entry| entry.dir.clone()).collect();
                 if files.is_empty() && tracks_sources {
                     let change = share.map(|_| SystemFontChange::ChoiceFailed(StoreError::new(format!("{} is no longer installed", family.family))));
                     return Ok(Finished::Installed { source: family.source.clone(), change });
@@ -473,6 +473,28 @@ impl Jobs {
                 let change = if injected && installer.available_to_all_choice(name, &files).is_some() {
                     None
                 } else if let Err(error) = installer.set_available_to_all_choice(name, &files, available) {
+                    if injected {
+                        let files = if files.is_empty() {
+                            installer
+                                .store_families()
+                                .into_iter()
+                                .find(|(family, _)| same_family_name(family, name))
+                                .map_or_else(Vec::new, |(_, files)| files)
+                        } else {
+                            files
+                        };
+                        let mut removal = RemoveRequest::new(name.as_str(), files, true);
+                        let rollback = if removal.files.is_empty() {
+                            Err(StoreError::new(format!("{name} could not be located in the font store")))
+                        } else {
+                            removal.target = target.cloned().or_else(|| installer.removal_target(&removal));
+                            installer.remove(&removal)
+                        };
+                        return Err(match rollback {
+                            Ok(()) => error,
+                            Err(removal_error) => StoreError::new(format!("{error}. Couldn't remove {name} after installing it: {removal_error}")),
+                        });
+                    }
                     Some(SystemFontChange::ChoiceFailed(error))
                 } else if share == Some(false) {
                     Some(SystemFontChange::Withdrawn(installer.withdraw(name, &files)))
@@ -537,7 +559,7 @@ impl Jobs {
                     };
                     Ok(Finished::Switched(change))
                 }
-                Request::ShareAtStart => Ok(Finished::SharedAtStart(share_at_start(installer))),
+                Request::ShareAtStart => Ok(share_at_start(installer, &injected_installs)),
                 Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
             });
             let result = if result.is_err() && flag.is_cancelled() { Ok(Finished::Canceled) } else { result };
@@ -615,13 +637,19 @@ fn injected_removal_affects_os_fonts(user_installer: &dyn Installer, installer: 
 }
 
 /// The work of [`Request::ShareAtStart`]: copy each family whose choice is to share it.
-fn share_at_start(installer: &dyn Installer) -> Vec<(StoreKey, SystemFontChange)> {
+fn share_at_start(installer: &dyn Installer, injected_installs: &AtomicBool) -> Finished {
     let mut changes = Vec::new();
+    if refuses(injected_installs, true, false) {
+        return Finished::SharedAtStart { changes, interrupted: true };
+    }
     let recorded = installer.installed_families();
     for (family, files) in installer.store_families() {
         let there = installer.is_available_to_all(&family, &files) && installer.not_yet_available(&family, &files).is_empty();
         if there || !installer.shares(&family, &files) {
             continue;
+        }
+        if refuses(injected_installs, true, false) {
+            return Finished::SharedAtStart { changes, interrupted: true };
         }
         let result = installer.make_available(&family, &files);
         if !matches!(result, Ok(MadeAvailable::Done)) {
@@ -632,5 +660,5 @@ fn share_at_start(installer: &dyn Installer) -> Vec<(StoreKey, SystemFontChange)
             changes.push((key, SystemFontChange::Copied(result, Vec::new())));
         }
     }
-    changes
+    Finished::SharedAtStart { changes, interrupted: false }
 }

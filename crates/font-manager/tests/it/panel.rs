@@ -944,27 +944,21 @@ fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
     assert!(!rig.present(warning));
 
     let choice = "Couldn't save where this family should be available: Settings are busy";
-    for injected in [false, true] {
-        rig.click("Remove all");
-        store.fail_next_sharing_choice("Settings are busy");
-        if injected {
-            rig.click_injected("Install all");
-        } else {
-            rig.click("Install all");
-        }
-        assert!(rig.present(choice));
-        assert!(!rig.present("Couldn't install"));
-        assert!(rig.present("Remove all"));
-        assert!(!store.is_available_to_all("Hack", &[]));
-        rig.key(Key::Escape);
-        rig.named(Role::ALERT, choice);
-        rig.open("Hack");
-        rig.click("Keep in Craft apps only");
-        assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
-        rig.key(Key::Escape);
-        assert!(!rig.present(choice));
-        rig.open("Hack");
-    }
+    rig.click("Remove all");
+    store.fail_next_sharing_choice("Settings are busy");
+    rig.click("Install all");
+    assert!(rig.present(choice));
+    assert!(!rig.present("Couldn't install"));
+    assert!(rig.present("Remove all"));
+    assert!(!store.is_available_to_all("Hack", &[]));
+    rig.key(Key::Escape);
+    rig.named(Role::ALERT, choice);
+    rig.open("Hack");
+    rig.click("Keep in Craft apps only");
+    assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
+    rig.key(Key::Escape);
+    assert!(!rig.present(choice));
+    rig.open("Hack");
 
     store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack.ttf") }]);
     rig.click("Make available to all apps");
@@ -989,6 +983,28 @@ fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
     assert!(!rig.present(choice));
     rig.key(Key::Escape);
     assert!(!rig.present(choice));
+}
+
+#[trial]
+fn an_injected_install_rolls_back_when_saving_the_private_choice_fails() {
+    let mut rig = two_source_rig("private-choice-rollback");
+    rig.only(CRAFT_SOURCE);
+    rig.open("Hack");
+    let calls = rig.store.calls().len();
+    rig.store.fail_next_sharing_choice("Settings are busy");
+    rig.click_injected("Install all");
+    assert_eq!(rig.store.calls()[calls..], [Call::Install("Hack".into()), Call::Remove("Hack".into())]);
+    assert!(rig.store.installed_families().is_empty());
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.present("Couldn't install"));
+    assert!(rig.present("Settings are busy"));
+
+    rig.store.fail_next_sharing_choice("Settings are busy");
+    rig.store.fail_next_removal_with(|| "Removal failed".into());
+    rig.click_injected("Install all");
+    assert!(rig.has_installed("Hack"));
+    assert!(rig.present("Couldn't install"));
+    assert!(rig.present("Settings are busy. Couldn't remove Hack after installing it: Removal failed"));
 }
 
 /// A single click on a card's name area opens its details; a click on its Install control does only its own thing.
@@ -2421,6 +2437,27 @@ fn a_host_that_refuses_injected_installs_starts_no_copy_on_opening() {
     rig.panel.borrow_mut().allow_injected_installs(true);
     rig.fx.settle();
     assert_eq!(rig.store.calls(), [Call::MakeAvailable("Ubuntu".into())]);
+}
+
+#[trial]
+fn startup_sharing_rechecks_the_host_policy_and_can_run_later() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_seeded("deferred-startup-sharing", Arc::new(MemorySections::default()), deferred.clone(), |store| {
+        let dir = store.join("Hack");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Hack-Regular.ttf"), epaint_default_fonts::HACK_REGULAR).unwrap();
+    });
+
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.store.calls().is_empty());
+
+    rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.fx.settle();
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls(), [Call::MakeAvailable("Hack".into())]);
 }
 
 #[trial]

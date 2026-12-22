@@ -1015,7 +1015,11 @@ impl FontsPanel {
                 }
                 Ok(Finished::Removed) => {}
                 Ok(Finished::Switched(change)) => self.record_system_font_change(key, Some(change)),
-                Ok(Finished::SharedAtStart(changes)) => {
+                Ok(Finished::SharedAtStart { changes, interrupted }) => {
+                    if interrupted {
+                        self.shared_at_start = false;
+                        ctx.request_repaint();
+                    }
                     for (family, change) in changes {
                         self.record_system_font_change(family_key(&family.source, &family.family), Some(change));
                     }
