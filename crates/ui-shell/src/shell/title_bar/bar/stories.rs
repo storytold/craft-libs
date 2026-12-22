@@ -1,6 +1,7 @@
 //! Stories of `TitleBar`: one per frame mode, and a maximized window.
 
 use super::TitleBar;
+use crate::bars::{Bar, BarKind};
 use crate::buttons::Button;
 use crate::contract::{Show as _, ShowContainer as _};
 use crate::display::Text;
@@ -99,4 +100,33 @@ fn title_bar_fitted_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ui.set_max_width(FITTED_NARROW);
     let frame = captions(CaptionFamily::Windows, &[], &[Caption::Minimize, Caption::Maximize, Caption::Close]);
     TitleBar::new().frame(frame).show_fitted(ui, menu, ranked_tools).into()
+}
+
+/// A fitted bar whose content is a tool bar of two rows (a desk bar: transport and readouts over the menus and
+/// modes). The title bar is as tall as both rows, and the captions sit at the top of its end.
+#[story(TitleBar<'static>, covers = [], drive = Drive::Never)]
+fn title_bar_two_rows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let frame = captions(CaptionFamily::Windows, &[], &[Caption::Minimize, Caption::Maximize, Caption::Close]);
+    let two = std::num::NonZeroU8::MIN.saturating_add(1);
+    TitleBar::new()
+        .frame(frame)
+        .show_fitted(
+            ui,
+            move |ui, _| {
+                Bar::new("Desk", BarKind::Tool).rows(two).show(ui, |ui, _| {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        for label in ["Play", "Stop", "Record"] {
+                            Button::new(label).show(ui);
+                        }
+                        Text::new("1:01:00").show(ui);
+                    });
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Text::new("File  Edit  Add  Patterns  View").show(ui);
+                        Button::new("Line").show(ui);
+                    });
+                });
+            },
+            |_, _| {},
+        )
+        .into()
 }

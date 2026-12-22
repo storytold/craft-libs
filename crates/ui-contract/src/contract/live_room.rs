@@ -224,7 +224,10 @@ impl LiveRoom {
             let mut child = ui.new_child(builder);
             child.set_clip_rect(place.clip.rect());
             child.set_opacity(place.opacity);
-            let out = Env::run_in(&mut child, env.clone(), &mut content);
+            // Only reserve contributes to the enclosing layout. The real content runs outside its measuring sweep,
+            // so checking it against that sweep would invalidate the bodies around show on every pass. A changed
+            // size still reaches the reserving view through the late edit below.
+            let out = crate::runtime::layout_memory::boundary(&ctx, true, || Env::run_in(&mut child, env.clone(), &mut content));
             let took = child.min_rect().size();
             if place.asked == took && known.is_some() {
                 return (out, took, known);
