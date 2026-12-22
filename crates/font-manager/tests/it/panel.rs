@@ -2848,6 +2848,47 @@ fn a_failed_removal_that_leaves_no_files_is_reported_above_the_list() {
     assert!(rig.present("Hack couldn't be removed: The folder is locked"));
 }
 
+/// Canceling one of two waiting installs keeps an earlier removal failure hidden until the other one ends too.
+#[trial]
+fn a_removal_failure_stays_hidden_while_another_style_install_waits() {
+    for cancel_the_first in [true, false] {
+        let root = root(if cancel_the_first { "two-installs-first-canceled" } else { "two-installs-second-canceled" });
+        let extra = "Varia-Bold.ttf";
+        let files = HashMap::from([
+            ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
+            ("ofl/varia/Varia[wght].ttf".to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+            (format!("ofl/varia/{extra}"), super::picker::named_face("Hack", "Bold", "Hack-Bold", 700, [0; 10])),
+        ]);
+        let store = Arc::new(FakeStore::new(root.join("store"), files));
+        let deferred = Arc::new(Deferred::default());
+        let index = variable_index_with_extra_style("Varia", Some(extra));
+        let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index)));
+        let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+        rig.allow();
+        rig.open("Varia");
+        rig.click_in_sheet("Install");
+        deferred.runner()();
+        rig.fx.settle();
+        rig.click_in_sheet("Remove");
+        rig.store.fail_next_removal_with(|| "Removal failed".into());
+        deferred.runner()();
+        rig.fx.settle();
+        assert!(rig.present("Couldn't remove"));
+
+        rig.click_in_sheet("Install");
+        let first = rig.sheet_button("Cancel");
+        rig.click_in_sheet("Install");
+        let cancels = rig.fx.by_role(Role::BUTTON).into_iter();
+        let mut cancels = cancels.filter(|target| craft_ui::testing::access::name(rig.fx.tree(), target.node) == Some("Cancel"));
+        let cancel = cancels.rfind(|target| (target.node == first.node) == cancel_the_first).unwrap();
+        rig.fx.click(&cancel);
+        rig.fx.settle();
+        assert!(!rig.present("Couldn't remove"), "the other install still waits");
+        rig.click_in_sheet("Cancel");
+        assert!(rig.present("Couldn't remove"));
+    }
+}
+
 /// A whole-family preview appears only on the Browse card for that source.
 #[trial]
 fn a_same_name_preview_stays_on_its_browse_card() {

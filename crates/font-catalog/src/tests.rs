@@ -1083,6 +1083,23 @@ fn an_app_folder_inside_a_system_folder_comes_first_among_the_compared_files() {
     assert!(cat.installed_fonts_changed(), "a font in the app's folder saved again in place is a change");
 }
 
+/// A font store inside a system folder is walked as part of that folder, and its working folders are left out then too.
+/// Another folder of the same name is not one of them.
+#[test]
+fn a_font_store_inside_a_system_folder_hides_its_working_folders() {
+    let root = temp("store-in-system-folder");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    let store = system.join("store");
+    write(&store.join("ofl/kept/Kept-Regular.ttf"), font(&spec("Kept Sans", "Regular", 400)));
+    write(&store.join(".removing/1-0/Removed-Regular.ttf"), font(&spec("Removed Sans", "Regular", 400)));
+    write(&store.join(".staging/1-1/removal/Staged-Regular.ttf"), font(&spec("Staged Sans", "Regular", 400)));
+    write(&system.join("mine/.removing/Mine-Regular.ttf"), font(&spec("Mine Sans", "Regular", 400)));
+    let cat = Catalog::new(FontEnv { font_store: Some(store), ..linux_env(&root) }).with_font_service(false);
+    cat.rescan();
+    assert_eq!(cat.families()[..], ["Kept Sans", "Mine Sans"]);
+}
+
 #[test]
 fn a_font_store_install_shows_in_the_change_list() {
     let root = temp("store-watch");

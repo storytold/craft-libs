@@ -1626,6 +1626,7 @@ impl Catalog {
             ignore_case,
             confined: Vec::new(),
             first: Vec::new(),
+            store: None,
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
             named_files: HashSet::new(),
@@ -1640,6 +1641,7 @@ impl Catalog {
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
         walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
+        walk.store = roots.iter().find(|(_, source)| *source == Source::Store).map(|(dir, _)| walk.key(dir));
         let mut store_dirs = Vec::new();
         for (root, source) in &roots {
             let first = walk.dirs.len();
@@ -1749,6 +1751,8 @@ struct Walk {
     confined: Vec<PathBuf>,
     /// The keys of the app's folders and the font store, whose files a change check compares first.
     first: Vec<PathBuf>,
+    /// The key of the font store, which a walk of a system folder around it can reach first.
+    store: Option<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
@@ -1784,6 +1788,7 @@ impl Walk {
     fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
         let key = self.key(dir);
         let confined = self.confined(&key);
+        let is_store = self.store.as_ref() == Some(&key);
         let new = self.seen_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
         if !new && !newly_named {
@@ -1804,7 +1809,7 @@ impl Walk {
                 break;
             }
             let path = e.path();
-            if source == Source::Store && depth == 0 && is_store_working_folder(&e.file_name()) {
+            if is_store && is_store_working_folder(&e.file_name()) {
                 continue;
             }
             let link = e.file_type().is_ok_and(|t| t.is_symlink());

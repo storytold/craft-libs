@@ -323,7 +323,7 @@ impl FontsPanel {
             .failed_removals
             .iter()
             // Catalogue cards also get their faces from these installed families.
-            .filter(|failed| failed.hidden_by.is_none() && !self.installed.iter().any(|family| failed.job.removes_any(&family.faces)))
+            .filter(|failed| failed.hidden_by.is_empty() && !self.installed.iter().any(|family| failed.job.removes_any(&family.faces)))
             .map(|failed| words.removal_failed.fill(&[("family", failed.job.family.as_str()), ("error", failed.failure.error.as_str())]))
             .collect();
         let removals = (!without_files.is_empty()).then(|| ("failed-removals", Label::from(without_files.join("\n"))));
@@ -413,8 +413,8 @@ pub(crate) struct Failure {
 struct FailedRemoval {
     job: Running,
     failure: Failure,
-    /// The pending job that hides it.
-    hidden_by: Option<u64>,
+    /// The pending jobs that hide it.
+    hidden_by: Vec<u64>,
 }
 
 /// A failed download's target and action, independent of the index order.
@@ -1032,10 +1032,8 @@ impl FontsPanel {
         for Completed { mut job, result, removed } in self.jobs.poll() {
             let restore = result.is_none() || matches!(result, Some(Ok(Finished::Canceled)));
             self.failed_removals.retain_mut(|failure| {
-                if failure.hidden_by != Some(job.id) {
-                    return true;
-                }
-                failure.hidden_by = None;
+                let Some(at) = failure.hidden_by.iter().position(|id| *id == job.id) else { return true };
+                failure.hidden_by.remove(at);
                 restore
             });
             let hidden_download = job.hidden_download.take();
@@ -1117,7 +1115,7 @@ impl FontsPanel {
                     log::warn!("{} ({:?}): {e}", job.family, job.kind);
                     let failure = Failure { kind: job.kind, error: e.0, retry };
                     if job.kind == Kind::Remove {
-                        self.failed_removals.push(FailedRemoval { job, failure, hidden_by: None });
+                        self.failed_removals.push(FailedRemoval { job, failure, hidden_by: Vec::new() });
                     } else {
                         self.failed.insert(key, failure);
                     }
@@ -1169,8 +1167,8 @@ impl FontsPanel {
 
     fn hide_removal_failures(&mut self, id: u64, faces: &[FaceInfo]) {
         for failure in &mut self.failed_removals {
-            if failure.hidden_by.is_none() && failure.job.removes_any(faces) {
-                failure.hidden_by = Some(id);
+            if failure.job.removes_any(faces) {
+                failure.hidden_by.push(id);
             }
         }
     }
@@ -1237,7 +1235,7 @@ impl FontsPanel {
         self.failed_removals
             .iter()
             .rev()
-            .find_map(|failure| (failure.hidden_by.is_none() && failure.job.removes_any(faces)).then_some(&failure.failure))
+            .find_map(|failure| (failure.hidden_by.is_empty() && failure.job.removes_any(faces)).then_some(&failure.failure))
     }
 
     pub(crate) fn installed_failure(&self, family: &InstalledFamily) -> Option<&Failure> {
