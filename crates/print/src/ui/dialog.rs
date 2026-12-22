@@ -1565,6 +1565,10 @@ fn name_row(ui: &mut Ui, words: &PrintDialogWords, check: Option<&NameRefuses<'_
     usable_name(&shown, check.and_then(|check| check(&shown)))
 }
 
+/// The keys of the automation listing that stand for the printer, the preset row and the preview, which
+/// [`PrintMode::Settings`] leaves out. An app's own row with one of them is a row like any other there.
+const PRINT_KEYS: [&str; 9] = ["printer", "copies", "duplex", "grayscale", "collate", "sheet", "sheets", "preset", "previewView"];
+
 /// The rows that show `Settings` key `key` (`copies`, `duplex`, `grayscale`) in place of the printer panel: in the
 /// sections layout the panel shows only the printer, and an app's section or header row with the key is the one the user
 /// sees, so automation sets and lists that row.
@@ -2709,6 +2713,44 @@ impl HostedPrint {
         }
     }
 
+    /// Lists the [`PRINT_KEYS`] the dialog has: the settings no app's row shows, the sheet, the view and the preset.
+    fn list_print_keys(&self, map: &mut serde_json::Map<String, serde_json::Value>) {
+        let settings = &self.state.settings;
+        let printer = match &settings.destination {
+            Destination::Printer(name) => name.clone().into(),
+            Destination::File => serde_json::Value::Null,
+        };
+        map.insert("printer".to_owned(), printer);
+        for (key, value) in [
+            ("copies", settings.copies.into()),
+            ("duplex", duplex_json(settings.duplex)),
+            ("grayscale", settings.grayscale.into()),
+            ("collate", settings.collate.into()),
+        ] {
+            if row_of_setting(self.layout, &self.sections, &self.header, key).is_none() {
+                map.insert(key.to_owned(), value);
+            }
+        }
+        if let Some(pager) = &self.preview_pager {
+            map.insert("sheet".to_owned(), pager.shown.into());
+            map.insert("sheets".to_owned(), pager.count.into());
+        } else {
+            map.insert("sheet".to_owned(), self.sheet_index.into());
+        }
+        if let Some(view) = self.preview_view.filter(|_| self.mode == PrintMode::Print) {
+            map.insert("previewView".to_owned(), view.key().into());
+        }
+        let held = self.presets.as_ref().and_then(|presets| presets.held.clone());
+        map.insert("preset".to_owned(), held.map_or(serde_json::Value::Null, Into::into));
+    }
+
+    /// Sets the row of a section with the key `field`, as an edit of the user's; without one, refuses with `missing`.
+    fn set_row(&mut self, field: &str, value: serde_json::Value, missing: FieldRefusal<'_>) -> Result<(), String> {
+        let section = self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
+        let section = section.ok_or_else(|| missing.message(field))?;
+        self.requests.set_field(&section.params, &mut self.fields, field, value)
+    }
+
     /// The title of the shown section: the one named, else the first.
     fn shown_section(&self) -> Option<&str> {
         let named = self.sections.iter().map(|section| section.title.as_str()).find(|title| *title == self.section);
@@ -2922,39 +2964,16 @@ impl StackDialog for HostedPrint {
     /// [`DialogFields`] serializes it, and the dialog's own: `section` (the shown section), `sheet`, `sheets`, `notes`,
     /// `preset` (the held preset), `previewView` while the dialog shows the control over the views and, in the preset
     /// editor, `name`. A `Settings` key an app's row shows in the sections layout lists the row's value.
+    /// [`PrintMode::Settings`] lists the sections' values, `section` and `notes`: it shows none of the others.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut map = match serde_json::to_value(&self.fields).ok()? {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
-        let settings = &self.state.settings;
-        let printer = match &settings.destination {
-            Destination::Printer(name) => name.clone().into(),
-            Destination::File => serde_json::Value::Null,
-        };
-        map.insert("printer".to_owned(), printer);
-        for (key, value) in [
-            ("copies", settings.copies.into()),
-            ("duplex", duplex_json(settings.duplex)),
-            ("grayscale", settings.grayscale.into()),
-            ("collate", settings.collate.into()),
-        ] {
-            if row_of_setting(self.layout, &self.sections, &self.header, key).is_none() {
-                map.insert(key.to_owned(), value);
-            }
+        if self.mode != PrintMode::Settings {
+            self.list_print_keys(&mut map);
         }
         map.insert("section".to_owned(), self.shown_section().map_or(serde_json::Value::Null, Into::into));
-        if let Some(pager) = &self.preview_pager {
-            map.insert("sheet".to_owned(), pager.shown.into());
-            map.insert("sheets".to_owned(), pager.count.into());
-        } else {
-            map.insert("sheet".to_owned(), self.sheet_index.into());
-        }
-        if let Some(view) = self.preview_view {
-            map.insert("previewView".to_owned(), view.key().into());
-        }
-        let held = self.presets.as_ref().and_then(|presets| presets.held.clone());
-        map.insert("preset".to_owned(), held.map_or(serde_json::Value::Null, Into::into));
         if self.mode == PrintMode::PresetEditor {
             map.insert("name".to_owned(), self.preset_name.clone().into());
         }
@@ -2969,14 +2988,19 @@ impl StackDialog for HostedPrint {
 
     /// Sets a `Settings` key, the dialog's own (`section`, `sheet`, `previewView`, `name`, `preset`, and `choice` =
     /// `"done"`), or a section parameter through the shared parameter-field rule. A `Settings` key an app's row shows in
-    /// the sections layout sets the row. `printer` takes a listed printer's name, or `null` for Save as PDF where the layout offers
-    /// it; the write is a choice the app takes with [`take_printer_chosen`](HostedPrint::take_printer_chosen). A
-    /// section parameter's set is recorded as an edit of its row, as the user's is ([`HostRequests::set_field`]).
+    /// the sections layout sets the row. `printer` takes a listed printer's name, or `null` for Save as PDF where the
+    /// layout offers it; the write is a choice the app takes with
+    /// [`take_printer_chosen`](HostedPrint::take_printer_chosen). A section parameter's set is recorded as an edit of its
+    /// row, as the user's is ([`HostRequests::set_field`]).
+    /// [`PrintMode::Settings`] takes the sections' parameters and `section` only, and the preset editor no `previewView`:
+    /// it shows none.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if let Some(params) = row_of_setting(self.layout, &self.sections, &self.header, field) {
             return set_param_field(params, &mut self.fields, field, value);
         }
         match field {
+            // The mode shows none of them; an app's own row may have the key.
+            _ if self.mode == PrintMode::Settings && PRINT_KEYS.contains(&field) => return self.set_row(field, value, FieldRefusal::Inactive),
             "printer" => {
                 let destination = match &value {
                     serde_json::Value::Null if self.layout == PrintLayout::Document => Some(Destination::File),
@@ -3019,6 +3043,9 @@ impl StackDialog for HostedPrint {
                 self.sheet_index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.min(count - 1);
             }
             "previewView" if self.preview_view.is_some() => {
+                if self.mode != PrintMode::Print {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
                 let view = value.as_str().and_then(PrintPreviewView::from_key);
                 self.preview_view = Some(view.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?);
             }
@@ -3041,12 +3068,7 @@ impl StackDialog for HostedPrint {
                 let key = key.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.preset_events.push(NamedPresetEvent::Apply(key));
             }
-            _ => {
-                let section =
-                    self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
-                let section = section.ok_or_else(|| FieldRefusal::Unknown.message(field))?;
-                return self.requests.set_field(&section.params, &mut self.fields, field, value);
-            }
+            _ => return self.set_row(field, value, FieldRefusal::Unknown),
         }
         Ok(())
     }

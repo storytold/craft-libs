@@ -930,6 +930,47 @@ fn automation_sets_the_preview_view() {
     assert!(plain.json_fields().expect("a listing").get("previewView").is_none());
 }
 
+/// The settings alone take no key of what they don't show, and list none, whatever the app gave the dialog; a row of the
+/// app's own with such a key is a row. The preset editor has no view either.
+#[trial]
+fn automation_leaves_out_what_a_mode_does_not_show() {
+    let ctx = egui::Context::default();
+    let dialog = |mode: PrintMode, sections: Vec<PrintSection>| {
+        let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections).layout(PrintLayout::Sections).mode(mode);
+        dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], Some("proof".to_owned()), Vec::new());
+        dialog.set_sheet(PrintSheet::pages(LETTER, Vec::new(), "Letter".into()).count(3));
+        dialog.preview_view(PrintPreviewView::Standard)
+    };
+    let values = [
+        ("printer", serde_json::Value::Null),
+        ("copies", 2.into()),
+        ("duplex", "off".into()),
+        ("grayscale", true.into()),
+        ("collate", true.into()),
+        ("sheet", 1.into()),
+        ("preset", "proof".into()),
+        ("previewView", "paper".into()),
+    ];
+    let mut settings = dialog(PrintMode::Settings, Vec::new());
+    for (key, value) in values {
+        let refused = settings.set_json_field(&ctx, key, value).expect_err(key);
+        assert!(refused.contains("takes no input now"), "{key}: {refused}");
+        assert!(settings.json_fields().expect("a listing").get(key).is_none(), "{key} is not listed");
+    }
+    assert!(settings.take_preset_events().is_empty(), "no preset is applied");
+    assert_eq!(settings.shown_preview_view(), Some(PrintPreviewView::Standard));
+
+    let own = PrintSection::new("General", vec![Param::new("sheet", "Sheet", ParamKind::int(Some(1), Some(9), 1))]);
+    let mut settings = dialog(PrintMode::Settings, vec![own]);
+    settings.set_json_field(&ctx, "sheet", serde_json::json!(4)).expect("the app's row takes the key");
+    assert_eq!(settings.json_fields().expect("a listing")["sheet"].as_f64(), Some(4.0));
+
+    let mut editor = dialog(PrintMode::PresetEditor, Vec::new());
+    assert!(editor.set_json_field(&ctx, "previewView", serde_json::json!("paper")).is_err());
+    let listed = editor.json_fields().expect("a listing");
+    assert!(listed.get("previewView").is_none() && listed.get("copies").is_some(), "the editor's other keys stay: {listed}");
+}
+
 /// What a sheet asks to read out is said once while the sheet keeps it, and again only after a different text.
 #[trial]
 fn a_sheet_announces_a_change_once() {
