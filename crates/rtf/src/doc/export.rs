@@ -1097,13 +1097,23 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
         out.push_str(&format!("{{\\s{n}\\sbasedon0\\snext0\\outlinelevel{}\\keepn\\b\\fs{} heading {n};}}", n - 1, (sz * 2.0) as i32));
     }
     out.push_str("{\\s7\\sbasedon0\\snext0\\fs56 Title;}{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}");
-    for (i, (id, kind)) in w.extra_styles.items.iter().enumerate() {
+    for (i, (_id, kind)) in w.extra_styles.items.iter().enumerate() {
         let s = 10 + i;
         let based = style_num(*kind).unwrap_or(0);
-        let raw_name = w.styles.get(id).map(|st| st.name.as_str()).unwrap_or(id);
-        let clean: String = raw_name.chars().filter(|c| !c.is_control()).take(model::MAX_FONT_NAME).collect();
-        let name = esc(&clean.replace(';', ","));
-        out.push_str(&format!("{{\\s{s}\\sbasedon{based}\\snext{s} {name};}}"));
+        // Synthetic names encode the paragraph kind rather than the source display name so
+        // `style_kind` on re-import preserves the kind independently of display names and `sbasedon`.
+        let name = match *kind {
+            Kind::Heading(n) => format!("heading {}", n.clamp(1, 6)),
+            Kind::Title => "Title".to_owned(),
+            Kind::Quote => "Quote".to_owned(),
+            Kind::Code => "Code".to_owned(),
+            Kind::Normal | Kind::Rule => format!("Style {s}"),
+        };
+        let outline = match *kind {
+            Kind::Heading(n) => format!("\\outlinelevel{}", n.clamp(1, 6) - 1),
+            _ => String::new(),
+        };
+        out.push_str(&format!("{{\\s{s}\\sbasedon{based}\\snext{s}{outline} {name};}}"));
     }
     out.push_str("}\n");
     if !w.lists.is_empty() {

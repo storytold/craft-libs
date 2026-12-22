@@ -120,6 +120,22 @@ impl Slot {
         }
     }
 
+    /// Compare a borrowed key while scanning the slots, without copying each row's font names.
+    fn matches_key(&self, key: &SlotKey) -> bool {
+        match (self, key) {
+            (Slot::HostHeading { group, .. }, SlotKey::HostHeading(other)) => group == other,
+            (Slot::Host { group, at, .. }, SlotKey::Host { group: other_group, at: other_at }) => group == other_group && at == other_at,
+            (Slot::Family { row, .. }, SlotKey::Family { family, recent, language_group }) => {
+                &row.family == family && row.recent == *recent && row.language_group == *language_group
+            }
+            (Slot::Style { family, face, .. }, SlotKey::Style { family: other, style }) => family == other && &face.style == style,
+            (Slot::Gap(gap), SlotKey::Gap(other)) => gap == other,
+            (Slot::Heading(heading), SlotKey::Heading(other)) => heading == other,
+            (Slot::Action(at), SlotKey::Action(other)) => at == other,
+            _ => false,
+        }
+    }
+
     /// The family the slot stands for, which the lead rests on. A host row has no catalogue family to preview or
     /// rest on.
     fn family(&self) -> Option<&str> {
@@ -137,7 +153,7 @@ impl Slot {
 }
 
 fn slot_of<'s>(slots: &'s [Slot], key: &SlotKey) -> Option<&'s Slot> {
-    slots.iter().find(|slot| slot.key() == *key)
+    slots.iter().find(|slot| slot.matches_key(key))
 }
 
 /// The list's slots as a collection source: a tree two levels deep. A family row is as high as its sample needs.
@@ -160,7 +176,7 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
     }
 
     fn index_of(&self, key: &SlotKey) -> Option<usize> {
-        self.slots.iter().position(|slot| slot.key() == *key)
+        self.slots.iter().position(|slot| slot.matches_key(key))
     }
 
     fn depth(&self, at: usize) -> usize {
@@ -594,12 +610,10 @@ fn sample_text_select(
     words: &FontPickerWords,
 ) {
     let Some(chosen) = chosen else { return };
-    let entries: Vec<Entry<String>> = texts.iter().map(|text| Entry::new(text.key.to_owned(), text.label.clone())).collect();
-    let mut picked = chosen.key.to_owned();
-    Select::new(words.sample_text.clone(), Bind::bound(&mut picked), &entries).show(ui);
-    if picked != chosen.key {
-        *key = Some(picked);
-    }
+    let entries: Vec<Entry<Option<String>>> = texts.iter().map(|text| Entry::new(Some(text.key.to_owned()), text.label.clone())).collect();
+    // Show the fallback when the stored key is absent or unavailable, without replacing it on open.
+    // Binding the actual key also commits an explicit pick of that fallback.
+    Select::new(words.sample_text.clone(), Bind::bound(key), &entries).unlisted_label(chosen.label.clone()).show(ui);
 }
 
 /// One Appearance choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
@@ -1671,6 +1685,39 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             cx.set_draft(None);
         }
         popup.close(cx);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::{FamilyRow, Slot, Slots};
+    use craft_behavior::DisplayOrder;
+
+    #[test]
+    fn matching_family_keys_distinguishes_the_recent_and_language_rows() {
+        let row = |recent, language_group| Slot::Family {
+            row: FamilyRow {
+                family: "Inter".into(),
+                shown: "Inter".into(),
+                starred: false,
+                class: None,
+                format: None,
+                styles: 2,
+                recent,
+                language_group,
+                emoji: false,
+            },
+            open: false,
+        };
+        let rows = [row(true, false), row(false, true), row(false, false), Slot::Action(0)];
+        let slots = Slots { slots: &rows, style_search: false, row: 24.0, opens: true };
+        for (at, slot) in rows.iter().enumerate() {
+            let key = slot.key();
+            assert_eq!(slots.index_of(&key), Some(at));
+            for (other, candidate) in rows.iter().enumerate() {
+                assert_eq!(candidate.matches_key(&key), at == other);
+            }
+        }
     }
 }
 

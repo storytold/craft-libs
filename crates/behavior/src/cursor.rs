@@ -306,6 +306,13 @@ pub enum PaintedCursor {
     },
     /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
     BlackArrow,
+    /// The [`BlackArrow`](PaintedCursor::BlackArrow) with a mark at its lower right, black on white as well and never
+    /// over the arrow: one drawn pointer, where [`Badged`](PaintedCursor::Badged) leaves the arrow to the system.
+    #[non_exhaustive]
+    BadgedArrow {
+        /// The mark.
+        badge: CursorBadge,
+    },
     /// An I-beam across a path with a filled triangle toward each grabbable side.
     #[non_exhaustive]
     PathText {
@@ -470,6 +477,11 @@ impl PaintedCursor {
     /// A system cursor with a mark.
     pub const fn badged(base: CursorIcon, badge: CursorBadge) -> Self {
         PaintedCursor::Badged { base, badge }
+    }
+
+    /// The black arrow with a mark at its lower right.
+    pub const fn badged_arrow(badge: CursorBadge) -> Self {
+        PaintedCursor::BadgedArrow { badge }
     }
 }
 

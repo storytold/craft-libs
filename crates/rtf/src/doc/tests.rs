@@ -3568,8 +3568,8 @@ fn distinct_contextual_styles_keep_distinct_rtf_style_ids() {
 
     let rtf = export(&d);
     let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
-    assert!(rtf.contains("{\\s10\\sbasedon0\\snext10 Alpha;}"), "{rtf}");
-    assert!(rtf.contains("{\\s11\\sbasedon0\\snext11 Beta;}"), "{rtf}");
+    assert!(rtf.contains("{\\s10\\sbasedon0\\snext10 Style 10;}"), "{rtf}");
+    assert!(rtf.contains("{\\s11\\sbasedon0\\snext11 Style 11;}"), "{rtf}");
     assert!(line("first-alpha").contains("\\s10") && line("first-alpha").contains("\\contextualspace"), "{rtf}");
     assert!(line("second-alpha").contains("\\s10") && line("second-alpha").contains("\\contextualspace"), "{rtf}");
     assert!(line("beta-para").contains("\\s11") && line("beta-para").contains("\\contextualspace"), "{rtf}");
@@ -3582,4 +3582,48 @@ fn distinct_contextual_styles_keep_distinct_rtf_style_ids() {
     for p in &paras {
         assert_eq!(p.props.contextual_spacing, Some(true));
     }
+}
+
+#[test]
+fn synthetic_contextual_styles_preserve_paragraph_kind_independently_of_display_name() {
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+
+    let mut d = Document::new();
+    {
+        let styles = Arc::make_mut(&mut d.styles);
+        styles.styles.push(Style {
+            id: "BodyAlias".into(),
+            name: "heading 1".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".into()),
+            para: ParaProps { contextual_spacing: Some(true), ..Default::default() },
+            ..Default::default()
+        });
+        styles.styles.push(Style {
+            id: "CustomQuote".into(),
+            name: "MyQuote".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Quote".into()),
+            para: ParaProps { contextual_spacing: Some(true), ..Default::default() },
+            ..Default::default()
+        });
+    }
+    let p1 = Paragraph::with_text("body-alias", CharProps::default()).styled("BodyAlias");
+    let p2 = Paragraph::with_text("custom-quote", CharProps::default()).styled("CustomQuote");
+    d.body = vec![para_block(p1), para_block(p2)];
+
+    let rtf = export(&d);
+    assert!(rtf.contains("{\\s10\\sbasedon0\\snext10 Style 10;}"), "{rtf}");
+    assert!(rtf.contains("{\\s11\\sbasedon8\\snext11 Quote;}"), "{rtf}");
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("body-alias").contains("\\s10"), "{rtf}");
+    assert!(line("custom-quote").contains("\\s11"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras.len(), 2);
+    assert_eq!(paras[0].props.style, None, "Normal-based BodyAlias named 'heading 1' must re-import as Normal");
+    assert_eq!(paras[1].props.style.as_deref(), Some("Quote"), "Quote-based CustomQuote must re-import as Quote");
 }

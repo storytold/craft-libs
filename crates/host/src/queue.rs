@@ -234,8 +234,16 @@ struct Shared<K, R> {
     options: QueueOptions,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test runs on this thread before each time it takes a queue's lock.
+    pub(crate) static BEFORE_LOCK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
 impl<K: Clone + Eq, R> Shared<K, R> {
     fn lock(&self) -> MutexGuard<'_, State<K, R>> {
+        #[cfg(test)]
+        BEFORE_LOCK.with_borrow_mut(|before| before.iter_mut().for_each(|before| before()));
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -527,16 +535,17 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
         let timeout = lane_timeout(timeout);
         let deadline = Instant::now().checked_add(timeout);
         loop {
-            let ran = self.run_inline(usize::MAX);
-            let state = self.shared.lock();
-            let elsewhere = state.running.iter().any(|r| r.thread != me);
-            if !elsewhere {
-                // Nothing runs elsewhere: done, or the waiting jobs cannot start here (a stopped queue, or a key
-                // whose job runs on this thread).
-                if state.queued.is_empty() || ran == 0 {
-                    return state.queued.is_empty();
-                }
+            // The search for a job to start and the look at the running ones share one lock: a lane's job that ended
+            // between them would leave its key's next job waiting with nothing running.
+            let mut state = self.shared.lock();
+            if let Some(started) = state.start_best() {
+                drop(state);
+                self.shared.run(started, false);
                 continue;
+            }
+            if !state.running.iter().any(|r| r.thread != me) {
+                // Nothing runs elsewhere: done, or the waiting jobs' keys run on this thread.
+                return state.queued.is_empty();
             }
             let left = match deadline {
                 Some(deadline) => deadline.saturating_duration_since(Instant::now()),
