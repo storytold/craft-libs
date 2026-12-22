@@ -6612,3 +6612,80 @@ fn typing_precision_popup_readout_tracks_field_precision() {
 fn typing_precision_under_thumb_readout_tracks_field_precision() {
     typing_precision_popup_readout(true);
 }
+
+/// A toolbar can give back the empty space beside a split value without trading away its step
+/// targets, the widest localized number, or text entry. Exercise the same actions by pointer and key.
+#[trial]
+fn toolbar_split_fraction_fits_both_runs_and_keeps_the_step_targets_and_edit() {
+    use craft_theme::{Contrast, Mode, Size, TextSize};
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::{NumberFace, StepArrows};
+    use std::rc::Rc;
+
+    for (mode, contrast, density, text_size, scale, locale, point) in [
+        (Mode::Dark, Contrast::Standard, Size::Comfortable, TextSize::Small, 1.0, "en", '.'),
+        (Mode::Light, Contrast::Standard, Size::Compact, TextSize::Small, 1.5, "de", ','),
+        (Mode::Dark, Contrast::High, Size::Comfortable, TextSize::Large, 2.0, "de", ','),
+    ] {
+        let measure = |face| {
+            let value = Rc::new(Cell::new(999.999_f64));
+            let bound = value.clone();
+            let id = Rc::new(Cell::new(egui::Id::NULL));
+            let seen = id.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = bound.get();
+                let out = NumberField::named("Tempo", Bind::bound(&mut now))
+                    .look(FieldLook::Quiet)
+                    .face(face)
+                    .sizing(Sizing::Content)
+                    .range(20.0..=999.999)
+                    .fixed_decimals(3)
+                    .step(1.0)
+                    .step_keeps_decimals()
+                    .shift_fine_arrows(true)
+                    .desktop_scrub()
+                    .step_arrows(StepArrows::Trailing)
+                    .show(ui);
+                bound.set(now);
+                seen.set(out.response.id);
+            });
+            fixture.host(region_host(locale)).theme(mode, contrast).density(density).text_size(text_size).pixels_per_point(scale).settle();
+            let field = fixture.by_label("Tempo").expect("the tempo field").rect;
+            let up = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("increment");
+            let down = fixture.part_rect(id.get(), NumberField::STEP_DOWN).expect("decrement");
+            (fixture, value, field, up, down)
+        };
+        let (_, _, plain, old_up, old_down) = measure(NumberFace::SplitFraction);
+        let (mut fixture, value, field, up, down) = measure(NumberFace::ToolbarSplitFraction);
+        assert!(field.width() < plain.width(), "{locale}: {field:?} against {plain:?}");
+        assert!(field.height() >= plain.height());
+        for (hit, old) in [(up, old_up), (down, old_down)] {
+            assert!(hit.width() + 0.5 >= old.width() && hit.height() + 0.5 >= old.height());
+        }
+        for text in ["999".to_owned(), format!("{point}999")] {
+            let run = fixture.texts().iter().find(|run| run.text == text).expect("a localized split run");
+            assert!(
+                !run.elided && run.rect.left() + 0.5 >= field.left() && run.rect.right() <= up.left() + 0.5,
+                "{text}: {:?} in {field:?}",
+                run.rect
+            );
+        }
+        fixture.click_at(field.center()).settle();
+        fixture.type_text(&format!("77{point}5")).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), 77.5);
+        let edited = fixture.by_label("Tempo").expect("the edited field").rect;
+        assert!((edited.width() - field.width()).abs() <= 0.5, "editing moved the controls");
+        fixture.click_at(up.center()).settle();
+        assert_eq!(value.get(), 78.5);
+        fixture.click_at(down.center()).settle();
+        assert_eq!(value.get(), 77.5);
+        fixture.click_at(field.center()).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(value.get(), 78.5);
+        fixture.key(Key::ArrowDown, Modifiers::SHIFT).settle();
+        let fine = value.get();
+        assert!(fine > 77.5 && fine < 78.5);
+    }
+}

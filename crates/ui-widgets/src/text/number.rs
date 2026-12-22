@@ -140,7 +140,7 @@ pub enum NumberLook {
 }
 
 /// How a number field draws its value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NumberFace {
     /// Follows the app's [`NumberLook`].
@@ -149,6 +149,10 @@ pub enum NumberFace {
     /// The whole part in the field's text role and the fraction, with its point, one type step smaller on the same
     /// baseline; editing shows plain text. Laid out the same under every [`NumberLook`].
     SplitFraction,
+    /// A toolbar's [split fraction](Self::SplitFraction). The whole and fraction keep their sizes at rest.
+    /// The edit uses the fraction's text role and tighter side padding leaves room for the full step strip.
+    /// Pair with `Sizing::Content` to hold the range without the usual minimum cell width.
+    ToolbarSplitFraction,
     /// A display you drag: one centred run of the display text in a sunken well with no step arrows. A press focuses
     /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit.
     /// Unlike a typed face it is a member of a roving group around it.
@@ -393,6 +397,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     step_arrows: StepArrows,
     /// How the value is drawn: the app's look (the default), a split fraction or a draggable readout.
+    #[style_key]
     #[prop]
     face: NumberFace,
     /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
@@ -990,14 +995,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.inline = inline;
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
-        // A face of its own sets its text the same under every look: the split face's edit text stands at the end in
-        // the whole part's role and accent ink, as its runs do at rest; the readout has no edit text.
+        // The split faces edit at the end in accent ink. The toolbar fits the plain edit into the room
+        // the two runs share at rest. The readout has no edit text.
         if self.face != NumberFace::Plain {
-            let split = self.face == NumberFace::SplitFraction;
+            let split = matches!(self.face, NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction);
             self.options.centred = !split;
             self.options.end_aligned = split;
             self.options.mono = false;
-            self.options.role = if split { SPLIT_WHOLE } else { READOUT };
+            self.options.role = match self.face {
+                NumberFace::SplitFraction => SPLIT_WHOLE,
+                NumberFace::ToolbarSplitFraction => SPLIT_FRACTION,
+                _ => READOUT,
+            };
             self.options.tabular = true;
             self.options.ink = split.then_some(Ink::Accent);
             self.options.inline = false;
@@ -1122,12 +1131,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match self.face {
             NumberFace::Plain => cx.field_text(&run(sample, self.value_role())),
             NumberFace::Readout => cx.field_text(&run(sample, READOUT)),
-            NumberFace::SplitFraction => {
+            NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => {
                 let (whole, fraction) = split_fraction(sample, decimal);
                 let whole = cx.field_text(&run(whole, SPLIT_WHOLE));
                 let fraction = cx.layout(&run(fraction, SPLIT_FRACTION)).size();
                 let split = Vec2::new(whole.x + fraction.x, whole.y.max(fraction.y));
-                split.max(cx.field_text(&run(sample, SPLIT_WHOLE)))
+                split.max(cx.field_text(&run(sample, self.options.role)))
             }
         }
     }
@@ -1861,12 +1870,21 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 .with_activate(ActivateKeys::Neither)
                 .with_moves()
                 .with_value(self.presets.is_none() && self.popup_slider.is_none()),
-            NumberFace::Plain | NumberFace::SplitFraction => Self::KEYS,
+            NumberFace::Plain | NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => Self::KEYS,
         }
     }
 
     fn style(cx: &StyleCx<'_>, key: NumberFieldStyleKey<V>) -> NumberStyle {
-        let field = FieldStyle::at(cx).look(cx, key.field_look);
+        let mut field = FieldStyle::at(cx).look(cx, key.field_look);
+        if key.face == NumberFace::ToolbarSplitFraction {
+            // Keep the step strip at its full width and give both halves the height of the toolbar keys.
+            // The glyphs are inset in the strip and the measured edit already includes caret room.
+            let tight = cx.tokens.space.gap.tight;
+            (field.metrics.padding.start, field.metrics.padding.end) = (tight, tight);
+            field.metrics.gap = 0.0;
+            let height = cx.tokens.size.bar.options - cx.tokens.space.pad.control;
+            field.metrics.min_size.y = field.metrics.min_size.y.max(height);
+        }
         let mut surface = field.surface.clone();
         if key.status_zoom {
             surface.kind = None;
@@ -2059,7 +2077,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // (`Scrub::on_field` scrubs while no text part takes the pointer).
         self.text_declared = match self.face {
             NumberFace::Plain => true,
-            NumberFace::SplitFraction => cx.is_focused(),
+            NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => cx.is_focused(),
             NumberFace::Readout => false,
         };
         if self.text_declared {
@@ -2322,7 +2340,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let ruled = self.ruled(&cx.env, cx.value().is_none(), names);
             let text = self.face_text(cx, &ruled);
             match self.face {
-                NumberFace::SplitFraction => self.paint_split(ui, cx, placed.text, &text, ruled.inner.reader().decimal_separator()),
+                NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => {
+                    self.paint_split(ui, cx, placed.text, &text, ruled.inner.reader().decimal_separator())
+                }
                 NumberFace::Readout => Self::paint_readout(ui, cx, &text),
                 NumberFace::Plain => {}
             }
