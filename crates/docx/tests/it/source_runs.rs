@@ -4,12 +4,17 @@
 use std::io::{Read, Write};
 
 fn docx(body: &str) -> Vec<u8> {
+    package(body, &[])
+}
+
+/// A package whose body is `body`, with more parts of its own (name, XML).
+fn package(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     let root = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
     let document = format!(
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#
     );
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, xml) in [("_rels/.rels", root), ("word/document.xml", document.as_str())] {
+    for (name, xml) in [("_rels/.rels", root), ("word/document.xml", document.as_str())].iter().chain(parts) {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(xml.as_bytes()).unwrap();
     }
@@ -69,9 +74,9 @@ fn a_format_change_inside_a_source_run_keeps_the_runs_id_on_both_halves() {
 
 #[test]
 fn a_revision_id_that_is_not_eight_hex_digits_is_not_written_back() {
-    let body = r#"<w:p><w:r w:rsidR="0011"><w:t>AV</w:t></w:r><w:r w:rsidR="zzzzzzzz"><w:t>AT</w:t></w:r></w:p>"#;
+    let body = r#"<w:p><w:r w:rsidR="0011"><w:t>AV</w:t></w:r><w:r w:rsidR="zzzzzzzz" w:rsidRPr="00AAAAAA0"><w:t>AT</w:t></w:r><w:r w:rsidR="00333333" w:rsidRPr="+0AAAAAA"><w:t>AR</w:t></w:r></w:p>"#;
     let saved = craft_docx::write(&craft_docx::read(&docx(body)).unwrap()).unwrap();
-    assert_eq!(runs(&saved), [run("", "", "AV"), run("", "", "AT")]);
+    assert_eq!(runs(&saved), [run("", "", "AV"), run("", "", "AT"), run("00333333", "", "AR")]);
 }
 
 #[test]
@@ -127,6 +132,27 @@ fn a_hyperlink_fields_result_keeps_the_ids_of_a_run_it_shares_with_the_fields_ma
         ),
         &[run("00111111", "", "AV"), run("00222222", "00AAAAAA", "AT"), run("00444444", "", "AR")],
     );
+}
+
+/// A note reference is put into the text by the run's next child, which may be the marker that
+/// ends the field holding it.
+#[test]
+fn a_note_reference_keeps_the_ids_of_a_run_it_shares_with_the_marker_ending_its_field() {
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let fld = |kind: &str| format!(r#"<w:fldChar w:fldCharType="{kind}"/>"#);
+    let body = format!(
+        r#"<w:p><w:r>{}<w:instrText xml:space="preserve"> HYPERLINK "https://example.com/" </w:instrText>{}</w:r><w:r w:rsidR="00111111"><w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:footnoteReference w:id="1"/>{}</w:r><w:r w:rsidR="00444444"><w:t>AR</w:t></w:r></w:p>"#,
+        fld("begin"),
+        fld("separate"),
+        fld("end")
+    );
+    let notes = format!(r#"<w:footnotes {NS}><w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#);
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#;
+    let bytes = package(&body, &[("word/footnotes.xml", notes.as_str()), ("word/_rels/document.xml.rels", rels)]);
+    let want = [run("00111111", "", "AV"), run("00222222", "00AAAAAA", ""), run("00444444", "", "AR")];
+    let once = craft_docx::write(&craft_docx::read(&bytes).unwrap()).unwrap();
+    assert_eq!(runs(&once), want);
+    assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want);
 }
 
 #[test]

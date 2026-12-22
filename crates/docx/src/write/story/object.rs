@@ -103,7 +103,7 @@ impl Writer<'_> {
                     p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
                 }
                 self.rev_open(w, props);
-                w.open("w:r", &[]);
+                w.open("w:r", source);
                 self.rpr(w, &p);
                 let tag = if foot { "w:footnoteReference" } else { "w:endnoteReference" };
                 if custom.is_empty() {

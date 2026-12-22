@@ -18,6 +18,12 @@ struct OwnPieces {
     editing: Option<String>,
 }
 
+/// A run's revision id (`ST_LongHexNumber`, ECMA-376 §17.18.50: four octets, so eight hex
+/// digits). Anything else is not kept, so no more than a valid id is ever copied.
+fn revision_id(r: &El, name: &str) -> Option<String> {
+    r.attr(name).filter(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string)
+}
+
 impl OwnPieces {
     /// A child of the run was read; `before` is the buffering field and the paragraph's length
     /// before it.
@@ -217,14 +223,14 @@ impl Reader<'_> {
             Some(p) => self.run_props(p, ctx),
             None => self.run_props_none(ctx),
         };
-        let mut own = OwnPieces {
-            start: run_start,
-            buffered: None,
-            formatting: r.attr("w:rsidRPr").map(str::to_string),
-            editing: r.attr("w:rsidR").map(str::to_string),
-        };
+        let mut own = OwnPieces { start: run_start, buffered: None, formatting: revision_id(r, "w:rsidRPr"), editing: revision_id(r, "w:rsidR") };
         let mut note: Option<(NoteKind, u32, Option<String>)> = None;
         for k in r.els() {
+            // A note reference read before this child is a piece of its own: the child after
+            // it may be the marker that ends the field holding it.
+            let before = (buffering(sc), pb.text.len());
+            self.emit_waiting_note(sc, pb, k, &props, &mut note);
+            own.note(sc, pb, before);
             let before = (buffering(sc), pb.text.len());
             self.read_run_child(sc, pb, k, (&props, rels), &mut note, depth + 1);
             own.note(sc, pb, before);
@@ -238,6 +244,15 @@ impl Reader<'_> {
         // Keep the run start too, otherwise its revision hint is discarded.
         pb.run_boundaries.push(run_start);
         pb.note_run(own.start, pb.text.len(), own.formatting, own.editing);
+    }
+
+    /// Emit the note reference read before `k`, unless `k` belongs to it: the text right after a
+    /// reference with a custom mark is the mark.
+    fn emit_waiting_note(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, props: &CharProps, note: &mut Option<(NoteKind, u32, Option<String>)>) {
+        let part_of_it = k.name == "w:rPr" || (k.name == "w:t" && matches!(note, Some((_, _, Some(_)))));
+        if !part_of_it && let Some((kind, id, custom)) = note.take() {
+            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, props);
+        }
     }
 
     fn read_run_child(
@@ -259,11 +274,7 @@ impl Reader<'_> {
             custom.push_str(&clean_text(&k.text()));
             return;
         }
-        if k.name != "w:rPr"
-            && let Some((kind, id, custom)) = note.take()
-        {
-            self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, props);
-        }
+        self.emit_waiting_note(sc, pb, k, props, note);
         match k.name.as_str() {
             "w:t" | "w:delText" => {
                 let t = clean_text(&k.text());
