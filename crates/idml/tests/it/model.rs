@@ -607,3 +607,87 @@ fn part_transparency_settings_keep_their_element_and_unique_stop_ids() {
     assert_eq!(BlendingGroup::from_el(&written), group);
     assert_eq!(TransparencySetting::from_el(&written), TransparencySetting::from_el(&setting.to_el("u3")), "the flags leave the other values alone");
 }
+
+/// Every attribute `EffectAttributes` holds, each with its own value, beside the ones
+/// `TransparencySetting` reads.
+const EFFECT_ATTRIBUTES: &str = r#"<TransparencySetting>
+    <DropShadowSetting Mode="Drop" Size="5" Noise="2" KnockedOut="false" HonorOtherEffects="true" UseGlobalLight="true"/>
+    <FeatherSetting Mode="Standard" Width="6" ChokeAmount="21" Noise="30"/>
+    <InnerShadowSetting Applied="true" Size="8" Noise="11"/>
+    <OuterGlowSetting Applied="true" Size="22" Noise="12"/>
+    <InnerGlowSetting Applied="true" Size="15" Noise="13"/>
+    <BevelAndEmbossSetting Applied="true" Angle="90" Technique="ChiselHard" Direction="Down" Soften="3" Altitude="67" HighlightBlendMode="Overlay" ShadowBlendMode="Screen"/>
+    <DirectionalFeatherSetting Applied="true" TopWidth="2" Noise="14" ChokeAmount="40" Angle="-65" FollowShapeMode="AllEdges"/>
+    <GradientFeatherSetting Applied="true" Type="Linear">
+        <OpacityGradientStop Opacity="100" Location="0"/>
+        <OpacityGradientStop Opacity="60" Location="40" Midpoint="27.5"/>
+        <OpacityGradientStop Opacity="0" Location="100" Midpoint="61.25"/>
+    </GradientFeatherSetting>
+</TransparencySetting>"#;
+
+fn midpoints(el: &El) -> Vec<Option<&str>> {
+    el.descendants().filter(|e| e.local() == "OpacityGradientStop").map(|e| e.attr("Midpoint")).collect()
+}
+
+#[test]
+fn effect_attributes_survive_a_round_trip() {
+    use craft_idml::model::{EffectAttributes, TransparencySetting};
+
+    let source = parse_part(EFFECT_ATTRIBUTES.as_bytes()).unwrap();
+    let mut written = TransparencySetting::from_el(&source).to_el("u1");
+    EffectAttributes::from_el(&source).write(&mut written);
+
+    // Compares the elements, not the typed values, so a name misspelled in both directions fails too.
+    assert_eq!(written.elements().count(), source.elements().count());
+    for effect in source.elements() {
+        let out = written.child(craft_idml::Local(effect.local())).unwrap();
+        for (key, value) in &effect.attrs {
+            assert_eq!(out.attr(key), Some(value.as_str()), "{} {key}", effect.local());
+        }
+    }
+    assert_eq!(midpoints(&written), midpoints(&source));
+}
+
+#[test]
+fn effect_attributes_change_only_what_is_set() {
+    use craft_idml::model::{EffectAttributes, GradientFeatherAttributes, TransparencySetting};
+
+    let source = parse_part(EFFECT_ATTRIBUTES.as_bytes()).unwrap();
+    let plain = TransparencySetting::from_el(&source).to_el("u1");
+    let absent = EffectAttributes::from_el(&TransparencySetting::default().to_el("u1"));
+    assert_eq!(absent, EffectAttributes::default());
+    let mut written = plain.clone();
+    absent.write(&mut written);
+    assert_eq!(written, plain);
+
+    // Malformed values count as absent; unknown names and out-of-range numbers are kept.
+    let odd = r#"<TransparencySetting>
+        <DropShadowSetting Noise="NaN" KnockedOut="maybe"/>
+        <BevelAndEmbossSetting Technique="Unheard" Altitude="-900" Soften="soft"/>
+    </TransparencySetting>"#;
+    let odd = EffectAttributes::from_el(&parse_part(odd.as_bytes()).unwrap());
+    assert_eq!(odd.drop_shadow, None);
+    let bevel = odd.bevel_and_emboss.unwrap();
+    assert_eq!((bevel.technique.as_deref(), bevel.altitude, bevel.soften), (Some("Unheard"), Some(-900.0), None));
+
+    // An effect the element lacks is not added.
+    let mut empty = TransparencySetting::default().to_el("u1");
+    EffectAttributes::from_el(&source).write(&mut empty);
+    assert_eq!(empty.elements().count(), 0);
+
+    // Three stops: the first never gets a midpoint, `None` and missing entries keep the written
+    // one, and entries past the last stop are ignored.
+    for (list, expected) in [
+        (vec![], [None, Some("50"), Some("50")]),
+        (vec![Some(10.0), Some(20.0)], [None, Some("20"), Some("50")]),
+        (vec![None, None, Some(30.0), Some(40.0)], [None, Some("50"), Some("30")]),
+    ] {
+        let mut feather = GradientFeatherAttributes::default();
+        feather.midpoints = list;
+        let mut attributes = EffectAttributes::default();
+        attributes.gradient_feather = Some(feather);
+        let mut written = plain.clone();
+        attributes.write(&mut written);
+        assert_eq!(midpoints(&written), expected);
+    }
+}
