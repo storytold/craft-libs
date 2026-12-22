@@ -6,13 +6,16 @@ use crate::runtime::pen::PenSource;
 use crate::runtime::{commands, frame, pen, windows};
 use crate::style::{DuplicateStyle, StyleReplacements};
 use craft_host::Jobs;
-use craft_host::target::ShellInfo;
+use craft_host::target::{Backend, Os, Runtime, ShellInfo};
 use craft_window::policy::Decision;
 use craft_window::restore::Store;
 use craft_window::system::WindowSystem;
 use egui::Context;
 
 use std::sync::{Arc, Mutex};
+
+/// The longest install waits for the system reader's first answer ([`SystemReader::wait_first`]).
+const FIRST_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Opens one URL with the system's handler; an error says why it could not.
 pub type LinkOpener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -35,7 +38,8 @@ pub struct InstallSpec {
     /// caption layout current on focus gain.
     pub frame: Option<Decision>,
     /// Where the root's `System` choices read the OS's appearance. `new` gives a reader with no desktop watcher,
-    /// which answers only the colour scheme egui's integration reports; a host passes one it started.
+    /// which answers only the colour scheme egui's integration reports; a host passes one it started. Install waits
+    /// for a started reader's first answer, at most a second, so the first frame is drawn with it.
     pub system: SystemReader,
     /// The modifiers the wheel zooms and scrolls sideways with, written to egui's input options at install.
     pub wheel: WheelModifiers,
@@ -64,6 +68,9 @@ pub struct InstallSpec {
     /// `links` feature, and has `open::run` open its URLs with `craft_platform::open::open_external`. The browser
     /// build leaves them to the integration and the browser either way.
     pub links: Option<LinkOpener>,
+    /// Set by the testing fixtures' spec: the shell is the machine's own, which no trial chose.
+    #[cfg(feature = "testing")]
+    pub(crate) machine_shell: bool,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -109,6 +116,8 @@ impl InstallSpec {
             drops_by_reference: false,
             windowless_root: false,
             links: None,
+            #[cfg(feature = "testing")]
+            machine_shell: false,
         }
     }
 
@@ -261,7 +270,12 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     looks.store(ctx);
     input::clear_shortcuts(ctx);
     input::set_wheel_modifiers(ctx, spec.wheel.zoom, spec.wheel.sideways);
-    system::install(ctx, spec.system);
+    // The first frame shows the system's contrast, motion and text scale rather than changing a moment later; a reader
+    // that stalls holds the window back no longer than this.
+    spec.system.wait_first(FIRST_ANSWER);
+    let shell = &spec.shell_info;
+    let x11 = shell.os == Os::Linux && shell.runtime == Runtime::Native && shell.backend == Backend::X11;
+    system::install(ctx, spec.system, x11);
     pen::install(ctx, spec.pen);
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
@@ -270,7 +284,11 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     if spec.windowless_root {
         crate::runtime::egui::root::declare(ctx);
     }
+    #[cfg(feature = "testing")]
+    let machine_shell = spec.machine_shell && spec.shell_info == ShellInfo::default();
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
+    #[cfg(feature = "testing")]
+    windows::set_machine_shell(ctx, machine_shell);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);
     plugin::register(ctx);

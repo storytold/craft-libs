@@ -64,6 +64,56 @@ fn right_click(fixture: &mut Fixture, at: egui::Pos2) {
     fixture.settle();
 }
 
+/// A row whose run also closes the popover its menu was opened from leaves no close behind: when the popover opens
+/// again, a right-click opens the menu and it stays open. The menu runs only while its list reports a request, as a
+/// collection's menu does, so its owner does not run between the close and the next opening.
+#[trial]
+fn a_context_menu_opens_again_after_its_row_closed_the_popover_it_hangs_in() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::{List, ListRow};
+    let open = Rc::new(Cell::new(false));
+    let shared = open.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if Button::new("Patterns").show(ui).clicked() {
+            shared.set(true);
+        }
+        let mut is_open = shared.get();
+        Popover::new("Pattern list", Bind::bound(&mut is_open)).show(ui, |ui, _| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Patterns").show_items(ui, &source, &mut |key, _| ListRow::new(format!("Pattern {}", key + 1)));
+            if out.menu.is_some() {
+                Menu::context("Pattern menu", &out.response).show(ui, |ui, _| {
+                    // The pick closes the list in the pass it runs, as an app that closes its picker on a choice does.
+                    if MenuItem::new("Rename").show(ui).ran {
+                        shared.set(false);
+                    }
+                });
+            }
+        });
+        if !is_open {
+            shared.set(false);
+        }
+    });
+    fixture.settle();
+    let open_list = |fixture: &mut Fixture| {
+        let opener = fixture.by_label("Patterns").expect("the list's opener");
+        fixture.advance(1.0).click(&opener).settle();
+        fixture.by_label("Pattern 1").expect("a click on the opener shows the list").center()
+    };
+    let row = open_list(&mut fixture);
+    right_click(&mut fixture, row);
+    let rename = fixture.by_label("Rename").expect("a right-click on the row opens its menu");
+    fixture.advance(1.0).click(&rename).settle();
+    assert!(!open.get() && fixture.by_label("Pattern 1").is_none(), "the row's run closed the list");
+
+    let row = open_list(&mut fixture);
+    fixture.advance(1.0);
+    right_click(&mut fixture, row);
+    assert!(fixture.by_label("Rename").is_some(), "the menu opens again and stays open");
+}
+
 #[trial]
 fn a_context_menu_beneath_a_popover_does_not_open_from_its_click() {
     let mut fixture = Fixture::new(|ui| {
@@ -103,6 +153,81 @@ fn a_secondary_click_on_a_press_menu_button_opens_its_menu() {
     let menu = menu_rect(&fixture).expect("the menu is open");
     let button = fixture.by_label("Layers").expect("the button").rect;
     assert!(menu.min.y >= button.max.y - 1.0 || menu.max.y <= button.min.y + 1.0, "the menu hangs from the button, not the pointer");
+}
+
+#[trial]
+fn a_press_menu_ignores_the_previous_release_in_its_opening_pass() {
+    let ran = Rc::new(Cell::new(0));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Layers").show(ui);
+        Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+            if MenuItem::new("New layer").show(ui).ran {
+                seen.set(seen.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Layers").expect("the button");
+    fixture.press(&opener).settle();
+    let row = fixture.by_label("New layer").expect("the visible row").center();
+    assert!(!opener.rect.contains(row), "the row lies outside the opener");
+    fixture.release(&opener).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("New layer").is_none(), "the menu is closed before the two-press sequence");
+
+    fixture.frame(vec![pointer::press(row)]).settle();
+    fixture.frame(vec![pointer::release(row), pointer::press(opener.center())]).settle();
+    assert_eq!(ran.get(), 0, "the earlier release does not pick a row in the new menu");
+    assert!(fixture.by_label("New layer").is_some(), "the later press opens the menu");
+
+    fixture.frame(vec![pointer::moved(row)]).settle();
+    fixture.frame(vec![pointer::release(row)]).settle();
+    assert_eq!(ran.get(), 1, "the release that belongs to the opening press picks the row");
+}
+
+#[trial]
+fn a_press_menu_does_not_pick_a_row_on_synthesized_release() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::testing::Frames;
+    use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+    use std::sync::Arc;
+
+    for cancelled in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        let opener_at = Cell::new(None);
+        let item_at = Cell::new(None);
+        let ran = Cell::new(0);
+        let mut show = |ui: &mut egui::Ui| {
+            let opener = Button::new("Layers").show(ui);
+            opener_at.set(Some(opener.response.rect.center()));
+            Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                let item = MenuItem::new("New layer").show(ui);
+                item_at.set(Some(item.response.rect.center()));
+                ran.set(ran.get() + usize::from(item.ran));
+            });
+        };
+        frames.idle(3, &mut show);
+        let opener = opener_at.get().expect("the opener is shown");
+        system.set_buttons_held(Some(HeldButtons::PRIMARY));
+        frames.frame(vec![pointer::moved(opener), pointer::press(opener)], &mut show);
+        let row = item_at.get().expect("the held press opened the menu");
+        frames.frame(vec![pointer::moved(row)], &mut show);
+        assert_eq!(ran.get(), 0, "moving onto a row never runs it");
+
+        let events = if cancelled {
+            // The host knows the button is up, but delivered no release to this window.
+            system.set_buttons_held(Some(HeldButtons::NONE));
+            vec![]
+        } else {
+            vec![pointer::release(row)]
+        };
+        frames.frame(events, &mut show);
+        assert_eq!(ran.get(), usize::from(!cancelled), "only a real release picks the row");
+    }
 }
 
 /// A right-click elsewhere on the widget while its context menu is open moves the menu to the new point.

@@ -32,7 +32,8 @@ jobs:
   # (`[package.metadata.craft] reads`, which this job checks is complete), and every crate that
   # depends on those. The build setup, a crate's own Cargo.toml or a file outside the crates other
   # than documentation runs every test; documentation alone runs none. The full-ci label runs
-  # everything from the next push or manual run; every other event runs everything.
+  # everything from the next push or manual run; every other event runs everything. If this job
+  # fails (an undeclared read, or the action itself), it stays red and every leg runs every test.
   platforms:
     name: select platforms
     runs-on: ubuntu-latest
@@ -58,7 +59,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: select
-        uses: storytold/craft-common-actions/actions/select-platforms@0bef64f155fcea81edbd9542381777358bfbdcf4
+        uses: storytold/craft-common-actions/actions/select-platforms@499a258815b97a710bbb4c87179d9779c01a7345
         with:
           os: '["ubuntu-latest","windows-latest","macos-latest"]'
           select-os: '["windows-latest","macos-latest"]'
@@ -114,6 +115,7 @@ jobs:
   native:
     name: Workspace
     needs: platforms
+    if: ${{ !cancelled() }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest"]'
@@ -130,7 +132,7 @@ jobs:
       timeout-minutes: &timeout 120
       # Every leg runs its tests with nextest, and its doctests with cargo test (.config/nextest.toml).
       tools: &tools cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
@@ -139,14 +141,15 @@ jobs:
       # The fuzz-style tests run a fraction of their cases here: every hostile-input hammer and
       # sweep 1/8 (craft-testkit's CRAFT_HOSTILE_DIVISOR), every proptest without its own case
       # count 64 cases instead of 256. nightly.yml runs them all in full.
-      # CRAFT_TESTS and CRAFT_TEST_FILTER are the `platforms` job's test selection.
+      # CRAFT_TESTS and CRAFT_TEST_FILTER are the `platforms` job's test selection, or every test
+      # when that job did not succeed.
       env: &env |
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=8
         PROPTEST_CASES=64
-        CRAFT_TESTS=${{ needs.platforms.outputs.tests }}
-        CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}
-        CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}
+        CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}
+        CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}
+        CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}
       setup-command: &setup bash scripts/ci-test-inputs.sh
       # The PhotoCraft corpora, keyed on the script that pins them: a hit skips the PhotoCraft
       # checkout and its xtask build (1:51 on Windows).
@@ -160,6 +163,7 @@ jobs:
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
+          python3 scripts/test-ci-deny-warnings.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -168,18 +172,22 @@ jobs:
         if [ "$RUNNER_OS" != Windows ]; then
           cargo fmt --check
         fi
-        cargo clippy --workspace --all-targets --locked -- -D warnings
-        cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        # ci-deny-warnings.py fails on cargo's own warnings too, such as an unused dependency, which
+        # `-D warnings` does not reach.
+        python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --locked -- -D warnings
+        python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # A selection that reaches a replay-audit crate builds once in a `build` job, which writes one
       # nextest archive per shard and then runs the doctests; shard legs run them in parallel: two
       # hash partitions of every selected test outside the replay audit's crates, those crates (run
       # plainly, then with the audit), the crates with default features, and craft-image-codecs
       # without TIFF when selected. Any other selection (and every macOS and Windows leg) builds and
       # runs in one leg, with `shards` 0. scripts/ci-workspace-tests.sh holds every step and the
-      # shard count.
-      test-shards: ${{ fromJSON(needs.platforms.outputs.shards) }}
-      shard-archives: ${{ needs.platforms.outputs.audit == 'true' }}
-      archive-command: ${{ needs.platforms.outputs.audit == 'true' && 'bash scripts/ci-workspace-tests.sh archive' || '' }}
+      # shard count. When `platforms` did not succeed, every test runs, so these take the values of
+      # that full selection: the audit on, codecs on, and 5 shards (the last two are the default-feature
+      # crates and craft-image-codecs without TIFF).
+      test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}
+      shard-archives: ${{ needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true' }}
+      archive-command: ${{ (needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true') && 'bash scripts/ci-workspace-tests.sh archive' || '' }}
       after-archive-command: bash scripts/ci-workspace-tests.sh doctest
       shard-command: bash scripts/ci-workspace-tests.sh shard
       command: &command bash scripts/ci-workspace-tests.sh run
@@ -188,10 +196,11 @@ jobs:
   # leg's 15-40 minutes, so a pull request does not wait for them: they run after the merge, on
   # every push to main and on main's scheduled runs.
   # A pull request that needs them before it merges gets the full-ci label.
+  # They also run when `platforms` did not succeed, so a failed selection never skips the gate.
   native-platforms:
     name: Workspace
     needs: platforms
-    if: needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: ${{ !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["windows-latest","macos-latest"]'
@@ -262,6 +271,7 @@ jobs:
       # Its own dependency-cache entry: the calls in this file share one job id, so without a name
       # they would write the same key.
       cache-name: msrv
+      packages: libdbus-1-dev
       os: '["ubuntu-latest"]'
       toolchain: 1.95.0
       targets: ""
@@ -270,7 +280,7 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       dev-debug: ""
-      command: cargo check --workspace --lib --all-features --locked
+      command: python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --workspace --lib --all-features --locked
 
   wasm:
     name: UI and settings WASM
@@ -283,4 +293,4 @@ jobs:
       craft-fonts-ref: ""
       require-craft-fonts: false
       timeout-minutes: 15
-      command: cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown
+      command: python scripts/ci-deny-warnings.py cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown

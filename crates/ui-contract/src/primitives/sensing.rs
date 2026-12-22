@@ -13,6 +13,7 @@ use crate::runtime::egui::response::{self, MemberView, PressView};
 use crate::runtime::env::ArenaId;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::{MemoryStage, sub};
+use crate::runtime::overlay;
 use crate::runtime::pointer;
 use crate::runtime::pointer::PassPointer;
 use crate::runtime::{pass_state, replay};
@@ -150,6 +151,7 @@ pub(crate) struct PartDecl {
     /// The named stacking order among parts of one priority (default 0).
     pub stacking: u32,
     pub drag_to_root: bool,
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl PartDecl {
@@ -170,6 +172,7 @@ impl PartDecl {
             exact: false,
             stacking: 0,
             drag_to_root: false,
+            primary_modifiers: None,
         }
     }
 
@@ -196,12 +199,15 @@ pub(crate) struct MemberDecl {
     /// The stack position of the member's `over` parts: just above the member until its body has run, then above
     /// every member its body showed (`place_over_widgets`).
     pub over_at: u32,
+    /// The member is a canvas control: like a canvas tool, it takes no primary press beside a layer that asks its
+    /// owner about such presses (`overlay::press_beside_asking`).
+    pub canvas_control: bool,
 }
 
 impl MemberDecl {
-    /// A member `id` over `rect` sensing `sense`, with `parts`.
-    pub(crate) fn new(id: Id, rect: Rect, sense: Sense, parts: &[PartDecl], enabled: bool) -> Self {
-        MemberDecl { id, rect, sense, parts: parts.iter().cloned().collect(), enabled, local: false, over_at: 0 }
+    /// A member `id` over `rect` sensing `sense`, with `parts`; `canvas_control` when it is one.
+    pub(crate) fn new(id: Id, rect: Rect, sense: Sense, parts: &[PartDecl], enabled: bool, canvas_control: bool) -> Self {
+        MemberDecl { id, rect, sense, parts: parts.iter().cloned().collect(), enabled, local: false, over_at: 0, canvas_control }
     }
 }
 
@@ -325,6 +331,8 @@ struct ArenaState {
     pass: u64,
     members: Vec<MemberDecl>,
     previous: Vec<MemberDecl>,
+    #[cfg(feature = "testing")]
+    member_lookups: u64,
     own: Registrations<PartDecl>,
     previous_own: Registrations<PartDecl>,
     /// The stack position of the root's own `over` parts: above the members its body showed and below the ones
@@ -407,6 +415,7 @@ fn own_part_shape(part: &PartDecl, root: Id, position: u32, target: f32) -> Shap
         .stacking(part.stacking)
         .min_across(part.min_across(target));
     shape.drag_to_root = part.drag_to_root;
+    shape.primary_modifiers = part.primary_modifiers;
     shape
 }
 
@@ -437,6 +446,7 @@ fn member_part_shape(member: &MemberDecl, part: &PartDecl, position: u32, target
         .local(member.local)
         .min_across(part.min_across(target));
     shape.drag_to_root = part.drag_to_root;
+    shape.primary_modifiers = part.primary_modifiers;
     shape
 }
 
@@ -473,10 +483,15 @@ pub(crate) fn members(ctx: &Context, viewport: ViewportId, arena: ArenaId) -> Sm
 }
 
 /// Whether a member of the arena root `arena` (a canvas control in a canvas, say) has a running gesture, in
-/// `viewport`: begun and not yet committed, cancelled or removed. It reads each member's own gesture record, so a
+/// `viewport`: a press it holds in the arena, or a value gesture begun and not yet committed, cancelled or removed. A
+/// control with no value (a gizmo's handles) keeps no gesture record, so its held press is what counts; the root's own
+/// press (a canvas's tool) is no member's. It reads the arena's open press and each member's own gesture record, so a
 /// reader before or after the arena's pass reads the same fact.
 pub fn member_gesture_running(ctx: &Context, viewport: ViewportId, arena: Id) -> bool {
-    members(ctx, viewport, ArenaId::new(arena))
+    let held = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        arenas.by_root.get(&arena).is_some_and(|state| state.machine.target().is_some_and(|hit| hit.owner != arena))
+    });
+    held || members(ctx, viewport, ArenaId::new(arena))
         .into_iter()
         .any(|member| MemoryStage::peek_with::<RemovalWatch, _>(ctx, gesture_key(member), RemovalWatch::armed))
 }
@@ -514,29 +529,61 @@ fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: 
 }
 
 /// Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a
-/// window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`). The arena
-/// that holds the press lets it go with no phase; when no arena holds a press, a plain egui widget holds the primary
-/// button (an app's own popup title), and the owner takes the press from egui's pointer state. The owner's next
-/// lifecycle run reports `DragStart`, and the runs after it the press's own `Drag`, `Release` or `Cancel` from their
-/// pass's input, so the handover turns no held button into an event. Nothing happens when the primary button is up,
-/// when another arena holds a press it cannot hand over, or when `owner` holds the press already, and so a rerun of
-/// the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to show in
-/// the same pass.
-pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+/// window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`), and a canvas
+/// tool carries on the drag of a canvas control (`ToolHost::hand_over_press`). The target that held the press, in
+/// another root's arena (a flyout's tear-off bar) or in the owner's own (a canvas control, a member of its canvas),
+/// hears its press end as a release at `origin` that is no click, at its arena's next lifecycle run, so it ends what
+/// it began as on the button's release and reports nothing a click reports. In the owner's own arena the owner's
+/// `DragStart` follows one run after that release. When no arena holds a
+/// press, a plain egui widget holds the primary button (an app's own popup title), and the owner takes the press from
+/// egui's pointer state. The owner's next lifecycle run reports `DragStart`, and the runs after it the press's own
+/// `Drag`, `Release` or `Cancel` from their pass's input, so the handover turns no held button into an event. A press
+/// can be handed over when it is a primary press still held (a control's drag, a button held down); a press of another
+/// button, or one already released and waiting for its pass, cannot. Nothing happens when the primary button is up,
+/// when an arena holds a press it cannot hand over, or when `owner` holds the press for `part` already, and so a rerun
+/// of the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to
+/// show in the same pass.
+pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+    hand_over(ctx, owner, part, origin, Handover::Ends);
+}
+
+/// Gives the held primary press to the part `part` of the root `owner` as [`hand_over_press`] does, for an owner that
+/// carries on the gesture the target that held the press began (a timeline's clip move, which its lane begins and the
+/// panel runs to the release): that target hears nothing more of the press, so it ends nothing, and the owner's
+/// `DragStart` comes at its next lifecycle run in either arena.
+pub(crate) fn carry_press_on(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+    hand_over(ctx, owner, part, origin, Handover::Carried);
+}
+
+/// What the target a press is handed away from hears of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handover {
+    /// Its press ends as a release that is no click: the owner begins a gesture of its own.
+    Ends,
+    /// Nothing: the owner carries on the target's gesture.
+    Carried,
+}
+
+fn hand_over(ctx: &Context, owner: Id, part: PartRef, origin: Pos2, handover: Handover) {
     let read = PassRead::of(ctx);
+    let target = Hit { owner, part: Some(part), sense: Sense::DRAG, local: false };
     let held = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
-        if !arenas.by_root.iter().any(|(root, state)| *root != owner && state.machine.button().is_some()) {
+        if !arenas.by_root.values().any(|state| state.machine.button().is_some()) {
             return Held::ByNoArena;
         }
-        let Some((_, state)) = arenas
-            .by_root
-            .iter_mut()
-            .find(|(root, state)| **root != owner && state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+        let Some(state) =
+            arenas.by_root.values_mut().find(|state| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
         else {
             return Held::Elsewhere;
         };
+        if state.machine.target().is_some_and(|hit| hit.same(&target)) {
+            return Held::Elsewhere;
+        }
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
-        state.machine = PressMachine::default();
+        match handover {
+            Handover::Ends => state.machine.let_go(origin),
+            Handover::Carried => state.machine = PressMachine::default(),
+        }
         state.host_cancel = None;
         Held::Taken(start.time)
     });
@@ -549,7 +596,6 @@ pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: P
         },
         Held::Elsewhere => return,
     };
-    let target = Hit { owner, part: Some(part), sense: Sense::DRAG, local: false };
     with_arena_in(ctx, read.viewport, ArenaId::new(owner), read.pass_nr, |state| {
         state.machine.take_over(target, Sense::DRAG, PressStart::new(origin, PointerButton::Primary, time, 1));
         state.handed = Some((part, read.pass_nr));
@@ -560,9 +606,10 @@ pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: P
 enum Held {
     /// An arena held the primary press and let it go; the press began at this time.
     Taken(f64),
-    /// No arena but the owner's holds a press.
+    /// No arena holds a press.
     ByNoArena,
-    /// Another arena holds a press it cannot hand over: of another button, or released and waiting for its pass.
+    /// An arena holds a press it cannot hand over: of another button, released and waiting for its pass, or the
+    /// owner's for the part already.
     Elsewhere,
 }
 
@@ -737,15 +784,18 @@ impl PassRead {
     }
 }
 
-/// A new press reads its event's modifiers; held and moving gestures read the current modifiers.
+/// A new press reads its event's modifiers, and a release those its button-up event carried, also when the press
+/// reports it in a later pass; held and moving gestures read the current modifiers. A drag whose button came up in the
+/// pass that starts it reads the release's.
 fn phase_mods(frame: Option<&pointer::PointerFrame>, phase: Option<PressPhase>) -> Mods {
     let Some(frame) = frame else { return Mods::NONE };
-    if let Some(PressPhase::Down { start, .. }) = phase
-        && frame.press.is_some_and(|press| press.button == start.button)
-    {
-        return frame.press_mods.unwrap_or(frame.mods);
+    match phase {
+        Some(PressPhase::Down { start, .. }) if frame.press.is_some_and(|press| press.button == start.button) => frame.press_mods,
+        Some(PressPhase::DragStart { start, .. }) if frame.releases.iter().any(|up| up.button == start.button) => frame.release_mods.of(start.button),
+        Some(PressPhase::Release { start, .. }) => frame.release_mods.of(start.button),
+        _ => None,
     }
-    frame.mods
+    .unwrap_or(frame.mods)
 }
 
 /// Steps the press machine of the root `id` before its measuring run, from what last pass registered: the root rect,
@@ -879,8 +929,7 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     response::hover_flags(&mut response, outcome.hover.any(), outcome.contains);
     // The root's response reports the presses on the root and on every part of its own, whichever egui widget took
     // them; the part results say which part. A member reports in its own response.
-    let on_root = |hit: &Hit| hit.owner == spec.id;
-    response::press_flags(&mut response, press_view(&outcome, on_root, on_root));
+    response::press_flags(&mut response, press_view(&outcome, spec.id));
     let (activation, activated_member) = match outcome.activated {
         Some(hit) if hit.owner == spec.id => (true, None),
         // A press on a member's part is the part's activation; it does not pick the member.
@@ -1066,9 +1115,10 @@ pub(crate) fn close_host(ui: &mut Ui, id: Id, member: Option<ArenaId>, decls: &[
 /// widget has no node (`hidden`) keeps it hidden. Nothing for a disabled root, which only hovers, or a root with no
 /// arena this pass.
 pub(crate) fn widen_root(ctx: &Context, id: Id, hidden: bool) {
-    let read = PassRead::of(ctx);
-    let found = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
-        arenas.by_root.get(&id).filter(|state| state.pass == read.pass_nr && state.widens).map(|state| (state.union_sense, state.last_layer))
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let found = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        arenas.by_root.get(&id).filter(|state| state.pass == pass_nr && state.widens).map(|state| (state.union_sense, state.last_layer))
     });
     let Some((union, Some(layer))) = found else { return };
     if union.is_empty() {
@@ -1083,7 +1133,7 @@ pub(crate) fn widen_root(ctx: &Context, id: Id, hidden: bool) {
         crate::runtime::egui::access::hide(ctx, forward);
     }
     if union.contains(Sense::CLICK) {
-        pointer::record_widgets_in(ctx, read.viewport, layer, id, &[], true);
+        pointer::record_widgets_in(ctx, viewport, layer, id, &[], true);
     }
 }
 
@@ -1103,6 +1153,8 @@ pub(crate) struct MemberSpec<'a> {
     pub sense: Sense,
     pub parts: &'a [PartDecl],
     pub enabled: bool,
+    /// The member is a canvas control (`Component::CANVAS_CONTROL`).
+    pub canvas_control: bool,
 }
 
 pub(crate) struct MemberResult {
@@ -1136,12 +1188,12 @@ pub(crate) fn sense_members(ui: &Ui, arena: ArenaId, specs: &[MemberSpec<'_>]) -
     let outcome = with_arena(ctx, arena, pass_nr, |state| {
         rotate(state, pass_nr);
         for spec in specs {
-            let decl = MemberDecl::new(spec.id, spec.rect, spec.sense, spec.parts, spec.enabled);
+            let decl = MemberDecl::new(spec.id, spec.rect, spec.sense, spec.parts, spec.enabled, spec.canvas_control);
             if recording {
                 recorded.push(decl.clone());
             }
             join_member(state, decl, layer, target, &mut shapes);
-            joined.push((state.layer == Some(layer), known_in(state, spec.id)));
+            joined.push((state.layer == Some(layer), known_member(state, spec.id)));
         }
         state.outcome.filter(|outcome| outcome.pass == pass_nr).unwrap_or_default()
     });
@@ -1190,20 +1242,22 @@ pub(crate) fn member_response(ui: &Ui, id: Id) -> Option<Response> {
 fn member_view(outcome: &Outcome, id: Id, local: bool, pointer_pos: Option<Pos2>) -> MemberView {
     MemberView {
         hovered: outcome.hover.find(|hit| hit.owner == id).is_some(),
-        press: press_view(outcome, |hit| hit.owner == id, |hit| hit.owner == id && hit.part.is_none()),
+        press: press_view(outcome, id),
         pointer: pointer_pos.map(|at| if local { outcome.xf.map_or(at, |map| map.to_layer(at)) } else { at }),
     }
 }
 
-/// The press flags of the shapes `holds` takes, with the click of the shapes `clicks` takes.
-fn press_view(outcome: &Outcome, holds: impl Fn(&Hit) -> bool, clicks: impl Fn(&Hit) -> bool) -> PressView {
-    let phase = outcome.target.filter(|target| holds(target)).and(outcome.phase);
+/// The press flags of the shapes `owner` owns: its own shape and its parts. A root and an arena's member report
+/// alike, so a component clicks the same in a dock, whose area is an arena, as outside one.
+fn press_view(outcome: &Outcome, owner: Id) -> PressView {
+    let mine = |hit: &Hit| hit.owner == owner;
+    let phase = outcome.target.filter(|target| mine(target)).and(outcome.phase);
     PressView {
         pressed: phase.is_some_and(|phase| phase.button_down()),
         drag_started: matches!(phase, Some(PressPhase::DragStart { .. })),
         dragged: phase.is_some_and(|phase| phase.is_drag()),
         drag_stopped: matches!(phase, Some(PressPhase::Release { click: false, .. })),
-        clicked: outcome.activated.is_some_and(|hit| clicks(&hit)),
+        clicked: outcome.activated.is_some_and(|hit| mine(&hit)),
     }
 }
 
@@ -1220,6 +1274,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         .frame
         .as_ref()
         .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
+    let time = pass_pointer.frame.as_ref().map(|frame| frame.time);
     let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
     let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
@@ -1237,7 +1292,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         // A press open when the pass began, on another arena, takes the hover from this one.
         let others_press = captured && state.machine.target().is_none();
         let pos = pos.unwrap_or(Pos2::ZERO);
-        let input = PassInput::new(
+        let mut input = PassInput::new(
             &pass_pointer.events,
             slop,
             pos,
@@ -1245,6 +1300,9 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         )
         .delta(delta)
         .cancel(cancel);
+        if let Some(time) = time {
+            input = input.time(time);
+        }
         let mut machine = std::mem::take(&mut state.machine);
         let step = machine.step(input, |at, button| {
             // The press-target rule (8.3): a press's click and its drag each start on one root, the one whose shape
@@ -1272,6 +1330,12 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             // window's edge): a root under a raw egui one keeps its click there, but a drag is that widget's.
             let drag_elsewhere = targets.click.is_none() && targets.drag.is_some_and(|id| pointer::foreign_target(ctx, id));
             let won = root.and_then(|own| winners.hit_of(own)).map(Hit::from);
+            // A primary press beside a layer that asks its owner about such presses (a colour popover) is that layer's
+            // dismissal: a canvas control does not take it, as the canvas's tool does not (`ToolHost`).
+            let control = |owner: Id| state.previous.iter().chain(&state.members).any(|member| member.id == owner && member.canvas_control);
+            if button == PointerButton::Primary && won.is_some_and(|hit| control(hit.owner)) && overlay::press_beside_asking(ctx) {
+                return None;
+            }
             // The kinds of press another root won are not this one's.
             let lost = (Sense::CLICK | Sense::DRAG).difference(won_kinds);
             // A click that another root's shape took and passes its drag on (L-19) leaves this root only the drag: a
@@ -1380,12 +1444,19 @@ fn any_press_open(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The begin hook's note of the parts holding a press as the pass starts, which `pointer::active_part` reads for the
-/// whole pass.
+/// whole pass, and of the component whose primary press is held, which the wheel split gives the whole wheel.
 fn note_pressed_parts(ctx: &Context) {
-    let parts = PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| {
-        arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect()
+    let (parts, primary_owner) = PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| {
+        let parts =
+            arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect();
+        let primary_owner = arenas
+            .by_root
+            .values()
+            .find(|state| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+            .and_then(|state| state.machine.target().map(|hit| hit.owner));
+        (parts, primary_owner)
     });
-    crate::runtime::pointer::set_pressed_parts(ctx, parts);
+    crate::runtime::pointer::set_pressed_parts(ctx, parts, primary_owner);
 }
 
 /// Whether an actually captured press in exactly `layer` already ended by Escape in this pass. This observes
@@ -1421,6 +1492,13 @@ fn in_owner_space(phase: PressPhase, target: &Hit, xf: Option<LayerMap>) -> Pres
     }
 }
 
+/// How many searches of the previous member list the current arena of `root` made for part reads.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn known_member_lookups(ctx: &Context, root: Id) -> u64 {
+    PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| arenas.by_root.get(&root).map_or(0, |state| state.member_lookups))
+}
+
 /// How many times the part reads of the current viewport of `ctx` searched an owner's parts of the last pass for a
 /// part they read (`part_press_in`).
 #[cfg(feature = "testing")]
@@ -1430,6 +1508,7 @@ pub fn known_part_lookups(ctx: &Context) -> u64 {
 }
 
 /// An owner's parts that last pass registered, which this pass's part results read.
+#[derive(Default)]
 struct Known {
     parts: Vec<(PartKey, Option<u64>)>,
     /// The owner's part the open press is on and its bounds when it was last declared.
@@ -1449,7 +1528,27 @@ impl Known {
     /// Adds the searches of `has` to the viewport's count (`known_part_lookups`).
     #[cfg(feature = "testing")]
     fn tally(&self, ctx: &Context, viewport: ViewportId) {
-        PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.known_lookups += self.lookups.get());
+        if self.lookups.get() != 0 {
+            PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.known_lookups += self.lookups.get());
+        }
+    }
+}
+
+/// Members read an already resolved outcome. Only a hit on a part needs the
+/// previous declarations, and a held part still updates its last bounds even
+/// when hidden. Searching the previous list for every idle member is quadratic.
+fn known_member(state: &mut ArenaState, owner: Id) -> Known {
+    let mine = |hit: &Hit| hit.owner == owner && hit.part.is_some();
+    if state.machine.target().as_ref().is_some_and(mine)
+        || state.outcome.as_ref().is_some_and(|outcome| {
+            outcome.target.as_ref().is_some_and(mine)
+                || outcome.hover.find(mine).is_some()
+                || outcome.aside.as_ref().is_some_and(|(hit, _)| mine(hit))
+        })
+    {
+        known_in(state, owner)
+    } else {
+        Known::default()
     }
 }
 
@@ -1457,6 +1556,10 @@ fn known_in(state: &mut ArenaState, owner: Id) -> Known {
     let parts: &[PartDecl] = if state.root.is_some_and(|root| root.id == owner) {
         &state.previous_own
     } else {
+        #[cfg(feature = "testing")]
+        {
+            state.member_lookups += 1;
+        }
         state.previous.iter().find(|member| member.id == owner).map_or(&[], |member| member.parts.as_slice())
     };
     let handed =
