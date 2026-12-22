@@ -65,6 +65,12 @@ pub fn clicked(response: &Response) -> bool {
     crate::runtime::egui::response::clicked(response)
 }
 
+/// Whether `response` reports a click by the pointer, not by a key or an assistive technology ([`clicked`] reports
+/// both).
+pub fn pointer_clicked(response: &Response) -> bool {
+    crate::runtime::egui::response::pointer_clicked(response)
+}
+
 /// The `Response` of the component `id` in the running pass: its root's egui widget, or the response its arena gives a
 /// member of one (a component in a collection's rows or in an arena body, which registers no egui widget). A
 /// memoized view's replay shows its components again, so a host reads the response of a component a replayed view
