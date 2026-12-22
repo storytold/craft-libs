@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation: a control-channel call ends at one deadline however its reply arrives
+
+- `ControlClient` reads a reply under one deadline of `CALL_TIMEOUT` for the whole call. A server that sent its reply a
+  byte at a time, or sent lines for other calls without end, kept a call waiting for as long as it liked, because the
+  timeout counted from each read. The call now fails and closes the connection at the deadline.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

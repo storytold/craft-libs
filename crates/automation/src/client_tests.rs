@@ -183,3 +183,36 @@ fn a_reply_cut_off_before_its_newline_is_a_lost_reply() {
     assert!(client.is_broken(), "the incomplete frame invalidates the connection");
     server.join().unwrap();
 }
+
+// A peer that sends a reply a byte at a time, never finishing its line, cannot keep a call waiting past its deadline.
+#[trial]
+fn a_reply_sent_a_byte_at_a_time_ends_at_the_call_deadline() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        say(&mut stream, json!({"id": 1, "ok": true})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        // Each byte comes well inside the read timeout, so only a deadline for the whole line stops the wait.
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(3) {
+            if stream.write_all(b" ").is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    let mut client = ControlClient::connect(addr, TOKEN).unwrap();
+    client.call_timeout = std::time::Duration::from_millis(300);
+    let start = std::time::Instant::now();
+    assert!(client.call("engine.execute", json!({})).is_err());
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "the call outlived its deadline: {:?}", start.elapsed());
+    assert!(client.is_broken());
+    drop(client);
+    server.join().unwrap();
+}
