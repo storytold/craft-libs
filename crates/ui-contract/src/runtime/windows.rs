@@ -1219,14 +1219,16 @@ pub(crate) fn end(ctx: &Context) {
     follow_activity(ctx);
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
-    let restoring = follow_restore(ctx);
-    wake_restore(ctx);
-    // The root window's placement is the app's `main` entry; it waits while the window's restore runs. A windowless root
-    // has no window to place.
+    // The root window's placement is the app's `main` entry; it waits while the window's restore runs, as does the place
+    // kept for a graceful restart. A windowless root has no window to restore or to place.
     if !root::windowless(ctx) {
-        placement::observe_root_standard(ctx);
-        if !restoring && shared(ctx, |shared| shared.store.is_some()) {
-            record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+        let restoring = follow_restore(ctx);
+        wake_restore(ctx);
+        if !restoring {
+            placement::observe_root_standard(ctx);
+            if shared(ctx, |shared| shared.store.is_some()) {
+                record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+            }
         }
     }
     flush_store(ctx);

@@ -616,6 +616,45 @@ fn an_unanswered_restore_maximize_on_x11_ends_in_an_idle_app() {
     }
 }
 
+/// What the window reports while the X11 restore waits is not its normal place for a graceful restart either. An app
+/// that quits in full screen after such a start is told that the window was maximized, and no place, as after a start in
+/// which the system opened the window maximized.
+#[trial]
+fn a_graceful_restart_takes_no_place_from_the_wait_of_an_x11_restore() {
+    let (windows, ..) = restored_x11_window();
+    let host = WindowHost::of(&windows.ctx);
+    let window = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
+    let contents = window.translate(Vec2::new(0.0, 20.0));
+    let screen = Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0));
+    for (at, maximized) in [(window, false), (contents, false), (screen, true)] {
+        windows.root_info(reported_root(at, maximized, false));
+        windows.frame(vec![], vec![], |_| {});
+    }
+    windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the window before full screen");
+    let place = standard.placement.map(|placement| placement.position_px);
+    assert_eq!((standard.maximized, place), (true, None), "maximized, with no place from the wait");
+}
+
+/// A windowless root has no window to restore, and what is asked of it goes to a document window. A maximized root
+/// placement, which a store can still hold from a version of the app that had a root window, maximizes none of them.
+#[trial]
+fn a_saved_maximize_of_a_windowless_root_maximizes_no_document_window() {
+    let mut saved = Placement::new([1440.0, 920.0], 1.0);
+    saved.maximized = true;
+    // Windows has no choice of backend, which counts as X11.
+    let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).windowless_root().restored(saved));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("doc", Some(WindowSpec::document())).show(ui, |_, _| {});
+        })
+    };
+    let asked: Vec<_> = (0..4).flat_map(|_| frame().commands).filter(|(_, command)| *command == ViewportCommand::Maximized(true)).collect();
+    assert!(asked.is_empty(), "no window is maximized: {asked:?}");
+}
+
 /// On native Wayland a child window with a saved key reports no rect either. It opens at its saved size, and once its
 /// own pass has run it counts as open: its builder carries the saved size no more, which its recorded size follows and
 /// egui would send to the window as a command at each change.
