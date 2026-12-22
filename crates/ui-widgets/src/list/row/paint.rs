@@ -363,7 +363,8 @@ impl ListRow<'_> {
     }
 
     /// `label_top` is the top of the label's line, where single-line cells align; `None` when no label is painted
-    /// (thumbnails only), and such cells centre on the row.
+    /// (thumbnails only), and such cells centre on the row. A field's suffix centres on its field instead, which
+    /// stands centred on the label band even when a detail below the label lifts the label line.
     pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, label_top: Option<f32>) {
         let sizes = &cx.style.sizes;
         let rtl = cx.env.direction().is_rtl();
@@ -404,7 +405,7 @@ impl ListRow<'_> {
             let (line_top, line_height) = if text.wrap {
                 (room.top(), room.height())
             } else {
-                (label_top.unwrap_or(room.center().y - sizes.label_line / 2.0), sizes.label_line)
+                (label_top.filter(|_| !field).unwrap_or(room.center().y - sizes.label_line / 2.0), sizes.label_line)
             };
             let top = line_top + (line_height - layout.size().y).max(0.0) / 2.0;
             let x = ui.draw().text_x(room, &run, &layout);

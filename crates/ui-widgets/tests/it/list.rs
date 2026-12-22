@@ -2887,6 +2887,36 @@ fn a_single_line_cell_aligns_with_a_label_above_its_detail() {
     assert!((label.top() - cell.top()).abs() < 0.01, "label {label:?}, cell {cell:?}");
 }
 
+#[trial]
+fn a_field_suffix_stays_centred_on_its_field_above_a_detail() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{Bind, ColumnSpec};
+    use craft_ui::text::TextField;
+
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const COUNT: ColumnKey = ColumnKey::new("count");
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)), ColumnSpec::new(COUNT, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Library").columns(columns).show_items(ui, &source, &mut |_, icx| {
+            ListRow::new("24")
+                .detail("detail")
+                .cells(icx.cells())
+                .cell_field_suffix(NAME, "of 3")
+                .cell_field(NAME, TextField::new("Page range", Bind::given(String::new())), |_| {})
+                .cell(COUNT, "42")
+        });
+    });
+    fixture.room(Vec2::new(320.0, 200.0)).settle();
+    let field = fixture.by_label("Page range").expect("the cell field").rect;
+    let shapes = fixture.frame_shapes();
+    let suffix = painted_at(&shapes, "of 3").expect("the field suffix paints");
+    let cell = painted_at(&shapes, "42").expect("the cell text paints");
+    assert!((field.center().y - suffix.center().y).abs() < 1.0, "field {field:?}, suffix {suffix:?}");
+    assert!(cell.top() < suffix.top(), "the plain cell follows the label line above the detail: cell {cell:?}, suffix {suffix:?}");
+}
+
 /// A list's row of a document's field name, with its labels as document text aligned `align` (`None` for UI text):
 /// the row's rect and its label's.
 fn document_row(align: Option<craft_ui::primitives::HAlign>) -> (egui::Rect, egui::Rect) {
