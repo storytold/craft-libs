@@ -102,6 +102,13 @@ fn the_default_sampler_bends_each_segment_to_its_midpoint_and_splits_alpha_by_la
     assert_eq!(sample(&stops, StopRows::Split, 0.0).a, 1.0);
     // Combined: the colours' alpha.
     assert_eq!(sample(&stops, StopRows::Combined, 0.0).a, 0.0);
+
+    // Opacity only: black at the opacity stops' alpha, with colour stops that nothing shows and without any.
+    let faded = vec![OpacityStop::new(0.0, 1.0).with_midpoint(0.25), OpacityStop::new(1.0, 0.0)];
+    for color in [red_to_blue().color, Vec::new()] {
+        let half = sample(&GradientStops::with_opacity(color, faded.clone()), StopRows::OpacityOnly, 0.25);
+        assert!(close(half, Srgba { a: 0.5, ..Srgba::BLACK }), "{half:?}");
+    }
 }
 
 /// What the editor reported, pass by pass.
@@ -394,6 +401,109 @@ fn a_stop_dragged_off_the_bar_comes_off_unless_it_returns_or_is_one_of_the_last_
     rig.fixture.drag_at(up, -by);
     rig.fixture.idle(2);
     assert_eq!(*rig.stops.borrow(), before, "the last two stops of a row cannot be torn off");
+}
+
+/// A fade from opaque to clear with `color` stops, which `StopRows::OpacityOnly` neither shows nor edits.
+fn fade_out(color: Vec<ColorStop>) -> GradientStops {
+    GradientStops::with_opacity(color, vec![OpacityStop::new(0.0, 1.0).with_tag(11), OpacityStop::new(1.0, 0.0).with_tag(12)])
+}
+
+/// Under `StopRows::OpacityOnly` the pointer adds, moves and tears off opacity stops and drags their midpoints, and
+/// colour stops the value holds never show and never change.
+#[trial]
+fn an_opacity_only_bar_edits_its_opacity_stops_by_pointer_and_leaves_the_colours() {
+    let rules = StopRules::new(StopRows::OpacityOnly);
+    let mut rig = rig_below(fade_out(three().color), rules, true, 500.0);
+    let opacity = |rig: &Rig| rig.stops.borrow().opacity.clone();
+    let no_colours = |rig: &Rig| {
+        for name in ["Color stop 1 of 3", "Midpoint 1", "Color"] {
+            assert!(rig.fixture.by_label(name).is_none(), "{name} does not show");
+        }
+        assert_eq!(rig.stops.borrow().color, three().color, "the colour stops are as they were");
+    };
+    no_colours(&rig);
+    let (first, last) = (rig.marker("Opacity stop 1 of 2").center(), rig.marker("Opacity stop 2 of 2").center());
+    assert!(first.y > rig.marker("Opacity midpoint 1").center().y, "the stops hang below the ramp, the midpoints stand above it");
+
+    // A click between the stops, below the ramp, adds one with the opacity the ramp has there.
+    rig.fixture.click_at(first.lerp(last, 0.5)).settle();
+    let added = opacity(&rig);
+    assert_eq!(added.len(), 3);
+    assert!(added[1].opacity < added[0].opacity && added[1].opacity > added[2].opacity, "between its neighbours: {added:?}");
+    assert_eq!(rig.seen.borrow().selected, Some(StopRef::Opacity(1)), "the new stop is selected");
+    no_colours(&rig);
+
+    // Its fields set its opacity.
+    let field = rig.marker("Opacity");
+    rig.fixture.access(AccessActionKind::SetValue(90.0), &field).settle();
+    assert!(opacity(&rig)[1].opacity > added[1].opacity, "the Opacity field edits the selected stop");
+
+    // Dragged past the last stop it changes places with it and stays selected.
+    let step = (last.x - first.x) * 0.25;
+    let (middle, end) = (rig.marker("Opacity stop 2 of 3"), rig.marker("Opacity stop 3 of 3"));
+    rig.fixture.drag(&end, vec2(-step, 0.0)).settle();
+    rig.fixture.drag(&middle, vec2(2.0 * step, 0.0)).settle();
+    assert_eq!(rig.opacity_tags(), [11, 12, 0], "the added stop passed the last one");
+    assert_eq!(rig.seen.borrow().selected, Some(StopRef::Opacity(2)));
+
+    let diamond = rig.marker("Opacity midpoint 1");
+    rig.fixture.drag(&diamond, vec2(-step, 0.0)).settle();
+    assert!(opacity(&rig)[0].midpoint < 0.5, "the diamond moved towards the first stop");
+    no_colours(&rig);
+
+    // Off the bar a stop comes off, until two are left.
+    let off = vec2(0.0, rig.marker("Gradient").rect.height() * 4.0);
+    let stop = rig.marker("Opacity stop 2 of 3");
+    rig.fixture.drag(&stop, off).settle();
+    assert_eq!(rig.opacity_tags(), [11, 0], "the dragged stop came off");
+    let before = opacity(&rig);
+    let stop = rig.marker("Opacity stop 2 of 2");
+    rig.fixture.drag(&stop, off).settle();
+    assert_eq!(opacity(&rig), before, "the last two stay");
+    no_colours(&rig);
+}
+
+/// The whole keyboard path of an opacity-only editor: Tab lands on the first stop without a selection from the host,
+/// the keys add, move, pick and remove, and Enter goes to the stop's fields, from which Tab goes on.
+#[trial]
+fn an_opacity_only_bar_is_edited_by_keyboard_alone() {
+    let mut rig = rig(fade_out(Vec::new()), StopRules::new(StopRows::OpacityOnly), true);
+    let press = |rig: &mut Rig, key: Key, modifiers: Modifiers| {
+        rig.fixture.key(key, modifiers).settle();
+    };
+    let on = |rig: &Rig, name: &str| assert_eq!(rig.fixture.tree().focused_key(), rig.marker(name).node, "focus is on {name}");
+    let opacity = |rig: &Rig| rig.stops.borrow().opacity.clone();
+
+    press(&mut rig, Key::Tab, Modifiers::NONE);
+    on(&rig, "Opacity stop 1 of 2");
+    press(&mut rig, Key::Insert, Modifiers::NONE);
+    on(&rig, "Opacity stop 2 of 3");
+    let added = opacity(&rig)[1];
+    assert!(added.location > 0.0 && added.location < 1.0 && added.opacity > 0.0 && added.opacity < 1.0, "halfway: {added:?}");
+
+    press(&mut rig, Key::ArrowRight, Modifiers::NONE);
+    let near = opacity(&rig)[1].location;
+    press(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+    let far = opacity(&rig)[1].location;
+    assert!(near > added.location && far - near > near - added.location, "Right moves the stop, Shift+Right farther: {near} {far}");
+
+    press(&mut rig, Key::Plus, Modifiers::NONE);
+    on(&rig, "Opacity midpoint 2");
+    press(&mut rig, Key::ArrowLeft, Modifiers::NONE);
+    assert!(opacity(&rig)[1].midpoint < 0.5, "Left moves the midpoint");
+    press(&mut rig, Key::Minus, Modifiers::NONE);
+    on(&rig, "Opacity stop 2 of 3");
+
+    press(&mut rig, Key::Delete, Modifiers::NONE);
+    assert_eq!(rig.opacity_tags(), [11, 12], "Delete removes the added stop");
+    press(&mut rig, Key::Delete, Modifiers::NONE);
+    assert_eq!(rig.opacity_tags(), [11, 12], "and keeps the last two");
+
+    press(&mut rig, Key::Enter, Modifiers::NONE);
+    on(&rig, "Opacity");
+    press(&mut rig, Key::Tab, Modifiers::NONE);
+    on(&rig, "Location");
+    assert!(rig.stops.borrow().color.is_empty(), "no edit makes a colour stop");
 }
 
 /// Four colour stops, the middle two at the same location: tags 1 at 0, 2 and 3 at 0.5, 4 at 1.

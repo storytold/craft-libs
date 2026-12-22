@@ -206,15 +206,11 @@ fn explicit(stops: &GradientStops, row: StopRow) -> GradientStops {
     }
 }
 
-fn has_row(rules: &StopRules, row: StopRow) -> bool {
-    row == StopRow::Color || rules.rows == StopRows::Split
-}
-
 /// A new stop at `location` in `row`, taking the gradient's colour or opacity there from
 /// `sampler`, selected by its index. The segment it splits gets its midpoint reset to 0.5. Under
 /// [`StopRows::Split`] and [`StopRows::ColorOnly`] a colour stop is opaque.
 pub fn add(stops: &GradientStops, row: StopRow, location: f32, sampler: &Sampler, rules: &StopRules) -> Option<(GradientStops, usize)> {
-    if !has_row(rules, row) || stops.len(row) >= rules.max {
+    if !rules.rows.has(row) || stops.len(row) >= rules.max {
         return None;
     }
     let location = clamp_location(location);
@@ -234,7 +230,7 @@ pub fn add(stops: &GradientStops, row: StopRow, location: f32, sampler: &Sampler
 /// stops at its new location, on the side it came from, so a stop that doesn't move or only
 /// reaches a neighbour's location never swaps with it. Returns its new index.
 pub fn move_to(stops: &GradientStops, row: StopRow, i: usize, location: f32, rules: &StopRules) -> Option<(GradientStops, usize)> {
-    if !has_row(rules, row) || i >= stops.len(row) {
+    if !rules.rows.has(row) || i >= stops.len(row) {
         return None;
     }
     let location = clamp_location(location);
@@ -264,7 +260,7 @@ fn relocate<T: Stop>(list: &mut Vec<T>, i: usize, location: f32) -> usize {
 /// its place: the next, or the last when it was the last.
 pub fn remove(stops: &GradientStops, row: StopRow, i: usize, rules: &StopRules) -> Option<(GradientStops, usize)> {
     let len = stops.len(row);
-    if !has_row(rules, row) || i >= len || len <= rules.min {
+    if !rules.rows.has(row) || i >= len || len <= rules.min {
         return None;
     }
     let mut out = explicit(stops, row);
@@ -278,7 +274,7 @@ pub fn remove(stops: &GradientStops, row: StopRow, i: usize, rules: &StopRules) 
 /// A copy of stop `i` of `row` at `location` (an Alt-drag), with its colour or opacity, midpoint
 /// and tag. The segment it splits gets its midpoint reset to 0.5. Returns the copy's index.
 pub fn copy(stops: &GradientStops, row: StopRow, i: usize, location: f32, rules: &StopRules) -> Option<(GradientStops, usize)> {
-    if !has_row(rules, row) || i >= stops.len(row) || stops.len(row) >= rules.max {
+    if !rules.rows.has(row) || i >= stops.len(row) || stops.len(row) >= rules.max {
         return None;
     }
     let location = clamp_location(location);
@@ -295,7 +291,7 @@ pub fn copy(stops: &GradientStops, row: StopRow, i: usize, location: f32, rules:
 
 /// Sets the midpoint after stop `i` of `row`, clamped to `rules.midpoint`. The last stop has none.
 pub fn set_midpoint(stops: &GradientStops, row: StopRow, i: usize, midpoint: f32, rules: &StopRules) -> Option<(GradientStops, usize)> {
-    if !has_row(rules, row) || i + 1 >= stops.len(row) {
+    if !rules.rows.has(row) || i + 1 >= stops.len(row) {
         return None;
     }
     let m = if midpoint.is_finite() { midpoint.clamp(*rules.midpoint.start(), *rules.midpoint.end()) } else { 0.5 };
@@ -359,8 +355,12 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 /// The gradient at `location` with straight lines in encoded sRGB between stops, each segment
 /// bent so its midpoint gives the half mix. Under [`StopRows::Split`] the alpha comes from the
 /// opacity stops (opaque when there are none) and the colours' own alpha is ignored; under
-/// [`StopRows::Combined`] it is the colours' alpha; under [`StopRows::ColorOnly`] it is 1. No colour stops give opaque black.
+/// [`StopRows::Combined`] it is the colours' alpha; under [`StopRows::ColorOnly`] it is 1. No colour stops give opaque
+/// black. Under [`StopRows::OpacityOnly`] it is black with the alpha of the opacity stops, whatever the colour stops.
 pub fn sample(stops: &GradientStops, rows: StopRows, location: f32) -> Srgba {
+    if rows == StopRows::OpacityOnly {
+        return Srgba { a: opacity_at(stops, location), ..Srgba::BLACK };
+    }
     if stops.color.is_empty() {
         return Srgba::BLACK;
     }
@@ -368,14 +368,20 @@ pub fn sample(stops: &GradientStops, rows: StopRows, location: f32) -> Srgba {
     let (a, b) = (stops.color[i].color, stops.color[j].color);
     let mut out = Srgba::new(mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t), mix(a.a, b.a, t));
     match rows {
-        StopRows::Split if !stops.opacity.is_empty() => {
-            let (i, j, t) = segment(&stops.opacity, location);
-            out.a = mix(stops.opacity[i].opacity, stops.opacity[j].opacity, t);
-        }
-        StopRows::Split | StopRows::ColorOnly => out.a = 1.0,
+        StopRows::Split | StopRows::OpacityOnly => out.a = opacity_at(stops, location),
+        StopRows::ColorOnly => out.a = 1.0,
         StopRows::Combined => {}
     }
     out
+}
+
+/// The opacity stops' value at `location`; 1 when there are none.
+fn opacity_at(stops: &GradientStops, location: f32) -> f32 {
+    if stops.opacity.is_empty() {
+        return 1.0;
+    }
+    let (i, j, t) = segment(&stops.opacity, location);
+    mix(stops.opacity[i].opacity, stops.opacity[j].opacity, t)
 }
 
 /// The default [`Sampler`] for `rows`: [`sample`].

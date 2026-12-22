@@ -74,7 +74,8 @@ fn marker_of(part: PartRef) -> Option<StopRef> {
 pub enum StopDrop {
     /// On colour stop `i` (DesignCraft and VectorCraft recolour it).
     OnStop(usize),
-    /// At a location of the bar, 0..=1, away from the colour stops (they add a stop there).
+    /// At a location of the bar, 0..=1, away from the colour stops (they add a stop there); always under
+    /// `StopRows::OpacityOnly`, which has none.
     At(f32),
 }
 
@@ -163,7 +164,7 @@ impl<P> Outcome for GradientBarOutput<P> {
     }
 }
 
-/// The stop bar: opacity markers, ramp and colour markers, edited by pointer and keys.
+/// The stop bar: the ramp and the markers of its rows, edited by pointer and keys.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter, unregistered)]
 pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
@@ -176,7 +177,7 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     /// Whether the midpoint diamonds show and edit, on both rows.
     #[prop]
     midpoints: bool,
-    /// Whether the opacity row of a split bar has midpoint diamonds.
+    /// Whether the opacity row has midpoint diamonds.
     #[prop]
     opacity_midpoints: bool,
     /// Samples the gradient for the ramp and new stops instead of [`default_sampler`].
@@ -268,18 +269,19 @@ impl Geometry {
         3.0 * style.diamond
     }
 
-    /// The height above the ramp: the opacity markers of a split bar, and the diamonds of the row above the ramp (the
-    /// opacity row of a split bar, else the colour row).
+    /// The height above the ramp: the opacity markers of a split bar, and the diamonds of the row whose diamonds stand
+    /// above the ramp (the opacity row of a split bar, else the only row).
     fn top(rows: StopRows, midpoints: bool, opacity_midpoints: bool, style: &GradientBarStyle) -> f32 {
         let (markers, diamonds) = match rows {
             StopRows::Split => (style.pointer + style.marker, midpoints && opacity_midpoints),
-            _ => (0.0, midpoints),
+            StopRows::OpacityOnly => (0.0, midpoints && opacity_midpoints),
+            StopRows::Combined | StopRows::ColorOnly => (0.0, midpoints),
         };
         let diamonds = if diamonds { Self::diamond_room(style) } else { 0.0 };
         markers.max(diamonds) + 1.0
     }
 
-    /// The height under the ramp: the colour markers, and in a split bar the colour row's diamonds.
+    /// The height under the ramp: the lower row's markers, and in a split bar its diamonds.
     fn bottom(rows: StopRows, midpoints: bool, style: &GradientBarStyle) -> f32 {
         let diamonds = if midpoints && rows == StopRows::Split { Self::diamond_room(style) } else { 0.0 };
         (style.pointer + style.marker).max(diamonds) + 1.0
@@ -288,14 +290,6 @@ impl Geometry {
     /// The height of the bar.
     fn height(rows: StopRows, midpoints: bool, opacity_midpoints: bool, style: &GradientBarStyle) -> f32 {
         Self::top(rows, midpoints, opacity_midpoints, style) + style.ramp_height + Self::bottom(rows, midpoints, style)
-    }
-
-    /// The rows the bar shows, top first.
-    fn rows(&self) -> Vec<StopRow> {
-        match self.rows {
-            StopRows::Split => vec![StopRow::Opacity, StopRow::Color],
-            _ => vec![StopRow::Color],
-        }
     }
 
     fn x(&self, location: f32) -> f32 {
@@ -309,11 +303,11 @@ impl Geometry {
 
     /// Whether `m` is a marker of `stops` on this bar.
     fn valid(&self, stops: &GradientStops, m: StopRef) -> bool {
-        let has = |row| row == StopRow::Color || self.rows == StopRows::Split;
-        match m {
-            StopRef::Midpoint(row, i) => self.shows_midpoints(row) && has(row) && i + 1 < stops.len(row),
-            m => has(m.row()) && m.index() < stops.len(m.row()),
-        }
+        self.rows.has(m.row())
+            && match m {
+                StopRef::Midpoint(row, i) => self.shows_midpoints(row) && i + 1 < stops.len(row),
+                m => m.index() < stops.len(m.row()),
+            }
     }
 
     fn shows_midpoints(&self, row: StopRow) -> bool {
@@ -344,7 +338,7 @@ impl Geometry {
 
     /// Every marker the bar shows, top row first.
     fn markers(&self, stops: &GradientStops) -> Vec<StopRef> {
-        self.rows().into_iter().flat_map(|row| self.order(stops, row)).collect()
+        self.rows.rows().iter().flat_map(|row| self.order(stops, *row)).collect()
     }
 
     /// Where marker `m` is, 0..=1.
@@ -364,11 +358,16 @@ impl Geometry {
         pos2(self.x(at), y)
     }
 
-    /// The square of a stop marker of `row` at `at`. Colour markers hang below the ramp, opacity markers stand above it.
+    /// Whether the stop markers of `row` hang below the ramp; the opacity markers of a split bar stand above it.
+    fn below(&self, row: StopRow) -> bool {
+        row == self.rows.lower()
+    }
+
+    /// The square of a stop marker of `row` at `at`.
     fn body(&self, row: StopRow, at: f32) -> Rect {
-        let top = match row {
-            StopRow::Color => self.ramp.bottom() + self.pointer,
-            StopRow::Opacity => self.ramp.top() - self.pointer - self.marker,
+        let top = match self.below(row) {
+            true => self.ramp.bottom() + self.pointer,
+            false => self.ramp.top() - self.pointer - self.marker,
         };
         Rect::from_min_size(pos2(self.x(at) - self.marker / 2.0, top), vec2(self.marker, self.marker))
     }
@@ -387,9 +386,9 @@ impl Geometry {
             }
             m => {
                 let (row, x) = (m.row(), self.x(location(stops, m.row(), m.index())));
-                let (near, far) = match row {
-                    StopRow::Color => (self.ramp.bottom() + self.diamond, self.body(row, 0.0).bottom()),
-                    StopRow::Opacity => (self.body(row, 0.0).top(), self.ramp.top() - self.diamond),
+                let (near, far) = match self.below(row) {
+                    true => (self.ramp.bottom() + self.diamond, self.body(row, 0.0).bottom()),
+                    false => (self.body(row, 0.0).top(), self.ramp.top() - self.diamond),
                 };
                 Rect::from_x_y_ranges((x - self.hit / 2.0)..=(x + self.hit / 2.0), near..=far)
             }
@@ -409,9 +408,10 @@ impl Geometry {
             .map(|(i, _)| i)
     }
 
-    /// The colour stop or location a payload dropped at `pos` lands on.
+    /// The colour stop or location a payload dropped at `pos` lands on; a location on a bar without colour stops.
     fn drop_place(&self, stops: &GradientStops, pos: Pos2) -> StopDrop {
-        match self.nearest_color(stops, pos.x, None) {
+        let on_stop = self.rows.has(StopRow::Color).then(|| self.nearest_color(stops, pos.x, None)).flatten();
+        match on_stop {
             Some(i) => StopDrop::OnStop(i),
             None => StopDrop::At(stops::round_location(self.location(pos.x))),
         }
@@ -590,11 +590,11 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
     }
 
     /// A stop added where a click on empty space was: above the ramp's centre in the opacity row of a split bar, else in
-    /// the colour row.
+    /// the lower row.
     fn add_at(&mut self, cx: &mut Cx<'_, Self>, geo: &Geometry, stops: &GradientStops, pos: Pos2) {
         let row = match geo.rows {
             StopRows::Split if pos.y < geo.ramp.center().y => StopRow::Opacity,
-            _ => StopRow::Color,
+            rows => rows.lower(),
         };
         let default = default_sampler(self.rows());
         let sampler: &Sampler = self.sampler.unwrap_or(&default);
@@ -606,7 +606,7 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
 
     /// Selects the next or previous marker of the selected row; the first or last with nothing selected.
     fn step(&mut self, cx: &mut Cx<'_, Self>, geo: &Geometry, stops: &GradientStops, forward: bool) {
-        let row = self.selected_marker.map_or(StopRow::Color, StopRef::row);
+        let row = self.selected_marker.map_or(geo.rows.lower(), StopRef::row);
         let order = geo.order(stops, row);
         let Some(last) = order.len().checked_sub(1) else { return };
         let k = match self.selected_marker.and_then(|s| order.iter().position(|m| *m == s)) {
@@ -643,7 +643,7 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
             self.step(cx, geo, &stops, false);
         }
         while cx.take_claimed(Chord::plain(Key::Insert)) | cx.take_claimed(Chord::new(Mods::CMD, Key::Enter)) {
-            let row = self.selected_marker.map_or(StopRow::Color, StopRef::row);
+            let row = self.selected_marker.map_or(geo.rows.lower(), StopRef::row);
             let after = self.selected_marker.map(StopRef::index).filter(|i| *i < stops.len(row));
             let default = default_sampler(self.rows());
             let sampler: &Sampler = self.sampler.unwrap_or(&default);
@@ -824,7 +824,11 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                     ("opacities", &words.opacity_stops.text(opacities.0 as u64, &opacities.1)),
                 ])
             }
-            _ => {
+            StopRows::OpacityOnly => {
+                let n = count(stops.opacity_stops().len());
+                words.opacity_stops.text(n.0 as u64, &n.1)
+            }
+            StopRows::Combined | StopRows::ColorOnly => {
                 let n = count(stops.color.len());
                 words.bar_stops.text(n.0 as u64, &n.1)
             }
@@ -877,9 +881,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                         StopRow::Opacity => Color32::from_gray((stops.opacity_stops()[m.index()].opacity.clamp(0.0, 1.0) * 255.0).round() as u8),
                     };
                     let (body, x, half) = (geo.body(row, at), geo.x(at), geo.marker / 2.0);
-                    let (tip, base) = match row {
-                        StopRow::Color => (geo.ramp.bottom() + 1.0, body.top()),
-                        StopRow::Opacity => (geo.ramp.top() - 1.0, body.bottom()),
+                    let (tip, base) = match geo.below(row) {
+                        true => (geo.ramp.bottom() + 1.0, body.top()),
+                        false => (geo.ramp.top() - 1.0, body.bottom()),
                     };
                     draw.fill(&PaintShape::Polygon(vec![pos2(x, tip), pos2(x + half, base), pos2(x - half, base)]), edge);
                     let square = PaintShape::Rect(body, CornerRadius::ZERO);

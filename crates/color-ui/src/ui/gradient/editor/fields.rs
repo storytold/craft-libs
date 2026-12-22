@@ -189,7 +189,7 @@ impl Row<'_, '_> {
         anchor: &egui::Response,
     ) -> Report {
         let mut report = Report { color_requested: self.requested.filter(|_| !self.color_popover), ..Report::default() };
-        let selected = selected.filter(|m| match *m {
+        let selected = selected.filter(|m| self.rules.rows.has(m.row())).filter(|m| match *m {
             StopRef::Midpoint(row, i) => i + 1 < now.len(row),
             m => m.index() < now.len(m.row()),
         });

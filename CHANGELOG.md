@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a gradient editor of opacity stops alone
+
+- `StopRows::OpacityOnly` gives `GradientEditor` one row of opacity stops and no colour: the stops hang below the ramp
+  with their midpoints above it, the ramp is black at the stops' opacity over the checkerboard, and the selected stop has
+  Opacity, Location and Delete but no Color. The pointer, the keys and the accessible names are those of the opacity row
+  under `Split`. `GradientStops::color` may be empty; nothing shows or edits it. The other layouts are unchanged.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
