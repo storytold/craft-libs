@@ -63,9 +63,10 @@ fn mark_shown(slot: &mut OpenerOpen, frame: u64) {
     slot.seen = Some(frame);
 }
 
-/// The open state of a container with no binding: the slot of its first opener, with the triggers of every opener
-/// applied once for the frame. A container with no opener keeps its own slot.
-pub(crate) fn opener_open(stage: &mut MemoryStage, first: &Opener) -> bool {
+/// The open state of the container `container` with no binding: the slot of its first opener, with the triggers of
+/// every opener applied once for the frame. A container with no opener keeps its own slot. A trigger that opens it
+/// drops the closes queued for it in earlier frames, which were for a showing that has ended.
+pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener) -> bool {
     let ctx = stage.ctx().clone();
     let frame = crate::runtime::egui::pass::root_frame_nr(&ctx);
     let held = first.all().find(|opener| opener.trigger == Trigger::Hold).map(|opener| {
@@ -95,6 +96,9 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, first: &Opener) -> bool {
             slot.open = opener.trigger == Trigger::Context || !slot.open;
             slot.by = Some((opener.id, opener.trigger, opener.opening));
             slot.written = Some(frame);
+            if slot.open && real {
+                overlay::forget_closes_before(&ctx, container, frame);
+            }
         }
         slot.applied = frame;
         overlay::claim_activation(&ctx, opener.id);
@@ -104,6 +108,9 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, first: &Opener) -> bool {
         slot.open = true;
         slot.by = Some((opener.id, opener.trigger, Opening::Plain));
         slot.written = Some(frame);
+        if real {
+            overlay::forget_closes_before(&ctx, container, frame);
+        }
     }
     for opener in first.all().filter(|opener| opener.clicked) {
         overlay::claim_activation(&ctx, opener.id);

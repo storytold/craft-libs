@@ -174,6 +174,8 @@ pub(crate) enum Line {
 /// The lines for one query, area, filter and set of overrides.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Built {
+    /// Changes on a rebuild, even when a binding edit leaves the same rows in the same order.
+    pub revision: u64,
     pub lines: Vec<Line>,
     /// Command and fixed rows shown (headers not counted); 0 shows "No matching commands".
     pub matches: usize,
@@ -285,7 +287,9 @@ impl RowCache {
                 && k.layout == options.layout
         });
         if !fresh {
+            let revision = self.built.revision.wrapping_add(1);
             self.built = build(keymap, options, text, view);
+            self.built.revision = revision;
             self.key = Some(Key {
                 query: view.query.to_string(),
                 match_case: view.match_case,

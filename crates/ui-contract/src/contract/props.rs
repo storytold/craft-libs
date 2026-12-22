@@ -1,8 +1,9 @@
-//! `Common`, `Props`, `Resolved` and `Tooltip` (chapter 3).
+//! `Common`, `Props` and `Resolved` (chapter 3).
 
 use super::{IdSource, Internal, Meta, Sizing};
 use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
+use crate::runtime::tip::Tooltip;
 use crate::style::GlyphRole;
 use craft_behavior::DocKey;
 use craft_theme::{ControlSize, Variant};
@@ -356,97 +357,5 @@ impl Resolved<'_> {
     /// disabled. `None` when the component has no tooltip.
     pub fn tooltip_text(&self, env: &crate::runtime::env::EnvView<'_>) -> Option<String> {
         self.tooltip.map(|tooltip| super::tooltip::resolve_spec(env, tooltip.spec(), self.enabled))
-    }
-}
-
-/// A tooltip: one type for components and parts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tooltip(Box<TooltipSpec>);
-
-/// What a tooltip shows and when.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct TooltipSpec {
-    /// The text.
-    pub text: Label,
-    /// The text shown while the control is disabled; the control then stays focusable.
-    pub disabled_text: Option<Label>,
-    /// Where it appears.
-    pub at: TooltipAt,
-    /// When it appears.
-    pub when: TooltipWhen,
-    /// Whether rich content can show when the window's plain tooltips are disabled.
-    pub(super) independent_rich_content: bool,
-}
-
-/// Where a tooltip appears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TooltipAt {
-    /// Below the control.
-    Control,
-    /// At the pointer.
-    Pointer,
-}
-
-/// When a tooltip appears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TooltipWhen {
-    /// After the hover delay.
-    Hover,
-    /// At once.
-    Now,
-}
-
-impl TooltipSpec {
-    /// A tooltip of `text` under the control, after the hover delay.
-    pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover, independent_rich_content: false }
-    }
-
-    /// The text shown while the control is disabled.
-    pub fn disabled_text(mut self, text: impl Into<Label>) -> Self {
-        self.disabled_text = Some(text.into());
-        self
-    }
-
-    /// Where it appears.
-    pub const fn at(mut self, at: TooltipAt) -> Self {
-        self.at = at;
-        self
-    }
-
-    /// When it appears.
-    pub const fn when(mut self, when: TooltipWhen) -> Self {
-        self.when = when;
-        self
-    }
-
-    /// Allows content from `show_with_tip` to appear even when the window disables tooltips.
-    /// Use this for rich content governed by a separate host preference. Text-only tooltips still follow the
-    /// window setting.
-    pub const fn independent_rich_content(mut self) -> Self {
-        self.independent_rich_content = true;
-        self
-    }
-}
-
-impl From<TooltipSpec> for Tooltip {
-    fn from(spec: TooltipSpec) -> Self {
-        Tooltip(Box::new(spec))
-    }
-}
-
-impl<T: Into<Label>> From<T> for Tooltip {
-    fn from(text: T) -> Self {
-        Tooltip(Box::new(TooltipSpec::new(text)))
-    }
-}
-
-impl Tooltip {
-    /// What the tooltip shows and when.
-    pub fn spec(&self) -> &TooltipSpec {
-        &self.0
     }
 }

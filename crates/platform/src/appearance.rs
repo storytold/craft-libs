@@ -55,6 +55,9 @@ struct Shared {
     /// `XDG_CURRENT_DESKTOP` names GNOME; read once when the watcher starts.
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     gnome: bool,
+    /// The desktop whose own schemas hold the text size, contrast and animations; read once when the watcher starts.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    schemas: desktop::Schemas,
     #[cfg(not(target_arch = "wasm32"))]
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -74,6 +77,8 @@ impl Shared {
             icons: Mutex::new(None),
             #[cfg(all(unix, not(target_os = "macos")))]
             gnome: is_gnome_session(&|k| std::env::var(k).ok()),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            schemas: desktop::Schemas::of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()),
             wake,
         }
     }
@@ -119,7 +124,7 @@ impl Shared {
             (self.wake)();
         }
     }
-    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    #[cfg(not(target_arch = "wasm32"))]
     fn publish_contrast(&self, contrast: Contrast) {
         self.publish_code(
             &self.contrast,
@@ -134,7 +139,7 @@ impl Shared {
         self.publish_code(&self.motion, if reduced { 2 } else { 1 });
     }
     /// `None` is no scaling: the desktop's value is out of range, or there is none.
-    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    #[cfg(not(target_arch = "wasm32"))]
     fn publish_text_scale(&self, scale: Option<f32>) {
         let bits = scale.map_or(0, f32::to_bits);
         if self.text_scale.swap(bits, Ordering::AcqRel) != bits {
@@ -197,8 +202,8 @@ impl Watcher {
     /// startup failure return `None`; browser targets never start a desktop watcher.
     ///
     /// Linux and the BSDs subscribe to the XDG Settings portal. Windows and macOS start a worker
-    /// that reads the system's animation setting once a second and answers
-    /// [`reduced_motion`](Self::reduced_motion) only: theme and contrast stay `None` there.
+    /// that reads the system's contrast, animation and (Windows) text size settings once a second;
+    /// the theme stays `None` there.
     pub fn start_active(active: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
         {
@@ -254,9 +259,15 @@ impl Watcher {
     /// `contrast`. `None` until the portal answers, when it has no such key, and on targets
     /// without a desktop watcher.
     ///
-    /// It comes over the same connection as the theme, a change runs the same wake callback, and
-    /// [`Watcher::wait_first`] returns after the first read of it. Always `None` on Windows and
-    /// macOS, whose watcher reads the animation setting only. On the web use `browser_contrast`.
+    /// - Linux and the BSDs: the portal's `org.freedesktop.appearance` `contrast`, over the same
+    ///   connection as the theme. Where the portal asks for no more contrast, the desktop's own
+    ///   schemas answer: Cinnamon's high-contrast theme, GNOME's `high-contrast` switch (`gsettings`,
+    ///   run on the host from a Flatpak).
+    /// - Windows: the contrast theme (`AccessibilitySettings::HighContrast`).
+    /// - macOS: Accessibility ▸ Display ▸ Increase contrast, through `NSWorkspace`.
+    ///
+    /// A change runs the wake callback, and [`Watcher::wait_first`] returns after the first read of
+    /// it. On the web use `browser_contrast`.
     pub fn contrast(&self) -> Option<Contrast> {
         match self.shared.contrast.load(Ordering::Acquire) {
             1 => Some(Contrast::Standard),
@@ -271,7 +282,9 @@ impl Watcher {
     ///   `org.gnome.desktop.interface` `enable-animations` (false) and KDE's
     ///   `org.kde.kdeglobals.KDE` `AnimationDurationFactor` (0). With no session bus, or when the
     ///   portal has none of the three, the user's `kdeglobals` and GTK `settings.ini` files under
-    ///   `$XDG_CONFIG_HOME` (or `~/.config`) answer instead, read once.
+    ///   `$XDG_CONFIG_HOME` (or `~/.config`) answer instead, read once. On Cinnamon and GNOME the
+    ///   desktop's own schemas (desktop effects, animations; `gsettings`, on the host from a
+    ///   Flatpak) are one more answer.
     /// - Windows: Settings › Accessibility › Visual effects › Animation effects (off), through
     ///   `UISettings`; nothing when the Windows Runtime can't be asked.
     /// - macOS: System Settings › Accessibility › Display › Reduce motion, through `NSWorkspace`.
@@ -287,23 +300,44 @@ impl Watcher {
             _ => None,
         }
     }
-    /// GNOME's `org.gnome.desktop.interface` `text-scaling-factor` (Settings ▸ Accessibility ▸
-    /// Large Text sets 1.25) through the portal, or the `gsettings` fallback when the portal has no
-    /// such key. A finite value within 0.5..=3.0 is the scale; one outside that range or one that
-    /// doesn't parse is no scaling and gives `None`, never a clamped value. A change raises the
-    /// generation and wakes, as the other appearance values do.
+    /// The desktop's text size:
     ///
-    /// `None` where the platform does not say: other Linux desktops, macOS, Windows and the web,
-    /// which scale the whole display instead.
+    /// - GNOME and the desktops built on it: `org.gnome.desktop.interface` `text-scaling-factor`
+    ///   (Settings ▸ Accessibility ▸ Large Text sets 1.25) through the portal, else `gsettings`.
+    /// - Cinnamon: `org.cinnamon.desktop.interface` `text-scaling-factor` through the portal, else
+    ///   `gsettings`, else GNOME's key as the portal passes it on.
+    /// - Windows: Accessibility ▸ Text size (`UISettings::TextScaleFactor`).
+    ///
+    /// `gsettings` runs on the host from a Flatpak. A finite value within 0.5..=3.0 is the scale;
+    /// one outside that range or one that doesn't parse is no scaling and gives `None`, never a
+    /// clamped value. A change raises the generation and wakes, as the other appearance values do.
+    ///
+    /// `None` where the platform does not say: other Linux desktops, macOS and the web, which
+    /// scale the whole display instead. On X11 see [`Watcher::text_in_window`].
     pub fn text_scale(&self) -> Option<f32> {
         let bits = self.shared.text_scale.load(Ordering::Acquire);
         (bits != 0).then(|| f32::from_bits(bits))
+    }
+    /// On X11, whether the window's own scale already carries [`Watcher::text_scale`]: GNOME's and
+    /// Cinnamon's settings daemons turn the text size into the Xft DPI the toolkit reads as the
+    /// window's scale, unless `WINIT_X11_SCALE_FACTOR` sets that scale outright. Only the host knows
+    /// whether its window is on X11; on Wayland the two stay apart, and every other platform
+    /// answers false.
+    pub fn text_in_window(&self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+        {
+            desktop::text_in_x11_window(self.shared.schemas, |name| std::env::var(name).ok())
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+        {
+            false
+        }
     }
     /// Block until the first answer is known, then return it; at most `timeout`.
     ///
     /// Returns early, with `current()`, when the portal is absent and the `gsettings` fallback
     /// found nothing, or when the desktop reports no preference; on Windows and macOS after the
-    /// first read of the animation setting, always with `None`. Call it once while building the
+    /// first read of the system's settings, always with `None`. Call it once while building the
     /// first frame so a light desktop does not flash dark:
     ///
     /// ```ignore
@@ -419,6 +453,8 @@ fn is_gnome_session(var: &dyn Fn(&str) -> Option<String>) -> bool {
     var("KDE_FULL_SESSION").is_none() && var("GNOME_DESKTOP_SESSION_ID").is_some()
 }
 
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+mod desktop;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod files;
 #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
