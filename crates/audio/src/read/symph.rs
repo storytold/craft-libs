@@ -254,7 +254,12 @@ impl Symph {
                 _ => {}
             }
             let t = reader.tracks().iter().find(|t| t.id == track_id).ok_or_else(|| AudioError::Malformed("track vanished".into()))?;
-            let params = audio_params(t).cloned().ok_or_else(|| AudioError::Malformed("track vanished".into()))?;
+            let mut params = audio_params(t).cloned().ok_or_else(|| AudioError::Malformed("track vanished".into()))?;
+            if matches!(info.codec, CodecId::ALaw | CodecId::MuLaw) {
+                // Their widths are fixed. The CAF reader passes on the 8 bits (or 0) that the file
+                // states, and the decoder refuses anything but the 16 bits it gives.
+                (params.bits_per_sample, params.bits_per_coded_sample) = (None, None);
+            }
             let alac = params.extra_data.as_deref().filter(|_| params.codec == CODEC_ID_ALAC).and_then(|d| be_u32(d, 0));
             let channels = u64::from(info.channels);
             if params
