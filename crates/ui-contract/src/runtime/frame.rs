@@ -4,7 +4,7 @@ use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{clipboard, pass, scale, style};
-use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
+use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, Scale, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
 use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
 use craft_behavior::{DocKey, GestureId};
@@ -237,6 +237,8 @@ pub(crate) struct FrameState {
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
     frame_layers: Option<fn(&Context)>,
+    /// The zoom over the root window's native scale that the frame's input chose for its scale.
+    zoom: Option<f32>,
 }
 
 /// A window shell as its latest pass left it.
@@ -488,8 +490,11 @@ pub(crate) fn register_begin_hook(ctx: &Context, key: TypeId, hook: fn(&Context)
 
 /// Before the pass: from eframe's `App::raw_input_hook`, or before `run_ui` in tests. A call during a pass,
 /// or after a pass whose plugin hooks did not run, is a debug assertion.
-pub fn set_input(ctx: &Context, input: FrameInput) {
-    let scale = input.root.scale;
+pub fn set_input(ctx: &Context, mut input: FrameInput) {
+    // The scale the frame shows, read from the system once for the frame, and the zoom that shows it in the window
+    // as last measured; `begin_pass` checks it against the window's scale of the pass itself.
+    let (scale, zoom) = crate::runtime::env::system::interface_zoom(ctx, &input.root, ctx.native_pixels_per_point(), ctx.input(|i| i.time));
+    input.root.scale = Scale(scale);
     let commands = input.commands.clone();
     let root_passes = pass::pass_nr(ctx, ViewportId::ROOT);
     let hooks_ran = pass_state::with::<FrameState, _>(ctx, |state| {
@@ -504,13 +509,14 @@ pub fn set_input(ctx: &Context, input: FrameInput) {
         };
         state.input = Some(input);
         state.input_pass = Some(root_passes);
+        state.zoom = Some(zoom);
         ran
     });
     commands::set_input(ctx, &commands);
     clipboard::begin_frame(ctx);
     windows::set_input(ctx);
     debug_assert!(hooks_ran, "the runtime plugin's hooks did not run for the previous pass: drive frames with `Context::run_ui` or `run_pass`");
-    scale::set_interface_scale(ctx, scale.0);
+    scale::set_interface_scale(ctx, zoom);
 }
 
 /// Whether [`set_input`] has already run for the upcoming root pass.
@@ -665,9 +671,12 @@ pub fn take_output(ctx: &Context) -> FrameOutput {
         if fired.phase == commands::FirePhase::Press && commands::QuitCommand::from_ref(&fired.command).is_some() {
             windows::act(ctx, ViewportId::ROOT, windows::WindowAction::Close);
         }
+        // A host that reports no window's focus (one window, a test's frames) has its keys in the root: Ctrl+F6 still
+        // moves there, to a tool window or, with none open, to the next pane.
         if fired.phase == commands::FirePhase::Press
-            && let (Some(command), Some(viewport)) = (commands::ToolWindowCommand::from_ref(&fired.command), focused)
+            && let Some(command) = commands::ToolWindowCommand::from_ref(&fired.command)
         {
+            let viewport = focused.unwrap_or_else(|| crate::runtime::egui::viewports::key_window(ctx));
             windows::cycle_tool_window(ctx, viewport, command == commands::ToolWindowCommand::NextToolWindow);
         }
         if fired.source == commands::FireSource::Key {
@@ -729,6 +738,28 @@ pub fn request_repaint(ctx: &Context) {
 /// the earliest request of a frame wins. A component asks through `Animate::wake_at`, which also needs no context.
 pub fn request_repaint_after(ctx: &Context, seconds: f64) {
     crate::runtime::egui::repaint::request_after(ctx, crate::runtime::egui::pass::current_viewport(ctx), seconds);
+}
+
+/// The root window's scale this pass may carry another text size than when `set_input` chose the zoom (an X11 window
+/// told of a new text size before the reader is): the zoom is set again, and the pass, laid out at the old one, is
+/// drawn again at the new one before it shows.
+fn rescale_to_window(ctx: &Context, now: f64) {
+    let Some((root, chosen)) = pass_state::with::<FrameState, _>(ctx, |state| Some((state.input.as_ref()?.root.clone(), state.zoom?))) else {
+        return;
+    };
+    let (scale, zoom) = crate::runtime::env::system::interface_zoom(ctx, &root, ctx.native_pixels_per_point(), now);
+    // Compared with the zoom the input chose, not egui's: a host may set the zoom itself between frames.
+    if zoom == chosen {
+        return;
+    }
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        if let Some(input) = state.input.as_mut() {
+            input.root.scale = Scale(scale);
+        }
+        state.zoom = Some(zoom);
+    });
+    scale::set_interface_scale(ctx, zoom);
+    discard_pass(ctx, "interface scale");
 }
 
 /// Whether the running pass can still be discarded: egui runs a bounded number of passes a frame, and a discard asked
@@ -1065,6 +1096,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     pass_state::begin_running(&ctx, PassFacts { viewport, pass_nr, frame_nr, now, elapsed });
     if root_pass.is_some() && pass::first_of_frame(&ctx) {
         prune_closed(&ctx);
+        rescale_to_window(&ctx, now);
     }
     if cancelled {
         raw_input::stop_dragging(&ctx);
@@ -1124,8 +1156,10 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     access::end_live_pass(&ctx);
     let written = crate::runtime::egui::access::order_children(&ctx);
     toast::end_pass(&ctx);
+    crate::runtime::tip::end_pass(&ctx);
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
+    keys::release_on_escape(&ctx);
     overlay::end_pass(&ctx);
     // Resolve the drop against the current layer order, not the preceding pass's stack.
     drag::end_pass(&ctx);

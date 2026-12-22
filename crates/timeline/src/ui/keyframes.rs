@@ -240,9 +240,15 @@ pub struct KeyframeLane<'a> {
     report: Report,
 }
 
-/// The key whose context menu is open, kept while the menu hung from the lane is.
-#[derive(Clone, Copy, Debug, Default)]
-struct MenuKey(Option<KeyframeId>);
+/// The target whose context menu is open, kept while the menu hung from the component is ([`held_menu`]).
+#[derive(Clone, Debug)]
+struct HeldMenu<T>(Option<T>);
+
+impl<T> Default for HeldMenu<T> {
+    fn default() -> Self {
+        HeldMenu(None)
+    }
+}
 
 /// What the lane reports besides the delta.
 #[derive(Clone, Debug, Default)]
@@ -585,18 +591,18 @@ impl Component for KeyframeLane<'_> {
     }
 }
 
-/// The key whose menu is open: this pass's request `context`, else the last one while a menu hung from the component's
-/// response stays open. The menu a request asks for opens after the component shows, so the request's own pass counts
-/// as open.
-pub(super) fn held_menu<C: Component>(cx: &mut Cx<'_, C>, context: Option<KeyframeId>) -> Option<KeyframeId> {
+/// The target whose menu is open (a key, a marker, a lane's context target): this pass's request `context`, else the
+/// last one while a menu hung from the component's response stays open. The menu a request asks for opens after the
+/// component shows, so the request's own pass counts as open. One held target per component and target type.
+pub(super) fn held_menu<C: Component, T: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, C>, context: Option<T>) -> Option<T> {
     let open = craft_ui::contract::overlay::opened_from(&cx.response.ctx, cx.response.id);
-    let menu = &mut cx.memory::<MenuKey>().0;
+    let menu = &mut cx.memory::<HeldMenu<T>>().0;
     if context.is_some() {
         *menu = context;
     } else if !open {
         *menu = None;
     }
-    *menu
+    menu.clone()
 }
 
 /// The selection change `base` makes against `current`: the selection a cancelled marquee restores.

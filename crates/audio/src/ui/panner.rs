@@ -15,6 +15,8 @@ use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{PointDrag, PointMark, PointPicker};
 use egui::{Rect, Ui, pos2};
 
+use super::built_apart;
+
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -54,7 +56,7 @@ impl<'a> SurroundPanner<'a> {
         let mut point = self.point;
         let mut center = self.center;
         let mut lfe = self.lfe;
-        let row = Row::new().ltr_axis().fill_width().show(ui, |ui, _| {
+        let row = built_apart(|| Row::new().ltr_axis().fill_width()).show(ui, |ui, _| {
             let mut picker = PointPicker::new(point.reborrowed().reset(Mixed::each([0.0, 100.0])), -100.0..=100.0, -100.0..=100.0)
                 .y_up()
                 .label(self.label.clone())
@@ -84,7 +86,7 @@ impl<'a> SurroundPanner<'a> {
             // The fields stand beside the square, each under its small dim name and a text line high, as a rack's rows,
             // so both fit beside it. A rack row's height carries its own tight gap, so the rows touch.
             let mut column = |ui: &mut Ui| {
-                Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                built_apart(|| Stack::new().gap(Gap::None)).show(ui, |ui, _| {
                     let center = center.as_mut().and_then(|bind| {
                         Text::new("Center").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         let mut field = NumberField::named("Center", bind.reborrowed())

@@ -34,6 +34,8 @@ pub enum GlyphRole {
     /// A command strip of tool icons (align and distribute) or a panel footer's actions: `size.icon.md`, in the
     /// variant's ink.
     Tool,
+    /// A primary toolbar command in a normal control square, with the larger glyph in the variant's ink.
+    LargeTool,
     /// A tool rail: `size.icon.lg`, resting in `text.muted` and in the variant's ink under the pointer.
     ToolRail,
     /// A list row's trailing icon button: the control glyph, resting in `text.faint` and in the variant's ink under the pointer.
@@ -53,6 +55,8 @@ pub enum GlyphRole {
     /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's
     /// square (`size.icon.md` with `space.pad.control` round it).
     Transport,
+    /// The same size as [`Self::Transport`], with normal text contrast at rest for primary playback controls.
+    PrimaryTransport,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.

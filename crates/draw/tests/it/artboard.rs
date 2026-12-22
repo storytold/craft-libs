@@ -235,9 +235,9 @@ fn a_board_moves_by_its_label_and_its_content_and_a_press_off_its_content_hands_
 #[trial]
 fn a_double_press_on_the_label_leaves_its_second_press_to_the_pasteboard_name() {
     let mut rig = overlay();
-    let label =
-        rig.fixture.fixture().part_rect(rig.id.get().expect("the overlay's id"), craft_behavior::PartKey::new("label").at(0)).expect("a label area");
-    rig.fixture.double_press_at(label.center());
+    // On the name's text: the label's area reaches past it, and there is nothing to rename there.
+    let name = rig.screen(BOARD.origin()) + Vec2::new(10.0, -10.0);
+    rig.fixture.double_press_at(name);
     let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
     let selects = events.iter().filter(|event| matches!(event, ArtboardEvent::Select { .. })).count();
     assert_eq!(selects, 1, "only the first press of the double click is the overlay's: {events:?}");
