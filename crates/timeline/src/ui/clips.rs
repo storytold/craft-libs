@@ -1555,7 +1555,7 @@ impl<'a> ClipLane<'a> {
             if self.selection.contains(&clip.id) {
                 part.selected();
             }
-            if let Some(arrow) = geometry.menu_arrow(clip) {
+            if let Some(arrow) = geometry.menu_arrow(clip, cx.clip) {
                 cx.part(CLIP_MENU.at(clip.id.0), arrow).sense(Sense::CLICK | Sense::TAKE_FOCUS).priority(HANDLE_PRIORITY).focusable();
             }
             if !trims || self.locked {
@@ -1637,7 +1637,7 @@ impl<'a> ClipLane<'a> {
     /// One AccessKit button per visible clip, and the nodes of the value lines whose parts [`parts`](Self::parts)
     /// declares.
     // PLAN: editors-w5 passes the row's `cx.words::<TimelineWords>()` at its call in `ui/stack.rs`.
-    pub(super) fn lane_access(&self, access: &mut Access, lane: Rect, axis: &TimeAxis, look: &ClipLook, words: &TimelineWords) {
+    pub(super) fn lane_access(&self, access: &mut Access, lane: Rect, visible: Rect, axis: &TimeAxis, look: &ClipLook, words: &TimelineWords) {
         let geometry = self.geometry(axis, lane, look);
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
@@ -1692,7 +1692,7 @@ impl<'a> ClipLane<'a> {
         // The menu arrows and the handles have the nodes of the parts `lane_parts` declares, keyed after their clip's.
         let clip_key = |clip: &ClipInfo<'_>, suffix: &str| self.panel_key.map(|key| format!("{key}.{}.{}.{suffix}", self.clip_word, clip.id.0));
         for clip in &self.clips {
-            if geometry.menu_arrow(clip).is_none() {
+            if geometry.menu_arrow(clip, visible).is_none() {
                 continue;
             }
             let node = access.node(CLIP_MENU.at(clip.id.0), Role::BUTTON);
@@ -1897,7 +1897,7 @@ impl<'a> ClipLane<'a> {
             return;
         }
         for clip in &self.clips {
-            let Some(arrow) = geometry.menu_arrow(clip) else { continue };
+            let Some(arrow) = geometry.menu_arrow(clip, cx.visible) else { continue };
             if cx.part_activated(CLIP_MENU.at(clip.id.0)).is_some() {
                 events.context = Some((ContextTarget::Clip(clip.id), arrow, None));
                 return;
@@ -2383,7 +2383,7 @@ impl<'a> ClipLane<'a> {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
                 // Keep the name and its menu in the same band, even when the clip starts outside the view.
-                let arrow = geometry.menu_arrow(clip).filter(|_| !*ghost);
+                let arrow = geometry.menu_arrow(clip, cx.visible).filter(|_| !*ghost);
                 let room = if look.video || music {
                     let band = face.name_band;
                     let inset = if music && arrow.is_none() { look.compact_title_pad } else { look.pad };
@@ -2708,7 +2708,7 @@ impl Component for ClipLane<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
-            self.lane_access(access, axis.time_rect(cx.rect), &axis, &cx.style.clip, &cx.words::<TimelineWords>());
+            self.lane_access(access, axis.time_rect(cx.rect), cx.visible, &axis, &cx.style.clip, &cx.words::<TimelineWords>());
         }
     }
 
@@ -2943,12 +2943,16 @@ impl Lane<'_> {
     /// The menu arrow's square in `clip`'s name band, at the band's end edge a pad in from the clip's end in view: for
     /// a lane whose clips carry it, on a body that [`splits`](Self::splits) (its band is shown) and is wide enough
     /// for the title reserve and arrow with a pad on each side; `None` on a clip too narrow for it.
-    fn menu_arrow(&self, clip: &ClipInfo<'_>) -> Option<Rect> {
+    fn menu_arrow(&self, clip: &ClipInfo<'_>, visible: Rect) -> Option<Rect> {
         let side = self.arrow?;
         if !self.splits(self.whole(clip).height()) {
             return None;
         }
-        let body = self.body(clip)?;
+        // A docked scrollbar covers the end of the lane. Keep the whole arrow on the visible part of the title,
+        // without moving a clip edge or shifting the band when a row scrolls vertically.
+        let mut body = self.body(clip)?;
+        body.min.x = body.left().max(visible.left());
+        body.max.x = body.right().min(visible.right());
         let band = Rect::from_min_max(body.min, pos2(body.right(), (body.top() + self.name_band).min(body.bottom())));
         let side = side.min(band.height());
         if !(side > 0.0 && body.width() >= self.title_room + side + 2.0 * self.pad) {

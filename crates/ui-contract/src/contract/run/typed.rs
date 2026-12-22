@@ -938,7 +938,7 @@ pub(crate) struct MemberPrep<C: Component> {
 
 /// Steps 1, 2, 4 (read only) and 7 of the member `id` at `row`; `hovered` is the arena's hover of the member this pass,
 /// which `PartsCx::hovered` reads.
-pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hovered: bool, mut item: C) -> MemberPrep<C> {
+pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (Rect, Rect), hovered: bool, mut item: C) -> MemberPrep<C> {
     let ctx = ui.ctx();
     let mut common = std::mem::take(item.common_mut(Internal::new()));
     let tooltip = common.tooltip.take();
@@ -955,7 +955,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hov
         let content_rect = flow.inset(item.padding(row, &style));
         let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
         let mut pcx = PartsCx {
-            clip: ui.clip_rect(),
+            clip,
             content_rect,
             flow,
             decls: &mut parts.decls,

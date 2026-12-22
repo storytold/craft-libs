@@ -1676,7 +1676,7 @@ impl Component for TrackRow<'_> {
             node.automation_key(action.id.0);
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
-            self.lane.lane_access(access, lane, &axis, &cx.style.clip, &words);
+            self.lane.lane_access(access, lane, cx.visible, &axis, &cx.style.clip, &words);
         }
     }
 
