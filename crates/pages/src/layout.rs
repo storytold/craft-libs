@@ -311,10 +311,10 @@ pub fn page_at(layout: &PagedLayout, p: Point) -> Option<usize> {
 ///   scroll past), except a single page shown on its own, which fits that page.
 /// - Width: `(width - 2 × side - gap × (n - 1)) / (page width × n)` with n the pages per row
 ///   (2 for spreads); Height: `(height - vertical) / page height`, where `vertical` is
-///   `2 × margin` when showing one row on its own and `max(margin, 2 × gap)` when continuous
-///   (keeping a scrolling page whole from the top of the document and centred between two page
-///   gaps with the next page out of sight); Page: the smaller of the two. The width is at least
-///   100.
+///   `2 × margin` when showing one row on its own, or a document of a single row, and
+///   `max(margin, 2 × gap)` when several rows scroll (keeping a scrolling page whole from the top
+///   of the document and centred between two page gaps with the next page out of sight); Page: the
+///   smaller of the two. The width is at least 100.
 /// - Clamped to [`ZOOM_RANGE`] × [`SCREEN_POINTS_PER_POINT`].
 // pdfcraft: crates/ui-egui/src/canvas/zoom.rs:259 `fit_zoom`; wordcraft:
 // crates/ui-egui/src/canvas/geometry.rs:178 (pageWidth, onePage, multiplePages).
@@ -339,8 +339,11 @@ pub fn fit_scale(sizes: &[Size], viewport: Size, fit: Fit, options: &LayoutOptio
     // `gap` below the top and the next page starts one `gap` below it (two gaps), while the first
     // page starts `margin` below the top; taking the larger keeps every page whole with the next
     // page out of sight whenever `gap <= margin <= 2 * gap` (and leaves WordCraft's `margin == gap`
-    // spacing unchanged).
-    let vertical = if options.continuous { spacing.margin.max(2.0 * gap) } else { 2.0 * spacing.margin };
+    // spacing unchanged). A document of one row has no next page to keep out of sight, and its
+    // content is that row and both margins: fitted to them, it does not scroll.
+    let first_row = if options.display == PageDisplay::TwoUp && options.cover { 1.0 } else { per_row };
+    let scrolls = options.continuous && sizes.len() as f64 > first_row;
+    let vertical = if scrolls { spacing.margin.max(2.0 * gap) } else { 2.0 * spacing.margin };
     let by_height = (sane_extent(viewport.height) - vertical) / height;
     let scale = match fit {
         Fit::Width => by_width,
