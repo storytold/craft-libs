@@ -5,8 +5,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY,
+    SaveForWebDialog, SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -498,6 +498,149 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert_eq!((object.remove("transparencyDither"), object.remove("transparencyDitherAmount")), (Some("none".into()), Some(100.into())));
     let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
     assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
+}
+
+/// The access node of `role` named `label`, with its key.
+fn named_node(fixture: &Fixture, role: egui::accesskit::Role, label: &str) -> (NodeKey, egui::accesskit::Node) {
+    fixture
+        .tree()
+        .update()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == role && node.label() == Some(label))
+        .map(|(id, node)| (NodeKey::from_raw(id.0), node.clone()))
+        .unwrap_or_else(|| panic!("no {role:?} named {label}"))
+}
+
+/// Picks `entry` in the list named `list`.
+fn pick(fixture: &mut Fixture, list: &str, entry: &str) {
+    let (key, _) = named_node(fixture, egui::accesskit::Role::ComboBox, list);
+    let select = fixture.target(key).expect("the list is on screen");
+    fixture.click(&select).settle();
+    let item = fixture.by_label(entry).unwrap_or_else(|| panic!("the {entry} entry"));
+    fixture.click(&item).settle();
+}
+
+/// The Colors field: its number, and whether it paints the Auto word.
+fn colors_field(fixture: &Fixture) -> (Option<f64>, bool) {
+    let (key, node) = named_node(fixture, egui::accesskit::Role::SpinButton, "Colors");
+    let field = fixture.target(key).expect("the Colors field is on screen");
+    let auto = fixture.texts().iter().any(|run| run.text == "Auto" && field.rect.contains(run.rect.center()));
+    (node.numeric_value(), auto)
+}
+
+/// photocraft#26478: picking the Restrictive table makes the color count automatic, so Colors reads Auto instead of a
+/// number; a typed count shows again, and a cleared field is Auto again. The other tables keep their count. Settings
+/// saved before the option existed keep a count.
+#[trial]
+fn restrictive_makes_the_color_count_automatic() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(64)));
+    fixture.record_paint().settle();
+    assert_eq!(colors_field(&fixture), (Some(64.0), false), "Selective shows its count");
+    assert!(!current(&host).automatic_colors());
+
+    pick(&mut fixture, "Color Table", "Restrictive (Web)");
+    assert!(current(&host).automatic_colors(), "Restrictive makes the count automatic");
+    assert_eq!(colors_field(&fixture), (None, true), "Colors reads Auto");
+
+    let (key, _) = named_node(&fixture, egui::accesskit::Role::SpinButton, "Colors");
+    let field = fixture.target(key).expect("the Colors field");
+    fixture.click(&field).type_text("32").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!current(&host).automatic_colors(), "a typed count is a count again");
+    assert_eq!((current(&host).colors, colors_field(&fixture).0), (32, Some(32.0)));
+
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(current(&host).automatic_colors(), "a cleared field is Auto again");
+
+    pick(&mut fixture, "Color Table", "Selective");
+    assert!(!current(&host).automatic_colors(), "the other tables have no automatic count");
+    assert_eq!(colors_field(&fixture), (Some(32.0), false), "and show their count");
+    assert!(WebPreset::new("GIF 32", gif(32)).is_set_in(&current(&host)), "leaving Restrictive leaves no hidden difference from a preset");
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("the options serialize");
+    assert_eq!(saved.as_object_mut().expect("an object").remove("autoColors"), Some(false.into()));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert!(!read.auto_colors, "older settings keep a count");
+}
+
+/// 4-Up's reduced panes are counts even when the current settings' count is automatic, so the host reduces to them.
+#[trial]
+fn four_up_variants_of_an_automatic_count_are_counts() {
+    let mut options = gif(64);
+    options.color_table = ColorTable::Restrictive;
+    options.auto_colors = true;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    let [half, quarter] = four_up_options(&host);
+    assert!(current(&host).automatic_colors(), "the current settings stay automatic");
+    assert!(!half.automatic_colors() && !quarter.automatic_colors(), "the reduced panes are counts");
+    assert!(quarter.colors < half.colors && half.colors < 64, "each with fewer colors: {} and {}", half.colors, quarter.colors);
+}
+
+/// Automation's `colorTable` and `colors` writes follow the form: Restrictive makes the count automatic, a count turns
+/// that off and drops the edits of the generated table, and another table leaves no automatic count behind.
+#[trial]
+fn automation_writes_follow_the_automatic_count() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(64)));
+    let set = |field: &str, value: serde_json::Value| {
+        let mut host = host.borrow_mut();
+        host.get_mut::<HostedSaveForWeb>()
+            .expect("the dialog is open")
+            .set_json_field(fixture.ctx(), field, value)
+            .expect("the field takes the value");
+    };
+    set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
+    assert!(current(&host).automatic_colors(), "Restrictive makes the count automatic");
+    let _ = table_events(&host);
+
+    set("colors", 32.into());
+    assert!(!current(&host).automatic_colors(), "a count is a count again");
+    assert_eq!(current(&host).colors, 32);
+    assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "leaving the automatic count restores the generated table");
+
+    set("colorTable", serde_json::to_value(ColorTable::Selective).expect("the table serializes"));
+    set("colorTable", serde_json::to_value(ColorTable::Restrictive).expect("the table serializes"));
+    let automatic = current(&host);
+    assert!(automatic.automatic_colors(), "picking Restrictive again makes the count automatic again");
+    let _ = table_events(&host);
+    let batch = [("colors".to_owned(), 16.into()), ("no such field".to_owned(), true.into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "the batch is refused");
+    assert_eq!(current(&host), automatic, "a refused batch leaves the automatic count on");
+    assert!(table_events(&host).is_empty(), "and files no table event");
+
+    set("colorTable", serde_json::to_value(ColorTable::Selective).expect("the table serializes"));
+    assert_eq!(current(&host), gif(32), "another table drops the automatic count");
+}
+
+/// A refused automation batch sets none of its fields: no path stays for Save to finish with, and the Optimize rows
+/// the batch asked for do not open.
+#[trial]
+fn a_refused_batch_leaves_no_path_and_opens_no_rows() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).optimize());
+    let batch = [("path".to_owned(), "out.gif".into()), ("optimizeOpen".to_owned(), true.into()), ("no such field".to_owned(), true.into())];
+    let refused = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").set_json_fields(fixture.ctx(), &batch);
+    assert!(refused.is_err(), "the batch is refused");
+    fixture.idle(4);
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("the dialog is open");
+    assert_eq!(web.json_fields().expect("the fields")["path"], serde_json::Value::Null, "the refused batch's path is gone");
+    assert!(!web.take_optimize_open(), "the refused batch opens no Optimize rows");
+}
+
+/// photocraft#26478: No Dither greys the dither Amount and keeps its value; a dither method makes it live again.
+#[trial]
+fn no_dither_greys_the_dither_amount() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(64)));
+    let amount_disabled = |fixture: &Fixture| named_node(fixture, egui::accesskit::Role::Slider, "Amount").1.is_disabled();
+    assert!(!amount_disabled(&fixture), "Diffusion has an amount");
+    pick(&mut fixture, "Dither", "No Dither");
+    assert_eq!(current(&host).dither, Dither::None);
+    assert!(amount_disabled(&fixture), "No Dither greys the amount");
+    assert_eq!(current(&host).dither_amount, SaveForWebOptions::default().dither_amount, "the amount keeps its value");
+    pick(&mut fixture, "Dither", "Pattern");
+    assert!(!amount_disabled(&fixture), "Pattern has an amount");
 }
 
 #[trial]

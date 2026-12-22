@@ -370,6 +370,11 @@ pub struct SaveForWebOptions {
     pub color_table: ColorTable,
     /// 2 to 256 (GIF, PNG-8).
     pub colors: u16,
+    /// With the Restrictive table, the count is automatic: Colors reads Auto, and the host keeps only the table's colors
+    /// the image uses instead of `colors`. Picking Restrictive turns it on; a typed count turns it off. Other tables
+    /// ignore it.
+    #[serde(default)]
+    pub auto_colors: bool,
     /// How colour error is spread; used by indexed formats.
     pub dither: Dither,
     /// 0 to 100.
@@ -527,6 +532,7 @@ impl Default for SaveForWebOptions {
             quality: 60,
             color_table: ColorTable::Selective,
             colors: 128,
+            auto_colors: false,
             dither: Dither::Diffusion,
             dither_amount: 88,
             transparency: true,
@@ -607,8 +613,25 @@ impl SaveForWebOptions {
     }
 
     /// What decides the palette the encoder generates: a change of it drops the host's edits of the generated table.
-    pub(super) fn reduction(&self) -> (WebFormat, ColorTable, u16) {
-        (self.format, self.color_table, self.colors)
+    /// An automatic count ignores `colors`, so the count is left out while it is on.
+    pub(super) fn reduction(&self) -> (WebFormat, ColorTable, u16, bool) {
+        let automatic = self.automatic_colors();
+        (self.format, self.color_table, if automatic { 0 } else { self.colors }, automatic)
+    }
+
+    /// Picks `table`. A pick of Restrictive makes the count automatic; a pick of another table drops the flag, which
+    /// that table ignores, so settings that look the same compare equal.
+    pub(super) fn pick_color_table(&mut self, table: ColorTable) {
+        if self.color_table != table {
+            self.auto_colors = table == ColorTable::Restrictive;
+        }
+        self.color_table = table;
+    }
+
+    /// Whether the color count is automatic: [`auto_colors`](Self::auto_colors) with the Restrictive table, the one
+    /// table that offers it. The host then keeps only the table's colors the image uses, and Colors reads Auto.
+    pub fn automatic_colors(&self) -> bool {
+        self.auto_colors && self.color_table == ColorTable::Restrictive
     }
 
     /// Whether the matte row shows: the matte fills the transparency of formats that cannot keep it.

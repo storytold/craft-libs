@@ -67,18 +67,24 @@ fn row(ui: &mut Ui, label: &Label, key: &'static str, mut body: impl FnMut(&mut 
 }
 
 /// A whole-number field named `name`.
-fn whole(units: &Units, name: Label, value: f64, range: RangeInclusive<f64>) -> NumberField<'static> {
-    NumberField::new(name, Bind::given(Some(value))).codec(NumberCodec::new(units.reader(None), 0)).step(1.0).range(range)
+fn whole(units: &Units, name: Label, value: Option<f64>, range: RangeInclusive<f64>) -> NumberField<'static> {
+    NumberField::new(name, Bind::given(value)).codec(NumberCodec::new(units.reader(None), 0)).step(1.0).range(range)
 }
 
 /// A slider row named `label` over `range`, in percent when `percent`; the whole number it reports.
 fn slider(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool) -> Option<u8> {
+    slider_enabled(ui, label, key, value, range, percent, true)
+}
+
+/// [`slider`], greyed unless `enabled`.
+fn slider_enabled(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool, enabled: bool) -> Option<u8> {
     let mut picked = None;
     row(ui, label, key, |ui| {
         let mut slider = SliderField::new(label.clone(), Bind::given(f64::from(value)), range.clone())
             .step(1.0)
             .id_salt("slider")
-            .layout(SliderFieldLayout::Inline);
+            .layout(SliderFieldLayout::Inline)
+            .enabled(enabled);
         if percent {
             slider = slider.unit_kind(UnitKind::Percent);
         }
@@ -296,18 +302,14 @@ fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
 
 /// The rows of the chosen format.
 fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
-    let Kit { words, units, .. } = *kit;
+    let words = kit.words;
     match options.format {
         WebFormat::Gif | WebFormat::Png8 => {
             color_table_row(ui, kit, options);
-            row(ui, &words.colors, "colors", |ui| {
-                let field = whole(units, words.colors.clone(), f64::from(options.colors), COLORS);
-                if let Some(v) = field.show(ui).edit.value().cloned().flatten() {
-                    options.colors = v.round().clamp(*COLORS.start(), *COLORS.end()) as u16;
-                }
-            });
+            colors_row(ui, kit, options);
             dither_row(ui, words, options, true);
-            if let Some(amount) = slider(ui, &words.amount, "amount", options.dither_amount, PERCENT, true) {
+            // No Dither has no amount: the slider greys and keeps its value.
+            if let Some(amount) = slider_enabled(ui, &words.amount, "amount", options.dither_amount, PERCENT, true, options.dither != Dither::None) {
                 options.dither_amount = amount;
             }
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
@@ -390,7 +392,27 @@ fn color_table_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) 
     let entries: Vec<Entry<ColorTable>> = kit.color_tables.iter().map(|table| Entry::new(*table, color_table_name(words, *table))).collect();
     row(ui, &words.color_table, "table", |ui| {
         if let Some(table) = Select::new(words.color_table.clone(), Bind::given(options.color_table), &entries).show(ui).value().cloned() {
-            options.color_table = table;
+            options.pick_color_table(table);
+        }
+    });
+}
+
+/// Colors: the count, 2 to 256. With an automatic count ([`SaveForWebOptions::automatic_colors`]) the field is blank
+/// and reads Auto; a typed count turns that off, and with the Restrictive table a cleared field turns it back on. The
+/// other tables keep a count.
+fn colors_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+    let Kit { words, units, .. } = *kit;
+    let offers_auto = options.color_table == ColorTable::Restrictive;
+    let shown = (!options.automatic_colors()).then_some(f64::from(options.colors));
+    row(ui, &words.colors, "colors", |ui| {
+        let field = whole(units, words.colors.clone(), shown, COLORS).automatic(offers_auto);
+        match field.show(ui).edit.value().cloned() {
+            Some(Some(v)) => {
+                options.colors = v.round().clamp(*COLORS.start(), *COLORS.end()) as u16;
+                options.auto_colors = false;
+            }
+            Some(None) if offers_auto => options.auto_colors = true,
+            _ => {}
         }
     });
 }
