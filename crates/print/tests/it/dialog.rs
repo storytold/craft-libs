@@ -1074,6 +1074,21 @@ fn automation_leaves_out_what_a_mode_does_not_show() {
 /// automation, rows with a printer setting's key included. They list what those rows keep, and a row that is gone takes
 /// its values out of the listing.
 #[trial]
+fn the_settings_mode_prefers_a_rows_own_key_and_lists_no_value_of_a_text_row() {
+    let ctx = egui::Context::default();
+    let look = Param::custom("lut", "Look", |ui, _, _| ui.allocate_response(vec2(20.0, 20.0), egui::Sense::hover())).companions(["file"]);
+    let sections = |file: Param| vec![PrintSection::new("Look", vec![look.clone()]), PrintSection::new("File", vec![file])];
+    let copies = Param::new("file", "Files", ParamKind::int(Some(1), Some(9), 1));
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), sections(copies)).mode(PrintMode::Settings);
+    assert!(dialog.set_json_field(&ctx, "file", serde_json::json!("warm.cube")).is_err(), "the row with the key checks the value");
+    dialog.set_json_field(&ctx, "file", serde_json::json!(3)).expect("a number the row takes");
+
+    dialog.set_sections(vec![PrintSection::new("File", vec![Param::read_only_text("file", "Files", "Three")])]);
+    let listed = dialog.json_fields().expect("a listing");
+    assert!(listed.get("file").is_none(), "read-only text has no value: {listed}");
+}
+
+#[trial]
 fn the_settings_mode_sets_and_lists_what_its_rows_keep() {
     let ctx = egui::Context::default();
     let rows = || {

@@ -1048,11 +1048,17 @@ impl Param {
     }
 
     /// Whether the row keeps a value under `key`: a field it [owns](Param::owns_field), or the folder, the use of it and
-    /// the folder's files of a [`Param::files`] row, which are set through the row's own key.
+    /// the folder's files of a [`Param::files`] row, which are set through the row's own key. Read-only text and a section
+    /// heading keep none. A key a custom row asks a colour for ([`CustomContext::pick_color`]) counts when it is one of the
+    /// row's [companions](Param::companions).
     pub fn keeps_value(&self, key: &str) -> bool {
-        self.owns_field(key)
-            || matches!(self.kind, ParamKind::Files { .. })
-                && [self.folder_key(), self.use_folder_key(), self.folder_files_key()].iter().any(|kept| kept == key)
+        match self.kind {
+            ParamKind::ReadOnlyText { .. } | ParamKind::Section => false,
+            ParamKind::Files { .. } => {
+                self.owns_field(key) || [self.folder_key(), self.use_folder_key(), self.folder_files_key()].iter().any(|kept| kept == key)
+            }
+            _ => self.owns_field(key),
+        }
     }
 
     /// A row with the field `key`, the `label` and the control `kind`.

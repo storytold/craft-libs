@@ -1353,9 +1353,9 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
 /// [`request`] from the body of a scope that may open in this pass (a dialog that opens on the row a refusal is about):
 /// a scope open around the call that opens in this pass leaves the focus there instead of moving it to its initial stop.
 /// It does so only when `target` is a stop registered in the scope by its end and the focus is on one of the scope's
-/// stops, `target` or one a scope inside opened on since. After a request for a target that registers none, one outside the
-/// scope, or a document key no component has, the initial focus applies. In a scope that opened before, and outside a
-/// pass, it is `request`.
+/// stops, `target` or one a scope inside opened on since. After a request for a target that registers none or one outside
+/// the scope, the initial focus applies. A document key no component has asks for nothing: an earlier request in the pass
+/// stands, else the initial focus applies. In a scope that opened before, and outside a pass, it is `request`.
 pub fn request_on_open(ctx: &Context, target: FocusTarget) -> bool {
     let requested = request(ctx, target);
     if requested && crate::runtime::frame::in_pass(ctx) {

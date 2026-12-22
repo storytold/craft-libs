@@ -2786,11 +2786,15 @@ impl HostedPrint {
         map.insert("preset".to_owned(), held.map_or(serde_json::Value::Null, Into::into));
     }
 
-    /// Sets `field` in [`PrintMode::Settings`], as an edit of the user's, through the row that [owns it](Param::owns_field).
+    /// Sets `field` in [`PrintMode::Settings`], as an edit of the user's, through the row that [owns it](Param::owns_field):
+    /// a row with that key or unit key before one that has it as a companion or picked colour.
     /// Without one it is refused: as inactive when it names something the mode does not show, else as unknown.
     fn set_settings_row(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
-        let mut rows = rows_of_settings(self.layout, &self.sections, &self.header);
-        let Some(rows) = rows.find(|params| params.iter().any(|param| param.owns_field(field))) else {
+        let list_with = |owns: fn(&Param, &str) -> bool| {
+            rows_of_settings(self.layout, &self.sections, &self.header).find(|params| params.iter().any(|param| owns(param, field)))
+        };
+        let rows = list_with(|param, field| param.key == field || param.unit_key() == Some(field)).or_else(|| list_with(Param::owns_field));
+        let Some(rows) = rows else {
             let missing = if HIDDEN_KEYS.contains(&field) { FieldRefusal::Inactive } else { FieldRefusal::Unknown };
             return Err(missing.message(field));
         };
@@ -3042,9 +3046,10 @@ impl StackDialog for HostedPrint {
     /// [`take_printer_chosen`](HostedPrint::take_printer_chosen). A section parameter's set is recorded as an edit of its
     /// row, as the user's is ([`HostRequests::set_field`]).
     /// [`PrintMode::Settings`] takes the fields its rows [own](Param::owns_field) and `section`, and nothing else; the header
-    /// rows and `section` with [`PrintLayout::Sections`] only. The preset editor takes no `previewView`: it shows none.
+    /// rows and `section` with [`PrintLayout::Sections`] only. `section` and `notes` are the dialog's in every mode, so no
+    /// row should have them as its key. The preset editor takes no `previewView`: it shows none.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
-        // The mode shows the app's rows and the list of sections only; a row may have any other key.
+        // The mode shows the app's rows and the list of sections only.
         if self.mode == PrintMode::Settings && field != "section" {
             return self.set_settings_row(field, value);
         }
