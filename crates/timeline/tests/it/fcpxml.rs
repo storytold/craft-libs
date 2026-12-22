@@ -1348,4 +1348,9 @@ fn transition_and_filter_of_one_name_import_as_their_kinds() {
     let seq = imp.project.sequence(only_seq(&imp)).unwrap();
     assert_eq!(seq.video_tracks[0].transitions[0].effect.effect, "swirl_transition");
     assert!(seq.video_tracks[0].items[0].effect("swirl_effect").is_some());
+
+    // Export writes one effect resource for each, though they share a name.
+    let out = ExportOptions { catalog: &CollidingCatalog, ..xopts() };
+    let text = craft_timeline::fcpxml::export(&imp.project, only_seq(&imp), &out, &mut report).unwrap();
+    assert!(text.contains(".swirl_transition\"") && text.contains(".swirl_effect\""), "{text}");
 }

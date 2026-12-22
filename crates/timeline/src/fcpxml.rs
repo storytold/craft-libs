@@ -1282,7 +1282,8 @@ struct Exp<'a, 'r> {
     formats: Vec<(String, FrameRate, u32, u32)>,
     assets: HashMap<ItemId, Res>,
     medias: HashMap<ItemId, Res>,
-    effects: HashMap<String, Res>,
+    /// Effect resources by name and identifier: a transition and a filter can share a name.
+    effects: HashMap<(String, String), Res>,
     next: usize,
     /// Resource XML fragments, written before the library.
     res_out: Vec<String>,
@@ -1423,7 +1424,8 @@ impl Exp<'_, '_> {
     }
 
     fn effect(&mut self, name: &str, id_hint: &str) -> String {
-        if let Some(r) = self.effects.get(name) {
+        let key = (name.to_string(), id_hint.to_string());
+        if let Some(r) = self.effects.get(&key) {
             return r.id.clone();
         }
         let id = self.rid();
@@ -1433,7 +1435,7 @@ impl Exp<'_, '_> {
             escape_attr(self.opts.namespace),
             escape_attr(id_hint)
         ));
-        self.effects.insert(name.to_string(), Res { id: id.clone() });
+        self.effects.insert(key, Res { id: id.clone() });
         id
     }
 
