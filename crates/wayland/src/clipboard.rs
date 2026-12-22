@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,9 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
+
+#[path = "clipboard_data_control.rs"]
+mod data_control;
 
 /// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
 /// write refuses more, so that the compositor's offer of our own copy is recorded whole.
@@ -112,6 +115,22 @@ impl std::fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
+/// The last observed native Wayland clipboard selection, scoped to the client that observed it.
+#[derive(Clone, Debug)]
+pub struct OfferReceipt {
+    published: Arc<Mutex<Option<u64>>>,
+    generation: u64,
+}
+
+/// The outcome of a read bound to a clipboard receipt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OfferRead {
+    /// The receipt no longer names the selection this client can read.
+    Changed,
+    /// The same offer was read. The format may be absent from that offer.
+    Current(Option<Vec<u8>>),
+}
+
 /// A Wayland `wl_data_device` clipboard client running on the app's own `wl_display`.
 ///
 /// Dropping this handle stops the background event-queue thread, explicitly destroys
@@ -125,6 +144,7 @@ impl std::error::Error for WriteError {}
 /// thread until after the `EventQueue` and `Connection` are dropped.
 pub struct WaylandClipboard {
     display_ptr: usize,
+    published: Arc<Mutex<Option<u64>>>,
     tx: Sender<Command>,
     wake_write: OwnedFd,
     stop: Arc<AtomicBool>,
@@ -185,6 +205,8 @@ impl WaylandClipboard {
                 return Err(format!("Wayland clipboard seat sync failed: {e}"));
             }
         }
+        startup.parts_mut().state.publish_offer();
+        let published = Arc::clone(&startup.parts_mut().state.published);
         let (wake_read, wake_write) =
             pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).map_err(|e| format!("could not create Wayland clipboard wake pipe: {e}"))?;
         let (tx, rx) = mpsc::channel();
@@ -195,10 +217,11 @@ impl WaylandClipboard {
             .spawn(move || {
                 let parts = startup.parts_mut();
                 run_worker(&mut parts.queue, &mut parts.state, &parts.connection.display(), &rx, wake_read.as_fd(), &worker_stop);
+                parts.state.clear_published();
                 cleanup_parts(startup.disarm());
             })
             .map_err(|e| format!("could not start the Wayland clipboard thread: {e}"))?;
-        Ok(Some(Self { display_ptr, tx, wake_write, stop, thread: Some(thread) }))
+        Ok(Some(Self { display_ptr, published, tx, wake_write, stop, thread: Some(thread) }))
     }
 
     /// Raw `*mut wl_display` pointer address for matching against another `HasDisplayHandle`.
@@ -209,6 +232,25 @@ impl WaylandClipboard {
     /// Whether the background Wayland clipboard worker thread is still running.
     pub fn is_running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Captures the last observed focused selection. The snapshot performs no compositor I/O
+    /// and returns `None` if no selection is observable or the worker is updating it.
+    pub fn snapshot_offer(&self) -> Option<OfferReceipt> {
+        let generation = (*self.published.try_lock().ok()?)?;
+        Some(OfferReceipt { published: Arc::clone(&self.published), generation })
+    }
+
+    /// Reads a MIME type from the captured selection or reports that it changed. Use from a
+    /// worker thread. All reads for one paste should share a deadline and the same receipt.
+    pub fn read_offer(&self, receipt: &OfferReceipt, mime: &str, limit: u64, end: Instant) -> Result<OfferRead, ReadError> {
+        if !Arc::ptr_eq(&self.published, &receipt.published) {
+            return Ok(OfferRead::Changed);
+        }
+        let (reply, read) = mpsc::channel();
+        self.send_and_wake(Command::ReadOffer { generation: receipt.generation, mime: mime.to_owned(), limit, end, reply })
+            .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
+        recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
     }
 
     /// MIME types offered by the current clipboard selection.
@@ -345,6 +387,7 @@ fn cleanup_parts<D>(mut parts: StartupParts<D>) {
 enum Command {
     Formats(Sender<Vec<String>>),
     Read { mime: String, marker: Option<String>, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
+    ReadOffer { generation: u64, mime: String, limit: u64, end: Instant, reply: Sender<Result<OfferRead, ReadError>> },
     Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
     Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
     Stop,
@@ -436,12 +479,16 @@ struct State {
     seats: HashMap<u32, SeatEntry>,
     latest_seat: Option<u32>,
     pending_offers: HashMap<ObjectId, Vec<String>>,
+    data_control: data_control::DataControl,
     sources: HashMap<u64, SourceEntry>,
     next_source_id: u64,
     outgoing: Vec<OutgoingWrite>,
     next_sync_id: u64,
     last_sync_done: u64,
     dead: bool,
+    published: Arc<Mutex<Option<u64>>>,
+    published_identity: Option<(u32, ObjectId)>,
+    generation: u64,
 }
 
 impl State {
@@ -453,13 +500,54 @@ impl State {
             seats: HashMap::new(),
             latest_seat: None,
             pending_offers: HashMap::new(),
+            data_control: data_control::DataControl::default(),
             sources: HashMap::new(),
             next_source_id: 1,
             outgoing: Vec::new(),
             next_sync_id: 1,
             last_sync_done: 0,
             dead: false,
+            published: Arc::new(Mutex::new(None)),
+            published_identity: None,
+            generation: 0,
         }
+    }
+
+    fn strict_offer_identity(&self) -> Option<(u32, ObjectId)> {
+        let seat_id = self.active_seat_key()?;
+        if self.dead {
+            return None;
+        }
+        if self.data_control.tracks(seat_id) {
+            return self.data_control.selection(seat_id).map(|(offer, _)| (seat_id, offer.id()));
+        }
+        let seat = self.seats.get(&seat_id)?;
+        // Avoid the optimistic in-process write echo. The protocol offer becomes eligible
+        // once reads are no longer being served via the local source.
+        if !seat.has_keyboard_focus || self.seat_published_source(seat_id).is_some() {
+            return None;
+        }
+        let selection = seat.selection.as_ref().filter(|offer| !offer.expired)?;
+        Some((seat_id, selection.offer.id()))
+    }
+
+    fn publish_offer(&mut self) {
+        let identity = self.strict_offer_identity();
+        if identity == self.published_identity {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = identity.as_ref().map(|_| self.generation);
+        self.published_identity = identity;
+    }
+
+    fn invalidate_offer(&mut self) {
+        self.published_identity = None;
+        self.clear_published();
+    }
+
+    fn clear_published(&self) {
+        *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn has_global(&self, interface: &str) -> bool {
@@ -468,6 +556,7 @@ impl State {
 
     fn bind_initial_globals(&mut self, registry: &WlRegistry) {
         let globals = std::mem::take(&mut self.globals);
+        self.data_control.bind(registry, &globals, &self.qh);
         if let Some(&(name, _, version)) = globals.iter().find(|(_, iface, _)| iface == WlDataDeviceManager::interface().name) {
             self.manager = Some(registry.bind::<WlDataDeviceManager, _, _>(name, version.min(MAX_DDM_VERSION), &self.qh, ()));
         }
@@ -486,6 +575,7 @@ impl State {
         let version = version.min(MAX_SEAT_VERSION);
         let seat = registry.bind::<WlSeat, _, _>(name, version, &self.qh, name);
         let device = manager.get_data_device(&seat, &self.qh, name);
+        self.data_control.add_seat(name, &seat, &self.qh);
         self.seats.insert(
             name,
             SeatEntry {
@@ -506,6 +596,7 @@ impl State {
     }
 
     fn remove_seat(&mut self, name: u32) {
+        self.data_control.remove_seat(name);
         if let Some(entry) = self.seats.remove(&name) {
             let source_id = entry.published_source;
             entry.destroy();
@@ -623,6 +714,7 @@ impl State {
     }
 
     fn destroy_all(&mut self) {
+        self.data_control.destroy();
         self.outgoing.clear();
         for (_, offer) in self.pending_offers.drain() {
             let _ = offer;
@@ -693,12 +785,30 @@ fn handle_commands(
                 let res = target.map_or(Ok(None), |target| read_offer(queue, state, display, target, limit, end, stop));
                 let _ = reply.send(res);
             }
+            Command::ReadOffer { generation, mime, limit, end, reply } => {
+                // A compositor barrier observes pending selection/focus events before the
+                // exact receipt check. A replacement after the check cannot change the object
+                // carried by the receive request.
+                let result = end
+                    .checked_duration_since(Instant::now())
+                    .ok_or_else(|| ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()))
+                    .and_then(|wait| sync_bounded(queue, state, display, wait, stop, None).map_err(ReadError::Failed))
+                    .and_then(|()| {
+                        state.publish_offer();
+                        if state.generation != generation || state.published_identity.is_none() {
+                            return Ok(OfferRead::Changed);
+                        }
+                        read_captured_offer(queue, state, display, &mime, limit, end, stop).map(OfferRead::Current)
+                    });
+                let _ = reply.send(result);
+            }
             Command::Write { offer, deadline, reply } => {
                 if Instant::now() >= deadline {
                     let _ = reply.send(Err(WriteError::Failed("timed out waiting for the Wayland clipboard worker".to_owned())));
                 } else {
                     drain_events(queue, state);
                     let res = write_offer(queue, state, display, offer, deadline, stop);
+                    state.publish_offer();
                     let _ = reply.send(res);
                 }
             }
@@ -754,6 +864,7 @@ fn write_offer(
         if let Some(seat) = state.seats.get_mut(&seat_id) {
             seat.published_source = None;
         }
+        state.invalidate_offer();
         device.set_selection(None, serial);
         let _ = queue.flush();
         sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
@@ -781,6 +892,7 @@ fn write_offer(
     if let Some(seat) = state.seats.get_mut(&seat_id) {
         seat.published_source = Some(source_id);
     }
+    state.invalidate_offer();
     device.set_selection(Some(&source), serial);
     let _ = queue.flush();
     sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
@@ -808,13 +920,50 @@ fn read_offer(
     let Some(offer) = state.current_offer_for(mime) else {
         return Ok(None);
     };
+    receive_offer(queue, state, display, limit, end, stop, |fd| offer.receive(mime.to_owned(), fd))
+}
+
+fn read_captured_offer(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    mime: &str,
+    limit: u64,
+    end: Instant,
+    stop: &AtomicBool,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    let Some((seat, _)) = state.published_identity.as_ref() else { return Ok(None) };
+    if !state.data_control.tracks(*seat) {
+        return read_offer(queue, state, display, mime, limit, end, stop);
+    }
+    let Some((offer, formats)) = state.data_control.selection(*seat) else { return Ok(None) };
+    let Some(target) = formats
+        .iter()
+        .find(|format| format.as_str() == mime)
+        .or_else(|| (formats.len() < MAX_OFFER_MIMES).then(|| formats.iter().find(|format| format.eq_ignore_ascii_case(mime))).flatten())
+    else {
+        return Ok(None);
+    };
+    let (offer, target) = (offer.clone(), target.clone());
+    receive_offer(queue, state, display, limit, end, stop, |fd| offer.receive(target, fd))
+}
+
+fn receive_offer(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    limit: u64,
+    end: Instant,
+    stop: &AtomicBool,
+    receive: impl FnOnce(std::os::fd::BorrowedFd<'_>),
+) -> Result<Option<Vec<u8>>, ReadError> {
     if Instant::now() >= end {
         return Err(ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()));
     }
     let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| ReadError::Failed(e.to_string()))?;
     let read_flags = fcntl_getfl(&read_fd).map_err(|e| ReadError::Failed(e.to_string()))?;
     fcntl_setfl(&read_fd, read_flags | OFlags::NONBLOCK).map_err(|e| ReadError::Failed(e.to_string()))?;
-    offer.receive(mime.to_owned(), write_fd.as_fd());
+    receive(write_fd.as_fd());
     drop(write_fd);
     let _ = queue.flush();
 
@@ -1087,6 +1236,7 @@ impl Dispatch<WlRegistry, ()> for State {
             }
             _ => {}
         }
+        state.publish_offer();
     }
 }
 
@@ -1129,6 +1279,7 @@ impl Dispatch<WlSeat, u32> for State {
                 touch.release();
             }
         }
+        state.publish_offer();
     }
 }
 
@@ -1163,6 +1314,7 @@ impl Dispatch<WlKeyboard, u32> for State {
             }
             _ => {}
         }
+        state.publish_offer();
     }
 }
 
@@ -1174,6 +1326,7 @@ impl Dispatch<WlPointer, u32> for State {
             entry.latest_serial = Some(serial);
             state.latest_seat = Some(seat_name);
         }
+        state.publish_offer();
     }
 }
 
@@ -1185,6 +1338,7 @@ impl Dispatch<WlTouch, u32> for State {
             entry.latest_serial = Some(serial);
             state.latest_seat = Some(seat_name);
         }
+        state.publish_offer();
     }
 }
 
@@ -1259,6 +1413,7 @@ impl Dispatch<WlDataDevice, u32> for State {
             }
             _ => {}
         }
+        state.publish_offer();
     }
 }
 
@@ -1298,6 +1453,7 @@ impl Dispatch<WlDataSource, u64> for State {
             }
             _ => {}
         }
+        state.publish_offer();
     }
 }
 
@@ -1334,6 +1490,12 @@ mod tests {
         use wayland_server::protocol::wl_seat::{self, Capability as ServerCap, WlSeat as ServerSeat};
         use wayland_server::protocol::wl_surface::{self, WlSurface as ServerSurface};
 
+        use wayland_protocols::ext::data_control::v1::server::{
+            ext_data_control_device_v1::{self as dc_device, ExtDataControlDeviceV1},
+            ext_data_control_manager_v1::{self as dc_manager, ExtDataControlManagerV1},
+            ext_data_control_offer_v1::{self as dc_offer, ExtDataControlOfferV1},
+        };
+
         type OfferItems = Vec<(String, Vec<u8>)>;
 
         /// Whether the server sends the current selection again with a keyboard enter, and on which side of it. A switch to
@@ -1364,6 +1526,7 @@ mod tests {
             pub(super) offer_destroyed: Option<Sender<()>>,
             pub(super) selection_on_enter: SelectionOnEnter,
             pub(super) withhold_cancel: bool,
+            pub(super) data_control_offer: Option<OfferItems>,
         }
 
         pub(super) struct ServerState {
@@ -1371,6 +1534,7 @@ mod tests {
             pub(super) surface: Option<ServerSurface>,
             pub(super) keyboards: Vec<ServerKeyboard>,
             pub(super) data_devices: Vec<ServerDataDevice>,
+            data_control_device: Option<ExtDataControlDeviceV1>,
             pub(super) client_source: Option<(ServerDataSource, Vec<String>)>,
             pub(super) external_selection: Option<OfferItems>,
             pub(super) serial: u32,
@@ -1656,6 +1820,93 @@ mod tests {
             }
         }
 
+        impl GlobalDispatch<ExtDataControlManagerV1, ()> for ServerState {
+            fn bind(
+                _: &mut Self,
+                _: &wayland_server::DisplayHandle,
+                _: &Client,
+                resource: New<ExtDataControlManagerV1>,
+                _: &(),
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                data_init.init(resource, ());
+            }
+        }
+
+        impl wayland_server::Dispatch<ExtDataControlManagerV1, ()> for ServerState {
+            fn request(
+                state: &mut Self,
+                client: &Client,
+                _: &ExtDataControlManagerV1,
+                request: dc_manager::Request,
+                _: &(),
+                dh: &wayland_server::DisplayHandle,
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                if let dc_manager::Request::GetDataDevice { id, .. } = request {
+                    let device = data_init.init(id, ());
+                    if let Some(items) = &state.shared.data_control_offer {
+                        offer_data_control_selection(client, dh, &device, items.clone());
+                    }
+                    state.data_control_device = Some(device);
+                }
+            }
+        }
+
+        impl wayland_server::Dispatch<ExtDataControlDeviceV1, ()> for ServerState {
+            fn request(
+                _: &mut Self,
+                _: &Client,
+                _: &ExtDataControlDeviceV1,
+                _: dc_device::Request,
+                _: &(),
+                _: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+            }
+        }
+
+        impl wayland_server::Dispatch<ExtDataControlOfferV1, OfferItems> for ServerState {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ExtDataControlOfferV1,
+                request: dc_offer::Request,
+                items: &OfferItems,
+                _: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    dc_offer::Request::Receive { mime_type, fd } => {
+                        if let Some((_, bytes)) = items.iter().find(|(mime, _)| *mime == mime_type) {
+                            let bytes = bytes.clone();
+                            std::thread::spawn(move || {
+                                use std::io::Write;
+                                let _ = std::fs::File::from(fd).write_all(&bytes);
+                            });
+                        }
+                    }
+                    dc_offer::Request::Destroy => {
+                        if let Some(done) = &state.shared.offer_destroyed {
+                            let _ = done.send(());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn offer_data_control_selection(client: &Client, dh: &wayland_server::DisplayHandle, device: &ExtDataControlDeviceV1, items: OfferItems) {
+            let types: Vec<_> = items.iter().map(|(mime, _)| mime.clone()).collect();
+            if let Ok(offer) = client.create_resource::<ExtDataControlOfferV1, _, ServerState>(dh, 1, items) {
+                device.data_offer(&offer);
+                for mime in types {
+                    offer.offer(mime);
+                }
+                device.selection(Some(&offer));
+            }
+        }
+
         /// Sends a selection on a data device: a new offer of these formats, with these bytes behind it.
         fn offer_selection(
             client: &Client,
@@ -1719,11 +1970,15 @@ mod tests {
                 if let Some(ddm_version) = ddm_version {
                     dh.create_global::<ServerState, ServerDdm, ()>(ddm_version, ());
                 }
+                if shared.data_control_offer.is_some() {
+                    dh.create_global::<ServerState, ExtDataControlManagerV1, ()>(1, ());
+                }
                 let mut state = ServerState {
                     shared,
                     surface: None,
                     keyboards: Vec::new(),
                     data_devices: Vec::new(),
+                    data_control_device: None,
                     client_source: None,
                     external_selection: None,
                     serial: 0,
@@ -1766,7 +2021,8 @@ mod tests {
                             offer_selection(&client, &dh, dev1, &mimes, &items);
                         }
                     }
-                    if let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
+                    if state.data_control_device.is_none()
+                        && let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
                         && let Some(device) = state.data_devices.first().cloned()
                     {
                         // With withhold_cancel the client's source is replaced without its cancelled event, as by a
@@ -1785,6 +2041,11 @@ mod tests {
                             device.selection(Some(&offer));
                         }
                         state.external_selection = Some(items);
+                    }
+                    if let Some(device) = &state.data_control_device
+                        && let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
+                    {
+                        offer_data_control_selection(&client, &dh, device, items);
                     }
                     let _ = display.dispatch_clients(&mut state);
                     let _ = display.flush_clients();
@@ -1951,6 +2212,48 @@ mod tests {
         assert!(err.contains("wl_data_device_manager"), "{err}");
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
+    }
+
+    #[test]
+    fn offer_receipt_does_not_read_a_same_format_replacement() {
+        check_replacement_receipt(false);
+    }
+
+    #[test]
+    fn data_control_offer_receipt_does_not_read_a_same_format_replacement() {
+        check_replacement_receipt(true);
+    }
+
+    fn check_replacement_receipt(data_control: bool) {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let mime = "text/uri-list";
+        let original = b"file:///original.mov".to_vec();
+        let replacement = b"file:///replacement.mov".to_vec();
+        let items = vec![(mime.to_owned(), original.clone())];
+        let shared = server::Shared { offer_destroyed: Some(done), data_control_offer: data_control.then(|| items.clone()), ..Default::default() };
+        if !data_control {
+            *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = items;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-offer-receipt", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let receipt = clip.snapshot_offer().expect("focused external offer");
+        let original_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
+        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(mime.to_owned(), replacement.clone())]);
+        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let stale_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
+        // The stale read's roundtrip has also drained the replacement event and published its identity.
+        let replacement_read = clip.snapshot_offer().map(|receipt| clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT));
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        replaced.expect("the client must have processed the external selection");
+        assert_eq!(original_read, Ok(OfferRead::Current(Some(original))));
+        assert_eq!(stale_read, Ok(OfferRead::Changed));
+        assert_eq!(replacement_read, Some(Ok(OfferRead::Current(Some(replacement)))));
     }
 
     // The old offer's destruction proves the client processed the later selection, not just a sync.

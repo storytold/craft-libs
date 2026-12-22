@@ -74,7 +74,7 @@ futures-lite = { version = "2", optional = true }
 async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
-x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
+x11rb = { version = "0.13", default-features = false, features = ["image", "randr", "xfixes"], optional = true }
 getrandom = { version = "0.3", optional = true }
 libc = { version = "0.2", optional = true }
 

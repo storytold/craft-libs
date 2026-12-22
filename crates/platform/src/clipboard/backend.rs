@@ -356,6 +356,15 @@ pub struct SystemClipboard {
     deferred_bounded: super::bounded::Bounded,
 }
 
+/// Identity of a system clipboard offer captured before handing a paste to a worker.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+pub struct SystemClipboardOffer {
+    #[cfg(any(windows, target_os = "macos"))]
+    sequence: u64,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    native: offer::UnixOffer,
+}
+
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
@@ -405,6 +414,52 @@ const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 impl SystemClipboard {
+    /// Starts tracking offers on platforms that deliver clipboard changes to a worker.
+    /// Call when installing paste support, so capturing an offer later performs no I/O.
+    pub fn track_offers(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.offer.track_x11_offers();
+    }
+
+    /// Captures the current offer without opening the clipboard or requesting a payload.
+    /// Returns `None` when the platform cannot identify the offer.
+    pub fn capture_offer(&self) -> Option<SystemClipboardOffer> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return offer::sequence().map(|sequence| SystemClipboardOffer { sequence });
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.offer.capture_unix_offer().map(|native| SystemClipboardOffer { native });
+        #[cfg(not(any(windows, unix)))]
+        None
+    }
+
+    /// Reads the files from a previously captured offer, with the normal file count limits.
+    /// Returns [`ClipboardError::Changed`] if that offer has been replaced. Call from the paste worker.
+    pub fn read_files_from(&mut self, captured: &SystemClipboardOffer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        // The session prevents another writer while the file list is copied. Delayed
+        // rendering can advance Windows' sequence during that same session.
+        #[cfg(windows)]
+        let _session = if offer::in_session() { None } else { Some(offer::ClipboardSession::open()?) };
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if offer::sequence() != Some(captured.sequence) {
+                return Err(ClipboardError::Changed);
+            }
+            let result = self.read_files(limit);
+            #[cfg(target_os = "macos")]
+            if offer::sequence() != Some(captured.sequence) {
+                return Err(ClipboardError::Changed);
+            }
+            result
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return self.offer.read_unix_files(&captured.native, limit);
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (captured, limit);
+            Err(ClipboardError::Unavailable)
+        }
+    }
+
     /// Read a Windows DIB bitmap without retrying an already rejected registered PNG.
     /// `limit` bounds the decoded RGBA pixels, as in `read_image`.
     #[cfg(windows)]
@@ -556,21 +611,15 @@ impl SystemClipboard {
             // The offer is read first, so a list the offer holds is read even when arboard can't
             // open. With nothing on offer, no clipboard at all answers Unavailable, as the other
             // reads do.
-            let listed = offer::read_uri_list(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_uri_list(&list, limit));
-            if listed.as_deref().is_some_and(all_paths_exist) {
-                return Ok(listed);
-            }
-            let gnome = if listed.as_ref().is_none_or(Vec::is_empty) {
-                offer::read_gnome_copied_files(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_gnome_copied_files(&list, limit))
-            } else {
-                None
-            };
-            if gnome.as_deref().is_some_and(all_paths_exist) {
-                return Ok(gnome);
-            }
-            let fallback = listed.filter(|files| !files.is_empty()).or_else(|| gnome.filter(|files| !files.is_empty()));
-            if let Some(files) = resolve_portal_or_fallback(offer::read_portal_files(&mut self.offer, limit), fallback)? {
-                return Ok(Some(files));
+            let files = unix_copied_files(
+                &mut self.offer,
+                limit,
+                |offer| offer::read_uri_list(offer, FILE_LIST_BYTES),
+                |offer| offer::read_gnome_copied_files(offer, FILE_LIST_BYTES),
+                |offer| offer::read_portal_files(offer, limit),
+            )?;
+            if files.is_some() {
+                return Ok(files);
             }
             if !offer::uses_wayland_data_device(&mut self.offer) {
                 self.open()?;
@@ -587,6 +636,31 @@ impl SystemClipboard {
             }
         }
     }
+}
+
+/// Reads local URI paths first, with the GNOME and FileTransfer formats as fallbacks.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+pub(super) fn unix_copied_files<S>(
+    source: &mut S,
+    limit: usize,
+    uri: impl FnOnce(&mut S) -> Result<Option<Vec<u8>>, ClipboardError>,
+    gnome: impl FnOnce(&mut S) -> Result<Option<Vec<u8>>, ClipboardError>,
+    portal: impl FnOnce(&mut S) -> Result<Option<Vec<PathBuf>>, ClipboardError>,
+) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let listed = uri(source)?.map(|list| parse_uri_list(&list, limit));
+    if listed.as_deref().is_some_and(all_paths_exist) {
+        return Ok(listed);
+    }
+    let gnome = if listed.as_ref().is_none_or(Vec::is_empty) { gnome(source)?.map(|list| parse_gnome_copied_files(&list, limit)) } else { None };
+    if gnome.as_deref().is_some_and(all_paths_exist) {
+        return Ok(gnome);
+    }
+    let fallback = listed.filter(|files| !files.is_empty()).or_else(|| gnome.filter(|files| !files.is_empty()));
+    let portal = portal(source);
+    if matches!(portal, Err(ClipboardError::Changed)) {
+        return portal;
+    }
+    resolve_portal_or_fallback(portal, fallback)
 }
 
 /// Whether a non-empty file list has every path locally accessible without portal retrieval.

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 #[cfg(target_os = "linux")]
-use craft_wayland::clipboard::{ReadError as WaylandReadError, WaylandClipboard, WriteError as WaylandWriteError};
+use craft_wayland::clipboard::{OfferRead, OfferReceipt, ReadError as WaylandReadError, WaylandClipboard, WriteError as WaylandWriteError};
 #[cfg(target_os = "linux")]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
@@ -195,6 +195,9 @@ pub(super) struct State {
     first_target: Option<String>,
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
+    #[cfg(target_os = "linux")]
+    on_wayland: bool,
+    receipt_tracker: Option<Arc<x11_receipt::ReceiptTracker>>,
     data_control: Option<bool>,
     deferred: bool,
 }
@@ -211,6 +214,9 @@ impl State {
             first_target: None,
             #[cfg(target_os = "linux")]
             wayland: None,
+            #[cfg(target_os = "linux")]
+            on_wayland: false,
+            receipt_tracker: None,
             data_control: None,
             deferred: false,
         }
@@ -271,6 +277,7 @@ impl State {
     {
         let Ok(handle) = display.display_handle() else { return };
         let RawDisplayHandle::Wayland(raw) = handle.as_raw() else { return };
+        self.on_wayland = true;
         let ptr = raw.display.as_ptr() as usize;
         let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = slot.as_ref().and_then(Weak::upgrade)
@@ -293,6 +300,22 @@ impl State {
 
     #[cfg(not(target_os = "linux"))]
     pub(super) fn attach_wayland_display<D>(&mut self, _display: std::sync::Arc<D>) {}
+
+    pub(in crate::clipboard) fn track_x11_offers(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.on_wayland {
+            return;
+        }
+        if self.receipt_tracker.is_none() && std::env::var_os("DISPLAY").is_some() {
+            self.receipt_tracker = x11_receipt::ReceiptTracker::start().map(Arc::new);
+        }
+    }
+
+    pub(in crate::clipboard) fn capture_x11_offer(&self) -> Option<X11Offer> {
+        let client = self.receipt_tracker.as_ref()?;
+        let receipt = client.snapshot()?;
+        Some(X11Offer { client: Arc::clone(client), receipt })
+    }
 
     #[cfg(target_os = "linux")]
     fn wayland_clipboard(&mut self) -> Option<Arc<WaylandClipboard>> {
@@ -318,6 +341,13 @@ impl State {
     }
 
     #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn capture_wayland_offer(&self) -> Option<WaylandOffer> {
+        let client = self.wayland.as_ref()?;
+        let receipt = client.snapshot_offer()?;
+        Some(WaylandOffer { client: Arc::clone(client), receipt })
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn attach_wayland_client(&mut self, wl: Arc<WaylandClipboard>) {
         self.wayland = Some(wl);
     }
@@ -338,6 +368,71 @@ impl State {
     fn targets(&mut self) -> Option<&x11::Targets> {
         self.targets_for(Asker::User)
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::clipboard) struct WaylandOffer {
+    client: Arc<WaylandClipboard>,
+    receipt: OfferReceipt,
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandOffer {
+    pub(in crate::clipboard) fn read_files(&self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        use crate::clipboard::backend::unix_copied_files;
+
+        let end = Instant::now() + x11::PIECES_WAIT;
+        let read = |mime, cap| match self.client.read_offer(&self.receipt, mime, cap, end).map_err(|error| wayland_read_error(error, cap))? {
+            OfferRead::Changed => Err(ClipboardError::Changed),
+            OfferRead::Current(bytes) => Ok(bytes),
+        };
+        let files = unix_copied_files(
+            &mut (),
+            limit,
+            |_| read(URI_LIST, FILE_LIST_BYTES),
+            |_| read(GNOME_COPIED_FILES, FILE_LIST_BYTES),
+            |_| {
+                let key = read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES)?.as_deref().and_then(parse_portal_key);
+                key.as_deref().map(|key| portal_retrieve_files(key, limit)).transpose()
+            },
+        )?;
+        if files.as_ref().is_some_and(|paths| paths.len() > limit) {
+            return Err(ClipboardError::TooManyFiles { limit });
+        }
+        Ok(files)
+    }
+}
+
+pub(in crate::clipboard) struct X11Offer {
+    client: Arc<x11_receipt::ReceiptTracker>,
+    receipt: x11_receipt::Receipt,
+}
+
+pub(in crate::clipboard) fn read_x11_files(state: &mut State, offer: &X11Offer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    use crate::clipboard::backend::unix_copied_files;
+
+    let end = Instant::now() + x11::PIECES_WAIT;
+    if !offer.client.validate(&offer.receipt, end) {
+        return Err(ClipboardError::Changed);
+    }
+    let read = |state: &mut State, mime| {
+        let (formats, cut) = state.content_targets();
+        match x11_target(&formats, cut, mime) {
+            Some(target) => state.read_content(target, FILE_LIST_BYTES),
+            None => Ok(None),
+        }
+    };
+    let previous = state.read_end.replace(end);
+    let files = unix_copied_files(state, limit, |state| read(state, URI_LIST), |state| read(state, GNOME_COPIED_FILES), |_| Ok(None));
+    state.read_end = previous;
+    if !offer.client.validate(&offer.receipt, end) {
+        return Err(ClipboardError::Changed);
+    }
+    let files = files?;
+    if files.as_ref().is_some_and(|paths| paths.len() > limit) {
+        return Err(ClipboardError::TooManyFiles { limit });
+    }
+    Ok(files)
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.
@@ -1092,6 +1187,9 @@ mod x11_write;
 
 #[path = "unix_x11_wire.rs"]
 mod x11_wire;
+
+#[path = "unix_x11_receipt.rs"]
+mod x11_receipt;
 
 /// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
 /// read into a property of a hidden window, neither of which arboard offers.
