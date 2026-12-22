@@ -756,10 +756,11 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
   saves it there after a scan. A file is known by its length, hashes of its first and last 64 KiB,
   and the source's `ByteSource::content_version` (for a file on disk: its modification time and
   what else the file system changes on a write). A source without one (an in-memory buffer, a
-  `ReadSeekSource`) is scanned at every open, and an edit that changes none of these (on Windows,
-  a write that sets the modification time back) is not seen. Two files that have all of these in
-  common are one file to the store, so a source of an app's own must give versions unique to the
-  file. A file whose content version changed
+  `ReadSeekSource`, and outside Unix a `std::fs::File`, which cannot be told from another file
+  there: open files through a `FileReader`) is scanned at every open, and an edit that changes none
+  of these (on Windows, a write that sets the modification time back) is not seen. Two files that
+  have all of these in common are one file to the store, so a source of an app's own must give
+  versions unique to the file. A file whose content version changed
   while its index was loaded (written meanwhile) is scanned, and one whose version is another one
   after the scan is not saved (a version that is back by then is not seen). A saved index carries
   its form's version, the

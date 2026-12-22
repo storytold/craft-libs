@@ -19,7 +19,7 @@
 //! - [`mux`] writes one program as a transport stream to any `io::Write`, frame by frame.
 //! - An app can keep indexes between runs: [`open`] takes a file's index from the [`IndexStore`]
 //!   registered with [`set_index_store`] when the store has it, and saves it there after a scan
-//!   (for a source with a [`ByteSource::content_version`], such as a file on disk).
+//!   (for a source with a [`ByteSource::content_version`], such as a `FileReader`).
 //!
 //! The module does no decoding. No dependencies beyond `std`, no `unsafe`, builds for
 //! `wasm32-unknown-unknown`.
@@ -523,8 +523,8 @@ impl File {
 /// is another one once its index is loaded is scanned, and one whose version is another one after
 /// the scan is not saved. A write that leaves the version as it was, or brings it back by then (on
 /// Windows, one that sets the modification time back), is not seen. Only a source with a content
-/// version (a file on disk) uses the store; see the store for how a file is known and its saved
-/// index checked.
+/// version (a file on disk read through a `FileReader`, on Unix also a `std::fs::File`) uses the
+/// store; see the store for how a file is known and its saved index checked.
 pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
     let Some(store) = index_store::index_store() else { return scan(src, read_head(src)?.1) };
     let mut known = Known::read(src)?;

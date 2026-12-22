@@ -1466,9 +1466,10 @@ fn spread_program_frames(edited: u16, shift: i64) -> Vec<u8> {
 
 /// A file on disk whose index was saved, then edited in the middle: one frame's PTS changed, its
 /// length and its first and last 64 KiB as they were, its modification time not. An open then
-/// gives what a scan of the edited file gives, not the saved index, through a `std::fs::File`
-/// opened each time and through a [`crate::FileReader`] kept open over the edit. Both take the
-/// index from the store before the edit, and that of the edited file after it.
+/// gives what a scan of the edited file gives, not the saved index, through a `std::fs::File` and a
+/// [`crate::FileReader`] opened each time and through a `FileReader` kept open over the edit. The
+/// readers take the index from the store before the edit, and that of the edited file after it. So
+/// does the `std::fs::File` on Unix; elsewhere it does not use the store.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
@@ -1490,31 +1491,82 @@ fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified)).unwrap();
     };
-    let open_file = || format!("{:?}", open(&std::fs::File::open(&path).unwrap()).unwrap());
-    let edited = |open_file: &dyn Fn() -> String| {
+    let edited = |stored: bool, open_file: &dyn Fn() -> String| {
         let store = std::sync::Arc::new(CountingStore::new());
         let registered = Registered::new(store.clone());
+        let counts = |loads, saves| assert_eq!(store.counts(), if stored { (loads, saves) } else { (0, 0) });
         // Scanned and saved, then taken from the store.
         assert_eq!(open_file(), scan_before);
-        assert_eq!(store.counts(), (1, 1));
+        counts(1, 1);
         assert_eq!(open_file(), scan_before);
-        assert_eq!(store.counts(), (2, 1));
+        counts(2, 1);
         // Edited in the middle: what a scan of the edited file gives, saved and then taken from
         // the store too.
         write(&after, 1_700_000_000);
         assert_eq!(open_file(), scan_after);
-        assert_eq!(store.counts(), (3, 2));
+        counts(3, 2);
         assert_eq!(open_file(), scan_after);
-        assert_eq!(store.counts(), (4, 2));
+        counts(4, 2);
         drop(registered);
     };
     write(&before, 1_600_000_000);
-    edited(&open_file);
+    edited(cfg!(unix), &|| format!("{:?}", open(&std::fs::File::open(&path).unwrap()).unwrap()));
+    write(&before, 1_600_000_000);
+    edited(true, &|| format!("{:?}", open(&crate::FileReader::open(&path).unwrap()).unwrap()));
     write(&before, 1_600_000_000);
     let reader = crate::FileReader::open(&path).unwrap();
-    edited(&|| format!("{:?}", open(&reader).unwrap()));
+    edited(true, &|| format!("{:?}", open(&reader).unwrap()));
     drop(reader);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Two files on disk that differ in the middle only (the PTS of frame 50), with the same length and
+/// times. Each is opened twice, the first one first: every open gives what a scan of its own file
+/// gives, not the other's times. Through a [`crate::FileReader`] each keeps an index of its own in
+/// the store. A `std::fs::File` can tell itself from another on Unix only: elsewhere it does not
+/// use the store.
+#[cfg(not(target_arch = "wasm32"))]
+fn alike_files_keep_their_own_index(name: &str, files: [Vec<u8>; 2]) {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [a, b] = &files;
+    assert_eq!(a.len(), b.len());
+    let window = 64 * 1024;
+    let changed: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+    assert!(!changed.is_empty() && changed.iter().all(|&i| i >= window && i < a.len() - window), "{changed:?}");
+    let dir = craft_media_testkit::private_dir(name);
+    let paths = [dir.join("a.bin"), dir.join("b.bin")];
+    for (path, bytes) in paths.iter().zip(&files) {
+        crate::file::tests::write_with_equal_times(path, bytes);
+    }
+    let opened_twice = |stored: bool, open_file: &dyn Fn(&std::path::Path) -> File| {
+        let store = std::sync::Arc::new(CountingStore::new());
+        let registered = Registered::new(store.clone());
+        for ((path, bytes), pts) in paths.iter().zip(&files).zip([270_000, 271_800]) {
+            let scan = format!("{:?}", open(bytes).unwrap());
+            for _ in 0..2 {
+                let file = open_file(path);
+                assert_eq!(file.streams[0].units[50].pts, Some(pts));
+                assert_eq!(format!("{file:?}"), scan);
+            }
+        }
+        assert_eq!(store.counts(), if stored { (4, 2) } else { (0, 0) });
+        drop(registered);
+    };
+    opened_twice(true, &|path| open(&crate::FileReader::open(path).unwrap()).unwrap());
+    opened_twice(cfg!(unix), &|path| open(&std::fs::File::open(path).unwrap()).unwrap());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn alike_transport_streams_keep_their_own_index() {
+    alike_files_keep_their_own_index("mpegts-index-store-alike-ts", [spread_frames(50, 0), spread_frames(50, 1800)]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn alike_program_streams_keep_their_own_index() {
+    alike_files_keep_their_own_index("mpegts-index-store-alike-ps", [spread_program_frames(50, 0), spread_program_frames(50, 1800)]);
 }
 
 /// A file written while it is read: `before` with content version 1 until a read reaches between

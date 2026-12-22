@@ -15,17 +15,17 @@
 //! file system changes on a write. An open from the store reads only a spread of the units (that
 //! is the point of it), so an edit between those 64 KiB that keeps the length is seen only through
 //! the content version. A source without one (an in-memory buffer, a
-//! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
-//! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
-//! that sets the modification time back) is not seen: an open then gives the index saved before
-//! it.
+//! [`crate::source::ReadSeekSource`], outside Unix a `std::fs::File`) does not use the store: it is
+//! scanned at every open. An edit that keeps the length, the first and last 64 KiB and the content
+//! version (on Windows, a write that sets the modification time back) is not seen: an open then
+//! gives the index saved before it.
 //!
 //! The same three tell one file from another; the store knows no path or name. Two sources that
 //! differ only between those 64 KiB and have the same content version are one file to it, and the
 //! second is given the index of the first. A source of an app's own whose versions are not unique
 //! to the file (a revision number, a counter) must add to them what names the file (a path, an id).
-//! Outside Unix a `std::fs::File`'s are not unique to the file either; a `FileReader`'s are, as
-//! it adds its path there.
+//! A `FileReader` outside Unix adds its path; a `std::fs::File` has none to add, so it gives no
+//! content version there. Open the files the store is for through a `FileReader`.
 //!
 //! The content version is read before anything else of the file, and again before a saved index
 //! is used: that of a file written while it was loaded is not, and the file is read anew from its
@@ -54,9 +54,10 @@ use super::{ByteSource, Codec, File, Format, LpcmFormat, OpusConfig, OpusTrim, P
 /// database…).
 ///
 /// A file is known by its length, hashes of its first and last 64 KiB and the source's
-/// [`ByteSource::content_version`]. A source without a content version (an in-memory buffer) does
-/// not use the store, and an edit that changes none of these is not seen. Two files that have all
-/// of these in common are one file to the store.
+/// [`ByteSource::content_version`]. A source without a content version (an in-memory buffer, or a
+/// `std::fs::File` outside Unix: a `FileReader` has one everywhere) does not use the store, and an
+/// edit that changes none of these is not seen. Two files that have all of these in common are one
+/// file to the store.
 ///
 /// The content version of a file on disk is local to its machine (a device and inode number, a
 /// path): a store kept for several machines keeps the indexes of each apart (a directory or a key
