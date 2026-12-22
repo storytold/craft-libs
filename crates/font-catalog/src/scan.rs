@@ -138,6 +138,14 @@ impl FaceInfo {
     pub fn file_revision(&self) -> Option<u64> {
         self.indexed_stamp.observed()
     }
+
+    /// Whether the face's file is still the one the catalog read the face from (its size and modification time), so
+    /// what a caller has just read from the file belongs to this face. Looks at the file's metadata. True for a face
+    /// added as bytes; false when the file is gone, or when it changed while the catalog read it.
+    pub fn is_file_current(&self) -> bool {
+        let Some(path) = &self.path else { return true };
+        self.indexed_stamp.for_fallback().is_some_and(|indexed| crate::catalog::FileStamp::now(path).is_some_and(|now| now.hash() == indexed))
+    }
 }
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
@@ -696,7 +704,7 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
         }
         let mut faces = Vec::new();
         let file_bytes = Some(crate::suitcase::fork_len(path));
-        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path)) {
+        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path).unwrap_or_default()) {
             for mut face in data_faces(&font, 1, Some(path), source) {
                 face.info.index = resource;
                 face.info.file_bytes = file_bytes;
