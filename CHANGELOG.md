@@ -47,6 +47,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New module `ahu`: `read` and `write` a Hue/Saturation preset file as plain values (`HueSaturationPreset`): the
   Colorize flag, the Colorize and master values, and the six colour ranges. A file of another length or version, or
   with a value out of range, is an error.
+
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
 - On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
