@@ -5,8 +5,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions,
-    TableMarks, WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
+    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -640,11 +640,426 @@ fn advance_frame_keeps_time_across_slow_frames_pauses_and_bad_rates() {
     }
 }
 
+/// The textures a pass paints, other than the font atlas.
+fn painted_textures(fixture: &mut Fixture) -> Vec<egui::TextureId> {
+    fn collect(shape: &egui::Shape, into: &mut Vec<egui::TextureId>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, into)),
+            shape if shape.texture_id() != egui::TextureId::default() => into.push(shape.texture_id()),
+            _ => {}
+        }
+    }
+    let mut textures = Vec::new();
+    fixture.frame_shapes().iter().for_each(|shape| collect(shape, &mut textures));
+    textures
+}
+
+/// While an animation plays, the app hands the Original pane each frame's picture.
+#[trial]
+fn the_original_pane_shows_the_picture_the_app_sets() {
+    // User textures, so none of them is one the dialog loads for itself.
+    let picture = |id| SizedTexture::new(egui::TextureId::User(id), Vec2::new(200.0, 100.0));
+    let (first, next) = (picture(1), picture(2));
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, first).animation(Animation::new(4, 10.0)));
+    assert!(painted_textures(&mut fixture).contains(&first.id), "the Original pane shows the picture the dialog opened with");
+
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("the dialog is open").set_original(next);
+    fixture.idle(1);
+    let painted = painted_textures(&mut fixture);
+    assert!(painted.contains(&next.id), "the Original pane shows the new picture");
+    assert!(!painted.contains(&first.id), "the old picture is gone");
+}
+
 /// The options 4-Up's panes 1 and 2 are asked to encode, from the dialog's request for them.
 fn four_up_options(host: &Rc<RefCell<DialogHost>>) -> [SaveForWebOptions; 2] {
     let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().map(HostedSaveForWeb::wanted_variants).expect("the dialog is open");
     let options = |index: usize| wanted.iter().find(|variant| variant.index == index).expect("the 4-Up pane is asked for").request.options.clone();
     [options(1), options(2)]
+}
+
+fn ready_four_up(format: WebFormat) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let mut options = SaveForWebOptions::default();
+    options.format = format;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        for variant in web.wanted_variants() {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    }
+    fixture.advance(1.0).settle();
+    (host, fixture)
+}
+
+fn variant_target(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
+    let tree = fixture.tree();
+    tree.keys()
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(label)))
+        .and_then(|key| fixture.target(key))
+        .expect("the ready variant")
+}
+
+#[trial]
+fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
+    let settings = Rc::new(RefCell::new(SaveForWebOptions::default()));
+    let shown_settings = settings.clone();
+    let pictures = Rc::new(RefCell::new(WebPictures::new().original(texture())));
+    let shown_pictures = pictures.clone();
+    let selected = Rc::new(RefCell::new(WebPane::Encoded(0)));
+    let shown_selected = selected.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output =
+            SaveForWebDialog::new("poster.psd", IMAGE, shown_pictures.borrow().clone(), Bind::bound(&mut *shown_settings.borrow_mut())).show(ui);
+        *shown_selected.borrow_mut() = output.selected;
+        for variant in output.wanted_variants {
+            shown_pictures.borrow_mut().set(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).advance(1.0).settle();
+
+    let initial_quality = settings.borrow().quality;
+    for mods in [Modifiers::CTRL, Modifiers::ALT, Modifiers::COMMAND] {
+        let alternative = variant_target(&fixture, "Optimized 2: ");
+        fixture.hold(mods).click(&alternative).hold(Modifiers::NONE).advance(1.0).settle();
+        assert_eq!(settings.borrow().quality, initial_quality, "modified click: {mods:?}");
+    }
+
+    let alternative = variant_target(&fixture, "Optimized 2: ");
+    let point = alternative.rect.center();
+    fixture.frame(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT },
+    ]);
+    fixture.frame(vec![egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT }]);
+    fixture.advance(1.0).settle();
+    assert_eq!(settings.borrow().quality, initial_quality, "release modifiers still apply when the pass has no held modifiers");
+
+    let alternative = variant_target(&fixture, "Optimized 2: ");
+    let original = variant_target(&fixture, "Original: ");
+    fixture.click(&alternative).click(&original);
+    assert_eq!(settings.borrow().quality, initial_quality, "adoption waits until the deadline");
+    assert_eq!(*selected.borrow(), WebPane::Original);
+    fixture.advance(1.0).settle();
+    assert!(settings.borrow().quality < initial_quality, "adopt the chosen alternative settings");
+    assert_eq!(*selected.borrow(), WebPane::Original, "keep the newer pane selection");
+
+    let alternative = variant_target(&fixture, "Optimized 2: ");
+    fixture.click(&alternative).advance(1.0).settle();
+    assert_eq!(*selected.borrow(), WebPane::Encoded(0), "an isolated click selects Optimized");
+}
+
+#[trial]
+fn bound_color_reduction_restores_table_edits() {
+    let mut options = SaveForWebOptions::default();
+    options.format = WebFormat::Png8;
+    options.colors = 128;
+    let settings = Rc::new(RefCell::new(options));
+    let shown_settings = settings.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let shown_events = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output =
+            SaveForWebDialog::new("poster.psd", IMAGE, WebPictures::new().original(texture()), Bind::bound(&mut *shown_settings.borrow_mut()))
+                .show(ui);
+        shown_events.borrow_mut().extend(output.table.into_iter().map(|event| event.edit));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+
+    settings.borrow_mut().interlaced = true;
+    fixture.settle();
+    assert!(events.borrow().is_empty());
+
+    settings.borrow_mut().colors = 64;
+    fixture.settle();
+    assert_eq!(*events.borrow(), [ColorTableEdit::Restore]);
+}
+
+#[trial]
+fn pending_variant_is_invalidated_when_a_bound_option_changes() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let pane = variant_target(&fixture, "Optimized 2: ");
+    let initial_quality = current(&host).quality;
+    let updated_quality = initial_quality + 20;
+    fixture.click(&pane);
+    assert_eq!(current(&host).quality, initial_quality);
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "quality", updated_quality.into())
+        .expect("quality is settable");
+    fixture.advance(1.0).settle();
+    assert_eq!(current(&host).quality, updated_quality);
+    let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    assert_eq!(
+        wanted.iter().find(|variant| variant.index == 1).expect("a fresh half preview was requested").request.options.quality,
+        updated_quality / 2
+    );
+}
+
+#[trial]
+fn deferred_save_is_dropped_when_optimize_opens() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    let save = fixture.by_label("Save\u{2026}").expect("Save button");
+    fixture.click(&pane).click(&save);
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        assert!(web.pick_path().is_none(), "Save is deferred");
+        web.set_json_field(fixture.ctx(), "optimizeOpen", true.into()).expect("open Optimize");
+    }
+    fixture.advance(1.0).settle();
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+    assert!(web.pick_path().is_none(), "do not open a picker while Optimize is open");
+}
+
+#[trial]
+fn programmatic_save_waits_for_the_pending_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    {
+        let mut host = host.borrow_mut();
+        let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+        assert!(!host.confirm_by_id(fixture.ctx(), id));
+        assert!(matches!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting)));
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        assert!(web.pick_path().is_none(), "no picker while the variant is pending");
+    }
+    fixture.advance(1.0).settle();
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+    let path = web.pick_path().expect("the held confirmation opens the picker without a retry");
+    assert_eq!(path.file_name.as_deref(), Some("poster.gif"));
+}
+
+#[trial]
+fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
+    for (confirm_again, footer) in [(false, None), (true, None), (true, Some("Done")), (false, Some("Save…"))] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        fixture.click(&pane);
+        let id = {
+            let mut host = host.borrow_mut();
+            let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+            host.set_json_field(fixture.ctx(), id, "choice", "done".into()).unwrap();
+            assert!(!host.confirm_by_id(fixture.ctx(), id));
+            assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
+            id
+        };
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "choice", "save".into()).unwrap();
+        if let Some(label) = footer {
+            let button = fixture.by_label(label).expect("the footer button");
+            fixture.click(&button);
+        }
+        fixture.advance(1.0).frame(Vec::new());
+        assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
+        assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path().is_none(), "held Done cannot open a Save picker");
+        if confirm_again {
+            assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), "a second confirmation returns the accepted Done result");
+        } else {
+            fixture.settle();
+        }
+        let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Done returns the settings");
+        assert_eq!(result.options.format, WebFormat::Gif);
+        assert!(result.path.is_none());
+    }
+}
+
+#[trial]
+fn optimize_blocks_a_deferred_picker_but_allows_a_preset_destination() {
+    for destination in [None, Some("poster.gif")] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        fixture.click(&pane);
+        let id = {
+            let mut host = host.borrow_mut();
+            let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+            if let Some(path) = destination {
+                host.set_json_field(fixture.ctx(), id, "path", path.into()).unwrap();
+            }
+            assert!(!host.confirm_by_id(fixture.ctx(), id));
+            assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
+            host.set_json_field(fixture.ctx(), id, "optimizeOpen", true.into()).unwrap();
+            id
+        };
+        fixture.advance(1.0).settle();
+        let mut host = host.borrow_mut();
+        if let Some(path) = destination {
+            let saved = host.take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Save uses the supplied destination");
+            assert_eq!(saved.path, Some(PathBuf::from(path)));
+            assert_eq!(saved.options.format, WebFormat::Gif);
+            continue;
+        }
+        assert!(matches!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Refused(reason)) if reason.as_str().contains("Optimize")));
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        assert_eq!(web.current().format, WebFormat::Gif, "the variant still applies");
+        assert!(web.pick_path().is_none(), "Optimize blocks the deferred picker");
+    }
+}
+
+#[trial]
+fn keyboard_selects_a_ready_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let initial_quality = current(&host).quality;
+    let choice = fixture.by_label("Use Optimized 2 settings").expect("the variant action");
+    fixture.access(AccessActionKind::Focus, &choice).idle(1);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(current(&host).quality < initial_quality, "the lower-quality encode was selected");
+}
+
+#[trial]
+fn refit_does_not_adopt_a_variant_when_the_second_release_is_late() {
+    use craft_ui::testing::pointer;
+
+    let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let pane = variant_target(&fixture, "Optimized 2: ");
+    let quality = current(&host).quality;
+    let point = pane.center();
+    fixture.press(&pane).release(&pane);
+    fixture.advance(0.1);
+    fixture.frame(vec![pointer::press(point)]);
+    fixture.advance(1.0).release(&pane).advance(1.0).settle();
+    assert_eq!(current(&host).quality, quality, "the release that follows refit does not adopt a variant");
+}
+
+#[trial]
+fn save_and_done_resolve_pending_selection_first() {
+    for label in ["Save…", "Done"] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        let finish = fixture.by_label(label).expect("footer action");
+        fixture.click(&pane).click(&finish);
+        if label == "Done" {
+            let save = fixture.by_label("Save…").expect("Save footer action");
+            fixture.click(&save);
+        }
+        assert_eq!(current(&host).format, WebFormat::Png24, "the click window has not expired");
+        let path = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path();
+        assert!(path.is_none(), "the picker must wait for the selected format");
+        fixture.advance(1.0).settle();
+        if label == "Save…" {
+            let mut host = host.borrow_mut();
+            let web = host.get_mut::<HostedSaveForWeb>().expect("open while picking a path");
+            let path = web.pick_path().expect("the deferred save opens a picker");
+            assert_eq!(path.file_name.as_deref(), Some("poster.gif"));
+            web.answer_path(path.key, PathBuf::from("poster.gif"));
+            drop(host);
+            fixture.settle();
+        }
+        let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the deferred action finishes");
+        assert_eq!(saved.options.format, WebFormat::Gif);
+        assert_eq!(saved.path.is_some(), label == "Save…");
+    }
+}
+
+#[trial]
+fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
+    let mut slices = slices();
+    slices[1] = WebSlice::new(2, Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0))).automatic(true);
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices));
+    let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&four_up).idle(4);
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+
+    let render = |fixture: &mut Fixture| {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        let wanted = web.wanted_variants();
+        for variant in wanted {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+        drop(host);
+        fixture.settle();
+    };
+    render(&mut fixture);
+
+    let point_on_variant = |fixture: &Fixture, x: f32| {
+        let tree = fixture.tree();
+        let pane = tree
+            .keys()
+            .into_iter()
+            .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Optimized 2: ")))
+            .and_then(|key| fixture.target(key))
+            .expect("the half-quality pane");
+        pane.rect.center() + vec2(x - IMAGE.width as f32 / 2.0, 0.0)
+    };
+    let click_variant = |fixture: &mut Fixture, x: f32| {
+        let point = point_on_variant(fixture, x);
+        fixture.advance(1.0).click_at(point).advance(1.0).settle();
+    };
+    let quality = current(&host).quality;
+    // On macOS a Control-click is a secondary click, which picks no slice, so the user slice stays selected.
+    let mac = craft_ui::runtime::windows::os_of(fixture.ctx()) == craft_host::target::Os::Mac;
+    for mods in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT] {
+        click_variant(&mut fixture, 50.0);
+        render(&mut fixture);
+        fixture.hold(mods);
+        click_variant(&mut fixture, 150.0);
+        fixture.hold(Modifiers::NONE);
+        let picked = if mac && mods == Modifiers::CTRL { 1 } else { 2 };
+        assert_eq!(current(&host).slices, WebSlices::Selected(vec![picked]), "a modified click ({mods:?}) selects the generated slice");
+        assert_eq!(current(&host).quality, quality, "a modified click preserves the encode settings");
+        render(&mut fixture);
+    }
+    click_variant(&mut fixture, 50.0);
+    assert_eq!(current(&host).quality, quality, "a plain user-slice click does not pick a variant");
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1]));
+    render(&mut fixture);
+    fixture.hold(Modifiers::SHIFT);
+    click_variant(&mut fixture, 150.0);
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(current(&host).quality, quality, "Shift on an automatic slice still selects it");
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
+    render(&mut fixture);
+    let point = point_on_variant(&fixture, 150.0);
+    fixture.advance(1.0).click_at(point);
+    assert_eq!(current(&host).quality, quality, "the first click must leave time for refit");
+    fixture.click_at(point).advance(1.0).settle();
+    assert_eq!(current(&host).quality, quality, "double-click refits without adopting the encode");
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
+    assert_eq!(fields["zoom"], "fit");
+
+    fixture.click(&actual).settle().advance(1.0);
+    let point = point_on_variant(&fixture, 150.0);
+    let mut optimized = current(&host);
+    let optimized_quality = quality + 20;
+    optimized.quality = optimized_quality;
+    fixture.frame(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(OptimizeAnswer::new(Some(optimized), 1000, 1000, true)));
+    fixture.release_at(point).advance(1.0).settle();
+    assert_eq!(current(&host).quality, optimized_quality, "a same-pass optimize answer invalidates the displayed encode");
+
+    let mut original = current(&host);
+    original.quality = quality;
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(OptimizeAnswer::new(Some(original), 1000, 1000, true)));
+    fixture.settle();
+    render(&mut fixture);
+    click_variant(&mut fixture, 150.0);
+    let adopted_quality = current(&host).quality;
+    assert!(adopted_quality < quality, "a plain automatic-slice click picks the lower-quality encode");
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
+    assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "the old encode's palette edits are dropped");
+
+    let save = fixture.by_label("Save…").expect("the Save button");
+    fixture.click(&save).settle();
+    let request = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).expect("Save asks for a path");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_path(request.key.clone(), PathBuf::from("/tmp/poster.jpg"));
+    fixture.settle();
+    let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Save answers with the chosen encode");
+    assert_eq!(saved.options.quality, adopted_quality);
+    assert_eq!(saved.options.slices, WebSlices::Selected(vec![1, 2]));
 }
 
 /// Lossy WebP's 4-Up panes show half and a quarter of the quality; lossless WebP has no quality, so they show PNG-8
@@ -730,6 +1145,122 @@ fn the_preview_panes_take_the_height_beside_the_settings() {
         assert_eq!(upper.len(), 2, "{view}: two panes to a row");
         assert!(lower.iter().all(|pane| upper.iter().all(|up| pane.top() >= up.bottom())), "{view}: the second row is below the first");
     }
+}
+
+/// The panes of a ready 4-Up dialog, with the theme's accent colour the dialog was drawn with.
+fn four_up_with_accent() -> (Fixture, Rc<RefCell<egui::Color32>>) {
+    use craft_ui::runtime::env::Env;
+    let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+    let seen = Rc::clone(&accent);
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = egui::Color32::from(Srgba::from(Env::of(ui).tokens.color.accent.indicator));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    fixture.settle();
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        for variant in web.wanted_variants() {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    }
+    fixture.advance(1.0).settle();
+    (fixture, accent)
+}
+
+/// Whether a shape stroked in the accent colour lies along the edge of `pane`.
+fn accent_outlined(fixture: &mut Fixture, accent: egui::Color32, pane: Rect) -> bool {
+    fixture.frame_shapes().iter().any(|shape| {
+        let stroke = match shape {
+            egui::Shape::Rect(rect) => rect.stroke,
+            egui::Shape::Path(path) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => egui::Stroke::new(path.stroke.width, color),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let bounds = shape.visual_bounding_rect();
+        stroke.color == accent && stroke.width > 0.0 && bounds.expand(2.0).contains_rect(pane) && pane.expand(8.0).contains_rect(bounds)
+    })
+}
+
+#[trial]
+fn only_four_up_preview_panes_report_selection() {
+    let (_, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let check = |fixture: &Fixture, four_up: bool| {
+        let tree = fixture.tree();
+        for (label, selected) in [("Original: ", false), ("Optimized: ", true), ("Optimized 2: ", false), ("Optimized 3: ", false)] {
+            let pane = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(label)));
+            if !four_up && label.contains(char::is_numeric) {
+                assert!(pane.is_none(), "{label}");
+                continue;
+            }
+            let pane = pane.expect(label);
+            assert_eq!(tree.selected_of(pane), four_up.then_some(selected), "{label}");
+            assert_eq!(tree.toggled_of(pane), None, "{label}");
+        }
+    };
+    check(&fixture, true);
+    let two_up = fixture.by_label("2-Up").expect("the 2-Up tab");
+    fixture.click(&two_up).settle();
+    check(&fixture, false);
+}
+
+#[trial]
+fn the_selected_four_up_pane_has_the_accent_outline() {
+    let (mut fixture, accent) = four_up_with_accent();
+    let accent = *accent.borrow();
+    let optimized = variant_target(&fixture, "Optimized: ").rect;
+    let alternative = variant_target(&fixture, "Optimized 2: ").rect;
+    let original = variant_target(&fixture, "Original: ").rect;
+    assert!(accent_outlined(&mut fixture, accent, optimized), "Optimized is outlined at first");
+    assert!(!accent_outlined(&mut fixture, accent, alternative), "an alternative is not");
+    assert!(!accent_outlined(&mut fixture, accent, original), "Original is not");
+
+    let pane = variant_target(&fixture, "Optimized 2: ");
+    fixture.click(&pane).advance(1.0).settle();
+    assert!(accent_outlined(&mut fixture, accent, optimized), "the pane whose settings are current stays outlined after a click");
+    assert!(!accent_outlined(&mut fixture, accent, alternative), "the clicked alternative is not outlined: its settings were adopted by Optimized");
+
+    let pane = variant_target(&fixture, "Original: ");
+    fixture.click(&pane).advance(1.0).settle();
+    assert!(!accent_outlined(&mut fixture, accent, original), "Original is never outlined");
+}
+
+/// The settings column is as wide as its rows and the four-up comparison takes the rest: at least half of the dialog
+/// at its opening size. Every settings row ends inside the dialog, and New… stays on the Preset picker's line.
+#[trial]
+fn four_up_gives_the_comparison_the_width_the_settings_leave() {
+    let (_, mut fixture) = open(
+        HostedSaveForWeb::new("poster.psd", IMAGE, texture())
+            .options(gif(128))
+            .presets(vec![WebPreset::new("JPEG Medium", SaveForWebOptions::default())]),
+    );
+    let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&four_up).idle(4);
+    let panes = pane_rects(&fixture);
+    assert_eq!(panes.len(), 4);
+    let comparison = panes.into_iter().reduce(|a, b| a.union(b)).expect("the four previews");
+    let dialog = dialog_rect(&fixture);
+    assert!(comparison.width() >= dialog.width() * 0.5, "the four-up comparison at {comparison:?} takes at least half of {dialog:?}");
+    let preset = fixture.by_label("Preset").expect("the Preset picker").rect;
+    let new = fixture.by_label("New…").expect("the New… button").rect;
+    assert!(new.left() >= preset.right() && preset.y_range().contains(new.center().y), "New… {new:?} follows the picker {preset:?} on its line");
+    for label in ["New…", "Width", "Unit", "Resample method"] {
+        let row = fixture.by_label(label).expect("a settings row").rect;
+        assert!(
+            row.left() > comparison.right() && row.right() <= dialog.right(),
+            "{label} at {row:?} lies between the comparison and the dialog's edge"
+        );
+    }
+    let format = fixture.by_label("Format").expect("the Format control").rect;
+    assert!(format.left() > comparison.right() && format.right() < dialog.right(), "the Format control stays beside the comparison: {format:?}");
 }
 
 /// The last caption line of the Original pane for `IMAGE`.

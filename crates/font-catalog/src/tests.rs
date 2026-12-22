@@ -196,6 +196,27 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
     );
 }
 
+// Uses Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn a_parent_step_in_an_absolute_fontconfig_path_leaves_the_folder_before_it() {
+    let root = temp("conf-parent");
+    let _remove = RemoveOnDrop(root.clone());
+    let etc = root.join("etc/fonts");
+    write(
+        &etc.join("fonts.conf"),
+        "<fontconfig><dir>/opt/vendor/cache/../fonts</dir><include>/opt/conf/cache/../more.conf</include><dir>/../../above/fonts</dir></fontconfig>",
+    );
+    // The folder a dropped `..` would name exists, with a configuration of its own.
+    write(&root.join("opt/conf/cache/more.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("opt/conf/more.conf"), "<fontconfig><dir>/more/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    assert_eq!(fontconfig_dirs(&env), [root.join("opt/vendor/fonts"), root.join("more/fonts"), root.join("above/fonts")]);
+    // `XDG_DATA_DIRS` entries are under the root the same way.
+    env.xdg_data_dirs = Some("/opt/data/lib/../share".into());
+    assert!(font_dirs(&env).contains(&root.join("opt/data/share/fonts")), "{:?}", font_dirs(&env));
+}
+
 // The fontconfig search tests use Unix paths, which Windows doesn't treat as absolute (#619).
 #[cfg(unix)]
 #[test]
@@ -353,6 +374,15 @@ fn system(root: &Path) -> Arc<Catalog> {
     let service = root.join("service/.hidden/f1");
     write(&service, font(&Spec { fs_type: 2, ..spec("Service Font", "Regular", 400) }));
     Arc::new(Catalog::new(linux_env(root)).with_font_service(false).with_lister(Arc::new(move || vec![service.clone()])))
+}
+
+#[test]
+fn explicitly_listed_extensionless_font_survives_the_folder_walk() {
+    let root = temp("listed-extensionless");
+    let path = root.join("usr/share/fonts/test/no-extension");
+    write(&path, font(&spec("Listed Extensionless", "Regular", 400)));
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![path.clone()]));
+    assert_eq!(catalog.family("Listed Extensionless").as_deref(), Some("Listed Extensionless"));
 }
 
 #[test]
@@ -1347,6 +1377,160 @@ fn a_language_without_a_typographic_family_name_keeps_its_legacy_name() {
     assert!(localized(&typographic_english).is_empty());
 }
 
+/// A font whose `name` table holds `records` as given: platform, encoding and language IDs, name ID and the stored
+/// bytes. write-fonts writes only Unicode strings, so the table is written by hand.
+fn raw_name_font(records: &[(u16, u16, u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut directory = Vec::new();
+    let mut strings = Vec::new();
+    for (platform, encoding, language, id, bytes) in records {
+        for v in [*platform, *encoding, *language, *id, bytes.len() as u16, strings.len() as u16] {
+            directory.extend_from_slice(&v.to_be_bytes());
+        }
+        strings.extend_from_slice(bytes);
+    }
+    let mut name = Vec::new();
+    for v in [0u16, records.len() as u16, (6 + directory.len()) as u16] {
+        name.extend_from_slice(&v.to_be_bytes());
+    }
+    name.extend(directory);
+    name.extend(strings);
+    let mut builder = FontBuilder::new();
+    builder.add_raw(Tag::new(b"name"), name);
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+/// A Windows name record's bytes for its 16-bit character codes: a double-byte character is one code, a single-byte
+/// one has a zero high byte.
+fn windows_codes(codes: &[u16]) -> Vec<u8> {
+    codes.iter().flat_map(|c| c.to_be_bytes()).collect()
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh
+/// record's plain bytes) is one of the face's localized families and finds its family, like a Unicode record would.
+/// storytold/photocraft#13425: a Chinese font named its Chinese family only in a GBK record and could not be found by it.
+#[test]
+fn a_family_name_in_a_legacy_cjk_encoding_names_the_family() {
+    // The expected text, and its record: platform, encoding and language IDs, and the bytes as the font stores them.
+    let cases: [(&str, u16, u16, u16, Vec<u8>); 6] = [
+        ("测试宋体_GBK", 3, 3, 0x0804, windows_codes(&[0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5, 0x5F, 0x47, 0x42, 0x4B])),
+        ("测试宋体_GBK", 1, 25, 33, vec![0xB2, 0xE2, 0xCA, 0xD4, 0xCB, 0xCE, 0xCC, 0xE5, 0x5F, 0x47, 0x42, 0x4B]),
+        ("測試宋體", 3, 4, 0x0404, windows_codes(&[0xB4FA, 0xB8D5, 0xA7BA, 0xC5E9])),
+        ("テスト明朝", 3, 2, 0x0411, windows_codes(&[0x8365, 0x8358, 0x8367, 0x96BE, 0x92A9])),
+        ("テスト明朝", 1, 1, 11, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67, 0x96, 0xBE, 0x92, 0xA9]),
+        ("테스트바탕", 3, 5, 0x0412, windows_codes(&[0xC5D7, 0xBDBA, 0xC6AE, 0xB9D9, 0xC5C1])),
+    ];
+    let root = temp("legacy-cjk-names");
+    for (i, (expected, platform, encoding, language, bytes)) in cases.into_iter().enumerate() {
+        let family = format!("Test Song {i}");
+        let font = raw_name_font(&[
+            (platform, encoding, language, 1, bytes),
+            (3, 1, 0x409, 1, utf16(&family)),
+            (3, 1, 0x409, 2, utf16("Regular")),
+            (3, 1, 0x409, 6, utf16(&format!("TestSong{i}-Regular"))),
+        ]);
+        let catalog = Catalog::new(linux_env(&root.join(i.to_string()))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).unwrap();
+        let localized: Vec<&str> = faces.iter().flat_map(|f| f.localized_families.iter().map(|l| l.name.as_str())).collect();
+        assert_eq!(localized, [expected], "platform {platform}, encoding {encoding}");
+        assert_eq!(faces[0].family, family, "the English name stays the family");
+        assert_eq!(catalog.family(expected), Some(family.clone()), "platform {platform}, encoding {encoding}");
+        assert_eq!(catalog.resolve(expected, "Regular").map(|(f, _)| f.family), Some(family));
+    }
+}
+
+/// A font whose every Windows record is in the Chinese PRC encoding, English ones included (16-bit codes with a zero
+/// high byte), keeps its names instead of being dropped for having no family name. A record whose bytes are not valid
+/// in its encoding adds no name rather than a garbled one.
+#[test]
+fn a_font_named_only_in_a_legacy_encoding_keeps_its_names() {
+    let ascii = |text: &str| windows_codes(&text.bytes().map(u16::from).collect::<Vec<_>>());
+    let font = raw_name_font(&[
+        (3, 3, 0x0409, 1, ascii("Test Song")),
+        (3, 3, 0x0409, 2, ascii("Regular")),
+        (3, 3, 0x0409, 6, ascii("TestSong-Regular")),
+        (3, 3, 0x0804, 1, windows_codes(&[0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5])),
+        // A lone lead byte: no GBK character.
+        (3, 3, 0x0C04, 1, vec![0x00, 0x81]),
+    ]);
+    let catalog = Catalog::new(linux_env(&temp("legacy-only-names"))).with_font_service(false);
+    let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in the PRC encoding");
+    assert_eq!(faces[0].family, "Test Song");
+    assert_eq!(faces[0].postscript_name.as_deref(), Some("TestSong-Regular"));
+    let localized: Vec<&str> = faces[0].localized_families.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(localized, ["测试宋体"]);
+    assert_eq!(catalog.by_postscript_name("TestSong-Regular").map(|f| f.family), Some("Test Song".into()));
+    assert_eq!(catalog.family("测试宋体"), Some("Test Song".into()));
+}
+
+/// Family records with no bytes, each at its own offset, read as empty without being decoded, so however many come
+/// first they do not use up the lookup's record budget and the English record after them still names the face.
+#[test]
+fn empty_name_records_do_not_hide_a_later_family_name() {
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = Vec::new();
+    for _ in 0..600 {
+        records.push((3, 1, 0x0409, 1, vec![]));
+        // A record of another name ID between them moves each empty record to an offset of its own.
+        records.push((3, 1, 0x0409, 256, utf16("x")));
+    }
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("empty-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its empty records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// Records that read as empty use up the lookup's record budget when each has bytes of its own, but the English record
+/// after them still names the face.
+#[test]
+fn undecodable_name_records_do_not_hide_a_later_english_family_name() {
+    // A lone lead byte: no GBK character.
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = vec![(3, 3, 0x0804, 1, vec![0x81]); 600];
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("undecodable-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its undecodable records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// A Windows record holding zero bytes is read as 16-bit codes: a code with a zero low byte is no character, so the
+/// record adds no name instead of joining the bytes around the zeros into one. Zero codes after the text still read.
+#[test]
+fn a_malformed_code_in_a_windows_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(3, 3, 0x0804, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Song")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 81 41 is a GBK character; the codes 8100 and 0041 are not that character.
+    assert_eq!(names(windows_codes(&[0x8100, 0x0041]), "windows-split-code"), Vec::<String>::new());
+    // 0081 is a lead byte stored as a one-byte code: it is half a character, not joined with the next code.
+    assert_eq!(names(windows_codes(&[0x0081, 0x0041]), "windows-lone-lead-byte"), Vec::<String>::new());
+    assert_eq!(names(windows_codes(&[0x8141, 0x0041]), "windows-mixed-codes"), ["\u{4e04}A"]);
+    assert_eq!(names(windows_codes(&[0x8141, 0]), "windows-trailing-zero"), ["\u{4e04}"]);
+    assert_eq!(names(vec![0x81, 0x41], "windows-plain-bytes"), ["\u{4e04}"]);
+}
+
+/// A Macintosh record stores its legacy-encoded bytes as they are: a zero byte inside them is no character, so the
+/// record adds no name instead of joining the bytes around it into one. Zero padding after the text still reads.
+#[test]
+fn a_zero_byte_inside_a_macintosh_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(1, 1, 11, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Mincho")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 82 A0 is a Shift JIS character; 82 00 is a lead byte followed by no trail byte.
+    assert_eq!(names(vec![0x82, 0x00, 0xA0], "mac-inner-zero"), Vec::<String>::new());
+    assert_eq!(names(vec![0x82, 0xA0, 0x00, 0x00], "mac-trailing-zero"), ["\u{3042}"]);
+}
+
 /// A face installed from two files is listed once, and each file's version is found from either, as rescans add and
 /// remove the second file.
 #[test]
@@ -1516,6 +1700,38 @@ fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succee
     assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
 }
 
+/// A target without threads (wasm32) can't start the scan's thread: the scan runs on the calling thread, so the catalog
+/// becomes ready, lists the faces the app added and wakes its waiters, instead of a font picker waiting for good
+/// (storytold/wordcraft#10441).
+#[test]
+fn without_threads_the_scan_runs_on_the_calling_thread() {
+    let root = temp("no_threads");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let lister: Lister = Arc::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let bundled: &'static [u8] = Box::leak(font(&spec("Bundled Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(bundled, Source::Bundled).unwrap();
+    cat.add_bytes(font(&spec("User Serif", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let woke = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&woke);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let no_threads = |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    assert!(cat.start_scan_with(no_threads).is_none(), "no thread was started");
+    assert!(cat.is_ready(), "the scan ran without a thread");
+    assert_eq!(woke.load(Ordering::Relaxed), 1, "the waiters were woken");
+    let families = cat.families();
+    assert!(["Bundled Sans", "User Serif"].iter().all(|f| families.iter().any(|g| g == f)), "the added faces are listed: {families:?}");
+    // Asked again (a picker asks every frame until it is ready), nothing scans again.
+    assert!(cat.start_scan_with(no_threads).is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "the catalog was scanned once");
+}
+
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
 /// only when a lookup needs them.
 #[test]
@@ -1658,4 +1874,63 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
     assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
     assert_eq!(cat.remove_added(Source::Document), 1);
     cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
+}
+
+/// Ubuntu Regular: a real font, with every table a drawing face has.
+const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+
+#[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
+
+#[test]
+fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
+    use skrifa::MetadataProvider as _;
+    use skrifa::raw::TableProvider as _;
+    let ubuntu = std::fs::read(UBUNTU).unwrap();
+    let ttc = collection(&[font(&spec("Before Sans", "Regular", 400)), ubuntu.clone()]);
+    let file = temp("single-face").join("two.ttc");
+    write(&file, &ttc);
+    let cat = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    let faces = cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    let face = faces.iter().find(|f| f.index == 1).unwrap();
+    let alone = cat.load_single(face).unwrap();
+    assert!(alone.bytes.len() < ttc.len(), "only the face's tables are read");
+    let sum = alone.bytes.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum.wrapping_add(u32::from_be_bytes(*word)));
+    assert_eq!(sum, 0xB1B0_AFBA, "the rebuilt font's checksum adjustment matches its layout");
+    let (alone, whole) = (skrifa::FontRef::from_index(&alone.bytes, alone.index).unwrap(), skrifa::FontRef::new(&ubuntu).unwrap());
+    assert_eq!(alone.maxp().unwrap().num_glyphs(), whole.maxp().unwrap().num_glyphs());
+    assert!(alone.charmap().mappings().eq(whole.charmap().mappings()), "the face maps the same characters to the same glyphs");
+}
+
+#[test]
+fn a_damaged_collection_gives_a_whole_face_or_an_error() {
+    let ttc = collection(&[font(&spec("First Sans", "Regular", 400)), font(&spec("Second Sans", "Bold", 700))]);
+    let read = |bytes: &[u8], len: usize, index: u32| crate::single_face::read(&mut std::io::Cursor::new(bytes), len as u64, index, 1 << 20);
+    let parses = |result: Result<Vec<u8>, FontFileError>| match result {
+        Ok(font) => skrifa::FontRef::new(&font).is_ok(),
+        Err(_) => true,
+    };
+    for index in 0..3 {
+        for end in 0..ttc.len() {
+            assert!(parses(read(&ttc[..end], end, index)), "cut at {end}");
+            // A file that shrank after its length was read.
+            assert!(parses(read(&ttc[..end], ttc.len(), index)), "shrank to {end}");
+        }
+        for at in 0..ttc.len() {
+            let mut damaged = ttc.clone();
+            damaged[at] = 0xff;
+            assert!(parses(read(&damaged, damaged.len(), index)), "byte {at}");
+        }
+    }
+    let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
+    assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
 }

@@ -229,8 +229,8 @@ fn a_tile_under_the_pointer_fills_and_names_its_item() {
     assert!(texts.iter().any(|text| text == "Tile 1"), "the tile's item names it: {texts:?}");
 }
 
-/// The current tile paints an `accent.soft` fill and a 1 pt `accent.solid` edge stroked inside it, and a non-current
-/// tile paints neither; nothing filled `accent.solid` lies under the tile's content (a translucent `accent.soft`
+/// The current tile paints an `accent.soft` fill and a 1 pt `accent.indicator` edge stroked inside it, and a non-current
+/// tile paints neither; nothing filled `accent.indicator` lies under the tile's content (a translucent `accent.soft`
 /// would show it through); the fill stays under the focus ring, so a focused current tile still reads as current.
 /// This holds in light and dark, at standard and high contrast.
 #[trial]
@@ -262,7 +262,7 @@ fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
         let held = colors.clone();
         let mut fixture = Fixture::new(move |ui| {
             let accent = Env::of(ui).tokens.tokens().color.accent;
-            held.set((accent.soft, accent.solid));
+            held.set((accent.soft, accent.indicator));
             let paint = |_: &ContentPainterCx, _: Rect| {};
             let items: Vec<GalleryItem<'_, usize>> =
                 (0..3).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
@@ -286,10 +286,10 @@ fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
         let shapes = seen(&mut fixture);
         let who = format!("{mode:?} {contrast:?}");
         assert!(shapes.iter().any(|p| p.fill == fill && near(p, current)), "{who}: the current tile fills accent.soft");
-        assert!(shapes.iter().any(|p| p.stroke == Some(edge) && near(p, current)), "{who}: the current tile's edge is an accent.solid stroke");
+        assert!(shapes.iter().any(|p| p.stroke == Some(edge) && near(p, current)), "{who}: the current tile's edge is an accent.indicator stroke");
         assert!(
             !shapes.iter().any(|p| p.fill == edge && p.rect.contains_rect(current.shrink(2.0))),
-            "{who}: no accent.solid fill lies under the tile"
+            "{who}: no accent.indicator fill lies under the tile"
         );
         assert!(!shapes.iter().any(|p| (p.fill == fill || p.stroke == Some(edge)) && near(p, other)), "{who}: another tile paints neither");
 
@@ -402,4 +402,40 @@ fn shapes_of_rendered(opt_out: bool) -> usize {
 fn a_rendered_gallery_tile_paints_a_checker_unless_it_opts_out() {
     let (with, without) = (shapes_of_rendered(false), shapes_of_rendered(true));
     assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
+}
+
+/// The rect of the first overflow tile inside the More popup for a gallery at `size` and `aspect`.
+fn more_popup_tile_with(size: ThumbSize, aspect: ThumbAspect) -> Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items: Vec<GalleryItem<'_, usize>> =
+            (0..10).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+        let _ = Gallery::new("Shapes", &items, None).tiles(3, 3).thumb(size).aspect(aspect).show(ui);
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0)).settle();
+    let more = fixture.by_label("More").expect("More button");
+    fixture.click(&more).settle();
+    fixture.by_label("Tile 3").map_or(Rect::NOTHING, |tile| tile.rect)
+}
+
+/// The rect of the first overflow tile inside the More popup for a gallery at `size`.
+fn more_popup_tile(size: ThumbSize) -> Rect {
+    more_popup_tile_with(size, ThumbAspect::SQUARE)
+}
+
+#[trial]
+fn the_more_popup_passes_the_gallery_thumb_size() {
+    let (small, medium, large) = (more_popup_tile(ThumbSize::Small), more_popup_tile(ThumbSize::Medium), more_popup_tile(ThumbSize::Large));
+    assert!(small.is_positive(), "small More tile shows: {small:?}");
+    assert!(medium.width() > small.width(), "medium More tile is wider than small: {medium:?} vs {small:?}");
+    assert!(large.width() > medium.width(), "large More tile is wider than medium: {large:?} vs {medium:?}");
+}
+
+#[trial]
+fn the_more_popup_keeps_thumb_height_and_scales_width_by_gallery_aspect() {
+    let square = more_popup_tile_with(ThumbSize::Medium, ThumbAspect::SQUARE);
+    let wide = more_popup_tile_with(ThumbSize::Medium, ThumbAspect::new(2, 1));
+    assert!(square.is_positive() && wide.is_positive(), "both More tiles show: {square:?} vs {wide:?}");
+    assert!((wide.height() - square.height()).abs() < 0.5, "wide More tile keeps square thumb height: {wide:?} vs {square:?}");
+    assert!(wide.width() > 1.5 * square.width(), "wide More tile scales width by gallery aspect: {wide:?} vs {square:?}");
 }

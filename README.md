@@ -11,6 +11,15 @@ In the future this may grow to include non-Rust library code.
 If any libraries grow beyond Craft App usage, eg. RAW format support, they may be promoted out and into their own libraries for the broader ecosystem to take advantage of.
 
 
+> **Release status (2026-12-22):** the workspace uses version `0.1.0` and
+> contains 278 crate manifests. The planned release tag `v0.1.0` is not yet
+> published. Existing apps can use a reviewed immutable commit for their
+> dependencies. The tag example below describes the intended release format;
+> follow [versioning](docs/versioning.md) for current pin guidance.
+> [Issue #2084](https://github.com/storytold/craft-libs/issues/2084) and
+> [PR #3262](https://github.com/storytold/craft-libs/pull/3262) track the
+> remaining installation example correction.
+
 ## Layout
 
 A Cargo workspace (edition 2024, resolver 3). Each library is a crate under `crates/<name>`, named
@@ -61,6 +70,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   of compositions, layers, properties, keyframes, effects, masks, shapes, text and footage.
   Clean room, from EffectCraft. Mapping onto an app's document stays in the app.
 
+- [`craft-agent`](crates/agent/README.md): the in-app agent window: the person's own Claude Code, Codex or OpenCode run against an app's tools over a token-guarded loopback MCP endpoint, every call confined to the agent folders, and with `ui` the chat panel. From FigCraft.
 - [`craft-ai`](crates/ai/README.md) *(spec)*: AI provider abstraction — BYO API keys (OpenAI-compatible) and one-click curated local models with capability probing, resumable checksummed downloads, and document segmentation that protects markup while translating prose;
 - [`craft-ai-core`](crates/ai-core/README.md): the data model and contract for AI in the Craft Apps (connections, models, tools, requests, jobs, consent, history, route spec). Pure, no I/O, wasm-safe. Contract in [docs/ai-shared-layer.md](docs/ai-shared-layer.md).
 - [`craft-pe`](crates/pe/src/lib.rs): PE/COFF headers (`.exe`, `.dll`, `.sys`, `.efi`) from untrusted bytes, from Craft Anything: the COFF header, PE32/PE32+ optional header with its data directories bounded by the header's real size, the section table, RVA-to-file mapping and the decoded Rich header.
@@ -102,6 +112,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   checks, 3D LUTs and built-in profiles (sRGB, Display P3, synthetic coated CMYK and others).
 - [`craft-crs`](crates/crs/README.md): Adobe Camera Raw settings (the `crs:` namespace of an XMP packet or `.xmp` sidecar, read through craft-metadata): the settings by name, numbers, tone curve points, local corrections and the crop, read and written. From PhotoCraft.
 - [`craft-codepage`](crates/codepage/README.md): legacy 8-bit code pages, one table each: the single-byte Windows pages, Mac OS Roman and fifteen DOS pages, keyed by Windows code page number, with the RTF/Word font charsets. craft-rtf, craft-dxf and craft-mime decode through it.
+- [`craft-fill-blend`](crates/fill-blend/README.md): partial Fill transfers on premultiplied pixels, with integer-depth and HDR behavior, independent of a compositor's layer buffers and styles.
 - [`craft-color-ui`](crates/color-ui/README.md): colour picker, wells, swatch tables, ramps and the hex
   field; the Color Picker dialog, droppers, eyedropper, samplers, screen picker, Color and Swatches
   panels (`ui` feature); swatch files, the display transform and harmonies.
@@ -195,10 +206,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (font folders, fontconfig and Flatpak host folders, CoreText, DirectWrite, the font store),
   lookup by family, style, localized, legacy, full and PostScript names, family loads shared
   between threads, and rescans when fonts are installed or removed.
+- [`craft-font-info`](crates/font-info/README.md): what a font face offers for fine typography:
+  variation axes and named instances by the font's own names, and every OpenType feature with
+  its stylistic-set or character-variant name and the characters it changes.
 - [`craft-font-manager`](crates/font-manager/README.md): Craft Font Manager as a library: search
   and filters over the Google Fonts index, installed fonts by family, the font store interface,
   and (`ui` feature) `FontsPanel`, the whole interface as one panel for the launcher's Fonts tab
   and the standalone app.
+- [`craft-font-os-fontconfig`](crates/font-os-fontconfig/src/lib.rs): the fontconfig calls
+  `craft-font-catalog` needs on Linux and FreeBSD to list the files of every installed font in one
+  pass, behind a safe API.
 - [`craft-font-os-windows`](crates/font-os-windows/src/lib.rs): the Win32 calls `craft-font-store`
   needs on Windows to make a font available to every app of the user (the per-user font
   registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API.
@@ -380,6 +397,14 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
+- [`craft-material-source`](crates/material-source/src/lib.rs): a read-only client for the ambientCG
+  catalog of CC0 materials: bounded search, exact-ID lookup, previews and texture archive downloads,
+  with each request and redirect limited to the provider's HTTPS endpoints. The HTTPS client is behind
+  the `net` feature; when to contact the service and where to install a material stay in the app.
+- [`craft-publish`](crates/publish/README.md): publishing media to video platforms: YouTube uploads
+  that resume after a dropped connection or a restart, YouTube's metadata limits, and Google sign-in
+  for installed apps (OAuth with PKCE and a loopback redirect). The HTTPS client is behind the `net`
+  feature; the OAuth client, the stored account and the interface stay in the app. From FilmCraft.
 - [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, the RC4 and RC4 CryptoAPI encryption of the Office 97-2003 binary formats, and the password hashes of document and sheet protection.
 - [`craft-ods`](crates/ods/README.md): OpenDocument spreadsheets (`.ods`, `.ots`) on `craft-odf`: the tables of `content.xml` with typed values, displayed text, formulas as text, style names, repeats expanded and merged cells, with dates and durations as serial numbers. Bounded cells, merges and text; strict XML.
 - [`craft-opc`](crates/opc/README.md): Open Packaging Conventions, the ZIP container of DOCX, XLSX and PPTX
@@ -534,6 +559,16 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-snappy`](crates/snappy/src/lib.rs): Snappy raw (unframed) compression from untrusted bytes: decompress to the length the caller expects, checked before anything is allocated; compress; read a stream's declared length. Written from the public Snappy format description; used by Hap video.
 
 ## Craft framework
+
+A shared crate change becomes part of an app when that app adopts its revision
+and actually uses the shared crate for the relevant operation. For example,
+VectorCraft uses `craft-geom` and `craft-pathops`, while Image Trace still uses
+its own `vectorcraft-trace` package. The shared `craft-trace` crate can be updated
+independently; VectorCraft requires a separate compatibility and integration
+step before its Image Trace uses those improvements. See the application's
+[workspace manifest](https://github.com/storytold/vectorcraft/blob/main/Cargo.toml)
+for its current dependency selection.
+
 
 The shared UI layer of the Craft apps: the design system, the UI library on egui, the host convention and the
 feature families above. Assets, localization and commands stay in each app. Requires Rust 1.95 or later. Design and

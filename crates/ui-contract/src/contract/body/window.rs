@@ -1,13 +1,14 @@
 //! Move and resize of a layer or OS window: the move band, the grips, the keyboard mode, limits and OS window facts.
 
 use super::BodyHooks;
-use super::placement::{Placement, PlacementSlot, overlay_of};
+use super::placement::{Placement, PlacementSlot, keeps_drop, overlay_of};
 use super::regions::Regions;
 use super::view::BodyParts;
 use crate::contract::cx::CxCore;
-use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
+use crate::contract::overlay::{OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
+use crate::runtime::egui::injected;
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
 use crate::runtime::env::{EnvView, ShellEntry};
@@ -97,7 +98,7 @@ pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &U
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
         return 0.0;
     }
-    let pinned = Pinned::of(overlay, ctx, id, false);
+    let pinned = Pinned::of(overlay, ctx, id, false, super::placement::dropped_side(ctx, id));
     let top = [(0, -1), (-1, -1), (1, -1)].into_iter().any(|(dx, dy)| grip_stands(overlay.resize.edges, pinned, dx, dy));
     if top || overlay.movable { grip_band(tokens) } else { 0.0 }
 }
@@ -216,6 +217,9 @@ struct WindowSize {
     start: Rect,
     /// The rect the resize reported last.
     at: Rect,
+    /// The window's desktop pixels per point and interface zoom at the press, used to read system pointer samples
+    /// in the coordinates of `pressed` and `start` throughout a physical mouse drag.
+    system: Option<(f32, f32)>,
 }
 
 /// The outer rect of a viewport mount's OS window as the container last learnt it: the window's placement, which the
@@ -267,6 +271,26 @@ impl Limits {
         Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds }
     }
 
+    /// A remembered fitting layer can be shown below its minimum when the room is too small.
+    /// Only lower the floor on axes where resting placement has actually fitted the clamped saved size.
+    fn for_layer(mut self, overlay: &crate::contract::Overlay, placement: &Placement, shown: Rect) -> Limits {
+        if fits_saved_size(overlay)
+            && overlay.placed.is_none()
+            && overlay.placed_at.is_none()
+            && (placement.pos.is_some() || matches!(&overlay.place, Place::Anchored { .. }))
+            && let Some(size) = placement.size
+        {
+            let clamped = overlay.size_limits.clamp(Vec2::from(size));
+            if shown.width() < clamped.x {
+                self.min.x = self.min.x.min(shown.width());
+            }
+            if shown.height() < clamped.y {
+                self.min.y = self.min.y.min(shown.height());
+            }
+        }
+        self
+    }
+
     /// `rect` moved by `delta`, kept inside the bounds.
     fn moved(&self, rect: Rect, delta: Vec2) -> Rect {
         kept_in(rect.translate(delta), self.bounds)
@@ -287,6 +311,10 @@ impl Limits {
         let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, self.bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
         Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
     }
+}
+
+fn fits_saved_size(overlay: &crate::contract::Overlay) -> bool {
+    overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_) | Place::Anchored { .. })
 }
 
 /// The edge or corner the grip with direction (`dx`, `dy`) of `GRIPS` sits on.
@@ -356,13 +384,15 @@ struct Pinned {
 impl Pinned {
     const NONE: Pinned = Pinned { x: [false; 2], y: [false; 2] };
 
-    fn of(overlay: &crate::contract::Overlay, ctx: &Context, id: Id, rtl: bool) -> Pinned {
+    /// `retained`: the side the layer stood on where the user left it in this opening, for a layer placed at that
+    /// position, which reports no side of its own (`placement::dropped_side`, or the slot's while a stage holds it).
+    fn of(overlay: &crate::contract::Overlay, ctx: &Context, id: Id, rtl: bool, retained: Option<craft_behavior::overlay::Side>) -> Pinned {
         use craft_behavior::overlay::{Align, Side};
         let crate::contract::overlay::Place::Anchored { side, align, .. } = &overlay.place else { return Pinned::NONE };
         if overlay.movable {
             return Pinned::NONE;
         }
-        let side = crate::runtime::overlay::placed_side(ctx, id).unwrap_or(*side);
+        let side = crate::runtime::overlay::placed_side(ctx, id).or(retained).unwrap_or(*side);
         // Index 0 is the left or top edge, 1 the right or bottom one; reading order flips the horizontal ones.
         let (start, end) = if rtl { (1, 0) } else { (0, 1) };
         let edge = |at: usize| {
@@ -370,9 +400,11 @@ impl Pinned {
             held[at] = true;
             held
         };
+        // A centred layer holds both edges across its side, or only the start one when it resizes from there.
         let aligned = |start: usize, end: usize| match align {
             Align::Start => edge(start),
             Align::End => edge(end),
+            _ if overlay.resize_from_start => edge(start),
             _ => [true; 2],
         };
         match side {
@@ -442,49 +474,90 @@ impl BodyHooks<'_> {
         let rtl = core.env.direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
+        // Read through the stage, which holds the slot from here on.
+        let retained = slot.retained_side();
+        let fit_saved_size = fits_saved_size(overlay);
+        let limits = limits.for_layer(overlay, &current, rect);
+        // A layer that keeps where the user left it in this opening resizes from the rect it shows, which the room may
+        // have clamped below its saved size.
+        let size_from_displayed = fit_saved_size || (overlay.fit == OverlayFit::Resizable && keeps_drop(overlay));
+        let mode_rect = |kind, placement: &Placement| {
+            if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) { rect } else { placement.rect_over(rect) }
+        };
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
-        let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
+        // A layer hung from its anchor that the user cannot move keeps no moved position, so Move has nothing to do.
+        let unmovable = !overlay.movable && matches!(&overlay.place, Place::Anchored { .. });
+        let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref)
+            .map(|(command, _)| command)
+            .filter(|command| !(unmovable && matches!(command, WindowCommand::Move)));
         let mut mode = self.mode.clone();
         if let Some(command) = started {
             let kind = match command {
                 WindowCommand::Move => WindowModeKind::Move,
                 _ => WindowModeKind::Size,
             };
-            if mode.kind.is_some() {
-                self.reports.push(step(current.rect_over(rect), GesturePhase::Commit));
+            if let Some(previous) = mode.kind {
+                self.reports.push(step(mode_rect(previous, &current), GesturePhase::Commit));
             }
             if mode.kind == Some(kind) {
                 mode = WindowMode::default();
             } else {
-                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(current.rect_over(rect)), ..WindowMode::default() };
-                self.reports.push(step(current.rect_over(rect), GesturePhase::Begin));
+                let began = mode_rect(kind, &current);
+                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
+                self.reports.push(step(began, GesturePhase::Begin));
             }
         }
         // A primary press ends the mode and keeps the placement reached, like Enter.
         let pressed = || pointer::with_frame(&ctx, |frame, _| frame.is_some_and(|frame| frame.press.is_some()));
-        if mode.kind.is_some() && (!commands::focus_within(&ctx, id) || pressed()) {
-            self.reports.push(step(current.rect_over(rect), GesturePhase::Commit));
+        if let Some(kind) = mode.kind.filter(|_| !commands::focus_within(&ctx, id) || pressed()) {
+            self.reports.push(step(mode_rect(kind, &current), GesturePhase::Commit));
             mode = WindowMode::default();
         }
         if let Some(kind) = mode.kind {
             let unit = self.nudge;
             // Size mode moves the edges whose grips stand at this pass's side of the anchor.
-            let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl));
+            let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl, retained));
+            // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
+            // Until then the stored placement remains intact, and Escape still restores that exact placement.
+            let remembered_size = current.size;
             let mut placement = current;
+            // A room change can clamp an already materialized keyboard resize on a later pass. Keep
+            // using the displayed rectangle as the next step's baseline whenever the saved position or size is
+            // still being fitted; otherwise arrows would keep changing hidden saved geometry.
+            let mut fitted_baseline = size_from_displayed && placement.rect_over(rect) != rect;
+            let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
+            let mut shown_step = rect;
+            let mut changed = false;
             for (key, direction) in MODE_ARROWS {
                 for (mods, scale) in [(Mods::NONE, 1.0), (Mods::SHIFT, 4.0)] {
                     let chord = Chord::new(mods, key);
                     keys::capture(&ctx, id, chord);
                     while keys::take_claimed(&ctx, id, chord) {
                         let delta = Vec2::new(f32::from(direction[0]), f32::from(direction[1])) * unit * scale;
-                        let before = placement.rect_over(rect);
+                        let before = match kind {
+                            WindowModeKind::Move => fitted_move.unwrap_or_else(|| placement.rect_over(rect)),
+                            WindowModeKind::Size if fitted_baseline => rect,
+                            _ => placement.rect_over(rect),
+                        };
                         let next = match kind {
                             WindowModeKind::Move => limits.moved(before, delta),
                             // Left and Right act on the free horizontal edge only, Up and Down on the vertical one.
                             WindowModeKind::Size if direction[0] != 0 => limits.resized(before, size_x, 0, delta),
                             WindowModeKind::Size => limits.resized(before, 0, size_y, delta),
                         };
-                        placement = Placement::at(next);
+                        if next != before {
+                            placement = if kind == WindowModeKind::Move && fit_saved_size {
+                                Placement { pos: Some(next.min.into()), size: remembered_size }
+                            } else {
+                                Placement::at(next)
+                            };
+                            if kind == WindowModeKind::Move && fit_saved_size {
+                                fitted_move = Some(next);
+                            }
+                            fitted_baseline = false;
+                            changed = true;
+                        }
+                        shown_step = next;
                         self.reports.push(step(next, GesturePhase::Update));
                     }
                 }
@@ -495,14 +568,24 @@ impl BodyHooks<'_> {
                 if keys::take_claimed(&ctx, id, chord) {
                     if key == Key::Escape {
                         placement = mode.restore.clone();
+                        changed = true;
                         self.reports.push(step(mode.began.unwrap_or(rect), GesturePhase::Cancel));
                     } else {
-                        self.reports.push(step(placement.rect_over(rect), GesturePhase::Commit));
+                        self.reports.push(step(
+                            if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) {
+                                shown_step
+                            } else {
+                                placement.rect_over(rect)
+                            },
+                            GesturePhase::Commit,
+                        ));
                     }
                     mode = WindowMode::default();
                 }
             }
-            slot.write(placement);
+            if changed {
+                slot.write(placement);
+            }
         }
         self.mode = mode;
     }
@@ -539,9 +622,14 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // Where the layer stands: at the placement's size, where it is shown, which the window's keep rule
-        // (`Overlay::drag_bounds`) may have moved from the stored position a drag past the window's edge left.
-        let shown = Rect::from_min_size(rect.min, current.rect_over(rect).size());
+        // An opted-in fitting layer, and a grip drag on a layer that keeps where it was left in this opening, start from
+        // the host's displayed size; a move still leaves the remembered size unchanged below.
+        let fit_saved_size = fits_saved_size(overlay);
+        let shown = if fit_saved_size || (grip.is_some() && keeps_drop(overlay)) {
+            rect
+        } else {
+            Rect::from_min_size(rect.min, current.rect_over(rect).size())
+        };
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
                 self.mode.pressed = Some(shown);
@@ -565,6 +653,7 @@ impl BodyHooks<'_> {
             self.mode.pressed = None;
         }
         let Some(began) = self.mode.began else { return };
+        let limits = limits.for_layer(overlay, &self.mode.restore, began);
         let (dx, dy, _) = grip.map_or((0, 0, CursorIcon::Grab), |index| GRIPS[index]);
         let kind = if grip.is_some() { PlacementKind::Size(edge_of(dx, dy)) } else { PlacementKind::Move };
         let next = match pos {
@@ -579,9 +668,11 @@ impl BodyHooks<'_> {
             self.reports.push(change(began, GesturePhase::Begin));
         }
         self.reports.push(change(next, if gesture == GesturePhase::Begin { GesturePhase::Update } else { gesture }));
-        // A move leaves a content-sized layer its size; a resize fixes both.
+        // A move leaves a content-sized layer its size; a resize fixes both once it changes the displayed geometry.
+        // A fitted grip held at its starting rect must not replace the remembered placement.
         slot.write(match (gesture, grip) {
             (GesturePhase::Cancel, _) => self.mode.restore.clone(),
+            (_, Some(_)) if fit_saved_size && next == began && current == self.mode.restore => current,
             (_, Some(_)) => Placement::at(next),
             (_, None) => Placement { pos: Some(next.min.into()), size: current.size },
         });
@@ -627,11 +718,18 @@ impl BodyHooks<'_> {
     /// The resize of an OS window its caller sizes: a drag of a grip moves the edges the grip holds by the pointer's
     /// travel since the press, within `limits`, and each step is reported through `placement_changed` as a layer's
     /// resize is, from Begin to Commit or Cancel. The app sends the window no size: the caller places the size it
-    /// makes of the steps. The press holds the pointer, so its moves arrive while it is outside the window. A pointer
-    /// move of this pass is relative to where the window reports itself now, as in [`Self::window_move`].
+    /// makes of the steps. The press holds the pointer, so its moves arrive while it is outside the window. A drag of
+    /// the physical mouse reads the system pointer using the scale and interface zoom of the window's starting rects,
+    /// wherever the pointer is ([`WindowHost::system_pointer_at`](windows::WindowHost::system_pointer_at)). The caller
+    /// moves the window while the drag runs (a left or top grip, or a size its steps round to), and a pointer event is
+    /// relative to the window as it was when the system sent it, not where the window reports itself now. Where the
+    /// platform tells no system pointer or reports the primary button up, and for a touch, a pen or an automation
+    /// client's drag, a pointer move of this pass is taken as relative to where the window reports itself now. The
+    /// release commits the rect the drag reported last.
     fn window_resize(&mut self, viewport: ViewportId, limits: &Limits, core: &mut CxCore<'_>) {
         let ctx = core.ctx.clone();
-        let Some(facts) = windows::WindowHost::of(&ctx).facts(viewport) else { return };
+        let host = windows::WindowHost::of(&ctx);
+        let Some(facts) = host.facts(viewport) else { return };
         let outer = facts.outer.unwrap_or(facts.inner);
         let phase = |index: usize| core.results.get(&(GRIP, Some(index as u64))).map(|result| result.press.phase);
         let change = |rect: Rect, phase: GesturePhase, grip: usize| {
@@ -648,7 +746,15 @@ impl BodyHooks<'_> {
                 _ => None,
             });
             let Some((grip, origin, pos)) = started else { return };
-            let sizing = WindowSize { grip, pressed: facts.inner.min + origin.to_vec2(), start: outer, at: outer };
+            // The system pointer stands for a mouse the platform does not name as a pen or touch, and not for an
+            // automation client's press, which holds the button in the injected input.
+            let mouse = pointer::pass_pointer(&ctx)
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.kind == PointerKind::Mouse && matches!(frame.verified_kind, None | Some(PointerKind::Mouse)))
+                && !injected::held_button(&ctx, viewport, egui::PointerButton::Primary);
+            let system = mouse.then(|| host.pixels_per_point_of(viewport)).flatten();
+            let sizing = WindowSize { grip, pressed: facts.inner.min + origin.to_vec2(), start: outer, at: outer, system };
             self.reports.push(change(outer, GesturePhase::Begin, grip));
             let at = resized(&sizing, facts.inner.min + pos.to_vec2());
             self.reports.push(change(at, GesturePhase::Update, grip));
@@ -669,12 +775,15 @@ impl BodyHooks<'_> {
             self.mode.held = None;
             return;
         }
-        let moved = pointer::pass_pointer(&ctx)
-            .events
-            .iter()
-            .rev()
-            .find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None });
-        let Some(at) = moved.map(|at| resized(&sizing, facts.inner.min + at.to_vec2())).filter(|at| *at != sizing.at) else { return };
+        let desktop = match sizing.system.filter(|_| !host.system_primary_up()).and_then(|(scale, zoom)| host.system_pointer_at(scale, zoom)) {
+            Some(pointer) => Some(pointer),
+            None => pointer::pass_pointer(&ctx)
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(facts.inner.min + at.to_vec2()) } else { None }),
+        };
+        let Some(at) = desktop.map(|desktop| resized(&sizing, desktop)).filter(|at| *at != sizing.at) else { return };
         sizing.at = at;
         self.reports.push(change(at, GesturePhase::Update, sizing.grip));
         self.mode.sizing = Some(sizing);
@@ -910,11 +1019,11 @@ impl BodyHooks<'_> {
                 crate::primitives::sensing::hand_over_press(&ctx, at.id, MOVE_BAND.into(), rect.min + grab);
             }
         }
-        let edges = match &props.mount {
-            _ if own_full_window => ResizeEdges::ALL,
-            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.resize.edges,
-            Mount::Window { resize } => resize.edges,
-            _ => ResizeEdges::NONE,
+        let (edges, corners_only) = match &props.mount {
+            _ if own_full_window => (ResizeEdges::ALL, false),
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => (overlay.resize.edges, overlay.resize.corners_only),
+            Mount::Window { resize } => (resize.edges, resize.corners_only),
+            _ => (ResizeEdges::NONE, false),
         };
         if edges == ResizeEdges::NONE || !stands.grips {
             return;
@@ -927,11 +1036,15 @@ impl BodyHooks<'_> {
         let handle = grip_band(at.tokens);
         let corner = 2.0 * handle;
         let top = top_band(props, &ctx, at.id, at.tokens);
-        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl()));
+        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| {
+            Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl(), super::placement::dropped_side(&ctx, at.id))
+        });
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
-            if held != Some(index) && !grip_stands(edges, pinned, dx, dy) {
+            // With `corners_only` the edge grips step aside, so only the corners between the edges resize.
+            let edge_grip = dx == 0 || dy == 0;
+            if held != Some(index) && (!grip_stands(edges, pinned, dx, dy) || (corners_only && edge_grip)) {
                 continue;
             }
             let span = |edge: i8, low: f32, high: f32, deep: f32| match edge {

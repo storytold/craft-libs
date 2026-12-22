@@ -84,6 +84,11 @@ pub struct LutPickerOutput {
     /// app embeds the LUT and sets the choice to [`LutChoice::Loaded`]. The choice itself does not
     /// change until the app does. A cancelled picker reports nothing.
     pub loaded: Option<Result<LutFile, LutError>>,
+    /// The picked file's bytes as they were read, on the pass [`loaded`](Self::loaded) answers,
+    /// so the app can hand its own reader the file itself rather than a re-written copy of the
+    /// parse (which loses lines the parse folds, `LUT_3D_INPUT_RANGE` into the domain). `None`
+    /// when the file could not be read.
+    pub loaded_bytes: Option<Arc<Vec<u8>>>,
 }
 
 impl Outcome for LutPickerOutput {
@@ -144,13 +149,13 @@ struct LutState {
     load: Load,
 }
 
-/// A parsed file as a job result.
+/// A parsed file as a job result, with the bytes it was parsed from when they could be read.
 #[derive(Clone)]
-struct Parsed(Arc<Result<LutFile, LutError>>);
+struct Parsed(Arc<Result<LutFile, LutError>>, Option<Arc<Vec<u8>>>);
 
 impl Default for Parsed {
     fn default() -> Self {
-        Parsed(Arc::new(Err(LutError(String::new()))))
+        Parsed(Arc::new(Err(LutError(String::new()))), None)
     }
 }
 
@@ -176,19 +181,34 @@ pub struct LutPicker<'a> {
     /// The app's LUT folder (Preferences › File Handling › LUT Folder).
     #[prop(into)]
     folder: Option<PathBuf>,
+    load_prompt: bool,
     loaded: Option<Result<LutFile, LutError>>,
+    loaded_bytes: Option<Arc<Vec<u8>>>,
     load_asked: bool,
 }
 
 impl<'a> LutPicker<'a> {
     /// A picker over `value`.
     pub fn new(value: Bind<'a, LutChoice>) -> Self {
-        LutPicker { common: Common::new(), value, folder: None, loaded: None, load_asked: false }
+        LutPicker { common: Common::new(), value, folder: None, load_prompt: false, loaded: None, loaded_bytes: None, load_asked: false }
     }
 
-    fn entries(words: &LutWords, current: Option<&LutChoice>, files: &FolderFiles) -> Vec<Entry<Row>> {
-        let mut entries =
-            vec![Entry::new(Row::Load, words.load.clone()).stepped(false), Entry::new(Row::Choice(LutChoice::None), words.none.clone())];
+    /// Show Load 3D LUT… while no LUT is selected and separate the load action from the LUT choices.
+    /// In this layout None is an explicit clear choice when there is a selection to clear.
+    #[must_use]
+    pub fn load_prompt(mut self) -> Self {
+        self.load_prompt = true;
+        self
+    }
+
+    fn entries(&self, words: &LutWords, current: Option<&LutChoice>, files: &FolderFiles, can_clear: bool) -> Vec<Entry<Row>> {
+        let mut entries = vec![Entry::new(Row::Load, words.load.clone()).stepped(false)];
+        let none = || Entry::new(Row::Choice(LutChoice::None), words.none.clone());
+        if self.load_prompt {
+            entries.push(Entry::separator());
+        } else {
+            entries.push(none());
+        }
         for (id, _) in craft_cms::lutfile::BUILTIN {
             entries.push(Entry::new(Row::Choice(LutChoice::Builtin(id)), builtin_name(words, id)));
         }
@@ -208,6 +228,9 @@ impl<'a> LutPicker<'a> {
             let text = words.custom.fill(&[("name", name), ("size", &size.to_string())]);
             entries.push(Entry::new(Row::Choice(current.cloned().unwrap_or(LutChoice::None)), Label::from(text)).stepped(false));
         }
+        if self.load_prompt && can_clear {
+            entries.push(none().stepped(false));
+        }
         entries
     }
 
@@ -222,8 +245,9 @@ impl<'a> LutPicker<'a> {
         current.cloned()
     }
 
-    fn select<'e>(words: &LutWords, shown: Mixed<Row>, entries: &'e [Entry<Row>]) -> Select<'e, Row> {
-        Select::new(words.label.clone(), Bind::given(shown), entries)
+    fn select<'e>(&self, words: &LutWords, shown: Mixed<Row>, entries: &'e [Entry<Row>]) -> Select<'e, Row> {
+        let select = Select::new(words.label.clone(), Bind::given(shown), entries);
+        if self.load_prompt { select.unlisted_label(words.load.clone()) } else { select }
     }
 }
 
@@ -245,8 +269,8 @@ impl Component for LutPicker<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<LutWords>();
-        let entries = Self::entries(&words, cx.value(), &Vec::new());
-        let mut select = Self::select(&words, Mixed::Mixed, &entries);
+        let entries = self.entries(&words, cx.value(), &Vec::new(), cx.value() != Some(&LutChoice::None));
+        let mut select = self.select(&words, Mixed::Mixed, &entries);
         cx.child("select", &mut select, Proposal::Ideal)
     }
 
@@ -292,24 +316,24 @@ impl Component for LutPicker<'_> {
                     let reader = Arc::clone(&host);
                     let done = match cx.pending(("lut-load", id.0), move || {
                         Job::new(move |_, _| {
-                            let parsed = match source {
-                                Source::Path(path) => reader
-                                    .files()
-                                    .read(&path)
-                                    .map_err(|e| LutError(e.to_string()))
-                                    .and_then(|bytes| craft_cms::lutfile::parse(&file_name(&path), &bytes)),
-                                Source::Contents(name, bytes) => craft_cms::lutfile::parse(&name, &bytes),
+                            let (name, bytes) = match source {
+                                Source::Path(path) => {
+                                    (file_name(&path), reader.files().read(&path).map(Arc::new).map_err(|e| LutError(e.to_string())))
+                                }
+                                Source::Contents(name, bytes) => (name, Ok(bytes)),
                             };
-                            Ok::<_, ()>(Parsed(Arc::new(parsed)))
+                            let parsed = bytes.as_ref().map_err(Clone::clone).and_then(|bytes| craft_cms::lutfile::parse(&name, bytes));
+                            Ok::<_, ()>(Parsed(Arc::new(parsed), bytes.ok()))
                         })
                     }) {
-                        Pending::Ready(parsed) => Some((*parsed.0).clone()),
-                        Pending::Failed(()) | Pending::Lost => Some(Err(LutError(String::new()))),
+                        Pending::Ready(parsed) => Some(((*parsed.0).clone(), parsed.1.clone())),
+                        Pending::Failed(()) | Pending::Lost => Some((Err(LutError(String::new())), None)),
                         _ => None,
                     };
-                    if let Some(result) = done {
+                    if let Some((result, bytes)) = done {
                         state.load = Load::Idle;
                         self.loaded = Some(result);
+                        self.loaded_bytes = bytes;
                     }
                 }
             }
@@ -323,9 +347,12 @@ impl Component for LutPicker<'_> {
         let words = cx.words::<LutWords>();
         let state = cx.recall::<LutState>();
         let current = Self::shown_choice(cx.value(), &state.files);
-        let entries = Self::entries(&words, current.as_ref(), &state.files);
+        // A keyboard preview can reach None before its activation. Build the clear row from the
+        // gesture's starting choice so the row remains reachable until the gesture ends.
+        let can_clear = self.load_prompt && cx.gesture_before().as_ref().map_or(cx.value(), Mixed::same) != Some(&LutChoice::None);
+        let entries = self.entries(&words, current.as_ref(), &state.files, can_clear);
         let shown = current.map_or(Mixed::Mixed, |value| Mixed::Same(Row::Choice(value)));
-        let out = ui.child("select", cx.rect, Self::select(&words, shown, &entries));
+        let out = ui.child("select", cx.rect, self.select(&words, shown, &entries));
         let mut adopted = EditEvents::new();
         for event in &out.events {
             match event.value() {
@@ -362,7 +389,7 @@ impl Component for LutPicker<'_> {
             let request = PickRequest::open(PICK_PURPOSE).title(title).filter("3D LUT", &["cube", "3dl", "look"]);
             cx.memory::<LutState>().load = Load::Picking(host.files().pick(request));
         }
-        LutPickerOutput { edit: cx.edit_response(), loaded: self.loaded }
+        LutPickerOutput { edit: cx.edit_response(), loaded: self.loaded, loaded_bytes: self.loaded_bytes }
     }
 }
 
@@ -382,4 +409,38 @@ fn builtin_name(words: &LutWords, id: &str) -> Label {
 
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn load_prompt_separates_the_action_from_presets_and_folder_files() {
+        let words = LutWords::default();
+        let path = PathBuf::from("Film.cube");
+        let files = vec![("Film.cube".to_owned(), path.clone())];
+        let none = LutChoice::None;
+        let warm = LutChoice::Builtin("warm");
+        let picker = LutPicker::new(Bind::given(none.clone()));
+        let entries = picker.entries(&words, Some(&none), &files, false);
+        assert_eq!(entries[0].value(), Some(&Row::Load));
+        assert_eq!(entries[1].value(), Some(&Row::Choice(none.clone())));
+        assert!(entries[1].is_stepped());
+
+        let picker = picker.load_prompt();
+        let entries = picker.entries(&words, Some(&none), &files, false);
+        assert_eq!(entries[0].value(), Some(&Row::Load));
+        assert!(!entries[0].is_stepped());
+        assert!(entries[1].is_separator());
+        assert_eq!(entries[2].value(), Some(&Row::Choice(warm.clone())));
+        assert_eq!(entries.last().unwrap().value(), Some(&Row::Choice(LutChoice::Folder(path))));
+        let with_choice = picker.entries(&words, Some(&warm), &files, true);
+        let clear = with_choice.last().unwrap();
+        assert_eq!(clear.value(), Some(&Row::Choice(none.clone())));
+        assert!(!clear.is_stepped());
+        let previewing_clear = picker.entries(&words, Some(&none), &files, true);
+        assert_eq!(previewing_clear.last().unwrap().value(), Some(&Row::Choice(none)));
+    }
 }

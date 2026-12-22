@@ -108,3 +108,102 @@ fn a_hosted_shortcuts_dialog_edits_its_own_keymap_and_hands_it_back_on_ok() {
     let Some(DialogResult::Ok(answer)) = answer else { panic!("OK hands the keymap back: {answer:?}") };
     assert!(answer.keymap.bindings(&save).contains(&chord), "the answer's keymap has the new key");
 }
+
+/// The shortcuts dialog on a host shown each pass, opened with the fixture catalog for the Mac under the key
+/// `shortcuts`, and Save's cell clicked so it records; with the host, the fixture and the recording field.
+fn recording_save() -> (Rc<RefCell<DialogHost>>, Fixture, craft_ui::testing::Target) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    fixture.settle();
+    let cell = keyed(&fixture, "shortcuts.cell.file.save");
+    fixture.click(&cell).settle();
+    let recording = keyed(&fixture, "shortcuts.cell.file.save");
+    assert_eq!(fixture.tree().focused_key(), recording.node, "Save's cell records");
+    (host, fixture, recording)
+}
+
+/// The one node keyed `key`, on screen.
+fn keyed(fixture: &Fixture, key: &str) -> craft_ui::testing::Target {
+    let keyed = fixture.tree().find_key(key);
+    let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+    fixture.target(*node).expect("the node is on screen")
+}
+
+/// Save's bindings in the open dialog's keymap.
+fn save_bindings(host: &Rc<RefCell<DialogHost>>) -> Vec<Binding> {
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    host.borrow().get::<HostedShortcuts>().map(|dialog| dialog.keymap().bindings(&save).to_vec()).unwrap_or_default()
+}
+
+/// A recording cell under a dialog opened over the shortcuts dialog leaves Escape to the dialog on top and keeps
+/// recording: once the top dialog is answered, the next key goes into the cell (production TextureCraft's
+/// a_covered_shortcut_recorder_leaves_escape_to_the_top_dialog).
+#[trial]
+fn a_covered_recording_cell_leaves_escape_to_the_dialog_on_top_and_keeps_recording() {
+    use craft_ui::dialog::{Alert, HostedAlert};
+    let (host, mut fixture, recording) = recording_save();
+    host.borrow_mut().open(HostedAlert::new(Alert::new("Reset the interface?", "Panels go back to their places.")));
+    fixture.settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Escape answers the dialog on top");
+    assert!(host.borrow().is_open::<HostedShortcuts>(), "the shortcuts dialog stays open");
+    assert_eq!(fixture.tree().focused_key(), recording.node, "the covered cell is still recording");
+    fixture.key(egui::Key::F11, egui::Modifiers::NONE).settle();
+    let f11 = Binding::parse("F11").expect("a chord");
+    assert!(save_bindings(&host).contains(&f11), "the next key goes into the cell");
+}
+
+/// A click on OK while a cell records closes the dialog with that click, and the recording records nothing: Save
+/// keeps its shortcut (production TextureCraft's clicking_ok_while_recording_keeps_save_and_the_paint_gesture; the
+/// paint-gesture half is the app's button routing).
+#[trial]
+fn ok_clicked_while_a_cell_records_closes_at_once_and_keeps_the_shortcut() {
+    let (host, mut fixture, _) = recording_save();
+    let before = save_bindings(&host);
+    let ok = keyed(&fixture, "shortcuts.ok");
+    fixture.click(&ok).settle();
+    let answer = host.borrow_mut().take::<HostedShortcuts>();
+    let Some(DialogResult::Ok(answer)) = answer else { panic!("one click on OK answers OK: {answer:?}") };
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    assert_eq!(answer.keymap.bindings(&save).to_vec(), before, "Save keeps its shortcut");
+}
+
+/// A dialog the app closes from elsewhere (a layout change, Reset UI, the control channel) while a cell records stops
+/// recording: no stop holds the keys for the recorder and no text field has the keys, so the app's shortcuts and
+/// native menu keys work again (production TextureCraft's closing_the_window_from_elsewhere_stops_waiting_for_a_key).
+#[trial]
+fn closing_the_dialog_from_elsewhere_while_a_cell_records_ends_the_recording() {
+    use craft_ui::runtime::windows::WindowHost;
+    let (host, mut fixture, recording) = recording_save();
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().cancel::<HostedShortcuts>(&ctx), "the app closes the dialog");
+    fixture.settle();
+    assert!(!host.borrow().is_open::<HostedShortcuts>());
+    assert!(fixture.tree().find_key("shortcuts.cell.file.save").is_empty(), "the recording field is gone");
+    assert_ne!(fixture.tree().focused_key(), recording.node, "nothing records");
+    assert!(!WindowHost::of(&ctx).typing(), "no field has the keys, so the app's keys work again");
+}
+
+/// Reset All puts every shortcut of the open dialog back to its default, the app's own keymap waits for OK, and OK
+/// hands back the defaults (production TextureCraft's the_shortcuts_page_has_editable_sections_a_reference_and_reset_all_to_default,
+/// its edit and reset half).
+#[trial]
+fn reset_all_restores_the_defaults_in_the_dialog_and_ok_hands_them_back() {
+    let (host, mut fixture, _) = recording_save();
+    let defaults = keymap(Platform::Mac);
+    let save = CommandRef::parse_key("file.save").expect("a command key");
+    fixture.key(egui::Key::F11, egui::Modifiers::NONE).settle();
+    assert_ne!(save_bindings(&host), defaults.bindings(&save), "the cell recorded F11");
+    let reset = fixture.by_label("Reset All…").expect("Reset All… shows");
+    fixture.click(&reset).settle();
+    let confirm = fixture.by_label("Reset All").expect("Reset All asks first");
+    fixture.click(&confirm).settle();
+    assert_eq!(save_bindings(&host), defaults.bindings(&save), "Save is back to its default in the dialog");
+    let ok = keyed(&fixture, "shortcuts.ok");
+    fixture.click(&ok).settle();
+    let Some(DialogResult::Ok(answer)) = host.borrow_mut().take::<HostedShortcuts>() else { panic!("OK answers") };
+    assert_eq!(answer.keymap.bindings(&save), defaults.bindings(&save), "OK hands back the default");
+}

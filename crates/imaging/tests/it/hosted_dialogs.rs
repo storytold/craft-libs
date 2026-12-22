@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use craft_imaging::layer_style::{
     Contour, ContourPoint, EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
@@ -47,7 +48,7 @@ fn hosted_layer_style_queues_its_asks_and_answers_with_its_style() {
     }
     let ok = fixture.by_label("OK").expect("the OK button");
     fixture.click(&ok).idle(4);
-    let effects = host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).map(|style| style.effects);
+    let effects = host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).map(|answer| answer.style.effects);
     assert_eq!(effects, Some(vec![shadow]), "OK answers with the draft's style, the app's answers included");
 
     host.borrow_mut().open(layer_style());
@@ -294,6 +295,71 @@ fn the_curves_dialog_shows_the_tone_bar_the_point_fields_and_the_hint() {
     assert_eq!(point, Some([96.0, 160.0]), "setting Input moves the point");
 }
 
+// In the Curves dialog Smooth is a worded footer button beside OK and Cancel, as Photoshop's dialog places it, not the
+// mode row's icon (#9220): disabled while the curve has points, and in pencil mode a press smooths the drawn curve.
+#[trial]
+fn the_curves_dialog_smooths_from_a_footer_button() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let dialog = CurvesDialog::new("image.adjustments.curves", "Curves", Curves::default(), |ui, value, cx| {
+        let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
+            .context(cx.context)
+            .footer_smooth(cx.pressed == Some(0))
+            .show(ui);
+        None
+    })
+    .footer_button(|ui, value, channel| CurvesPanel::smooth_button(ui, &value.0, channel));
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
+    let ok = fixture.by_label("OK").expect("the OK button").rect;
+    assert!((smooth.rect.center().y - ok.center().y).abs() < 1.0, "Smooth sits in the footer row with OK: {:?} {ok:?}", smooth.rect);
+    assert!(fixture.texts().iter().any(|text| text.text == "Smooth"), "the footer's Smooth is a worded button");
+    assert!(fixture.tree().is_disabled_key(smooth.node), "Smooth waits for a drawn curve");
+
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    if let Some(dialog) = host.borrow_mut().get_mut::<CurvesDialog>() {
+        let value = &mut dialog.value_mut().0;
+        value.mode = CurvesMode::Pencil;
+        value.curves[0] = Curve::Map(bumpy.clone());
+    }
+    fixture.settle();
+    let tree = fixture.tree();
+    let named = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Smooth")).count();
+    assert_eq!(named, 1, "the dialog has one Smooth, in its footer");
+    let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
+    assert!(!fixture.tree().is_disabled_key(smooth.node), "a drawn curve enables Smooth");
+    fixture.click(&smooth).settle();
+    let roughness = |map: &[f32]| map.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum::<f32>();
+    let smoothed = host.borrow().get::<CurvesDialog>().and_then(|dialog| match &dialog.value().0.curves[0] {
+        Curve::Map(map) => Some(roughness(map)),
+        _ => None,
+    });
+    assert!(smoothed.is_some_and(|after| after < roughness(&bumpy)), "a press on Smooth smooths the drawn curve");
+}
+
+// An editor's footer button reports its press to the editor and keeps the dialog open, whatever role it was built with.
+#[trial]
+fn an_editor_footer_button_keeps_the_dialog_open() {
+    use craft_ui::sections::{DialogRole, FooterButton};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let dialog = CurvesDialog::new("image.adjustments.curves", "Curves", Curves::default(), |ui, value, cx| {
+        let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
+            .context(cx.context)
+            .footer_smooth(cx.pressed == Some(0))
+            .show(ui);
+        None
+    })
+    .footer_button(|_, _, _| FooterButton::new("Apply", DialogRole::Alternative));
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let apply = fixture.by_label("Apply").expect("the editor's footer button");
+    fixture.click(&apply).settle();
+    assert!(host.borrow().is_open::<CurvesDialog>(), "a footer button the editor added keeps the dialog open");
+}
+
 // A point at 100% sits on the plot's top edge, right under the Preset row. A press above it, inside its grab radius,
 // takes the point rather than the dialog around the graph (storytold/photocraft#11530).
 #[trial]
@@ -317,14 +383,35 @@ fn the_contour_editor_grabs_a_point_on_the_top_edge_from_above() {
 
 #[trial]
 fn the_layer_style_preview_spans_the_button_column() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host);
-    host.borrow_mut().open(layer_style().preview_thumb(|cx, rect, _| cx.checker(rect)));
-    fixture.idle(10);
-    let ok = fixture.by_label("OK").expect("the OK button");
-    let swatch = fixture.by_role(Role::IMAGE).into_iter().find(|node| node.rect.left() >= ok.rect.left() - 1.0).expect("the preview swatch");
-    assert!(swatch.rect.top() > ok.rect.bottom(), "the preview stands under the buttons");
-    assert!(swatch.rect.width() >= ok.rect.width() - 1.0, "the preview is as wide as the button column");
-    assert!(swatch.rect.width() > 2.0 * ok.rect.height(), "the preview is larger than a colour swatch");
-    assert!((swatch.rect.height() - swatch.rect.width()).abs() <= 1.0, "the preview stays square");
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.pixels_per_point(scale);
+        let painted = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&painted);
+        host.borrow_mut().open(layer_style().preview_thumb(move |cx, rect, _| {
+            *capture.lock().unwrap() = Some((rect, cx.painter.clip_rect()));
+            cx.checker(rect);
+        }));
+        fixture.idle(10);
+        let ok = fixture.by_label("OK").expect("the OK button");
+        let preview = fixture.by_label("Preview").expect("the Preview checkbox");
+        let swatch = fixture
+            .by_role(Role::IMAGE)
+            .into_iter()
+            .find(|node| fixture.tree().name_of(node.node) == Some("Layer Style"))
+            .expect("the preview swatch");
+        assert!(swatch.rect.top() > ok.rect.bottom(), "the preview stands under the buttons");
+        assert!(swatch.rect.top() >= preview.rect.bottom(), "the preview sits below its checkbox");
+        assert!(swatch.rect.width() >= ok.rect.width() - 1.0, "the preview is as wide as the button column");
+        assert!(swatch.rect.width() > 2.0 * ok.rect.height(), "the preview is larger than a colour swatch");
+        assert!((swatch.rect.height() - swatch.rect.width()).abs() <= 1.0, "the preview stays square");
+
+        let (image, clip) = painted.lock().unwrap().expect("the dialog paints the preview");
+        assert!(image.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x", image.width());
+        assert!(clip.contains_rect(image), "the whole thumbnail is visible at {scale}x: image {image:?}, clip {clip:?}");
+        assert!(clip.contains_rect(swatch.rect), "the whole frame is visible at {scale}x: frame {:?}, clip {clip:?}", swatch.rect);
+        assert!(swatch.rect.contains_rect(image), "the accessible image covers the thumbnail");
+        assert!(image.width() < swatch.rect.width() && image.height() < swatch.rect.height(), "the thumbnail leaves room for its frame");
+    }
 }
