@@ -153,13 +153,14 @@ fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
     fixture.root(root).settle();
     let sizes = DockSizes::of(fixture.ctx());
     let button = |density: RailDensity| StyleCx::with_root(fixture.ctx(), |cx| density.button(cx.tokens));
-    assert!((button(RailDensity::Dense.scaled(125)) - 40.0).abs() < 0.01, "39.5 rounds up: {}", button(RailDensity::Dense.scaled(125)));
+    let (rounded, unrounded) = (button(RailDensity::Dense.scaled(125)), button(RailDensity::Dense) * 1.25);
+    assert!(rounded > unrounded && same(rounded, unrounded.ceil()), "the button rounds up from the half point: {rounded} from {unrounded}");
     for base in [RailDensity::Regular, RailDensity::Dense] {
         for percent in [100, 125, 150] {
             let density = base.scaled(percent);
             let grid = DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
             let (step, needed) = (grid.width(2) - grid.width(1), button(density) + GAP);
-            assert!((step - needed).abs() < 0.01, "{density:?}: a further column is a button and its gap: {step} against {needed}");
+            assert!(same(step, needed), "{density:?}: a further column is a button and its gap: {step} against {needed}");
         }
     }
 }
@@ -180,7 +181,7 @@ fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
 #[trial]
 fn a_scaled_rail_side_is_never_under_the_unscaled_one() {
     let slight = RailDensity::Dense.scaled(101).scale(31.1);
-    assert!((slight - 32.0).abs() < 0.01, "a slightly scaled side rounds away from the unscaled one: {slight}");
+    assert!(same(slight, 32.0), "a slightly scaled side rounds away from the unscaled one: {slight}");
 }
 
 /// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
@@ -198,7 +199,8 @@ fn a_scaled_rails_edit_toolbar_button_keeps_its_size_while_edited() {
         });
         fixture.room(Vec2::new(200.0, 800.0)).settle();
         let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
-        assert!((edit.size() - tool.size()).length() < 0.1, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
+        let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
+        assert!(as_large, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
         fixture.click_at(edit.center()).settle();
         assert_eq!(clicks.get(), 1, "{base:?}: the click is reported once");
     }
@@ -639,6 +641,11 @@ fn an_edited_rail_takes_a_drop_off_its_buttons_beside_the_nearest_one() {
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.0
+}
+
+/// Whether two sizes are the same but for the rounding of their sums: closer than [`near`], which passes over a point.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
 }
 
 /// A rail in a scope whose density differs from the root's counts its columns in that scope's style, the style its dock
