@@ -1357,6 +1357,27 @@ fn an_overflowed_document_tab_does_not_restore_standard_height_in_compact_mode()
     assert_eq!(selected_height(&fixture), compact, "the overflowed tab does not restore its old height in later frames");
 }
 
+#[trial]
+fn a_compact_icon_only_document_tab_keeps_its_width() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::{DocumentTabHeight, TabShows};
+
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Documents")
+            .shown(0)
+            .show_items(ui, &source, &mut |_, _| Tab::new("Icon document").closable(false).icon(IconSpec::disc()).shows(TabShows::Icon));
+    });
+    let size = |fixture: &Fixture| fixture.by_label("Icon document").expect("document tab").rect.size();
+    fixture.settle();
+    let standard = size(&fixture);
+    fixture.root_value(DocumentTabHeight::Compact).settle();
+    let compact = size(&fixture);
+    assert!(compact.y < standard.y, "compact mode shortens the tab");
+    assert_eq!(compact.x, standard.x, "compact mode preserves the icon button width");
+}
+
 /// Compact underlined document tabs retain room below a large title for the underline stroke.
 #[trial]
 fn a_compact_underlined_document_tab_keeps_its_underline_inside() {

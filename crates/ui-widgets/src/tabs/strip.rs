@@ -1385,20 +1385,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());
         let trail = strip_trail(self.kind, cx.tokens, self.trailing.len());
-        let compact_document =
-            self.kind == TabKind::Document && !self.large && cx.env::<super::DocumentTabHeight>() == super::DocumentTabHeight::Compact;
-        let height = if compact_document {
-            let role = if look == super::DocumentTabLook::Semibold && cx.env::<super::TabTitleWidth>() == super::TabTitleWidth::Condensed {
-                craft_theme::TypeRole::TabTitle
-            } else {
-                craft_theme::TypeRole::Label
-            };
-            super::tab::compact_document_height(cx.tokens, cx.tokens.typography.get(role).line_height, look == super::DocumentTabLook::Underline)
-        } else {
-            cx.tokens.size.bar.tab
-        };
+        let document_height =
+            if self.kind == TabKind::Document && !self.large { cx.env::<super::DocumentTabHeight>() } else { super::DocumentTabHeight::Standard };
+        let height = document_height.resolve(cx.tokens, look);
         let mut layout = StripLayout::new(count, Vec2::new(width, height), gap, trail, fitting, self.report.clone(), measuring);
-        layout.height_cache_key = compact_document.then_some(u64::from(height.to_bits()));
+        layout.height_cache_key = (document_height == super::DocumentTabHeight::Compact).then_some(u64::from(height.to_bits()));
         if even(self.kind, self.width) {
             // Every tab takes the widest measured width, so a tab not yet measured counts for nothing (not the even
             // share of the row a natural strip starts from).

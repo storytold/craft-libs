@@ -40,6 +40,20 @@ pub enum DocumentTabHeight {
     Compact,
 }
 
+impl DocumentTabHeight {
+    /// The standard-size tab height for this theme and document tab look.
+    pub fn resolve(self, tokens: &crate::style::UiTokens, look: DocumentTabLook) -> f32 {
+        match self {
+            Self::Standard => tokens.size.bar.tab,
+            Self::Compact => {
+                let underline_gap = if look == DocumentTabLook::Underline { 2.0 * tokens.space.gap.tight } else { 0.0 };
+                let title_height = tokens.typography.label.line_height + tokens.stroke.thick + underline_gap;
+                (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(title_height)
+            }
+        }
+    }
+}
+
 /// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
 /// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
 /// are in the body type, and the other looks are unaffected.

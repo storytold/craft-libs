@@ -48,8 +48,8 @@ pub enum TabShows {
     /// The title, after the icon where the tab has one.
     #[default]
     Title,
-    /// The icon alone, in a square as tall as the tab, as an icon button: the title stays the tab's accessible name and
-    /// is its tooltip. Meant for tabs that each have an icon: a tab with none shows its title, without the side padding.
+    /// The icon alone as a button. Compact document tabs retain the standard button width. The title stays the tab's
+    /// accessible name and tooltip. A tab without an icon shows its title without side padding.
     Icon,
 }
 
@@ -129,13 +129,6 @@ fn label_roles(key: &TabStyleKey, strong: bool, title_width: super::TabTitleWidt
     // semibold one, so showing a tab does not move its neighbours.
     let idle_role = if ribbon || (semibold_text && key.text_role.is_none()) { TypeRole::Body } else { role };
     (role, idle_role)
-}
-
-/// Compact document tabs use the same vertical spacing tokens as the rest of the app.
-pub(super) fn compact_document_height(tokens: &UiTokens, title_line: f32, underlined: bool) -> f32 {
-    // The title is vertically centred, so an underline needs its gap on both sides of that centre line.
-    let title_height = title_line + tokens.stroke.thick + if underlined { 2.0 * tokens.space.gap.tight } else { 0.0 };
-    (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(title_height)
 }
 
 /// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
@@ -594,8 +587,8 @@ impl Component for Tab<'_> {
             size.bar.tab_large
         } else if key.kind == TabKind::Panel {
             size.panel_header
-        } else if key.kind == TabKind::Document && cx.env::<super::DocumentTabHeight>() == super::DocumentTabHeight::Compact {
-            compact_document_height(tokens, line(role), cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Underline)
+        } else if key.kind == TabKind::Document {
+            cx.env::<super::DocumentTabHeight>().resolve(tokens, cx.env::<super::DocumentTabLook>())
         } else {
             size.bar.tab
         };
@@ -692,9 +685,10 @@ impl Component for Tab<'_> {
         let marker = MarkerStyle::of(cx);
         TabStyle {
             surface,
-            // An icon-only tab is a square as tall as the tab with no side padding, as an icon button.
+            // Compact document tabs keep the standard width for their button.
             metrics: if key.shows == TabShows::Icon {
-                Metrics::new().min_size(Vec2::splat(height)).gap(sizes.gap)
+                let width = if key.kind == TabKind::Document && !key.large { size.bar.tab } else { height };
+                Metrics::new().min_size(Vec2::new(width, height)).gap(sizes.gap)
             } else {
                 Metrics::new().padding(Insets::new(pad_x, pad_x, 0.0, 0.0)).min_size(Vec2::new(0.0, height)).gap(sizes.gap)
             },
@@ -737,7 +731,7 @@ impl Component for Tab<'_> {
         if self.shows_close() {
             parts += sizes.gap + sizes.close_box;
         }
-        // An icon-only tab never shrinks: it is its square (the style's least size) whatever the proposal.
+        // An icon-only tab uses the style's minimum size under every proposal.
         if self.icon_only() {
             return Vec2::new(parts - sizes.gap, sizes.label_line);
         }
