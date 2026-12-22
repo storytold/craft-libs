@@ -4,11 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-psd: Hue/Saturation presets (`.ahu`)
+### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
-- New module `ahu`: `read` and `write` a Hue/Saturation preset file as plain values (`HueSaturationPreset`): the
-  Colorize flag, the Colorize and master values, and the six colour ranges. A file of another length or version, or
-  with a value out of range, is an error.
+- A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
+  to later messages. A result that does not fit beside them is replaced by a -32603 error for its id (the request still
+  ran), and the messages after it do not run: each request among them gets the same kind of error, and a malformed one
+  gets the error it would get anyway, so every request is still answered. A batch whose errors alone would not fit is
+  refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
+  together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
+  fit, so send large-result calls in their own batch.
 
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
@@ -38,6 +42,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
 
+### craft-psd: Hue/Saturation presets (`.ahu`)
+
+- New module `ahu`: `read` and `write` a Hue/Saturation preset file as plain values (`HueSaturationPreset`): the
+  Colorize flag, the Colorize and master values, and the six colour ranges. A file of another length or version, or
+  with a value out of range, is an error.
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
 - On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
