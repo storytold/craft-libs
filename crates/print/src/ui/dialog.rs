@@ -1595,9 +1595,9 @@ fn name_row(ui: &mut Ui, words: &PrintDialogWords, check: Option<&NameRefuses<'_
     usable_name(&shown, check.and_then(|check| check(&shown)))
 }
 
-/// The keys of the automation listing that stand for the printer, the preset row and the preview, which
-/// [`PrintMode::Settings`] leaves out. An app's own row with one of them is a row like any other there.
-const PRINT_KEYS: [&str; 9] = ["printer", "copies", "duplex", "grayscale", "collate", "sheet", "sheets", "preset", "previewView"];
+/// The automation keys of what [`PrintMode::Settings`] does not show: the printer, the job, the preset row, the preview, the
+/// preset's name and Done. An app's own row with one of them is a row like any other there.
+const HIDDEN_KEYS: [&str; 11] = ["printer", "copies", "duplex", "grayscale", "collate", "sheet", "sheets", "preset", "previewView", "name", "choice"];
 
 /// The rows that show `Settings` key `key` (`copies`, `duplex`, `grayscale`) in place of the printer panel: in the
 /// sections layout the panel shows only the printer, and an app's section or header row with the key is the one the user
@@ -2743,7 +2743,7 @@ impl HostedPrint {
         }
     }
 
-    /// Lists the [`PRINT_KEYS`] the dialog has: the settings no app's row shows, the sheet, the view and the preset.
+    /// Lists what the dialog has beside the app's rows and [`PrintMode::Settings`] does not show: the settings no app's row shows, the sheet, the view and the preset.
     fn list_print_keys(&self, map: &mut serde_json::Map<String, serde_json::Value>) {
         let settings = &self.state.settings;
         let printer = match &settings.destination {
@@ -2774,11 +2774,14 @@ impl HostedPrint {
         map.insert("preset".to_owned(), held.map_or(serde_json::Value::Null, Into::into));
     }
 
-    /// Sets the row of a section with the key `field`, as an edit of the user's; without one, refuses with `missing`.
+    /// Sets the row of a section with the key `field`, as an edit of the user's; without one, refuses with `missing`. In
+    /// [`PrintMode::Settings`] the header rows, where they show, are set alike.
     fn set_row(&mut self, field: &str, value: serde_json::Value, missing: FieldRefusal<'_>) -> Result<(), String> {
-        let section = self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
-        let section = section.ok_or_else(|| missing.message(field))?;
-        self.requests.set_field(&section.params, &mut self.fields, field, value)
+        let header = (self.mode == PrintMode::Settings && self.layout == PrintLayout::Sections).then_some(self.header.as_slice());
+        let mut rows = self.sections.iter().map(|section| section.params.as_slice()).chain(header);
+        let rows = rows.find(|params| params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
+        let rows = rows.ok_or_else(|| missing.message(field))?;
+        self.requests.set_field(rows, &mut self.fields, field, value)
     }
 
     /// The title of the shown section: the one named, else the first.
@@ -2994,7 +2997,8 @@ impl StackDialog for HostedPrint {
     /// [`DialogFields`] serializes it, and the dialog's own: `section` (the shown section), `sheet`, `sheets`, `notes`,
     /// `preset` (the held preset), `previewView` while the dialog shows the control over the views and, in the preset
     /// editor, `name`. A `Settings` key an app's row shows in the sections layout lists the row's value.
-    /// [`PrintMode::Settings`] lists the sections' values, `section` and `notes`: it shows none of the others.
+    /// [`PrintMode::Settings`] lists the values of the sections and the header, `section` and `notes`: it shows none of the
+    /// others.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut map = match serde_json::to_value(&self.fields).ok()? {
             serde_json::Value::Object(map) => map,
@@ -3022,15 +3026,18 @@ impl StackDialog for HostedPrint {
     /// layout offers it; the write is a choice the app takes with
     /// [`take_printer_chosen`](HostedPrint::take_printer_chosen). A section parameter's set is recorded as an edit of its
     /// row, as the user's is ([`HostRequests::set_field`]).
-    /// [`PrintMode::Settings`] takes the sections' parameters and `section` only, and the preset editor no `previewView`:
-    /// it shows none.
+    /// [`PrintMode::Settings`] takes the parameters of the sections and of the header and `section`, both with
+    /// [`PrintLayout::Sections`] only, and nothing else. The preset editor takes no `previewView`: it shows none.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if let Some(params) = row_of_setting(self.layout, &self.sections, &self.header, field) {
             return set_param_field(params, &mut self.fields, field, value);
         }
         match field {
-            // The mode shows none of them; an app's own row may have the key.
-            _ if self.mode == PrintMode::Settings && PRINT_KEYS.contains(&field) => return self.set_row(field, value, FieldRefusal::Inactive),
+            // The mode shows the app's rows and the list of sections only; a row may have any other key.
+            _ if self.mode == PrintMode::Settings && field != "section" => {
+                let missing = if HIDDEN_KEYS.contains(&field) { FieldRefusal::Inactive } else { FieldRefusal::Unknown };
+                return self.set_row(field, value, missing);
+            }
             "printer" => {
                 let destination = match &value {
                     serde_json::Value::Null if self.layout == PrintLayout::Document => Some(Destination::File),

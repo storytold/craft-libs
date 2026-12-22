@@ -1019,10 +1019,18 @@ fn automation_leaves_out_what_a_mode_does_not_show() {
     assert!(settings.take_preset_events().is_empty(), "no preset is applied");
     assert_eq!(settings.shown_preview_view(), Some(PrintPreviewView::Standard));
 
-    let own = PrintSection::new("General", vec![Param::new("sheet", "Sheet", ParamKind::int(Some(1), Some(9), 1))]);
-    let mut settings = dialog(PrintMode::Settings, vec![own]);
-    settings.set_json_field(&ctx, "sheet", serde_json::json!(4)).expect("the app's row takes the key");
-    assert_eq!(settings.json_fields().expect("a listing")["sheet"].as_f64(), Some(4.0));
+    let row = |key: &str| vec![Param::new(key, "Number", ParamKind::int(Some(1), Some(9), 1))];
+    for key in ["sheet", "copies", "preset", "name", "quality"] {
+        let in_section = dialog(PrintMode::Settings, vec![PrintSection::new("General", row(key))]);
+        let in_header = dialog(PrintMode::Settings, Vec::new()).header(row(key));
+        for mut settings in [in_section, in_header] {
+            settings.set_json_field(&ctx, key, serde_json::json!(4)).expect("the app's row takes the key");
+            assert_eq!(settings.json_fields().expect("a listing")[key].as_f64(), Some(4.0), "{key}");
+        }
+        // Another layout shows no header.
+        let mut hidden = dialog(PrintMode::Settings, Vec::new()).header(row(key)).layout(PrintLayout::Document);
+        assert!(hidden.set_json_field(&ctx, key, serde_json::json!(4)).is_err(), "{key} has no row");
+    }
 
     let mut editor = dialog(PrintMode::PresetEditor, Vec::new());
     assert!(editor.set_json_field(&ctx, "previewView", serde_json::json!("paper")).is_err());
