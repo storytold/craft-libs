@@ -146,7 +146,7 @@ impl Writer<'_> {
         });
         // The model merges adjacent runs with equal formatting; an unedited paragraph is written
         // with the runs the file had, since Word lays merged runs out differently (#3306).
-        let mut source = SourcePieces::new(p);
+        let mut source = SourcePieces::within(p, &formatted, &self.doc.revisions, &mut self.source_run_bytes);
         let spans = source.split(&formatted);
         for (range, props) in &spans {
             source.note(range.start, pieces.len());
@@ -445,6 +445,57 @@ impl<'a> SourcePieces<'a> {
         }
     }
 
+    /// The paragraph's hints, while `left` pays for them. Each boundary kept inside a span
+    /// writes that span's formatting once more: a save spends a bounded number of bytes on
+    /// that, then paragraphs are written with the model's runs.
+    fn within<P: std::ops::Deref<Target = CharProps>>(
+        p: &'a Paragraph,
+        formatted: &[(std::ops::Range<usize>, P)],
+        revisions: &[craft_wordmodel::Revision],
+        left: &mut usize,
+    ) -> Self {
+        let source = SourcePieces::new(p);
+        match left.checked_sub(source.repeated_bytes(formatted, revisions)) {
+            Some(rest) => {
+                *left = rest;
+                source
+            }
+            None => SourcePieces { boundaries: &[], revisions: &[], edits: &[], starts: Vec::new() },
+        }
+    }
+
+    /// Roughly the bytes written only because of the boundaries inside the formatted spans: each
+    /// starts a run that repeats its span's formatting and tracked-change wrappers.
+    fn repeated_bytes<P: std::ops::Deref<Target = CharProps>>(
+        &self,
+        formatted: &[(std::ops::Range<usize>, P)],
+        revisions: &[craft_wordmodel::Revision],
+    ) -> usize {
+        /// A run's tags and ids, its text element and its property and change elements.
+        const RUN: usize = 256;
+        // A change's author and dates, each character escaped at its longest.
+        let change = |idx: Option<u32>| {
+            let r = idx.and_then(|i| revisions.get(i as usize));
+            r.map_or(0, |r| 6 * [r.author.len(), r.date.len(), r.date_utc.as_ref().map_or(0, String::len)].into_iter().fold(0, usize::saturating_add))
+        };
+        let mut bytes = 0usize;
+        for (range, props) in formatted {
+            let inside = self.boundaries.partition_point(|&i| i < range.end).saturating_sub(self.boundaries.partition_point(|&i| i <= range.start));
+            if inside == 0 {
+                continue;
+            }
+            let mut w = W { s: String::new() };
+            rpr_inner(&mut w, props);
+            let was = props.fmt_change.as_deref();
+            if let Some(was) = was {
+                rpr_inner(&mut w, &was.old);
+            }
+            let run = [RUN, w.s.len(), change(props.ins), change(props.del), change(was.map(|c| c.rev))].into_iter().fold(0, usize::saturating_add);
+            bytes = bytes.saturating_add(run.saturating_mul(inside));
+        }
+        bytes
+    }
+
     fn active(&self) -> bool {
         !self.boundaries.is_empty() || !self.revisions.is_empty() || !self.edits.is_empty()
     }
@@ -492,5 +543,39 @@ impl<'a> SourcePieces<'a> {
             attrs.push(("w:rsidRPr", id));
         }
         attrs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_wordmodel::para::SourceRuns;
+
+    /// The cost of keeping a paragraph's source runs follows what they repeat: nothing where
+    /// the formatting changes anyway, more for each boundary inside a span and for longer
+    /// formatting.
+    #[test]
+    fn source_boundaries_cost_the_formatting_they_repeat() {
+        let cost = |offsets: Vec<usize>, font: &str| {
+            let mut p = Paragraph::new();
+            p.push_text("AVAT", &CharProps { font: Some(font.into()), ..Default::default() });
+            p.push_text("AR", &CharProps::default());
+            p.source_runs = SourceRuns::new_with_revisions(&p.text, offsets, Vec::new(), Vec::new()).map(Box::new);
+            let formatted: Vec<_> = p.run_ranges().collect();
+            SourcePieces::new(&p).repeated_bytes(&formatted, &[])
+        };
+        assert_eq!(cost(vec![4], "Serif"), 0, "a boundary where the formatting changes repeats nothing");
+        let (one, two) = (cost(vec![2, 4], "Serif"), cost(vec![1, 2, 4], "Serif"));
+        assert!(one > 0 && two > one, "{one} {two}");
+        assert!(cost(vec![2, 4], "A Longer Serif") > one);
+        // What a save has left pays for a paragraph's boundaries, or the paragraph has none.
+        let mut p = Paragraph::new();
+        p.push_text("AVATAR", &CharProps { font: Some("Serif".into()), ..Default::default() });
+        p.source_runs = SourceRuns::new_with_revisions(&p.text, vec![2, 4], Vec::new(), Vec::new()).map(Box::new);
+        let formatted: Vec<_> = p.run_ranges().collect();
+        let mut left = two;
+        assert_eq!(SourcePieces::within(&p, &formatted, &[], &mut left).split(&formatted).len(), 3);
+        assert!(left < two);
+        assert_eq!(SourcePieces::within(&p, &formatted, &[], &mut left).split(&formatted).len(), 1, "written merged once the save has spent it");
     }
 }

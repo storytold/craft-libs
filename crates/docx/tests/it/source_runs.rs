@@ -134,6 +134,29 @@ fn a_hyperlink_fields_result_keeps_the_ids_of_a_run_it_shares_with_the_fields_ma
     );
 }
 
+/// A field in the result of another is buffered twice: by itself, then by the field around it.
+#[test]
+fn a_hyperlink_field_in_the_result_of_another_keeps_the_ids_of_its_runs() {
+    let fld = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let link = |to: &str| format!(r#"<w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/{to}" </w:instrText></w:r>"#);
+    let (begin, separate, end) = (fld("begin"), fld("separate"), fld("end"));
+    let body = format!(
+        r#"<w:p>{begin}{}{separate}<w:r w:rsidR="00111111"><w:t>AV</w:t></w:r>{begin}{}{separate}<w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:t>AT</w:t></w:r><w:r w:rsidR="00333333"><w:t>AR</w:t></w:r>{end}<w:r w:rsidR="00444444"><w:t>TA</w:t></w:r>{end}<w:r w:rsidR="00555555"><w:t>VA</w:t></w:r></w:p>"#,
+        link("outer"),
+        link("inner")
+    );
+    let want = [
+        run("00111111", "", "AV"),
+        run("00222222", "00AAAAAA", "AT"),
+        run("00333333", "", "AR"),
+        run("00444444", "", "TA"),
+        run("00555555", "", "VA"),
+    ];
+    let once = craft_docx::write(&craft_docx::read(&docx(&body)).unwrap()).unwrap();
+    assert_eq!(runs(&once), want);
+    assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want);
+}
+
 /// A note reference is put into the text by the run's next child, which may be the marker that
 /// ends the field holding it.
 #[test]

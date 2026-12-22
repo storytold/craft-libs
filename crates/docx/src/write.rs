@@ -252,6 +252,9 @@ pub(crate) struct Writer<'d> {
     used_media: std::collections::BTreeSet<String>,
     /// Bounds writing text boxes inside text boxes (as layout shows them).
     boxes: craft_wordmodel::BoxBudget,
+    /// Bytes this save may still spend on runs written only because the file read had a run
+    /// boundary there; past it paragraphs are written with merged runs, as an edited one is.
+    source_run_bytes: usize,
     /// Text box stories already written: a story shown by many shapes is written once, the other
     /// shapes get an empty box, so the file doesn't grow as shapes × story size.
     written_boxes: std::collections::HashSet<u32>,
