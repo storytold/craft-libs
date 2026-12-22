@@ -272,6 +272,7 @@ craft-agent = { workspace = true, optional = true }
 craft-font-cff2 = { workspace = true, optional = true }
 craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
+craft-font-marks = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -580,6 +581,8 @@ font-info = ["dep:craft-font-info"]
 
 font-manager = ["dep:craft-font-manager"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
+
+font-marks = ["dep:craft-font-marks"]
 
 font-metrics = ["dep:craft-font-metrics"]
 

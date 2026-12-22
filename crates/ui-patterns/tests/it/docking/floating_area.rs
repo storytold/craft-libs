@@ -688,12 +688,13 @@ fn collapsed_at(rect: Rect) -> Layout<usize> {
 
 /// The rect of the button named `name`.
 fn button_rect(bed: &Bed, name: &str) -> Option<Rect> {
+    named_rect(bed, Role::BUTTON, name)
+}
+
+/// The rect of the node of `role` named `name`.
+fn named_rect(bed: &Bed, role: Role, name: &str) -> Option<Rect> {
     let tree = bed.fixture.tree();
-    bed.fixture
-        .by_role(Role::BUTTON)
-        .into_iter()
-        .find(|button| craft_ui::testing::access::name(tree, button.node) == Some(name))
-        .map(|button| button.rect)
+    bed.fixture.by_role(role).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(name)).map(|node| node.rect)
 }
 
 /// A collapsed window keeps to the edge it kept when its move began: dragged across the middle of the float area,
@@ -896,6 +897,38 @@ fn a_floating_collapsed_columns_flyout_opens_towards_the_room() {
         let flyout = bed.fixture.by_role(Role::TAB_PANEL).first().map(|group| group.rect).expect("the flyout shows the panel's group");
         let towards = if opens_right { flyout.left() >= icon.right() - SLACK } else { flyout.right() <= icon.left() + SLACK };
         assert!(towards, "window at {rect:?}: the flyout {flyout:?} opens on the side with room of the icon {icon:?}");
+    }
+}
+
+/// The panel open in a collapsed window's flyout, dragged out by its tab or by the band beside the tabs, floats as the
+/// open panel it was: its window goes under the pointer and shows the panel expanded, and no strip of icons moves along
+/// with an open flyout. The mark shows the size the window lands at.
+#[trial]
+fn a_panel_dragged_out_of_a_collapsed_windows_flyout_floats_expanded_without_its_strip() {
+    for grip in ["tab", "band beside the tabs"] {
+        let mut bed = bed(collapsed_at(WINDOW_AT));
+        let icon = button_rect(&bed, &title(WINDOW)).expect("the collapsed window shows its icon");
+        bed.fixture.click_at(icon.center()).settle();
+        let tab = named_rect(&bed, Role::TAB, &title(WINDOW)).expect("the flyout shows the panel's tab");
+        let from = if grip == "tab" { tab.center() } else { tab.right_center() + Vec2::new(tab.height(), 0.0) };
+        let to = Pos2::new(200.0, 40.0);
+        press_and_move(&mut bed.fixture, from, to - from);
+        // Held with the key that floats, so no spot of the dock takes the release.
+        bed.fixture.hold(Modifiers::COMMAND);
+        bed.fixture.frame(vec![moved(to)]).frame(vec![moved(to)]);
+        let mark = drag::mark(bed.fixture.ctx());
+        let Some(DropMark::Region { area, .. }) = mark else { panic!("{grip:?}: the drag marks where the window lands: {mark:?}") };
+        bed.fixture.frame_held(vec![release(to)]);
+        bed.fixture.hold(Modifiers::NONE);
+        bed.fixture.settle();
+
+        let floating = bed.workspace.borrow().layout().floating.clone();
+        let [window] = floating.as_slice() else { panic!("{grip:?}: one window holds the panel: {floating:?}") };
+        assert!(!window.column.iconic, "{grip:?}: the panel floats expanded: {window:?}");
+        assert!(window.rect.contains(to), "{grip:?}: the window lands under the pointer at {to:?}: {window:?}");
+        assert!((area.size() - window.rect.size()).length() <= SLACK, "{grip:?}: the mark {area:?} is the window's size: {window:?}");
+        assert!(button_rect(&bed, &title(WINDOW)).is_none(), "{grip:?}: no strip of icons is left");
+        assert_eq!(bed.fixture.by_role(Role::TAB_PANEL).len(), 1, "{grip:?}: the panel shows once, in its window");
     }
 }
 
