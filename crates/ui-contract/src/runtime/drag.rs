@@ -1336,6 +1336,10 @@ impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Noted<'
     fn copy_keys(&self) -> CopyKeys {
         self.target.copy_keys()
     }
+
+    fn refusal(&self, payload: &(dyn Any + Send + Sync), at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.target.refusal(payload, at)
+    }
 }
 
 /// A target of payload type `P` seen through the payload's erased type.
