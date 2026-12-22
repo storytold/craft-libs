@@ -30,6 +30,16 @@ fn a_subrip_position_code_is_kept_for_ass_and_left_out_elsewhere() {
     }
     let ass = String::from_utf8(write(&doc, Format::Ass, WriteOptions::default())).unwrap();
     assert!(ass.contains(r"{\an8}Top"), "{ass}");
+    let vtt = String::from_utf8(write(&doc, Format::WebVtt, WriteOptions::default())).unwrap();
+    assert!(!vtt.contains("an8"), "{vtt}");
+}
+
+/// A WebVTT player takes everything after a `<` for a tag, so the rest of the caption was gone.
+#[test]
+fn a_subrip_bracket_that_is_no_tag_does_not_swallow_the_webvtt_caption() {
+    let doc = parse(b"1\n00:00:01,000 --> 00:00:03,000\nI <3 <i>you</i> & 1 < 2, a <b\n", Format::Srt).unwrap();
+    let vtt = String::from_utf8(write(&doc, Format::WebVtt, WriteOptions::default())).unwrap();
+    assert!(vtt.contains("I &lt;3 <i>you</i> & 1 &lt; 2, a &lt;b\n"), "{vtt}");
 }
 
 #[test]

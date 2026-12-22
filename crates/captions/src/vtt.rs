@@ -166,6 +166,32 @@ pub fn parse(text: &str) -> Result<Document> {
     Ok(doc)
 }
 
+/// Cue text as WebVTT shows it: without SSA override blocks, and with a `<` that starts no tag as
+/// `&lt;`, since a player would take all text after it for a tag's name ("I <3 you").
+fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let last_end = text.rfind('>').unwrap_or(0);
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let at = text.len() - rest.len();
+        if let Some(len) = crate::text::override_block(rest) {
+            rest = rest.get(len..).unwrap_or("");
+            continue;
+        }
+        let after = rest.get(c.len_utf8()..).unwrap_or("");
+        let tag = || {
+            at < last_end && after.starts_with(|n: char| n.is_ascii_alphabetic() || matches!(n, '/' | '.')) || crate::text::webvtt_tag(rest).is_some()
+        };
+        if c == '<' && !tag() {
+            out.push_str("&lt;");
+        } else {
+            out.push(c);
+        }
+        rest = after;
+    }
+    out
+}
+
 pub fn write(doc: &Document) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for b in &doc.blocks {
@@ -194,7 +220,7 @@ pub fn write(doc: &Document) -> String {
             let name = s.replace('>', "\u{203a}").replace(['\r', '\n'], " ");
             text.push_str(&format!("<v {name}{}>", if name.ends_with('-') { " " } else { "" }));
         }
-        text.push_str(&c.text);
+        text.push_str(&shown(&c.text));
         for l in text.lines().filter(|l| !l.trim().is_empty()) {
             out.push_str(&escape_text(l));
             out.push('\n');
