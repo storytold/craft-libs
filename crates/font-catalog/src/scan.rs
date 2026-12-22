@@ -203,6 +203,10 @@ const MAX_AXES: usize = 64;
 const MAX_INSTANCES: usize = 512;
 /// The most faces read from a (possibly damaged) collection.
 pub(crate) const MAX_FACES: u32 = 256;
+/// The most faces one file may give the catalog, instances of variable fonts included: a collection
+/// repeating one offset, or many named instances on each face, cannot multiply a small file's
+/// metadata into more entries than this.
+pub(crate) const MAX_FILE_FACES: usize = 8192;
 /// The largest table the scan reads.
 const MAX_TABLE: u32 = 1 << 20;
 
@@ -675,7 +679,15 @@ pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, sourc
 pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source, color_bitmaps: bool) -> Vec<Face> {
     use skrifa::bitmap::{BitmapFormat, BitmapStrikes};
 
+    // A collection that lists one offset again is read once.
+    let mut seen = std::collections::HashSet::new();
+    let is_collection = data.starts_with(b"ttcf");
     (0..face_count(data).min(max_faces))
+        .filter(|i| {
+            let at = 12 + 4 * *i as usize;
+            let offset = data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+            !is_collection || offset.is_none_or(|o| seen.insert(o))
+        })
         .filter_map(|i| Some((i, skrifa::FontRef::from_index(data, i).ok()?)))
         .filter_map(|(i, f)| {
             let kind = Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some()).or_else(|| {
@@ -691,6 +703,7 @@ pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: O
             Some((i, kind, f))
         })
         .flat_map(|(i, outlines, f)| font_faces(&f, outlines, i, path, source))
+        .take(MAX_FILE_FACES)
         .collect()
 }
 
@@ -785,8 +798,11 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
     } else {
         vec![0]
     };
+    // A collection that lists one offset again is read once.
+    let mut seen = std::collections::HashSet::new();
     (0u32..)
         .zip(starts)
+        .filter(|(_, start)| seen.insert(*start))
         .filter_map(|(index, start)| {
             let dir = read_at(start.into(), 12)?;
             let tables = usize::from(u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?));
@@ -813,6 +829,7 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source))
         })
         .flatten()
+        .take(MAX_FILE_FACES)
         .map(|mut face| {
             face.info.file_bytes = Some(file_len);
             face
