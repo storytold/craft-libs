@@ -390,6 +390,24 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
     }
 }
 
+/// The plain wheel over the zoom bar zooms the view, in or out by the turn, and scrolls no time; Shift+wheel over it
+/// still scrolls time.
+#[trial]
+fn the_wheel_over_the_bar_zooms() {
+    let mut rig = thumb_rig();
+    let over_bar = rig.bar().center();
+    let before = rig.shown();
+    rig.turn(over_bar, 12.0, Modifiers::NONE);
+    let zoomed_in = rig.shown();
+    assert!(zoomed_in.points_per_second > before.points_per_second, "a turn up over the bar zooms in: {before:?} to {zoomed_in:?}");
+    rig.turn(over_bar, -12.0, Modifiers::NONE);
+    rig.turn(over_bar, -12.0, Modifiers::NONE);
+    assert!(rig.shown().points_per_second < zoomed_in.points_per_second, "a turn down zooms out");
+    let zoom = rig.shown().points_per_second;
+    rig.turn(over_bar, -12.0, Modifiers::SHIFT);
+    assert_eq!(rig.shown().points_per_second, zoom, "Shift+wheel over the bar does not zoom");
+}
+
 /// Whether `icon` is a sideways resize cursor.
 fn resizes(icon: CursorIcon) -> bool {
     matches!(icon, CursorIcon::ResizeHorizontal | CursorIcon::ResizeColumn | CursorIcon::ResizeEast | CursorIcon::ResizeWest)
