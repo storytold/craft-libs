@@ -2,9 +2,9 @@
 //! Table, Matte, Convert to sRGB, Metadata and Image Size.
 
 use super::{
-    ColorTable, ColorTableEdit, ColorTableEvent, Dither, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
-    PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias, WebDocument,
-    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, percent_of,
+    ColorTable, ColorTableEdit, ColorTableEvent, Dither, LEAST_PERCENT, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope,
+    OptimizeStart, PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias,
+    WebDocument, WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, shown_percent, web_size_at,
 };
 use crate::runtime::requests::ColorRequest;
 
@@ -18,7 +18,7 @@ use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use super::model::set_pixels;
 use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
-use crate::patterns::form_dialogs::{LinkedSize, Resample, resize_from_scale};
+use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::patterns::presets::{
     NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource,
 };
@@ -61,8 +61,6 @@ const QUALITY: RangeInclusive<f64> = 0.0..=100.0;
 const COLORS: RangeInclusive<f64> = 2.0..=256.0;
 /// The range of the Desired File Size, in K.
 const DESIRED_K: RangeInclusive<f64> = 1.0..=100_000.0;
-/// The least the Percent row takes.
-const LEAST_PERCENT: f64 = 1.0;
 /// Opaque alpha of the matte colour.
 const OPAQUE: u8 = 255;
 /// The spacing of the web-safe palette's channel values.
@@ -692,14 +690,13 @@ fn size_section(
             }
         });
         row(ui, &words.percent, "percent", |ui| {
-            let percent = percent_of(link.pixels(), link.original());
+            let percent = shown_percent(options, link.pixels(), link.original());
             let field = NumberField::new(words.percent.clone(), Bind::given(Some(percent)))
                 .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), 2))
                 .range(LEAST_PERCENT..=MAX_PERCENT);
-            if let Some(v) = field.show(ui).edit.value().cloned().flatten()
-                && let Ok(size) = resize_from_scale(link.original(), v)
-            {
-                set_pixels(link, size);
+            if let Some(v) = field.show(ui).edit.value().cloned().flatten() {
+                let v = if v.is_finite() { v.clamp(LEAST_PERCENT, MAX_PERCENT) } else { percent };
+                set_pixels(link, web_size_at(link.original(), v));
                 options.percent = v;
                 options.size = None;
             }

@@ -82,10 +82,9 @@ fn finite_pixels(value: f64) -> Result<f64, SizeError> {
     if value.is_finite() && (1.0..=MAX_DOCUMENT_SIDE).contains(&value) { Ok(value.round()) } else { Err(SizeError::Pixels) }
 }
 
-/// Whole pixels from `pixels`, at least one and at most the engine's limit; `fallback` for a value that is not a
-/// number.
-fn clamp_pixels(pixels: f64, fallback: u32) -> u32 {
-    if pixels.is_finite() { pixels.round().clamp(1.0, MAX_DOCUMENT_SIDE) as u32 } else { fallback }
+/// Whole pixels from `pixels`, at least one and at most `max_side`; `fallback` for a value that is not a number.
+fn clamp_pixels(pixels: f64, max_side: f64, fallback: u32) -> u32 {
+    if pixels.is_finite() { pixels.round().clamp(1.0, max_side) as u32 } else { fallback }
 }
 
 /// Which side of the size a field edits.
@@ -172,6 +171,10 @@ pub struct LinkedSize {
     multiple_sides_edited: bool,
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
+    /// The greatest side the fields take, in pixels.
+    max_side: f64,
+    /// Whether linked sides are made smaller together when the scaled one would pass `max_side`.
+    fits_linked: bool,
 }
 
 impl LinkedSize {
@@ -239,7 +242,31 @@ impl LinkedSize {
             edited_side: None,
             multiple_sides_edited: false,
             paper: None,
+            max_side: MAX_DOCUMENT_SIDE,
+            fits_linked: false,
         }
+    }
+
+    /// The greatest side the width and height take, in pixels: [`MAX_DOCUMENT_SIDE`] unless a dialog has a lower
+    /// limit of its own (Save for Web stops at 8192). Rounded and held to 1 to [`MAX_DOCUMENT_SIDE`]; a value that is
+    /// not a number keeps the limit. It bounds the ranges and the sizes typed from now on; an opening size above it
+    /// stays until the dialog sets a size.
+    ///
+    /// With a limit set here, linked sides keep their proportions at it: when a typed side would scale the other
+    /// past the limit, the other stops at the limit and the typed side is made smaller to match. Without one, each
+    /// side is clamped to [`MAX_DOCUMENT_SIDE`] on its own, as before.
+    #[must_use]
+    pub fn max_side(mut self, pixels: f64) -> Self {
+        if pixels.is_finite() {
+            self.max_side = pixels.round().clamp(1.0, MAX_DOCUMENT_SIDE);
+            self.fits_linked = true;
+        }
+        self
+    }
+
+    /// The greatest side the width and height take, in pixels.
+    pub fn side_limit(&self) -> f64 {
+        self.max_side
     }
 
     /// The paper, `[width, height]` in inches, that the pixel size was rounded from (an ISO page given in
@@ -479,7 +506,7 @@ impl LinkedSize {
     }
 
     /// The values the width field takes, in the current unit: from one pixel (the whole change, in a relative size)
-    /// to the engine's limit.
+    /// to the [side limit](Self::side_limit).
     pub fn width_range(&self) -> RangeInclusive<f64> {
         self.range(Side::Width)
     }
@@ -521,8 +548,8 @@ impl LinkedSize {
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
             let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
             let (width, height) = (pixels(Side::Width), pixels(Side::Height));
-            self.current.width = clamp_pixels(width, self.current.width);
-            self.current.height = clamp_pixels(height, self.current.height);
+            self.current.width = clamp_pixels(width, self.max_side, self.current.width);
+            self.current.height = clamp_pixels(height, self.max_side, self.current.height);
         }
         self.ppi = ppi;
     }
@@ -537,13 +564,13 @@ impl LinkedSize {
             if is_pixel_unit(self.side_unit(side)) {
                 // The field holds a delta. Bound the resulting size, using the opening side as the percent basis.
                 let min = self.unit_value(side, 1.0 - original, original, true);
-                let max = self.unit_value(side, MAX_DOCUMENT_SIDE - original, original, true);
+                let max = self.unit_value(side, self.max_side - original, original, true);
                 return min..=max;
             }
-            let limit = self.unit_value(side, MAX_DOCUMENT_SIDE, original, true);
+            let limit = self.unit_value(side, self.max_side, original, true);
             -limit..=limit
         } else {
-            let limit = self.unit_value(side, MAX_DOCUMENT_SIDE, original, false);
+            let limit = self.unit_value(side, self.max_side, original, false);
             self.unit_value(side, 1.0, original, false).min(self.shown(side))..=limit
         }
     }
@@ -637,6 +664,8 @@ impl LinkedSize {
 
     /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side
     /// came out as scaled: `false` when it was clamped to the limits, so the typed side no longer describes the size.
+    /// Under a dialog's own limit ([`max_side`](Self::max_side)) a scaled side over it stops there and the typed side
+    /// is worked back from it, so the proportions stay.
     ///
     /// A side typed as a `percent` makes the other that percentage of its opening size too, computed as a recorded
     /// percentage replays (opening size x percent / 100), not from the typed side's rounded pixels (PhotoCraft
@@ -644,26 +673,38 @@ impl LinkedSize {
     fn scale(&mut self, side: Side, pixels: f64, percent: Option<f64>) -> bool {
         let (original_width, original_height) = (f64::from(self.original.width.max(1)), f64::from(self.original.height.max(1)));
         let together = self.sides_scale_together();
-        let percent = percent.filter(|_| (1.0..=MAX_DOCUMENT_SIDE).contains(&pixels.round()));
+        let max_side = self.max_side;
+        let percent = percent.filter(|_| (1.0..=max_side).contains(&pixels.round()));
         let other = |rounded: u32, from: f64, to: f64| percent.map_or(f64::from(rounded) * to / from, |percent| to * percent / 100.0);
         let scaled = match side {
             Side::Width => {
-                self.current.width = clamp_pixels(pixels, self.current.width);
+                self.current.width = clamp_pixels(pixels, max_side, self.current.width);
                 let scaled = other(self.current.width, original_width, original_height);
                 if together {
-                    self.current.height = clamp_pixels(scaled, self.current.height);
+                    self.current.height = clamp_pixels(scaled, max_side, self.current.height);
                 }
                 scaled
             }
             Side::Height => {
-                self.current.height = clamp_pixels(pixels, self.current.height);
+                self.current.height = clamp_pixels(pixels, max_side, self.current.height);
                 let scaled = other(self.current.height, original_height, original_width);
                 if together {
-                    self.current.width = clamp_pixels(scaled, self.current.width);
+                    self.current.width = clamp_pixels(scaled, max_side, self.current.width);
                 }
                 scaled
             }
         };
-        !together || (1.0..=MAX_DOCUMENT_SIDE).contains(&scaled.round())
+        if together && self.fits_linked && scaled.round() > max_side {
+            let (typed_original, other_original) = match side {
+                Side::Width => (original_width, original_height),
+                Side::Height => (original_height, original_width),
+            };
+            let typed = clamp_pixels(max_side * typed_original / other_original, max_side, pixels_along(self.current, side) as u32);
+            self.current = match side {
+                Side::Width => PixelSize::new(typed, max_side as u32),
+                Side::Height => PixelSize::new(max_side as u32, typed),
+            };
+        }
+        !together || (1.0..=max_side).contains(&scaled.round())
     }
 }

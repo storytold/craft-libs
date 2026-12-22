@@ -411,3 +411,27 @@ fn a_paper_size_shows_exactly_while_its_pixels_stand() {
     let stray = LinkedSize::new(PixelSize::new(3000, 4000)).opening_resolution(300.0).paper(Some(a3));
     assert_eq!(stray.paper_size(), None, "pixels that do not round from the paper ignore it");
 }
+
+/// A dialog's own side limit bounds the fields and the sizes typed, the other side still in proportion; without one
+/// the fields keep the engine's 300,000 pixels (photocraft#26477: Save for Web stops at 8192, Image Size does not).
+#[trial]
+fn a_side_limit_bounds_the_fields_and_the_default_keeps_the_engines() {
+    let mut open = document();
+    open.set_width(9000.0);
+    assert_eq!(pixels(&open), (9000, 6000), "without a limit of its own a side passes 8192");
+    assert!(*open.width_range().end() > 9000.0);
+
+    let mut limited = document().max_side(8192.0);
+    assert!(*limited.width_range().end() < 9000.0);
+    assert!(*limited.height_range().end() < 9000.0);
+    limited.set_width(9000.0);
+    let (width, height) = pixels(&limited);
+    assert_eq!(width, 8192, "the typed side stops at the limit");
+    assert!(height < width && height > 1, "the other side follows in proportion: {height}");
+    // 20,000 high would make the 1200 x 800 document 30,000 wide: the width stops at the limit and the height is
+    // made smaller with it, so the 3:2 proportions stay.
+    limited.set_height(20_000.0);
+    let (width, height) = pixels(&limited);
+    assert_eq!(width, 8192, "the scaled side stops at the limit");
+    assert!((i64::from(width) * 2 - i64::from(height) * 3).abs() <= 3, "the typed side keeps the proportions: {width} x {height}");
+}

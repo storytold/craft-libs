@@ -8,12 +8,11 @@ use super::model::{
 };
 use super::options::apply_preset;
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
-    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, LEAST_PERCENT, MAX_PERCENT, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS,
+    WebInput, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent, web_link,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
-use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
@@ -443,6 +442,8 @@ impl StackDialog for HostedSaveForWeb {
         let size = self.options.output_size(self.size);
         map.insert("width".into(), size.width.into());
         map.insert("height".into(), size.height.into());
+        // The percent the Percent row shows: a size set by percent is written at the percent that fits the side limit.
+        map.insert("percent".into(), shown_percent(&self.options, size, self.size).into());
         map.insert("__constrain".into(), self.options.constrain_proportions.into());
         map.insert("view".to_owned(), serde_json::to_value(self.view).ok()?);
         map.insert("frame".to_owned(), Value::from(self.frame));
@@ -558,7 +559,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             "width" | "height" => {
                 let pixels = value.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 if field == "width" {
                     link.set_width(pixels);
@@ -570,13 +571,15 @@ impl StackDialog for HostedSaveForWeb {
             }
             "__constrain" => {
                 let constrain = value.as_bool().ok_or_else(rejected)?;
-                let mut link = LinkedSize::new(self.size);
+                let mut link = web_link(self.size);
                 self.options.apply_size(&mut link);
                 self.options.constrain(&mut link, constrain);
                 Ok(())
             }
             "percent" => {
                 set_serde_field(&mut self.options, field, value.clone())?;
+                // Held to the Percent row's range, as a typed percent is.
+                self.options.percent = self.options.percent.clamp(LEAST_PERCENT, MAX_PERCENT);
                 self.options.size = None;
                 Ok(())
             }
