@@ -4,12 +4,13 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
-use super::trailing::{TrailingFace, TrailingItem, accent_run, cell_key, disabled_run, field_key, trailing_run};
+use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook, ThumbTarget};
 use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
+use crate::display::lamp::lamp_face_unlit;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
@@ -20,9 +21,8 @@ use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
     /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus,
-    /// while the menu it opens is open, or while it is a toggle that is `on`. A part that does not show is neither
-    /// painted nor exposed, and a part `parts` did not declare this pass never shows: a heading or a spacer declares
-    /// none, and a slot placed only at paint has no part to paint a face for.
+    /// while the menu it opens is open, or while it is a toggle that is `on`. A declared part can be
+    /// accessible before hover. Headings and spacers declare no such parts.
     pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, on: bool, selected: bool, menu_open: bool) -> bool {
         if cx.part_if_declared(key).is_none() {
             return false;
@@ -52,7 +52,8 @@ impl ListRow<'_> {
                         icon.color.get_or_insert(ink);
                         ui.draw().icon(shape, &icon);
                     } else {
-                        let run = if *accent { accent_run(text, *strong).color(cx.style.accent_text) } else { trailing_run(text, *strong) };
+                        let ink = if *accent { cx.style.accent_text } else { cx.resolve(&cx.style.cell_muted.color) };
+                        let run = trailing_run(text, *strong).color(ink);
                         ui.draw().text(*slot, &run);
                     }
                 }
@@ -89,11 +90,8 @@ impl ListRow<'_> {
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
                             let part = StateSet::new(if *enabled { State::Rest } else { State::Disabled }, Flags::empty(), StateMix::REST);
-                            let run = match part.resolve(&cx.style.part_text) {
-                                Some(ink) => disabled_run(text).color(ink),
-                                None => trailing_run(text, true),
-                            };
-                            ui.draw().text(*slot, &run);
+                            let ink = part.resolve(&cx.style.part_text).unwrap_or_else(|| cx.resolve(&cx.style.cell_muted.color));
+                            ui.draw().text(*slot, &trailing_run(text, true).color(ink));
                         }
                         TrailingFace::Toggle { icon, on_icon, on } => {
                             let mut button = ToggleButton::new(name.clone(), Bind::given(*on)).icon(icon.clone()).icon_only().enabled(*enabled);
@@ -125,6 +123,7 @@ impl ListRow<'_> {
                     };
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
+                ToggleFace::Lamp => toggle_lamp(&ui.draw(), cx, part, Rect::from_center_size(cell.center(), Vec2::splat(icon)), toggle.state),
                 ToggleFace::Icons { on, off } => {
                     if toggle.outlined_off && toggle.state == ToggleState::Off {
                         let ink = if self.toggle_closed(toggle) {
@@ -625,6 +624,19 @@ fn glyph_ink(cx: &Cx<'_, ListRow<'_>>, part: PartRef, on: bool) -> StyleColor {
     let (row, cell) = (cx.state(), cx.part_state(part));
     let look = if on { &cx.style.toggle } else { &cx.style.toggle_off };
     StateSet::new(cell.state, row.flags, StateMix::new(cell.t.hover, cell.t.press, row.t.on)).resolve(&look.color)
+}
+
+/// A lamp toggle cell's face in `face`: lit while on, half lit while mixed, unlit while off, in the accent, with the
+/// hover and press of its own part as the other faces have them.
+fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState) {
+    let level = match state {
+        ToggleState::On => 1.0,
+        ToggleState::Mixed => 0.5,
+        ToggleState::Off => 0.0,
+    };
+    let cell = cx.part_state(part);
+    let mark = (cx.resolved.enabled && !cell.is_disabled() && state == ToggleState::Off).then_some(cx.style.lamp_mark);
+    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, cell.t, mark);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.
