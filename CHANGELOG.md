@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ipc: a media file replaced by a FIFO
+
+- `payload::missing_media` does not wait when a media file is replaced by a FIFO between its check and its open. A
+  connected peer could hold the server's connection threads that way.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

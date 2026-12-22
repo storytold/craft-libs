@@ -80,9 +80,10 @@ pub fn check_peer_path(path: &str, what: &str) -> Result<(), LinkError> {
 ///
 /// A file is usable when it is a regular file (after symlinks) and opens for reading. A missing
 /// file, a directory, a FIFO, a device and a file without read access all give the same answer, so
-/// the reply says nothing beyond "this path from your payload does not work". The probe never opens
-/// anything that is not a regular file, so a FIFO cannot hold the connection thread. Only paths the
-/// payload itself names are probed, and at most [`MAX_MEDIA_REFS`] of them.
+/// the reply says nothing beyond "this path from your payload does not work". The probe does not wait
+/// for a FIFO's writer, even when the file is replaced by a FIFO while it is probed, so a FIFO
+/// cannot hold the connection thread. Only paths the payload itself names are probed, and at most
+/// [`MAX_MEDIA_REFS`] of them.
 ///
 /// Empty when every file works, when `data` is not JSON (the app reports that), and for references
 /// that are not an absolute path or a `file://` URL: they have no base here to resolve against.
@@ -97,7 +98,10 @@ pub fn missing_media(data: &str) -> Result<Vec<String>, LinkError> {
 
 fn media_usable(path: &str) -> bool {
     let path = std::path::Path::new(path);
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) && std::fs::File::open(path).is_ok()
+    let regular = |meta: std::io::Result<std::fs::Metadata>| meta.is_ok_and(|meta| meta.is_file());
+    // The first check keeps a device from being opened. The peer can replace the file after it, so
+    // the open does not wait and the handle is checked again.
+    regular(std::fs::metadata(path)) && crate::fsopen::open_read(path, true).is_ok_and(|file| regular(file.metadata()))
 }
 
 struct Walk {
