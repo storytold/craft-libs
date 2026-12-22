@@ -123,8 +123,8 @@ struct LabelPressed(Option<(usize, f64)>);
 ///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). The
 ///   second press of a double click on the label is left to the `Pasteboard`'s name beneath (its rename). A
 ///   click on a selected board's label reports `Select` as well, on its release: an app may show a board as selected for
-///   a layer inside it, and the click picks the board itself. The active board's eight handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag;
-///   Alt about the centre).
+///   a layer inside it, and the click picks the board itself. The active board's eight handles resize it (Shift on a
+///   corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
