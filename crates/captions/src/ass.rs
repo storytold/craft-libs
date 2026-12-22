@@ -4,7 +4,8 @@
 //! v4 differ in the first field only), each `Dialogue:` line becomes a cue; `Comment:` lines and
 //! the other sections are skipped. A cue gets the `Name` field as its speaker. The text keeps what
 //! the neutral model can show: `\N` and `\n` become a line break and a space, `\h` a no-break
-//! space, and the override tags `\i`, `\b` and `\u` become `<i>`, `<b>` and `<u>`. Every other
+//! space, and the override tags `\i`, `\b` and `\u` become `<i>`, `<b>` and `<u>`, until a `\r` or a
+//! tag without a value goes back to the line's style. Every other
 //! override tag (colours, fonts, positions, karaoke, animation) is dropped, and a line that draws
 //! vector shapes (`\p1`) is skipped with a warning.
 //!
@@ -48,6 +49,17 @@ fn format_time(t: Tick) -> String {
     format!("{h}:{m:02}:{s:02}.{c:02}")
 }
 
+/// Whether `\i`, `\b` or `\u` (`letter`) with `val` turns its style on. Without a value the tag goes back to the
+/// line's style. `\b` also takes a font weight, where 400 is normal.
+fn is_on(letter: char, val: &str) -> bool {
+    /// The weight from which text counts as bold: semi-bold.
+    const BOLD: u32 = 600;
+    match val.parse::<u32>() {
+        Ok(weight) if letter == 'b' && weight > 1 => weight >= BOLD,
+        value => value == Ok(1),
+    }
+}
+
 /// The Text field of a Dialogue line as cue text; `None` when the line draws shapes.
 fn convert_text(raw: &str) -> Option<String> {
     let mut out = String::new();
@@ -78,9 +90,15 @@ fn convert_text(raw: &str) -> Option<String> {
                     let tag = tag.trim_end();
                     let (name, val) = tag.split_at(tag.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(tag.len()));
                     match name {
+                        // Back to the line's style, which the cue's text is taken to have.
+                        _ if name.starts_with('r') => {
+                            for o in open.drain(..).rev() {
+                                out.push_str(&format!("</{o}>"));
+                            }
+                        }
                         "i" | "b" | "u" => {
                             let letter = name.chars().next().unwrap_or('i');
-                            let on = val.trim() != "0";
+                            let on = is_on(letter, val.trim());
                             if on && !open.contains(&letter) {
                                 open.push(letter);
                                 out.push_str(&format!("<{letter}>"));

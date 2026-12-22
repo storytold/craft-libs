@@ -140,3 +140,18 @@ fn carriage_returns_cannot_create_dialogue_records() {
     assert_eq!(back.cues[0].text, "first\nsecond\nthird");
     assert_eq!(back.cues[0].speaker.as_deref(), Some("Ann Other"));
 }
+
+/// A reset, a tag without a value and a normal font weight end a style, so it doesn't run on to the end of the cue.
+#[test]
+fn styles_end_where_the_line_goes_back_to_its_own() {
+    let text = |line: &str| {
+        let file = format!(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{line}\n"
+        );
+        parse(file.as_bytes(), Format::Ass).unwrap().cues[0].text.clone()
+    };
+    for reset in ["\\r", "\\rDefault", "\\i0\\b0", "\\i\\b", "\\i0\\b400"] {
+        assert_eq!(text(&format!("{{\\b1\\i1}}Loud{{{reset}}} and plain")), "<b><i>Loud</i></b> and plain", "{reset}");
+    }
+    assert_eq!(text("{\\b700}Loud{\\b0}"), "<b>Loud</b>");
+}

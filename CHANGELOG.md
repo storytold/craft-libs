@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-captions: italic, bold and underline in an ASS line end at a reset
+
+- The ASS reader ends the open styles at `\r`, and one style at `\i`, `\b` or `\u` without a value. The style ran on to the
+  end of the caption, or was turned on. `\b400`, the normal font weight, no longer reads as bold.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
