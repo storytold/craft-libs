@@ -280,7 +280,9 @@ fn fit_on_screen_shows_the_fit_area_around_the_centred_document() {
             assert!(start.rect.contains(view.to_screen(corner)), "{area:?}: {corner:?} shows");
         }
     }
-    assert_eq!(fitted(ViewTarget::new(size).fit_area(Rect::new(100.0, 100.0, 400.0, 300.0))), plain, "an area inside the document");
+    for ignored in [Rect::new(100.0, 100.0, 400.0, 300.0), Rect::new(f64::NAN, 0.0, 2400.0, 1500.0), Rect::new(0.0, 0.0, f64::INFINITY, 1500.0)] {
+        assert_eq!(fitted(ViewTarget::new(size).fit_area(ignored)), plain, "{ignored:?}: inside the document, or not finite");
+    }
 }
 
 #[trial]

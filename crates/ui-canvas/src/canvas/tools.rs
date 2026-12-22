@@ -346,10 +346,11 @@ impl ViewTarget {
 
     /// An area Fit on Screen shows along with the document, in document units: a box whose handles lie outside the
     /// document. The document stays centred, so the fit zooms out until the area shows around it. The scroll limits and
-    /// the other commands ignore it, and so does a document with no edges. An area that is not finite is ignored.
+    /// the other commands ignore it, and so does a document with no edges. The zoom stays in the document's range, so an
+    /// area very large next to a tiny document can reach past the view. An area that is not finite is ignored.
     #[must_use]
     pub fn fit_area(mut self, area: Rect) -> Self {
-        self.fit_area = Some(area.abs()).filter(|area| area.is_finite());
+        self.fit_area = Some(area).filter(|area| area.is_finite()).map(|area| area.abs());
         self
     }
 
