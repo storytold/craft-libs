@@ -499,9 +499,9 @@ fn character_formatting_is_read() {
 
 #[test]
 fn unseen_operand_values_are_left_unread() {
-    // Underline 3 and "multiple" line spacing were never seen in a real file, so they aren't
+    // Underline 6 and "multiple" line spacing were never seen in a real file, so they aren't
     // guessed at.
-    let runs: &[(u32, u32, &[u8])] = &[(0, 3, &[0x5E, 0x03])];
+    let runs: &[(u32, u32, &[u8])] = &[(0, 3, &[0x5E, 0x06])];
     let paras: &[(u32, u32, &[u8])] = &[(0, 3, &[0x14, 0xF0, 0x00, 0x01, 0x00])];
     let doc = read(&word6_file(&Doc6 { text: b"Hi\r", runs, paras, ..Default::default() })).expect("opens");
     let p = first_para(&doc);
@@ -754,4 +754,46 @@ proptest! {
         let w = full_stream();
         let _ = read(&cfb_file(&[("WordDocument", &w[..n.min(w.len())])]));
     }
+}
+
+#[test]
+fn character_effects_spacing_and_kerning_are_read() {
+    use craft_wordmodel::props::{Underline, VertAlign};
+    let runs: &[(u32, u32, &[u8])] = &[
+        (0, 1, &[0x57, 0x01, 0x5C, 0x01]),
+        (1, 2, &[0x5E, 0x02]),
+        (2, 3, &[0x5E, 0x03]),
+        (3, 4, &[0x5E, 0x04]),
+        (4, 5, &[0x68, 0x01]),
+        (5, 6, &[0x68, 0x02]),
+        (6, 7, &[0x60, 0xD8, 0xFF, 0x6B, 0x24, 0x00]),
+        (7, 9, &[]),
+    ];
+    let doc = read(&word6_file(&Doc6 { text: b"abcdefgh\r", runs, ..Default::default() })).expect("opens");
+    let p = first_para(&doc);
+    let c = |i| p.props_of_char(i);
+    assert_eq!((c(0).strike, c(0).hidden), (Some(true), Some(true)));
+    assert_eq!([c(1), c(2), c(3)].map(|c| c.underline), [Some(Underline::Words), Some(Underline::Double), Some(Underline::Dotted)]);
+    assert_eq!([c(4), c(5)].map(|c| c.vert_align), [Some(VertAlign::Superscript), Some(VertAlign::Subscript)]);
+    assert_eq!((c(6).spacing, c(6).kern), (Some(-2.0), Some(18.0)));
+    assert_eq!(*c(7), Default::default());
+}
+
+#[test]
+fn page_breaks_spacing_and_tab_stops_are_read() {
+    // Each is followed by a right indent, which is lost when the one before is not framed.
+    let paras: &[(u32, u32, &[u8])] = &[
+        (0, 2, &[0x07, 0x01, 0x09, 0x01, 0x10, 0x68, 0x01]),
+        (2, 4, &[0x15, 0xF0, 0x00, 0x16, 0x78, 0x00, 0x10, 0x68, 0x01]),
+        // No stops removed, two added: 36 pt left, 72 pt right with a dot leader.
+        (4, 6, &[0x0F, 0x08, 0x00, 0x02, 0xD0, 0x02, 0xA0, 0x05, 0x00, 0x0A, 0x10, 0x68, 0x01]),
+    ];
+    let doc = read(&word6_file(&Doc6 { text: b"A\rB\rC\r", paras, ..Default::default() })).expect("opens");
+    let p: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).map(|p| &p.props).collect();
+    assert_eq!((p[0].keep_lines, p[0].page_break_before), (Some(true), Some(true)));
+    assert_eq!((p[1].space_before, p[1].space_after), (Some(12.0), Some(6.0)));
+    let stops: Vec<_> = p[2].tabs.iter().flatten().map(|t| (t.pos, t.align, t.leader)).collect();
+    use craft_wordmodel::props::{TabAlign, TabLeader};
+    assert_eq!(stops, [(36.0, TabAlign::Left, TabLeader::None), (72.0, TabAlign::Right, TabLeader::Dot)]);
+    assert!(p.iter().all(|p| p.indent_right == Some(18.0)));
 }

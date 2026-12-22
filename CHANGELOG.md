@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: more formatting of Word 6.0/95 files
+
+- Opening a Word 6.0 or Word 95 `.doc` keeps space before and after paragraphs, tab stops, page breaks before a paragraph, lines kept together, superscript and subscript, strikethrough, hidden text, character spacing, kerning, and the words-only, double and dotted underlines.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
