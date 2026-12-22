@@ -82,6 +82,10 @@ impl Document {
         let current = self.media_index.len == self.media.len();
         self.media.insert(key.clone(), bytes);
         self.svg_pictures.insert(key.clone(), svg.to_string());
+        // The fallback's bytes are the raster's, read from the same part.
+        if let Some(part) = self.missing_pictures.media_parts.get(raster).cloned() {
+            self.missing_pictures.media_parts.insert(key.clone(), part);
+        }
         if current {
             self.media_index.len = self.media.len();
         }

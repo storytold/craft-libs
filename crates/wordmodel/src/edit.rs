@@ -1060,6 +1060,14 @@ impl Document {
             let ours = adopted.entry(Arc::as_ptr(data)).or_insert_with(|| self.add_media(data.to_vec(), ext));
             media.insert(key.clone(), ours.clone());
         }
+        // A fallback keeps its vector here, under a key of its own on our copy of its raster:
+        // the vector that came along is still that picture's, not bytes nothing shows.
+        for (fallback, vector) in &src.svg_pictures {
+            let (Some(raster), Some(vector)) = (media.get(fallback), media.get(vector)) else { continue };
+            if let Some(ours) = self.add_svg_picture(&raster.clone(), &vector.clone()) {
+                media.insert(fallback.clone(), ours);
+            }
+        }
         let next_abs = self.numbering.abstracts.iter().map(|a| a.id.saturating_add(1)).max().unwrap_or(0);
         let mut abs_map = BTreeMap::new();
         for (i, a) in src.numbering.abstracts.iter().enumerate() {
