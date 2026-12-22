@@ -233,15 +233,23 @@ impl Work {
         self.generation() != generation
     }
 
-    /// Hands `started` to the link, or stops it when the link is past `generation`; whether it was
-    /// handed over.
-    fn hand_over(&self, generation: u64, started: Started) -> bool {
+    /// Starts a server with `listen` and hands it to the link. A [`Self::cancel`] waits meanwhile, so it
+    /// returns the server or comes before any listens. `None`: the link is past `generation`, and `listen` did not run.
+    fn hand_over<E>(&self, generation: u64, listen: impl FnOnce() -> Result<Started, E>) -> Option<Result<(), E>> {
         let mut handover = lock(&self.handover);
         if handover.generation != generation {
-            return false;
+            return None;
         }
-        handover.started = Some(started);
-        true
+        Some(listen().map(|started| handover.started = Some(started)))
+    }
+
+    /// Takes the server back from the link and has `stop` stop it. A [`Self::cancel`] waits meanwhile, so
+    /// the port is free when it returns nothing.
+    fn withdraw(&self, stop: impl FnOnce(Started)) {
+        let mut handover = lock(&self.handover);
+        if let Some(started) = handover.started.take() {
+            stop(started);
+        }
     }
 
     /// The token from the settings folder (created `0600` when missing), the server, then the
@@ -251,15 +259,18 @@ impl Work {
     /// The link has then stopped the server and asked for its connection file's removal, or no
     /// server ever listened.
     fn start(&self, files: &mut Files, start: Start) -> Option<Result<(), LinkProblem>> {
-        self.start_with(files, start, write_connection)
+        self.start_with(files, start, server::listen, write_connection, drop)
     }
 
-    /// [`Self::start`] with `write` in place of [`write_connection`].
+    /// [`Self::start`] with `listen` in place of [`server::listen`], `write` in place of
+    /// [`write_connection`], and `stop` to stop the server of a failed write.
     fn start_with(
         &self,
         files: &mut Files,
         start: Start,
+        listen: impl FnOnce(u16, String, WindowHost) -> std::io::Result<(Receiver<ControlRequest>, Listening)>,
         write: impl FnOnce(&Path, &Connection) -> std::io::Result<()>,
+        stop: impl FnOnce(Started),
     ) -> Option<Result<(), LinkProblem>> {
         let Start { generation, dir, port, port_pref, app, fresh, host, .. } = start;
         if self.is_stale(generation) {
@@ -286,22 +297,19 @@ impl Work {
             },
         };
         files.checked_token = Some(token.clone());
-        // Reading the token can take long, and the link may want something else by now.
-        if self.is_stale(generation) {
-            return None;
-        }
-        let (requests, server) = match server::listen(port, token.clone(), host) {
-            Ok(listening) => listening,
-            Err(e) => return Some(Err(LinkProblem::Listen { port, error: e.to_string() })),
-        };
         let id = LAST_ID.fetch_add(1, Ordering::Relaxed) + 1;
-        let bound = server.addr.port();
-        let connection = Connection::new(bound, token_file, app);
+        let mut bound = port;
         // The link holds the server while the file is written: a folder that doesn't answer must not keep the port of
-        // a server the link stops.
-        if !self.hand_over(generation, Started { id, server, requests, dir: dir.clone(), port_pref }) {
-            return None;
+        // a server the link stops. Reading the token can take long, and the link may want something else by now.
+        let listening = self.hand_over(generation, || {
+            let (requests, server) = listen(port, token.clone(), host)?;
+            bound = server.addr.port();
+            Ok::<_, std::io::Error>(Started { id, server, requests, dir: dir.clone(), port_pref })
+        })?;
+        if let Err(e) = listening {
+            return Some(Err(LinkProblem::Listen { port, error: e.to_string() }));
         }
+        let connection = Connection::new(bound, token_file, app);
         let written = write(&dir, &connection);
         // A write that failed may have put the file in place all the same.
         if written.is_ok() || names_port(&dir, bound) {
@@ -311,9 +319,7 @@ impl Work {
             return None;
         }
         if let Err(e) = written {
-            // Dropped once the handover's lock is free: stopping a server waits for its thread.
-            let unpublished = self.take_started();
-            drop(unpublished);
+            self.withdraw(stop);
             if *last == id {
                 remove_connection(&dir, std::process::id());
             }
@@ -414,6 +420,7 @@ fn names_port(dir: &Path, port: u16) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::net::TcpListener;
+    use std::sync::TryLockError;
 
     use craft_ui::testing::trial;
 
@@ -453,13 +460,53 @@ pub(crate) mod tests {
     fn a_start_canceled_during_its_write_frees_the_port() {
         let dir = tempfile::tempdir().expect("a folder");
         let work = Work::default();
-        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), |dir, connection| {
+        let write = |dir: &Path, connection: &Connection| {
             let started = work.cancel().expect("the link can stop the server during the write");
             drop(started);
             TcpListener::bind(("127.0.0.1", connection.port)).expect("the port is free during the write");
             write_connection(dir, connection)
-        });
+        };
+        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), server::listen, write, drop);
         assert!(result.is_none());
         assert!(work.take_started().is_none());
+    }
+
+    /// Whether a cancel would wait now.
+    fn cancel_waits(work: &Work) -> bool {
+        matches!(work.handover.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    /// Turning agents off while a start takes its port waits until the link can stop that server.
+    #[trial]
+    fn a_cancel_waits_for_a_server_that_starts_to_listen() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let work = Work::default();
+        let listen = |port, token, host| {
+            let listening = server::listen(port, token, host);
+            assert!(cancel_waits(&work), "a cancel missed the server that listens");
+            listening
+        };
+        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), listen, write_connection, drop);
+        assert_eq!(result, Some(Ok(())));
+        let port = work.cancel().expect("the cancel returns the server").server.addr.port();
+        TcpListener::bind(("127.0.0.1", port)).expect("the port is free after the cancel");
+    }
+
+    /// Turning agents off while a start whose write failed stops its server waits until the port is free.
+    #[trial]
+    fn a_cancel_waits_for_a_server_that_a_failed_write_stops() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let work = Work::default();
+        let mut stopped = false;
+        let stop = |started: Started| {
+            drop(started);
+            assert!(cancel_waits(&work), "a cancel returned before the server stopped");
+            stopped = true;
+        };
+        let write = |_: &Path, _: &Connection| Err(std::io::Error::other("the folder is full"));
+        let result = work.start_with(&mut Files::default(), start(&work, dir.path()), server::listen, write, stop);
+        assert_eq!(result, Some(Err(LinkProblem::Publish("the folder is full".to_owned()))));
+        assert!(stopped, "the failed write left the server running");
+        assert!(work.cancel().is_none());
     }
 }
