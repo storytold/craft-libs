@@ -238,6 +238,15 @@ fn the_driver_kind_follows_the_ppd_and_the_queues_own_description() {
     assert_eq!(nickname.model.as_deref(), Some("Stub Laser 100 PS"), "the nickname stands in for a missing model name");
     let written = ppd_driver("*PPD-Adobe: \"4.3\"\n*PCFileName: \"ippeve.ppd\"\n*ModelName: \"Stub Jet\"\n");
     assert_eq!((written.kind, written.model.as_deref()), (DriverKind::Driverless, Some("Stub Jet")));
+    for (nickname, kind) in [
+        ("Stub Jet - IPP Everywhere", DriverKind::Driverless),
+        ("Stub Jet-AirPrint", DriverKind::Driverless),
+        ("STUB JET-AIRPRINT", DriverKind::Driverless),
+        ("Stub Jet, driverless, filters 1.0", DriverKind::Driverless),
+        ("Stub AirPrint Bridge PS", DriverKind::Ppd),
+    ] {
+        assert_eq!(ppd_driver(&format!("*PPD-Adobe: \"4.3\"\n*NickName: \"{nickname}\"\n")).kind, kind, "{nickname}");
+    }
     let not_a_ppd = ppd_driver("<html>*ModelName: \"Stub\"");
     assert_eq!((not_a_ppd.kind, not_a_ppd.model), (DriverKind::Unknown, None));
 

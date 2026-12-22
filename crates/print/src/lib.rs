@@ -1048,7 +1048,7 @@ pub struct PrinterDriver {
 }
 
 /// The driver of a CUPS queue or saved instance, from its PPD and, when the scheduler has none for it, from what the queue
-/// reports about itself. A PPD that CUPS wrote from a printer's own description counts as driverless. The kind is unknown
+/// reports about itself. A PPD that CUPS or macOS wrote from a printer's own description counts as driverless. The kind is unknown
 /// for a queue whose PPD the scheduler refuses to show or keeps on another computer, for a raw queue, for a printer found
 /// on the network that has no queue, and on other systems; [`xps_driver`] tells Windows drivers apart. It reads files and
 /// asks the scheduler, so call it off the UI thread.

@@ -163,14 +163,17 @@ fn ppd_value<'a>(ppd: &'a str, name: &str) -> Option<&'a str> {
     values.find(|value| !value.is_empty())
 }
 
-/// What the PPD `text` says of the driver. A PPD that CUPS or its filters wrote from the printer's own description
-/// stands for a driverless queue.
+/// What the PPD `text` says of the driver. A PPD that CUPS, its filters or macOS wrote from the printer's own description
+/// stands for a driverless queue; its file name or the end of its nickname says so.
 pub(super) fn ppd_driver(text: &str) -> PrinterDriver {
     if !text.starts_with(PPD_START) {
         return PrinterDriver::default();
     }
     let nickname = ppd_value(text, "NickName");
-    let described = |name: &str| name.ends_with("- IPP Everywhere") || name.to_ascii_lowercase().contains("driverless");
+    let described = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        ["- ipp everywhere", "-airprint"].iter().any(|end| name.ends_with(end)) || name.contains("driverless")
+    };
     let written = ppd_value(text, "PCFileName").is_some_and(|file| file.eq_ignore_ascii_case("ippeve.ppd")) || nickname.is_some_and(described);
     let model = ppd_value(text, "ModelName").or(nickname).map(crate::ppd_label);
     PrinterDriver { kind: if written { DriverKind::Driverless } else { DriverKind::Ppd }, model }
