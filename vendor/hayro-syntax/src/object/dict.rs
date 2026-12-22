@@ -82,6 +82,29 @@ impl<'a> Dict<'a> {
         self.get_raw::<T>(key.as_ref())?.resolve(self.ctx())
     }
 
+    /// Craft patch (shared resources): the same dictionary, reached afresh.
+    ///
+    /// Reading a reference refuses an object that this dictionary was itself reached through, so
+    /// that a cycle ends. A form, tiling pattern or Type 3 font may name as its `/Resources` the
+    /// very object it was found in, and that is no cycle: its content is read on its own. References
+    /// read from the returned dictionary are resolved as if nothing had been read before it, so the
+    /// caller has to stop content that reaches itself.
+    pub fn reached_afresh(&self) -> Self {
+        match &self.0 {
+            Inner::Empty => Self::empty(),
+            Inner::Some(repr) => {
+                let mut ctx = repr.ctx.clone();
+                ctx.parent_chain_clear();
+                Self(Inner::Some(Arc::new(Repr {
+                    data: repr.data,
+                    offsets: repr.offsets.clone(),
+                    inline: repr.inline,
+                    ctx,
+                })))
+            }
+        }
+    }
+
     /// Get the object reference linked to a key.
     pub fn get_ref(&self, key: impl AsRef<[u8]>) -> Option<ObjRef> {
         let offset = *self.offsets()?.get(key.as_ref())?;

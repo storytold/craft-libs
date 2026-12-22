@@ -733,7 +733,7 @@ impl Scan {
         if !self.seen.insert(form.obj_id()) {
             return;
         }
-        let res = Resources::from_parent(form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
+        let res = Resources::from_parent(form.dict().reached_afresh().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
         if let Some(group) = form.dict().get::<Dict<'_>>(b"Group") {
             self.group(&group);
         }
@@ -804,7 +804,7 @@ impl Scan {
             self.add("content was not fully checked because nested Type 3 glyphs exceed the scan limit".into());
             return;
         }
-        let res = Resources::from_parent(font.get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
+        let res = Resources::from_parent(font.reached_afresh().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
         let Some(procs) = font.get::<Dict<'_>>(b"CharProcs") else { return };
         for key in procs.keys() {
             if let Some(glyph) = procs.get::<Stream<'_>>(key.as_ref())
@@ -827,7 +827,7 @@ mod review_regressions {
             b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [3 0 R] >>".to_vec(),
             b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (FOGRA39) /RegistryName (http://www.color.org) >>".to_vec(),
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] {page_boxes} /Resources <<>> /Contents 5 0 R >>").into_bytes(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources <<>> {page_boxes} /Contents 5 0 R >>").into_bytes(),
             [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
             format!("<< {info} >>").into_bytes(),
         ];
@@ -909,5 +909,20 @@ mod review_regressions {
             let bytes = pdf("/TrimBox [0 0 100 100]", &info, b"", &[]);
             assert!(check_pdfx1a(&bytes).iter().any(|issue| issue.contains("needs /Trapped True or False")), "{value}");
         }
+    }
+
+    /// Form 7 names a DeviceCMYK space `/CS` and draws form 8, whose resources are the page's, the
+    /// object both forms are found through; there `/CS` is DeviceRGB.
+    #[test]
+    fn a_form_sharing_the_pages_resources_is_checked_with_them() {
+        let page = "/TrimBox [0 0 100 100] /Resources 9 0 R";
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+        let outer =
+            format!("{form} /Resources << /ColorSpace << /CS /DeviceCMYK >> /XObject << /B 8 0 R >> >> /Length 5 >>\nstream\n/B Do\nendstream\n%");
+        let inner = format!("{form} /Resources 9 0 R /Length 29 >>\nstream\n/CS cs 1 0 0 sc 0 0 9 9 re f \nendstream\n%");
+        let shared = "/ColorSpace << /CS /DeviceRGB >> /XObject << /A 7 0 R /B 8 0 R >>";
+        let bytes = pdf(page, compliant_info(), b"/A Do", &[("", &outer), ("", &inner), ("", shared)]);
+        let issues = check_pdfx1a(&bytes);
+        assert!(issues.iter().any(|issue| issue.contains("RGB")), "{issues:?}");
     }
 }

@@ -311,8 +311,13 @@ impl<'a> Type3<'a> {
 
         // A procedure's own dictionary replaces the font's, and the font's replaces the
         // enclosing scope. Only absence inherits; an explicit empty dictionary is isolated.
+        // Craft patch (shared resources): either may be the object the font was found in.
         let resources = Resources::from_scope(
-            program.dict().get(RESOURCES).or_else(|| self.dict.get(RESOURCES)),
+            program
+                .dict()
+                .reached_afresh()
+                .get(RESOURCES)
+                .or_else(|| self.dict.reached_afresh().get(RESOURCES)),
             glyph.parent_resources.clone(),
         );
 

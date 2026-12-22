@@ -230,7 +230,7 @@
       "path": "src/object/dict.rs",
       "source_sha256": "bcfefabe931614b79ea54940d02fce534eb2363f1b75a03d6428fd7a04c57981",
       "source_git_blob": "1e016b567e8ec17801fa8282c47f653092839cb5",
-      "sha256": "ddbae50715b9e3845eb491fd1152823e78476b4c9996a44b7b8ca01579b35d21"
+      "sha256": "930c63a00e435c30179bb34e3d74b1d8adeeda0c2eb9844f45824abd86c3bdd5"
     },
     {
       "path": "src/object/indirect.rs",
@@ -308,7 +308,7 @@
       "path": "src/reader.rs",
       "source_sha256": "f2f10a5cddecd70dae36304f432d052f4d7fdf5113dc4473a06de502375c4f2e",
       "source_git_blob": "818f767f7b982bbe759f9c81dc91f0ddce335d25",
-      "sha256": "9730728810ca2a37026805f66d6ffd83484338733eb4ad8990591ee4357c72f7"
+      "sha256": "59f22663a7de6e7da1567b64a4a06666126ee2e6e26163f6618e26daa91a3883"
     },
     {
       "path": "src/sync.rs",

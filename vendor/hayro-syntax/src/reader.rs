@@ -264,6 +264,16 @@ impl<'a> ReaderContext<'a> {
             ReaderContextInner::Dummy { .. } | ReaderContextInner::ControlledDummy(_) => {}
         }
     }
+
+    /// Craft patch (shared resources): forget the objects read on the way here
+    /// (see `Dict::reached_afresh`).
+    #[inline]
+    pub(crate) fn parent_chain_clear(&mut self) {
+        match &mut self.0 {
+            ReaderContextInner::Shared(inner) => Arc::make_mut(inner).parent_chain.clear(),
+            ReaderContextInner::Dummy { .. } | ReaderContextInner::ControlledDummy(_) => {}
+        }
+    }
 }
 
 pub trait Readable<'a>: Sized {

@@ -423,6 +423,8 @@ impl<'a> Context<'a> {
     /// reaches itself through one of those is skipped too, while a form drawn again after it
     /// has finished draws as usual. A soft mask, tiling pattern or Type 3 glyph draws inside
     /// the forms it was set in, wherever the device interprets it ([`drawing_within`]).
+    ///
+    /// Craft patch (shared resources): a tiling pattern being painted counts as a form here.
     pub(crate) fn enter_form(
         &mut self,
         id: Option<hayro_syntax::object::ObjectIdentifier>,
@@ -443,7 +445,7 @@ impl<'a> Context<'a> {
             Some(true)
         });
         if entered == Some(false) {
-            warn!("form XObject draws itself; the inner drawing is skipped");
+            warn!("form XObject or tiling pattern draws itself; the inner drawing is skipped");
             return false;
         }
         true
