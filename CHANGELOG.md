@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: a video file is refused, not decoded as noise
+
+- `decode`, `probe`, `tracks` and `Decoder` return `Unsupported` for AVI, Flash video, Windows Media, MPEG program and transport stream files. The MPEG audio reader looked for frames anywhere in the file, so one with MPEG audio decoded as pieces of noise, at the wrong rate and length, without an error.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -143,6 +143,34 @@ pub fn detect_container(bytes: &[u8], ext_hint: Option<&str>) -> Option<Containe
     detect_by_magic(bytes, 0).or_else(|| ext_hint.and_then(detect_by_ext))
 }
 
+/// The name of the multimedia container `b` starts, for the ones this crate has no demuxer for.
+fn unread_container(b: &[u8]) -> Option<&'static str> {
+    // Transport stream packets start with 0x47; M2TS puts four bytes before each, and 16 bytes of
+    // error correction may follow.
+    let packets = |size: usize, at: usize| (0..5).all(|k| b.get(at + k * size) == Some(&0x47));
+    match b {
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'A', b'V', b'I', b' ', ..] => Some("AVI"),
+        [b'F', b'L', b'V', 1, ..] => Some("Flash video"),
+        [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, ..] => Some("Windows Media (ASF)"),
+        [0xB7, 0xD8, 0x00, 0x20, 0x37, 0x49, 0xDA, 0x11, ..] => Some("Windows recorded TV"),
+        [0, 0, 1, 0xBA, ..] => Some(Container::MpegPs.name()),
+        _ if packets(188, 0) || packets(192, 4) || packets(204, 0) => Some(Container::MpegTs.name()),
+        _ => None,
+    }
+}
+
+/// [`detect_container`], refusing a multimedia container this crate has no demuxer for. The audio
+/// readers look for frames anywhere in a file, and would take pieces of the file's other data for
+/// MPEG audio: noise instead of an error.
+fn readable_container(head: &[u8], ext_hint: Option<&str>) -> Result<Option<Container>> {
+    if detect_by_magic(head, 0).is_none()
+        && let Some(name) = unread_container(head)
+    {
+        return Err(AudioError::Unsupported(format!("audio inside {name} files")));
+    }
+    Ok(detect_container(head, ext_hint))
+}
+
 /// Options for [`Decoder`], [`decode_with`] and [`probe_with`].
 ///
 /// `#[non_exhaustive]`: start from `DecodeOptions::default()` and use the `with_*` methods.
@@ -257,8 +285,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn from_src(src: Src<'a>, ext_hint: Option<&str>, opts: &DecodeOptions) -> Result<Decoder<'a>> {
-        let head = src.head_checked()?;
-        let container = detect_container(&head, ext_hint);
+        let container = readable_container(&src.head_checked()?, ext_hint)?;
         if let Some(n) = Native::open(&src, container, opts.track) {
             return Ok(Decoder { inner: Inner::Native(Box::new(n?)) });
         }
@@ -504,7 +531,7 @@ pub fn tracks_of(source: impl SharedSource, ext_hint: Option<&str>) -> Result<Ve
 }
 
 fn tracks_in(src: &Src<'_>, ext_hint: Option<&str>) -> Result<Vec<TrackInfo>> {
-    let container = detect_container(&src.head_checked()?, ext_hint);
+    let container = readable_container(&src.head_checked()?, ext_hint)?;
     let list = |v: Vec<(CodecId, Option<u32>, Option<u16>)>| -> Vec<TrackInfo> {
         v.into_iter().enumerate().map(|(index, (codec, sample_rate, channels))| TrackInfo { index, codec, sample_rate, channels }).collect()
     };
