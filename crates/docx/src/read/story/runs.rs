@@ -3,7 +3,7 @@ use craft_wordmodel::props::BreakClear;
 
 use super::{
     CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, MAX_RESULT, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx,
-    StoryCtx, TextColor, children_of_choice, clean_text, int, measure, on_off_attr, placeholder_of, sink,
+    StoryCtx, TextColor, children_of_choice, clean_text, fields::shows_nothing, int, measure, on_off_attr, placeholder_of, sink,
 };
 
 impl Reader<'_> {
@@ -147,26 +147,34 @@ impl Reader<'_> {
     }
 
     /// Give each inline content control showing its placeholder the text it shows, once the
-    /// paragraph is read: the text between its start and its end (as the content's runs give it,
-    /// a compact field's result left out).
+    /// paragraph is read: the text between its start and its end, with the results its compact
+    /// fields show.
     pub(super) fn placeholders_shown(pb: &mut PB) {
         let width = craft_wordmodel::para::OBJ.len_utf8();
-        let mut open = Vec::new();
+        let (mut open, mut shown) = (Vec::new(), Vec::new());
         let objects = pb.text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(at, _)| at);
-        for (at, o) in objects.zip(&mut pb.objects) {
+        for (index, (at, o)) in objects.zip(&pb.objects).enumerate() {
             match o {
-                InlineObject::ControlStart { control } if !control.block => open.push((control, at + width)),
+                InlineObject::ControlStart { control } if !control.block => open.push((index, at + width, control.showing_placeholder)),
                 InlineObject::ControlEnd => {
                     // Copy text only for a control that keeps it, and no more than it keeps: over a
                     // hundred controls can nest round one long text.
-                    if let Some((control, from)) = open.pop()
-                        && control.showing_placeholder
-                    {
-                        let shown = pb.text.get(from..at).unwrap_or("").chars().filter(|c| *c != craft_wordmodel::para::OBJ);
-                        control.placeholder_text = placeholder_of(&shown.take(craft_wordmodel::control::MAX_CONTROL_TEXT).collect::<String>());
+                    if let Some((start, from, true)) = open.pop() {
+                        let results = pb.objects.get(start + 1..index).unwrap_or_default().iter().map(|o| match o {
+                            InlineObject::Field { instr, result, .. } if !shows_nothing(instr) => result.as_str(),
+                            _ => "",
+                        });
+                        let texts = pb.text.get(from..at).unwrap_or("").split(craft_wordmodel::para::OBJ);
+                        let text = texts.zip(results.chain([""])).flat_map(|(text, result)| text.chars().chain(result.chars()));
+                        shown.push((start, placeholder_of(&text.take(craft_wordmodel::control::MAX_CONTROL_TEXT).collect::<String>())));
                     }
                 }
                 _ => {}
+            }
+        }
+        for (start, text) in shown {
+            if let Some(InlineObject::ControlStart { control }) = pb.objects.get_mut(start) {
+                control.placeholder_text = text;
             }
         }
     }

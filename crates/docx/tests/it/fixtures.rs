@@ -5535,6 +5535,9 @@ mod field_markers {
             format!("{quote}{}{}{}", t("A"), control(&format!("{}{END}{}", t("In"), t("Mid"))), t("Out")),
             format!("{link}{}{}{END}", control(&format!("{}{END}{quote}{}", t("In"), t("x"))), t("y")),
             format!("{}{}{END}", control(&format!("{quote}{}", t("In"))), t("Out")),
+            // The field stays compact: its result is part of what the control shows.
+            format!("{}{END}{}", control(&format!("{quote}{}", t("In"))), t("Out")),
+            control(&format!("{}{quote}{}{END}{}", t("A"), t("In"), t("Mid"))),
         ] {
             let doc = read_body(&format!("<w:p>{body}</w:p>"));
             let found = controls(doc.body[0].as_para().unwrap());
@@ -5543,6 +5546,9 @@ mod field_markers {
             let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
             assert_eq!(doc.body, again.body, "{body}");
         }
+        // The control doesn't show the result of a `SET`.
+        let doc = read_body(&format!("<w:p>{}</w:p>", control(&format!("{}{}{}{END}", t("A"), complex("SET name other"), t("In")))));
+        assert_eq!(controls(doc.body[0].as_para().unwrap())[0].1, "A");
     }
 
     #[test]

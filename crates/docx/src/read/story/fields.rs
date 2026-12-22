@@ -26,7 +26,7 @@ fn is_range_instr(instr: &str) -> bool {
 }
 
 /// `ASK` and `SET` only assign text to a bookmark: their result is never shown (ECMA-376 §17.16.5.4, §17.16.5.60).
-fn shows_nothing(instr: &str) -> bool {
+pub(super) fn shows_nothing(instr: &str) -> bool {
     instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("ASK") || name.eq_ignore_ascii_case("SET"))
 }
 
