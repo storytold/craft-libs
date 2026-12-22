@@ -1,5 +1,5 @@
 use super::graph::{
-    Edge, Fill, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, origin, pin_ends, there_and_back, twin, unshear, without_spurs,
+    Edge, Fills, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, origin, pin_ends, there_and_back, twin, unshear, without_spurs,
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
 use super::*;
@@ -189,20 +189,25 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
     }
 
     // The inputs that cover each sliver, tested at a point inside it.
-    let fills: Vec<Fill> = if slivers.is_empty() || !cover { Vec::new() } else { shapes.iter().map(Fill::new).collect() };
-    let slivers: Vec<(Vec<usize>, Vec<usize>)> = slivers
-        .into_iter()
-        .map(|(cycle, mut bp)| {
-            if !cover {
-                return (cycle, Vec::new());
-            }
+    let fills = if slivers.is_empty() || !cover { Fills::new(&[]) } else { Fills::new(shapes) };
+    let mut covered = Vec::with_capacity(slivers.len());
+    for (cycle, mut bp) in slivers {
+        let mut sources = Vec::new();
+        if cover {
             bp.apply_affine(UNSHEAR);
-            let sources = interior_point(&PathData::from_bezpath(&bp))
-                .map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect())
-                .unwrap_or_default();
-            (cycle, sources)
-        })
-        .collect();
+            if let Some(p) = interior_point(&PathData::from_bezpath(&bp)) {
+                match fills.covering(p) {
+                    Ok(found) => sources = found,
+                    Err(TooManyPieces) => {
+                        *capped = true;
+                        return None;
+                    }
+                }
+            }
+        }
+        covered.push((cycle, sources));
+    }
+    let slivers: Vec<(Vec<usize>, Vec<usize>)> = covered;
 
     // The inputs' anchors, which results land on again up to the sweep's tolerance.
     let snap = 2.0 * eps;
@@ -471,7 +476,10 @@ impl Map {
 /// This returns [`TooManyPieces`] when the sweep cuts the paths into more than
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
 pub(super) fn build(shapes: &[Shape], precision: f64, art_count: usize) -> Result<Option<Built>, TooManyPieces> {
-    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, art_count)))
+    match map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)? {
+        Some(m) => build_from(&m, shapes, art_count),
+        None => Ok(None),
+    }
 }
 
 /// Faces, edges and the open paths' pieces under another path, as [`build`] gives them.
@@ -482,38 +490,43 @@ pub(super) type Built = (Vec<Region>, Vec<Shape>, Vec<Shape>);
 /// in an even-odd path. `None` when the map can't be built within [`build`]'s limits.
 pub(super) fn filled_faces(shapes: &[Shape], precision: f64) -> Option<Vec<Region>> {
     let m = map_capped(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES, true, &mut false)?;
-    let mut faces = face_regions(&m, shapes);
+    let mut faces = face_regions(&m, shapes).ok()?;
     faces.retain(|f| !f.sources.is_empty());
     Some(faces)
 }
 
 /// The faces of `m`, the map of `shapes`, each with the inputs whose fill covers it.
-fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
+fn face_regions(m: &Map, shapes: &[Shape]) -> Result<Vec<Region>, TooManyPieces> {
+    face_regions_with(m, &Fills::new(shapes))
+}
+
+/// [`face_regions`] with the areas the inputs fill given.
+pub(super) fn face_regions_with(m: &Map, fills: &Fills) -> Result<Vec<Region>, TooManyPieces> {
     let Map { edges, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
     let snap = *snap;
-    let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
     let subpath = |cycle: &[usize]| {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(edges, h)).collect();
         segs_to_subpath(&tidy_segments(segs, true, tidy), true)
     };
-    faces
-        .iter()
-        .zip(face_holes)
-        .filter_map(|((cycle, _, _), hs)| {
-            let mut subpaths = vec![subpath(cycle)?];
-            subpaths.extend(hs.iter().filter_map(|&k| holes.get(k)).filter_map(|(c, _)| subpath(c)));
-            let path = unshear(PathData::new(subpaths), anchors, snap);
-            let sources =
-                interior_point(&path).map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect()).unwrap_or_default();
-            Some(Region { path, sources })
-        })
-        .collect()
+    let mut regions = Vec::new();
+    for ((cycle, _, _), hs) in faces.iter().zip(face_holes) {
+        let Some(outer) = subpath(cycle) else { continue };
+        let mut subpaths = vec![outer];
+        subpaths.extend(hs.iter().filter_map(|&k| holes.get(k)).filter_map(|(c, _)| subpath(c)));
+        let path = unshear(PathData::new(subpaths), anchors, snap);
+        let sources = match interior_point(&path) {
+            Some(p) => fills.covering(p)?,
+            None => Vec::new(),
+        };
+        regions.push(Region { path, sources });
+    }
+    Ok(regions)
 }
 
-fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
+fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Result<Option<Built>, TooManyPieces> {
     let Map { edges, around, tidy, anchors, snap, .. } = m;
     let snap = *snap;
-    let regions = face_regions(m, shapes);
+    let regions = face_regions(m, shapes)?;
 
     // Edges: chains of segments through vertices where nothing else meets.
     let to_shapes = |chains: Vec<(Vec<Seg>, bool, usize)>| -> Vec<Shape> {
@@ -531,7 +544,7 @@ fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
     let is_art = |&i: &usize| i < art_count;
     let edge_shapes = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(is_art).take(1).collect()));
     let under = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(is_art).skip(1).filter(|&i| is_line(i)).collect()));
-    Some((regions, edge_shapes, under))
+    Ok(Some((regions, edge_shapes, under)))
 }
 
 /// The edges that `keys` gives each input, joined into chains through the vertices where only two

@@ -192,16 +192,37 @@ fn place_along(orig: &SubPath, p: Point) -> (usize, f64) {
     best.map_or((usize::MAX, f64::INFINITY), |(_, j, t)| (j, t))
 }
 
+/// The most segments [`earliest_nearest`] may search to place points along `orig`, over all the points it places.
+/// Placing a point searches every segment of `orig`: a start tied with a few anchors costs a few hundred.
+const MAX_PLACE_WORK: usize = 1 << 24;
+
 /// Of the candidates (distance, point, value), the value of the nearest, with a finite distance:
 /// of those within [`START_TIE`] of each other, the one whose point is earliest along `orig` from
 /// its first anchor, then the first given. Each distinct point is placed along `orig` once.
 fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, orig: &SubPath) -> Option<T> {
+    earliest_nearest_within(candidates, orig, MAX_PLACE_WORK)
+}
+
+/// [`earliest_nearest`] with the segments it may search given.
+fn earliest_nearest_within<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, orig: &SubPath, max_work: usize) -> Option<T> {
     // (distance, place along `orig` once a tie needs it, point, value)
     type Best<T> = (f64, Option<(usize, f64)>, Point, T);
     let mut best: Option<Best<T>> = None;
-    // Places along `orig` by the bits of the point, so many ties at one point search `orig` once.
+    // Places along `orig` by the bits of the point, so many ties at one point search `orig` once. Each place costs a
+    // search of every segment of `orig`, and equally near points can be as many as the segments (a star round its
+    // start), so the searches have a budget: a tie past it is not placed, and the point first given stays.
     let mut placed: HashMap<[u64; 2], (usize, f64)> = HashMap::new();
-    let mut place = |p: Point| *placed.entry([p.x.to_bits(), p.y.to_bits()]).or_insert_with(|| place_along(orig, p));
+    let mut left = max_work;
+    let mut place = |p: Point| -> Option<(usize, f64)> {
+        let key = [p.x.to_bits(), p.y.to_bits()];
+        if let Some(at) = placed.get(&key) {
+            return Some(*at);
+        }
+        left = left.checked_sub(orig.anchors.len().max(1))?;
+        let at = place_along(orig, p);
+        placed.insert(key, at);
+        Some(at)
+    };
     for (d, p, x) in candidates {
         if !d.is_finite() {
             continue;
@@ -209,8 +230,9 @@ fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, or
         match &mut best {
             None => best = Some((d, None, p, x)),
             Some((bd, bplace, bp, _)) if (d - *bd).abs() <= START_TIE => {
-                let held = *bplace.get_or_insert_with(|| place(*bp));
-                let at = place(p);
+                let Some(held) = bplace.or_else(|| place(*bp)) else { continue };
+                *bplace = Some(held);
+                let Some(at) = place(p) else { continue };
                 if at.0 < held.0 || (at.0 == held.0 && at.1 < held.1) {
                     best = Some((d, Some(at), p, x));
                 }
@@ -2112,6 +2134,11 @@ pub fn average(path: &PathData, selection: &[(usize, usize)], axis: AverageAxis)
 /// straight segment connects them). A single open subpath is closed instead. Closed subpaths
 /// pass through unchanged.
 pub fn join(paths: &[PathData], tolerance: f64) -> PathData {
+    join_within(paths, tolerance, MAX_JOIN_WORK)
+}
+
+/// [`join`] with the work it may spend given.
+fn join_within(paths: &[PathData], tolerance: f64, max_work: usize) -> PathData {
     let mut closed: Vec<SubPath> = Vec::new();
     let mut open: Vec<SubPath> = Vec::new();
     for p in paths {
@@ -2146,11 +2173,30 @@ pub fn join(paths: &[PathData], tolerance: f64) -> PathData {
         closed.push(sp);
         return PathData::new(closed);
     }
+    // Work left for the search and for turning paths round, in endpoint pairs and anchors. Every join looks at the
+    // endpoints still open and may turn a path as long as the one built: a thousand open paths cost millions of
+    // steps and a hundred thousand cost billions, so past this the rest are joined in the order given.
+    let mut work = max_work;
     while open.len() > 1 {
         // Find the closest pair of endpoints on different subpaths. Past this many subpaths every
         // pair at every merge is too much (cubic): the first one is joined to its nearest.
         const SEARCH_ALL: usize = 200;
         let first_only = open.len() > SEARCH_ALL;
+        let cost = if first_only { 4 * open.len() } else { 2 * open.len() * open.len() } + open[0].anchors.len();
+        let Some(left) = work.checked_sub(cost) else {
+            // Out of work: the paths left are joined in the order given, each to the end of the one built.
+            let mut rest = open.split_off(1).into_iter();
+            if let Some(a) = open.first_mut() {
+                for b in rest.by_ref() {
+                    let near = |ej| end_point(a, true).zip(end_point(&b, ej)).map_or(f64::INFINITY, |(p, q)| p.distance(q));
+                    let (to_last, to_first) = (near(true), near(false));
+                    let ej = to_last < to_first;
+                    join_pair(a, b, if ej { to_last } else { to_first }, true, ej, tolerance);
+                }
+            }
+            break;
+        };
+        work = left;
         let mut best = (f64::INFINITY, 0, 0, false, false);
         for i in 0..if first_only { 1 } else { open.len() } {
             for j in (i + 1)..open.len() {
@@ -2166,32 +2212,42 @@ pub fn join(paths: &[PathData], tolerance: f64) -> PathData {
             }
         }
         let (d, i, j, ei, ej) = best;
-        let mut b = open.remove(j);
-        let a = &mut open[i];
-        if !ei {
-            a.reverse();
-        }
-        if ej {
-            b.reverse();
-        }
-        if d <= tolerance && !b.anchors.is_empty() {
-            let first = b.anchors.remove(0);
-            if let Some(l) = a.anchors.last_mut() {
-                *l = Anchor::with_handles(l.p, l.h_in, first.h_out);
-            }
-        } else {
-            if let Some(l) = a.anchors.last_mut() {
-                l.h_out = l.p;
-            }
-            if let Some(f) = b.anchors.first_mut() {
-                f.h_in = f.p;
-            }
-        }
-        a.anchors.extend(b.anchors);
+        let b = open.remove(j);
+        join_pair(&mut open[i], b, d, ei, ej, tolerance);
     }
     closed.extend(open);
     PathData::new(closed)
 }
+
+/// Joins `b` to the end of `a`, after turning `a` round unless `a_end` (its last anchor is the one joined) and `b`
+/// round when it is its last anchor (`b_end`) that is joined: the two anchors join as one when `d`, the distance
+/// between them, is within `tolerance`, and by a straight segment otherwise.
+fn join_pair(a: &mut SubPath, mut b: SubPath, d: f64, a_end: bool, b_end: bool, tolerance: f64) {
+    if !a_end {
+        a.reverse();
+    }
+    if b_end {
+        b.reverse();
+    }
+    if d <= tolerance && !b.anchors.is_empty() {
+        let first = b.anchors.remove(0);
+        if let Some(l) = a.anchors.last_mut() {
+            *l = Anchor::with_handles(l.p, l.h_in, first.h_out);
+        }
+    } else {
+        if let Some(l) = a.anchors.last_mut() {
+            l.h_out = l.p;
+        }
+        if let Some(f) = b.anchors.first_mut() {
+            f.h_in = f.p;
+        }
+    }
+    a.anchors.extend(b.anchors);
+}
+
+/// The work [`join`] may spend on searching and turning paths round, in endpoint pairs and anchors: a hundred open
+/// paths of a hundred anchors are joined by far less, the search by about 5 million.
+const MAX_JOIN_WORK: usize = 1 << 26;
 
 /// Most cells [`split_into_grid`] makes: VectorCraft's engine allows 500 rows by 500 columns.
 pub const MAX_GRID_CELLS: usize = 500 * 500;
@@ -2246,6 +2302,29 @@ mod tests {
 
     pub(super) fn count_seam_index() {
         SEAM_INDICES.set(SEAM_INDICES.get() + 1);
+    }
+
+    /// Past its work limit, join takes the paths left in the order given: still one open path through every anchor,
+    /// and the same one where the nearest ends are the next path's.
+    #[test]
+    fn join_past_its_work_limit_joins_the_rest_in_order() {
+        let n = 3000usize;
+        let paths: Vec<PathData> = (0..n)
+            .map(|k| PathData::new(vec![SubPath::polyline(&[Point::new(2.0 * k as f64, 0.0), Point::new(2.0 * k as f64 + 1.0, 0.0)], false)]))
+            .collect();
+        let exact = join_within(&paths, 0.0, usize::MAX);
+        assert_eq!(exact.subpaths.len(), 1);
+        for work in [0, 20_000, 1 << 20] {
+            let cut = join_within(&paths, 0.0, work);
+            assert_eq!(cut, exact, "work {work}");
+        }
+        // The same paths in a scrambled order: every path is still joined, none is lost.
+        let mut scrambled = paths.clone();
+        scrambled.reverse();
+        scrambled.swap(0, n / 2);
+        let cut = join_within(&scrambled, 0.0, 0);
+        assert_eq!(cut.subpaths.len(), 1);
+        assert_eq!(cut.subpaths[0].anchors.len(), 2 * n);
     }
 
     #[test]
@@ -2493,6 +2572,28 @@ mod tests {
     std::thread_local! {
         /// Calls of [`place_along`], each a search of every segment of the path before the refit.
         static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A closed polygon of `n` anchors and `n` points equally far from its centre: tied candidates, each placed along
+    /// the polygon by a search of its segments, in order, so the first stays unless a later one comes earlier.
+    #[test]
+    fn placing_tied_points_stops_at_its_work_limit() {
+        let n = 400usize;
+        let ring: Vec<Point> = (0..n)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / n as f64;
+                Point::new(100.0 * angle.cos(), 100.0 * angle.sin())
+            })
+            .collect();
+        let orig = SubPath::polyline(&ring, true);
+        // The candidates in reverse: with no limit the earliest along the ring wins.
+        let candidates = || ring.iter().enumerate().rev().map(|(i, p)| (1.0, *p, i));
+        assert_eq!(earliest_nearest_within(candidates(), &orig, usize::MAX), Some(0));
+        PLACES.set(0);
+        let capped = earliest_nearest_within(candidates(), &orig, 10 * n);
+        let searched = PLACES.get();
+        assert!(searched <= 10, "{searched} points placed under a limit of ten");
+        assert!(capped.is_some(), "a tie past the limit keeps the point it has");
     }
 
     pub(super) fn count_places() {

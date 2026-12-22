@@ -274,7 +274,7 @@ fn regions_of(arr: &Arrangement) -> Vec<Region> {
 /// [`regions_of`] while there are at most `limit` faces: `None` as soon as one more is found,
 /// without building the faces after it.
 fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
-    let masks = arr.distinct_masks();
+    let masks = arr.distinct_masks()?;
     let refs: Vec<&[usize]> = masks.iter().map(Vec::as_slice).collect();
     let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); masks.len()];
     let mut found = 0usize;
@@ -1415,8 +1415,25 @@ mod tests {
     fn same_as_one_mask_at_a_time(shapes: &[Shape]) {
         let arr = arrangement(shapes, DEFAULT_PRECISION).expect("arrangement");
         let listed: Vec<Vec<usize>> = flag_masks(&arr).iter().map(|m| m.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect()).collect();
-        assert_eq!(arr.distinct_masks(), listed);
+        assert_eq!(arr.distinct_masks().as_ref(), Some(&listed));
         assert_eq!(regions_of(&arr), regions_one_mask_at_a_time(&arr));
+    }
+
+    /// A stack of squares, each inside the last, makes a mask for every edge as long as the stack is high there: the
+    /// masks held are bounded, and past the bound no faces are listed, instead of a list of the square of the stack.
+    #[test]
+    fn distinct_masks_stop_at_their_limits() {
+        let n = 200usize;
+        let stack: Vec<Shape> =
+            (0..n).map(|k| Shape::new(rect(k as f64, k as f64, 1000.0 - k as f64, 1000.0 - k as f64), FillRule::NonZero, k as u64)).collect();
+        let arr = arrangement(&stack, DEFAULT_PRECISION).expect("arrangement");
+        let all = arr.distinct_masks().expect("within the limits");
+        assert_eq!(all.len(), n);
+        // The masks hold 1 + 2 + .. + n indices.
+        let held = n * (n + 1) / 2;
+        assert_eq!(arr.distinct_masks_within(usize::MAX, held).map(|m| m.len()), Some(n));
+        assert_eq!(arr.distinct_masks_within(usize::MAX, held - 1), None);
+        assert_eq!(arr.distinct_masks_within(10, usize::MAX), None);
     }
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PathData {
