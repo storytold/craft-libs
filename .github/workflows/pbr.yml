@@ -1,0 +1,35 @@
+name: PBR feature tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, next]
+    paths: ['crates/pbr/**', 'crates/texture/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/pbr.yml']
+  pull_request:
+    paths: ['crates/pbr/**', 'crates/texture/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/pbr.yml']
+
+concurrency:
+  # A pull request and main each have one group, so a newer push cancels the queued or running run
+  # it supersedes; manual runs get a group of their own and always finish.
+  group: pbr-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  features:
+    name: PBR ${{ matrix.mode }} tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: serial, arguments: '' }
+          - { mode: parallel, arguments: '--features parallel' }
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-latest"]'
+      craft-fonts-ref: ''
+      require-craft-fonts: false
+      timeout-minutes: 30
+      command: cargo test -p craft-pbr --locked ${{ matrix.arguments }}
