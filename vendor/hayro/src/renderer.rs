@@ -661,7 +661,7 @@ pub fn device_clips() -> u64 {
 }
 
 /// PdfCraft patch (33): a clip the interpreter pushed. A rectangle along the device's axes waits
-/// (`on_device` false) until something is drawn that it would cut: a solid fill or stroke whose
+/// (in [`ClipStack::waiting`]) until something is drawn that it would cut: a solid fill or stroke whose
 /// paint box ([`paint_box`]) lies inside it is drawn as it is, since the clip couldn't change a
 /// pixel of it. CAD exports wrap each object in a clip of its viewport, and applying each costs
 /// a pass over the clip: a made-up A1 sheet of 60,000 such objects drew in 3.4 s at 72 dpi with
@@ -676,7 +676,41 @@ struct PendingClip {
     fill: FillRule,
     /// The clip, when it is a rectangle along the device's axes.
     rect: Option<Rect>,
-    on_device: bool,
+}
+
+/// PdfCraft patch (33): the clips the interpreter pushed and hasn't popped. How many are on the
+/// device is kept, so a push or a draw looks at the waiting ones alone, however many are applied.
+#[derive(Default)]
+struct ClipStack {
+    clips: Vec<PendingClip>,
+    /// How many are on the device: always the first ones.
+    on_device: usize,
+}
+
+impl ClipStack {
+    fn push(&mut self, clip: PendingClip) {
+        self.clips.push(clip);
+    }
+
+    /// Takes the top clip off. Whether the device has one to pop with it.
+    fn pop(&mut self) -> bool {
+        self.clips.pop();
+        let was_on_device = self.on_device > self.clips.len();
+        self.on_device = self.on_device.min(self.clips.len());
+        was_on_device
+    }
+
+    /// The clips not on the device yet, in order.
+    fn waiting(&self) -> &[PendingClip] {
+        self.clips.get(self.on_device..).unwrap_or_default()
+    }
+
+    /// The first waiting clip, counted as on the device from now on.
+    fn apply_next(&mut self) -> Option<&PendingClip> {
+        let clip = self.clips.get(self.on_device)?;
+        self.on_device += 1;
+        Some(clip)
+    }
 }
 
 /// PdfCraft patch (33): `path` as a rectangle along the axes, when it is exactly one: four
@@ -912,7 +946,7 @@ pub fn set_cmyk_band_pixels(pixels: Option<u64>) {
 pub(crate) struct Renderer {
     pub(crate) ctx: RenderContext,
     /// PdfCraft patch (33): the clips pushed and not yet popped (see [`PendingClip`]).
-    clips: Vec<PendingClip>,
+    clips: ClipStack,
     /// PdfCraft patch: when set, solid text and line-art paint colours are remapped
     /// while rendering (the "reading colours" view setting).
     color_replacement: Option<ColorReplacement>,
@@ -1073,7 +1107,7 @@ impl Renderer {
         preview: bool,
     ) -> Self {
         Self {
-            clips: Vec::new(),
+            clips: ClipStack::default(),
             ctx: RenderContext::new_with(width, height, settings),
             color_replacement,
             in_annotations: false,
@@ -1175,7 +1209,7 @@ impl Renderer {
                 alpha_data.interpolate = true;
             }
             let mut renderer = Self {
-                clips: Vec::new(),
+                clips: ClipStack::default(),
                 ctx: RenderContext::new_with(
                     self.ctx.width(),
                     self.ctx.height(),
@@ -1734,7 +1768,7 @@ impl Renderer {
             return cell;
         }
         let mut renderer = Self {
-            clips: Vec::new(),
+            clips: ClipStack::default(),
             ctx: RenderContext::new_with(size.0, size.1, derive_settings(self.ctx.render_settings())),
             // PdfCraft patch: a pattern cell is painted as one artwork, so its content is never
             // remapped by the reading-colours setting.
@@ -1769,22 +1803,21 @@ impl Renderer {
 
     /// PdfCraft patch (33): put every waiting clip on the device, in order.
     fn apply_clips(&mut self) {
-        self.apply_clips_through(self.clips.len());
+        self.apply_waiting(self.clips.waiting().len());
     }
 
-    /// PdfCraft patch (33): put the waiting clips below `end` on the device, in order. The ones on
-    /// it already come first, so they are skipped.
-    fn apply_clips_through(&mut self, end: usize) {
-        let Some(first) = self.clips.iter().position(|c| !c.on_device) else { return };
+    /// PdfCraft patch (33): put the first `count` waiting clips on the device, in order.
+    fn apply_waiting(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
         // Clips can go on in the middle of a draw that has set its own fill rule.
         let draw_fill = *self.ctx.fill_rule();
-        for i in first..end.min(self.clips.len()) {
-            if let Some(c) = self.clips.get_mut(i) {
-                c.on_device = true;
-                let (path, fill) = (c.path.clone(), c.fill);
-                self.push_clip_path_inner(&path, fill);
-                let _ = DEVICE_CLIPS.try_with(|n| n.set(n.get().saturating_add(1)));
-            }
+        for _ in 0..count {
+            let Some(c) = self.clips.apply_next() else { break };
+            let (path, fill) = (c.path.clone(), c.fill);
+            self.push_clip_path_inner(&path, fill);
+            let _ = DEVICE_CLIPS.try_with(|n| n.set(n.get().saturating_add(1)));
         }
         self.ctx.set_fill_rule(draw_fill);
     }
@@ -1793,9 +1826,9 @@ impl Renderer {
     /// device the waiting clips it isn't wholly inside (and those below them).
     fn clips_for(&mut self, device: Rect) {
         let inside = |r: &Rect| device.x0 >= r.x0 && device.y0 >= r.y0 && device.x1 <= r.x1 && device.y1 <= r.y1;
-        let cuts = self.clips.iter().rposition(|c| !c.on_device && !c.rect.as_ref().is_some_and(inside));
+        let cuts = self.clips.waiting().iter().rposition(|c| !c.rect.as_ref().is_some_and(inside));
         if let Some(i) = cuts {
-            self.apply_clips_through(i + 1);
+            self.apply_waiting(i + 1);
         }
     }
 
@@ -1848,7 +1881,7 @@ impl Renderer {
         height: u16,
     ) -> Option<Pixmap> {
         let mut renderer = Self {
-            clips: Vec::new(),
+            clips: ClipStack::default(),
             ctx: RenderContext::new_with(width, height, derive_settings(self.ctx.render_settings())),
             color_replacement: None,
             in_annotations: self.in_annotations,
@@ -2602,7 +2635,7 @@ impl<'a> Device<'a> for Renderer {
         // PdfCraft patch (33): a rectangle waits for a draw it would cut; any other clip is
         // applied now, after the waiting ones below it.
         let rect = if DEFER_CLIPS.with(std::cell::Cell::get) { axis_rect(&clip_path.path) } else { None };
-        self.clips.push(PendingClip { path: clip_path.path.clone(), fill: clip_path.fill, rect, on_device: false });
+        self.clips.push(PendingClip { path: clip_path.path.clone(), fill: clip_path.fill, rect });
         if rect.is_none() {
             self.apply_clips();
         }
@@ -2728,7 +2761,7 @@ impl<'a> Device<'a> for Renderer {
 
     fn pop_clip_path(&mut self) {
         // PdfCraft patch (33): a clip that never reached the device has nothing to pop there.
-        if self.clips.pop().is_none_or(|c| c.on_device) {
+        if self.clips.pop() {
             self.ctx.pop_clip_path();
         }
     }
@@ -3055,7 +3088,7 @@ fn render_shading_texture(
 
 fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, preview: bool) -> Renderer {
     Renderer {
-        clips: Vec::new(),
+        clips: ClipStack::default(),
         ctx: RenderContext::new_with(width, height, derive_settings(settings)),
         // PdfCraft patch: a soft mask must keep its original luminance values, so its
         // content is never remapped by the reading-colours setting.
@@ -3362,6 +3395,31 @@ pub fn tiling_cell_pixels(scale: f32, step: f32, max_pixels: f32) -> (u16, f64) 
     // `pixels` is in 1..=u16::MAX, so the cast is exact; `step` is positive and finite here
     // (`exact` is), so the division is too.
     (pixels as u16, pixels / step)
+}
+
+#[cfg(test)]
+mod clip_stack_tests {
+    use super::{BezPath, ClipStack, FillRule, PendingClip};
+
+    /// Clips on the device aren't looked at again, and a pop takes one off it only for a clip that
+    /// got there.
+    #[test]
+    fn only_the_clips_past_the_devices_wait() {
+        let clip = || PendingClip { path: BezPath::new(), fill: FillRule::NonZero, rect: None };
+        let mut clips = ClipStack::default();
+        assert!(!clips.pop(), "nothing on the device to pop");
+        clips.push(clip());
+        clips.push(clip());
+        clips.push(clip());
+        assert_eq!(clips.waiting().len(), 3);
+        assert!(clips.apply_next().is_some() && clips.apply_next().is_some());
+        assert_eq!(clips.waiting().len(), 1, "the two applied are skipped");
+        assert!(!clips.pop(), "the last one never got to the device");
+        assert!(clips.apply_next().is_none());
+        assert!(clips.pop() && clips.pop());
+        clips.push(clip());
+        assert_eq!(clips.waiting().len(), 1, "a clip pushed after those waits again");
+    }
 }
 
 #[cfg(test)]
