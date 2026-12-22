@@ -52,7 +52,17 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 let moving = Moving { id: lone, ..Moving::panel(entry.panel, source) };
                 self.insert_moving(moving, Target::Float { rect, edge: None }, canvas)
             }
-            Action::Close { panel } => self.take(&panel).map(|_| ()).ok_or(DockError::MissingPanel),
+            Action::Close { panel } => {
+                // Closing a group's front tab brings the tab before it to the front; the first tab has
+                // none, so the one after it follows. Frame tabs and moved panels are not affected.
+                if let Some(place) = self.place(&panel)
+                    && let Some(group) = self.group_mut(&place)
+                    && group.panels.get(group.active) == Some(&panel)
+                {
+                    group.active = group.active.saturating_sub(1);
+                }
+                self.take(&panel).map(|_| ()).ok_or(DockError::MissingPanel)
+            }
             Action::Activate { panel } => {
                 let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
                 if let Some(group) = self.group_mut(&place) {

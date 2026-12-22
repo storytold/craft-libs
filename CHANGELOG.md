@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior: closing the front dock tab shows the tab before it
+
+- `Action::Close` on the front tab of a panel group brings the tab before it to the front, not the one after it.
+  Closing the first tab still shows the next one. Frame tabs and moved panels behave as before.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
