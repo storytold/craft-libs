@@ -355,14 +355,18 @@ impl ViewTarget {
     }
 
     /// The bounds Fit on Screen shows: the document's, grown evenly about its centre until they hold the
-    /// [`fit_area`](Self::fit_area).
+    /// [`fit_area`](Self::fit_area). A document with no edges gives its extent.
     pub fn fitted_bounds(&self) -> Rect {
+        if let Some(extent) = self.extent {
+            return extent;
+        }
         let bounds = self.bounds();
         let Some(area) = self.fit_area else { return bounds };
         let (shown, centre) = (bounds.abs(), bounds.center());
         let half_width = (shown.width() / 2.0).max(centre.x - area.x0).max(area.x1 - centre.x);
         let half_height = (shown.height() / 2.0).max(centre.y - area.y0).max(area.y1 - centre.y);
-        Rect::new(centre.x - half_width, centre.y - half_height, centre.x + half_width, centre.y + half_height)
+        let grown = Rect::new(centre.x - half_width, centre.y - half_height, centre.x + half_width, centre.y + half_height);
+        if grown.is_finite() { grown } else { bounds }
     }
 
     /// Print Size's device zoom: the screen resolution over the document's.
