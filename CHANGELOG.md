@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
+
+- Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
+  minimum on its track at rest (3:1, and 4.5:1 in high contrast), and is stronger under the pointer and while pressed.
+  At rest it used to be nearly the track's colour in most themes. Apps that leave `ScrollBarRest` at `Thin` see no
+  change.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

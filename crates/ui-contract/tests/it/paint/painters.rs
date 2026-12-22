@@ -1106,6 +1106,39 @@ fn a_hovered_solid_bar_lights_its_thumb_between_the_grips_and_leaves_its_track_a
     }
 }
 
+/// Under an app's `ScrollBarRest::Solid` the thumb can be seen on its track without the pointer on it, in every theme
+/// and contrast, and shows more under the pointer: a scroll area's bar and a docked one.
+#[trial]
+fn a_solid_bars_thumb_shows_on_its_track_at_rest_in_every_theme() {
+    use craft_theme::{Contrast, ControlSize, Rgba, Variant, contrast_ratio, non_text_contrast_min, over};
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarRest, State, StateMix, StateSet, StyleColor};
+
+    let mut values = AppValues::default();
+    values.set(ScrollBarRest::Solid);
+    let rgba = |color: StyleColor| Rgba(color.egui().to_srgba_unmultiplied());
+    for contrast in [Contrast::Standard, Contrast::High] {
+        for (theme, tokens) in craft_ui::testing::style::themes_at(contrast) {
+            let bars =
+                craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+                    [("scroll area", cx.scroll_bar()), ("docked", cx.scroll_bar_of(ScrollBarKind::Docked))]
+                });
+            for (bar, look) in bars {
+                let shown = |state: State, mix: StateMix| {
+                    let state = StateSet::new(state, Flags::empty(), mix);
+                    let track = over(rgba(state.resolve(&look.track)), tokens.color.surface.panel);
+                    contrast_ratio(over(rgba(state.resolve(&look.thumb)), track), track)
+                };
+                let rest = shown(State::Rest, StateMix::REST);
+                let hover = shown(State::Hover, StateMix::new(1.0, 0.0, 0.0));
+                let least = non_text_contrast_min(contrast);
+                assert!(rest >= least, "{theme} {contrast:?}, {bar}: the resting thumb has {rest:.2} on its track, not {least}");
+                assert!(hover > rest, "{theme} {contrast:?}, {bar}: the thumb shows more under the pointer: {hover:.2} after {rest:.2}");
+            }
+        }
+    }
+}
+
 /// Under an app's `ScrollBarSize::Slim` a docked bar is thinner than the standard one and its thumb still fills it, and
 /// a scroll area's bar, thinner yet, keeps its size.
 #[trial]

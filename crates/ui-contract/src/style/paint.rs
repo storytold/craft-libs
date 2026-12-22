@@ -2,7 +2,7 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
-use craft_theme::{Rgba, Stateful};
+use craft_theme::{Rgba, Stateful, ensure_contrast, non_text_contrast_min, over};
 use egui::Color32;
 
 use super::look::StyleColor;
@@ -244,19 +244,13 @@ pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> 
     match rest {
         super::ScrollBarRest::Thin => look,
         super::ScrollBarRest::Solid => {
-            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
-            ScrollBarLook {
-                track: solid_track(tokens),
-                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
-                thumb_width: Stateful::new(look.thickness),
-                ..look
-            }
+            ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), thumb_width: Stateful::new(look.thickness), ..look }
         }
     }
 }
 
 /// A bar of `kind` at the app's `rest` and `size`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
-/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
+/// timeline's zoom bar) has the track and thumb colours of a scroll area's bar, so the app's bars look alike.
 pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest, size: super::ScrollBarSize) -> ScrollBarLook {
     let mut look = scroll_bar_look_of(tokens, kind);
     if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
@@ -264,7 +258,7 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
         look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
     }
     match (kind, rest) {
-        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), thumb: solid_thumb(tokens), ..look },
         _ => look,
     }
 }
@@ -273,6 +267,22 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
 /// pointer only the thumb lights; the track stays at rest.
 fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
     Stateful::new(style_color(tokens.color.state.hover))
+}
+
+/// The thumb on a [`solid_track`]: as quiet at rest as the theme's non-text minimum allows, and stronger under the
+/// pointer and again while pressed. `line.control_edge` alone is close to the hover fill in most themes.
+fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
+    let c = &tokens.color;
+    let track = over(c.state.hover, c.surface.panel);
+    let min = non_text_contrast_min(tokens.contrast());
+    let on_track = |ink: Rgba, least: f64| style_color(ensure_contrast(over(ink, track), track, least));
+    let rest = on_track(c.line.control_edge, min);
+    Stateful::new(rest).off(craft_theme::States::new(
+        rest,
+        on_track(c.text.faint, min * 1.2),
+        on_track(c.text.muted, min * 1.4),
+        style_color(c.state.disabled_fill),
+    ))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
