@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: widow control and hyphenation of a `.doc` paragraph
+
+- Opening a Word `.doc` keeps a paragraph's (or style's) widow control and "don't hyphenate" settings. Both were dropped, so text with widow control turned off broke across pages elsewhere than in Word.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -630,6 +630,34 @@ fn page_numbering_and_paragraph_shading_round_trip() {
     assert_eq!(q.contextual_spacing, Some(true));
 }
 
+/// Widow control and the leave-out from hyphenation, each on, off and unset, on a paragraph and in
+/// its style.
+#[test]
+fn widow_control_and_no_hyphenation_round_trip() {
+    let states = [Some(true), Some(false), None];
+    let mut d = Document::new();
+    d.body = states
+        .iter()
+        .map(|&v| {
+            let mut p = para("text");
+            p.props.widow_control = v;
+            p.props.suppress_hyphens = v;
+            para_block(p)
+        })
+        .collect();
+    let mut style = d.styles.styles.iter().find(|s| s.id == "Heading1").unwrap().clone();
+    style.id = "Code".into();
+    style.name = "Code".into();
+    style.para.widow_control = Some(false);
+    style.para.suppress_hyphens = Some(true);
+    Arc::make_mut(&mut d.styles).styles.push(style);
+    let r = round(&d);
+    let read: Vec<_> = r.body.iter().filter_map(|b| b.as_para()).map(|p| (p.props.widow_control, p.props.suppress_hyphens)).collect();
+    assert_eq!(read, states.map(|v| (v, v)));
+    let code = &r.styles.styles.iter().find(|s| s.name == "Code").unwrap().para;
+    assert_eq!((code.widow_control, code.suppress_hyphens), (Some(false), Some(true)));
+}
+
 fn table_of(grid: Vec<f32>, rows: Vec<Vec<Cell>>) -> Table {
     Table {
         props: TableProps::default(),

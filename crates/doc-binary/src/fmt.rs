@@ -52,6 +52,8 @@ const P_DYA_LINE: u16 = 0x6412;
 const P_KEEP: u16 = 0x2405; // keep lines together
 const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
 const P_PAGE_BREAK_BEFORE: u16 = 0x2407;
+const P_WIDOW: u16 = 0x2431; // no first or last line alone on a page; Word's default is on
+const P_NO_AUTO_HYPH: u16 = 0x242A; // left out of automatic hyphenation
 const P_OUTLVL: u16 = 0x2640;
 const P_SHD80: u16 = 0x442D;
 const P_SHD: u16 = 0xC64D;
@@ -200,6 +202,15 @@ fn u16_of(p: &Prl) -> Option<u16> {
 
 fn s16_of(p: &Prl) -> Option<i16> {
     u16_of(p).map(|v| v as i16)
+}
+
+/// A Bool8 operand ([MS-DOC] §2.9.17); any value but 0 and 1 is invalid.
+fn bool8(p: &Prl) -> Option<bool> {
+    match p.operand {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
 }
 
 fn set(props: &mut Option<bool>, t: Toggle, base: bool) {
@@ -502,6 +513,8 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 p.page_break_before = Some(true);
             }
         }
+        P_WIDOW => p.widow_control = bool8(prl).or(p.widow_control),
+        P_NO_AUTO_HYPH => p.suppress_hyphens = bool8(prl).or(p.suppress_hyphens),
         P_OUTLVL => {
             if let Some(&l) = prl.operand.first() {
                 p.outline_level = Some(l.min(8));
