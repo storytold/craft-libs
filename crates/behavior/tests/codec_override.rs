@@ -189,6 +189,24 @@ fn refuse_letters_keeps_arithmetic_operators_and_leaves_numeric_only_strict() {
     }
 }
 
+/// photocraft#25895: a field that answers unreadable text keeps the decimal mark its locale does not write, so the
+/// text reaches the reader, while letters still stay out.
+#[test]
+fn refuse_letters_but_marks_keeps_the_other_decimal_mark_and_refuses_letters() {
+    for (decimal, other) in [('.', ','), (',', '.')] {
+        let original = NumberCodec::new(Reader::new().decimal(decimal), 2);
+        let (letters, marks) = (original.clone().refuse_letters(), original.clone().refuse_letters_but_marks());
+        assert!(marks.refuses_letters(), "it is a letter-refusing codec");
+        assert!(marks.filter(other) && !letters.filter(other), "only the marks codec keeps {other:?}");
+        for c in "0123456789+-*/aq ".chars().chain([decimal]) {
+            assert_eq!(marks.filter(c), letters.filter(c), "the rest of the alphabet is the letter-refusing one: {c:?}");
+        }
+        let typed = format!("4{other}6");
+        assert_eq!(marks.parse(&typed, &None), original.parse(&typed, &None), "filtering must not alter parsing");
+        assert_ne!(marks, letters);
+    }
+}
+
 /// photocraft#19862: a field that reads unit text refuses only the letters no registered unit spells, so "12 cm"
 /// still types and reads, while `q` never reaches the text.
 #[test]

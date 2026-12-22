@@ -49,6 +49,7 @@ pub(crate) mod live_preview;
 pub(crate) mod marquee_shift_shorter_side;
 pub(crate) mod perspective_warp;
 pub(crate) mod pin_warp;
+pub(crate) mod posterize_levels_text;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;
