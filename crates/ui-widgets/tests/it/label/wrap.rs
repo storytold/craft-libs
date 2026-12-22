@@ -65,8 +65,8 @@ fn a_wrapping_row_in_a_label_group_takes_the_lines_it_shows() {
     assert!(status_wrapped && note_wrapped, "some width wraps both rows: status {status_wrapped}, note {note_wrapped}");
 }
 
-/// A button whose label wraps onto a limited number of lines keeps to its row in such a group too: at every width the
-/// next row starts under it, and some width wraps its label.
+/// A button whose label wraps onto a limited number of lines keeps to its row in such a group too: at every width its
+/// lines lie inside it and the next row starts under it, and some width wraps its label.
 #[trial]
 fn a_button_whose_label_wraps_in_a_label_group_takes_the_lines_it_shows() {
     const LABEL: &str = "Mow the lawn, feed the hens and dig up the beds";
@@ -81,6 +81,8 @@ fn a_button_whose_label_wraps_in_a_label_group_takes_the_lines_it_shows() {
         fixture.room(Vec2::new(room, 600.0));
         fixture.settle();
         let button = fixture.by_role(Role::BUTTON)[0].rect;
+        let lines = caption(&fixture, LABEL);
+        assert!(button.expand(SLACK).contains_rect(lines), "at {room}: the label's lines lie inside the button: {lines:?} in {button:?}");
         let next = caption(&fixture, LONG).top().min(rect(&fixture, LONG).top());
         assert!(next >= button.bottom() - SLACK, "at {room}: the next row starts under the button: {next} {button:?}");
         (least, most) = (least.min(button.height()), most.max(button.height()));
