@@ -272,7 +272,7 @@ impl<'a> ArtboardOverlay<'a> {
                         _ => {}
                     }
                 }
-                PressPhase::Release { pos, .. } => {
+                PressPhase::Release { pos, click, .. } => {
                     let to = space.view.to_doc(pos);
                     let mods = press.mods;
                     match std::mem::take(&mut held) {
@@ -284,7 +284,7 @@ impl<'a> ArtboardOverlay<'a> {
                                     event,
                                     copy,
                                 }));
-                            } else if let Some(only) = narrow {
+                            } else if let Some(only) = narrow.filter(|_| click) {
                                 self.events.push(ArtboardEvent::Select { indices: vec![only], mods });
                             }
                         }

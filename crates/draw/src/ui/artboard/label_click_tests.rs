@@ -19,6 +19,12 @@ const CONTENT: Rect = Rect::new(100.0, 100.0, 200.0, 200.0);
 /// Presses at `at` (from the first board's top-left corner on screen) with that board selected, and `locked` or not,
 /// moves by `by` and releases: what the overlay reported.
 fn gesture(locked: bool, at: Vec2, by: Vec2) -> Vec<ArtboardEvent> {
+    let moves = if by == Vec2::ZERO { None } else { Some(pointer::moved as fn(Pos2) -> egui::Event) };
+    press(locked, at, by, moves)
+}
+
+/// As [`gesture`], with the event `between` the press and the release.
+fn press(locked: bool, at: Vec2, by: Vec2, between: Option<fn(Pos2) -> egui::Event>) -> Vec<ArtboardEvent> {
     let mut first = ArtboardItem::new("Board1", BOARD_1);
     first.content = vec![CONTENT];
     first.locked = locked;
@@ -40,8 +46,8 @@ fn gesture(locked: bool, at: Vec2, by: Vec2) -> Vec<ArtboardEvent> {
     let from: Pos2 = view.borrow().expect("the canvas ran").to_screen(BOARD_1.origin()) + at;
     fixture.frame(vec![pointer::moved(from)]);
     fixture.frame(vec![pointer::press(from)]);
-    if by != Vec2::ZERO {
-        fixture.frame(vec![pointer::moved(from + by)]);
+    if let Some(between) = between {
+        fixture.frame(vec![between(from + by)]);
     }
     fixture.frame(vec![pointer::release(from + by)]);
     fixture.frame(Vec::new());
@@ -63,6 +69,13 @@ fn a_drag_of_a_selected_boards_label_only_moves_it() {
     let events = gesture(false, LABEL, Vec2::new(40.0, 30.0));
     assert!(events.iter().any(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. }, .. })), "{events:?}");
     assert!(events.iter().all(|event| matches!(event, ArtboardEvent::Move { .. })), "{events:?}");
+}
+
+/// The press machine reports that release as no click.
+#[trial]
+fn a_press_on_a_selected_boards_label_that_leaves_the_window_reports_nothing() {
+    let events = press(false, LABEL, Vec2::ZERO, Some(|_| egui::Event::PointerGone));
+    assert!(events.is_empty(), "{events:?}");
 }
 
 /// The content's press keeps the layer the app has selected.
