@@ -8,7 +8,7 @@ use craft_behavior::EditEvent;
 use craft_print::ui::{
     Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintSection, PrintSheet, Printer, Settings, SheetPage, State,
 };
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Param, ParamKind};
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetRow};
@@ -728,6 +728,34 @@ fn a_properties_press_is_taken_once() {
     assert_eq!(on_print(&host, HostedPrint::take_settings_clicked), Some(false), "the press is taken once");
     fixture.idle(4);
     assert_eq!(on_print(&host, HostedPrint::take_settings_clicked), Some(false), "later passes file no press");
+}
+
+/// A printer picked in the list of the sections layout is filed for the app and taken once, as in the other layouts: the
+/// app reads the new printer's papers and options from it.
+#[trial]
+fn a_printer_picked_in_the_sections_layout_is_taken_once() {
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    let copies = PrintSection::new("General", vec![Param::new("copies", "Copies", ParamKind::int(Some(1), Some(99), 1))]);
+    let mut dialog = HostedPrint::new(state, DialogFields::default(), vec![copies]).layout(PrintLayout::Sections);
+    let (send, printers) = channel();
+    send.send(vec![Printer::new("Office"), Printer::new("Press")]).expect("the list is sent");
+    assert!(dialog.listen(printers), "no discovery runs before the dialog opens");
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    assert_eq!(on_print(&host, HostedPrint::take_printer_chosen), Some(None), "nothing is picked yet");
+
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|list| fixture.tree().value_of(list.node) == Some("Office"));
+    fixture.click(&list.expect("the printer list shows Office")).idle(3);
+    let press = fixture.by_label("Press").expect("the list offers Press");
+    fixture.click(&press).idle(3);
+    let picked = Destination::Printer("Press".into());
+    assert_eq!(on_print(&host, |dialog| dialog.state().settings.destination.clone()).as_ref(), Some(&picked));
+    assert_eq!(on_print(&host, HostedPrint::take_printer_chosen), Some(Some(picked)), "the pick is filed for the app");
+    assert_eq!(on_print(&host, HostedPrint::take_printer_chosen), Some(None), "and taken once");
 }
 
 /// The page box the hosted dialog drew at `scale` pixels per point, taken from the dialog.
