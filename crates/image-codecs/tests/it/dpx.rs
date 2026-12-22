@@ -82,19 +82,21 @@ impl Fixture {
             (8, _) => out.extend(codes.iter().map(|&c| c as u8)),
             (16, _) => out.extend(codes.iter().flat_map(|&c| self.u16(c))),
             (10, 1 | 2) => {
-                let base = if self.packing == 1 { 22 } else { 20 };
+                // RGB puts the first sample on top of the word, luma at its low end.
+                let pad = if self.packing == 1 { 2 } else { 0 };
+                let slot = |i: usize| if self.descriptor == 6 { i } else { 2 - i };
                 for chunk in codes.chunks(3) {
-                    let w = chunk.iter().enumerate().fold(0u32, |w, (i, &c)| w | (u32::from(c) << (base - 10 * i as u32)));
+                    let w = chunk.iter().enumerate().fold(0u32, |w, (i, &c)| w | (u32::from(c) << (pad + 10 * slot(i))));
                     out.extend(self.u32(w));
                 }
             }
             (12, 1) => out.extend(codes.iter().flat_map(|&c| self.u16(c << 4))),
             _ => {
-                // One bit stream, high bits first, cut into 32-bit words.
-                let mut bits: Vec<bool> = codes.iter().flat_map(|&c| (0..self.bits).rev().map(move |b| (c >> b) & 1 == 1)).collect();
+                // One bit stream, low bits first, cut into 32-bit words.
+                let mut bits: Vec<bool> = codes.iter().flat_map(|&c| (0..self.bits).map(move |b| (c >> b) & 1 == 1)).collect();
                 bits.resize(bits.len().div_ceil(32) * 32, false);
                 for word in bits.chunks(32) {
-                    out.extend(self.u32(word.iter().fold(0u32, |w, &b| (w << 1) | u32::from(b))));
+                    out.extend(self.u32(word.iter().rev().fold(0u32, |w, &b| (w << 1) | u32::from(b))));
                 }
             }
         }
@@ -177,7 +179,7 @@ fn written_codes(b: &[u8]) -> (u8, u16, Vec<u16>) {
         for i in 0..per_line {
             codes.push(match bits {
                 8 => u16::from(line[i]),
-                10 => ((be32_at(line, i / 3 * 4) >> (22 - 10 * (i % 3) as u32)) & 0x3FF) as u16,
+                10 => ((be32_at(line, i / 3 * 4) >> (2 + 10 * if nc == 1 { i % 3 } else { 2 - i % 3 })) & 0x3FF) as u16,
                 12 => u16::from_be_bytes([line[i * 2], line[i * 2 + 1]]) >> 4,
                 _ => u16::from_be_bytes([line[i * 2], line[i * 2 + 1]]),
             });

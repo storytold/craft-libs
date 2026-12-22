@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: 10-bit grayscale and packed DPX frames
+
+- A 10-bit grayscale DPX file opens with its pixels in order; every three pixels came out reversed. A 10-bit grayscale
+  DPX file it writes now opens correctly in ffmpeg and ImageMagick too. Files it wrote before have the reversed order,
+  which other programs show as such; they now look the same here.
+- A 10- or 12-bit DPX file with packed samples (packing 0) opens with its colors instead of noise.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

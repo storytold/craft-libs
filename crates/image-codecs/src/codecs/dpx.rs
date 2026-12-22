@@ -8,8 +8,8 @@
 //! * The first image element, descriptor 6 (luma), 50 (RGB) or 51 (RGBA), unsigned, without
 //!   run-length encoding, at 8, 10, 12 or 16 bits. 10-bit samples are packed into 32-bit words
 //!   (packing 0), or three to a word with the padding bits at the bottom (1, method A) or the
-//!   top (2, method B); 12-bit samples are packed (0) or one to a 16-bit word in its top bits
-//!   (1, method A). Lines start on a 32-bit word boundary.
+//!   top (2, method B), the first in the high bits, or in the low bits for luma; 12-bit samples are packed (0) or one to a 16-bit word in its top bits
+//!   (1, method A). Packed samples follow each other from the low bits of each word. Lines start on a 32-bit word boundary.
 //! * 8- and 16-bit code values become U8 and U16 samples unchanged; 10- and 12-bit ones become U16
 //!   as `round(c × 65535 / (2^b − 1))`, so they come back exactly when written at their depth.
 //! * No colour transform: the transfer characteristic and colorimetric specification are reported
@@ -217,8 +217,16 @@ fn line_bytes(samples: usize, bits: u8, packing: u16) -> Option<usize> {
     words.checked_mul(4)
 }
 
-/// Code values of one stored line.
-fn unpack_line(line: &[u8], o: Order, bits: u8, packing: u16, out: &mut [u16]) -> Result<(), CodecError> {
+/// The place of sample `i` of a line among the three 10-bit samples of its word, counted up from
+/// the word's low end. `low_first` is a DPX luma element, which fills each word from there; RGB
+/// and Cineon put the first sample on top.
+fn ten_bit_slot(i: usize, low_first: bool) -> u32 {
+    let k = (i % 3) as u32;
+    if low_first { k } else { 2 - k }
+}
+
+/// Code values of one stored line; `low_first` as for [`ten_bit_slot`].
+fn unpack_line(line: &[u8], o: Order, bits: u8, packing: u16, low_first: bool, out: &mut [u16]) -> Result<(), CodecError> {
     let short = || err("truncated image data");
     match (bits, packing) {
         (8, _) => {
@@ -233,10 +241,10 @@ fn unpack_line(line: &[u8], o: Order, bits: u8, packing: u16, out: &mut [u16]) -
             }
         }
         (10, 1 | 2) => {
-            let base = if packing == 1 { 22 } else { 20 };
+            let pad = if packing == 1 { 2 } else { 0 };
             for (i, v) in out.iter_mut().enumerate() {
                 let word = o.u32(line, i / 3 * 4).ok_or_else(short)?;
-                *v = ((word >> (base - 10 * (i % 3) as u32)) & 0x3FF) as u16;
+                *v = ((word >> (pad + 10 * ten_bit_slot(i, low_first))) & 0x3FF) as u16;
             }
         }
         (12, 1 | 2) => {
@@ -245,18 +253,19 @@ fn unpack_line(line: &[u8], o: Order, bits: u8, packing: u16, out: &mut [u16]) -
                 *v = (o.u16(line, i * 2).ok_or_else(short)? >> shift) & 0xFFF;
             }
         }
-        // Packing 0: one bit stream through the line's 32-bit words, high bits first.
+        // Packing 0: one bit stream through the line's 32-bit words, low bits first.
         _ => {
             let mask = (1u64 << bits) - 1;
             let (mut acc, mut have, mut word) = (0u64, 0u32, 0usize);
             for v in out.iter_mut() {
                 while have < u32::from(bits) {
-                    acc = (acc << 32) | u64::from(o.u32(line, word * 4).ok_or_else(short)?);
+                    acc |= u64::from(o.u32(line, word * 4).ok_or_else(short)?) << have;
                     word += 1;
                     have += 32;
                 }
+                *v = (acc & mask) as u16;
+                acc >>= bits;
                 have -= u32::from(bits);
-                *v = ((acc >> have) & mask) as u16;
             }
         }
     }
@@ -324,7 +333,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     for (y, row) in codes.chunks_exact_mut(per_line.max(1)).enumerate() {
         let start = y * stride;
         let line = data.get(start..).ok_or_else(|| err("truncated image data"))?;
-        unpack_line(line, h.order, e.bits, e.packing, row)?;
+        unpack_line(line, h.order, e.bits, e.packing, layout == ChannelLayout::Gray, row)?;
     }
 
     let mut img = match e.bits {
@@ -356,7 +365,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
 // orientation (1 byte), the channel count (1 byte) and up to eight 28-byte channel descriptors
 // (the first carries the bits per pixel and the line/image dimensions). Image data is three
 // 10-bit samples packed into each 32-bit word, lines on a word boundary — the same layout as
-// DPX's 10-bit packing method A, so the unpacking and packing are shared.
+// DPX's 10-bit packing method A for RGB, so the unpacking and packing are shared.
 
 /// The EXIF orientation (1–8) for a Cineon header's orientation code (the same 0–7 order as DPX).
 pub(crate) fn cineon_orientation(b: &[u8]) -> u16 {
@@ -411,7 +420,7 @@ pub(crate) fn decode_cineon(bytes: &[u8], limits: &Limits) -> Result<Image, Code
     for (y, row) in codes.chunks_exact_mut(per_line).enumerate() {
         let start = y * line_len;
         let line = data.get(start..start + line_len).ok_or_else(|| err("truncated image data"))?;
-        unpack_line(line, o, 10, 1, row)?;
+        unpack_line(line, o, 10, 1, false, row)?;
     }
     for code in &mut codes {
         *code = widen(*code, 1023);
@@ -491,7 +500,7 @@ pub(crate) fn encode_cineon(src: &Image, plan: Plan) -> Result<Vec<u8>, CodecErr
     let mut out = wr.h;
     out.try_reserve_exact(data_len).map_err(|_| enc("out of memory".into()))?;
     for row in codes.chunks_exact(per_line.max(1)) {
-        pack_line(&mut out, row, 10);
+        pack_line(&mut out, row, 10, false);
     }
     Ok(out)
 }
@@ -620,14 +629,14 @@ fn text<'a>(img: &'a Image, key: &str) -> Option<&'a str> {
     img.meta.text.iter().find(|(k, _)| k == key).map(|(_, v)| v.trim()).filter(|v| !v.is_empty())
 }
 
-/// Appends one line's code values, padded to a 32-bit word.
-fn pack_line(out: &mut Vec<u8>, codes: &[u16], bits: u8) {
+/// Appends one line's code values, padded to a 32-bit word; `low_first` as for [`ten_bit_slot`].
+fn pack_line(out: &mut Vec<u8>, codes: &[u16], bits: u8, low_first: bool) {
     let start = out.len();
     match bits {
         8 => out.extend(codes.iter().map(|&c| c as u8)),
         10 => {
             for chunk in codes.chunks(3) {
-                let word = chunk.iter().enumerate().fold(0u32, |w, (i, &c)| w | (u32::from(c & 0x3FF) << (22 - 10 * i as u32)));
+                let word = chunk.iter().enumerate().fold(0u32, |w, (i, &c)| w | (u32::from(c & 0x3FF) << (2 + 10 * ten_bit_slot(i, low_first))));
                 out.extend_from_slice(&word.to_be_bytes());
             }
         }
@@ -734,7 +743,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
         }
     } else {
         for row in codes.chunks_exact(per_line.max(1)) {
-            pack_line(&mut out, row, bits);
+            pack_line(&mut out, row, bits, layout == ChannelLayout::Gray);
         }
     }
     Ok(out)
@@ -789,16 +798,45 @@ mod tests {
     fn ten_bit_packing_0_is_one_bit_stream_per_line() {
         // Four luma samples: 40 bits over two words, the line padded to the second word.
         let samples = [1u64, 2, 1022, 1023];
-        let stream = samples.iter().fold(0u64, |acc, &s| (acc << 10) | s) << 24;
+        let stream = samples.iter().rev().fold(0u64, |acc, &s| (acc << 10) | s);
         for o in [Order::Big, Order::Little] {
             let mut b = header(o, 4, 2, 6, 10, 0);
-            let line = words(o, &[(stream >> 32) as u32, stream as u32]);
+            let line = words(o, &[stream as u32, (stream >> 32) as u32]);
             b.extend(&line);
             b.extend(&line);
             let img = decode(&b, &Limits::default()).unwrap();
             let want: Vec<u16> = samples.iter().map(|&s| widen(s as u16, 1023)).collect();
             assert_eq!(img.to_u16_samples().unwrap(), [want.clone(), want].concat(), "{o:?}");
         }
+    }
+
+    /// Image data words of a 2 × 1 RGB frame that FFmpeg (12-bit) and ImageMagick (10- and 12-bit)
+    /// both decode to these code values.
+    #[test]
+    fn packed_bit_order_matches_other_readers() {
+        let want = [0x001, 0x3FF, 0x155, 0x2AA, 0x00F, 0x300];
+        for (bits, data) in [(12u8, &[0x553F_F001, 0x000F_2AA1, 0x0000_0030][..]), (10, &[0x955F_FC01, 0x0C00_0FAA])] {
+            let mut b = header(Order::Big, 2, 1, 50, bits, 0);
+            b.extend(words(Order::Big, data));
+            let img = decode(&b, &Limits::default()).unwrap();
+            assert_eq!(img.to_u16_samples().unwrap(), want.map(|c| widen(c, (1 << bits) - 1)), "{bits} bits");
+        }
+    }
+
+    /// The image data words of a 6 × 1 grayscale file that ImageMagick wrote from these code
+    /// values and FFmpeg reads back the same.
+    #[test]
+    fn ten_bit_luma_fills_words_from_the_low_end() {
+        let data = words(Order::Big, &[0x3206_4000, 0x7D19_04B0]);
+        let want = [0, 100, 200, 300, 400, 500].map(|c| widen(c, 1023));
+        let mut b = header(Order::Big, 6, 1, 6, 10, 1);
+        b.extend(&data);
+        let img = decode(&b, &Limits::default()).unwrap();
+        assert_eq!(img.to_u16_samples().unwrap(), want);
+        // Written the same way.
+        let opts = EncodeOptions { dpx_bits: Some(DpxBits::Bits10), ..Default::default() };
+        let out = crate::encode(&img, Format::Dpx, &opts).unwrap();
+        assert_eq!(&out[HEADER_LEN..], data);
     }
 
     #[test]
