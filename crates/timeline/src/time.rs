@@ -23,7 +23,7 @@ pub const VIEW_EXTENT_PAST_END: Tick = Tick(600 * TICKS_PER_SECOND);
 pub struct TimeView {
     /// The time at the left edge of the time area.
     pub start: Tick,
-    /// The zoom in points a second, between [`TimeView::MIN_ZOOM`] and [`TimeView::MAX_ZOOM`].
+    /// The zoom in points a second, normally between [`TimeView::MIN_ZOOM`] and [`TimeView::MAX_ZOOM`].
     pub points_per_second: f64,
 }
 
@@ -37,7 +37,7 @@ impl Default for TimeView {
 impl TimeView {
     /// The most zoomed-out view: 0.05 points a second (FilmCraft `layout.rs:110`).
     pub const MIN_ZOOM: f64 = 0.05;
-    /// The most zoomed-in view: 24,000 points a second, a few points per frame at 120 fps.
+    /// The default upper limit of 24,000 points a second. Sample editors can request a finer scale.
     pub const MAX_ZOOM: f64 = 24_000.0;
 
     /// A view with its left edge at `start` and `points_per_second` of zoom.
@@ -73,7 +73,7 @@ impl TimeView {
     /// stops where content ending at `end` fills the view, and `start` never goes below zero.
     // filmcraft: crates/ui-egui/src/panels/timeline/layout.rs:108 `zoom_about`.
     pub fn zoom_about_within(&mut self, factor: f64, anchor: Tick, width: f32, end: Tick) {
-        self.zoom_clamped(factor, anchor, width, Self::least_zoom(end, width));
+        self.zoom_clamped(factor, anchor, width, Self::least_zoom(end, width), Self::MAX_ZOOM);
     }
 
     /// Zoom by `factor` keeping `anchor` under the same x, as [`zoom_about_within`](Self::zoom_about_within) but
@@ -81,16 +81,16 @@ impl TimeView {
     /// the content fills the view.
     #[deprecated(note = "use `TimeView::zoom_about_within`, which also stops zooming out where the content fills the view")]
     pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32) {
-        self.zoom_clamped(factor, anchor, width, Self::MIN_ZOOM);
+        self.zoom_clamped(factor, anchor, width, Self::MIN_ZOOM, Self::MAX_ZOOM);
     }
 
-    /// Zoom by `factor` about `anchor`, the zoom clamped to `least`…[`MAX_ZOOM`](Self::MAX_ZOOM).
-    fn zoom_clamped(&mut self, factor: f64, anchor: Tick, width: f32, least: f64) {
+    /// Zoom by `factor` about `anchor`, keeping the zoom inside the bounds of this view.
+    pub(crate) fn zoom_clamped(&mut self, factor: f64, anchor: Tick, width: f32, least: f64, limit: f64) {
         if !factor.is_finite() || !(self.points_per_second > 0.0 && self.points_per_second.is_finite()) {
             return;
         }
         let old = self.points_per_second;
-        let new = (old * factor).clamp(least.min(Self::MAX_ZOOM), Self::MAX_ZOOM);
+        let new = (old * factor).clamp(least.min(limit), limit);
         let x = ((anchor - self.start).seconds() * old) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
         self.points_per_second = new;

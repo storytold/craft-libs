@@ -39,7 +39,8 @@
 //!   dictionary (not bundled), dictionary-driven suggestions and generic checks with Gujarati
 //!   messages. Hyphenation uses the existing English fallback.
 //! - **Hindi** ([`ProofLang::Hi`], module [`hi`]): the installed Hunspell `hi_IN` dictionary
-//!   (not bundled, matching nukta letters however either side spells them), dictionary-driven
+//!   (not bundled, matching nukta letters however either side spells them, and a loanword with
+//!   or without the nukta on `क ख ग ज फ`), dictionary-driven
 //!   suggestions and the generic checks Gujarati shares, with Hindi messages. Hyphenation breaks
 //!   between aksharas ([`indic`]).
 //! - **Spanish** ([`ProofLang::Es`], [`ProofLang::EsMx`], [`ProofLang::Es419`], [`ProofLang::EsUy`],
@@ -574,7 +575,7 @@ pub fn check_spelling(text: &str) -> Vec<Issue> {
 
 /// [`check_spelling`] with the File › Options › Proofing choices.
 pub fn check_spelling_with(text: &str, opts: &Options) -> Vec<Issue> {
-    spelling_issues(text, |_| ProofLang::En, opts)
+    spelling_issues(text, |_| ProofLang::En, opts, false)
 }
 
 /// Spelling issues in a paragraph of text in `lang` (none for a language without a dictionary;
@@ -583,7 +584,7 @@ pub fn check_spelling_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     if !lang.is_proofed() {
         return Vec::new();
     }
-    spelling_issues(text, |_| lang, &Options::default())
+    spelling_issues(text, |_| lang, &Options::default(), false)
 }
 
 /// Spelling issues of every word of `text`, each word spelled in `lang(word_start)`.
@@ -591,8 +592,9 @@ pub fn check_spelling_in(text: &str, lang: ProofLang) -> Vec<Issue> {
 /// The web/e-mail classification of the whitespace-delimited token around a word is computed
 /// once per token and shared by every word punctuation splits out of it. Classifying per word
 /// rescanned the token each time, so a long whitespace-free run of punctuation-separated words
-/// cost quadratic scanning (#1335).
-fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options) -> Vec<Issue> {
+/// cost quadratic scanning (#1335). `grammar` says whether the grammar checks run too; without
+/// them a Hindi word with a vowel letter typed in parts is marked here ([`hi::typed_in_parts`]).
+fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options, grammar: bool) -> Vec<Issue> {
     let mut token = (0, 0, false);
     let mut issues: Vec<Issue> = words_for(text, &lang)
         .into_iter()
@@ -604,7 +606,7 @@ fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options
                 Some(apostrophe @ ('\'' | '’')) => a + apostrophe.len_utf8(),
                 _ => a,
             };
-            spelling_issue(text, a, b, lang(first_letter), opts, token.2)
+            spelling_issue(text, a, b, lang(first_letter), opts, token.2, grammar)
         })
         .collect();
     de::filter_coordinated_compounds(text, &mut issues);
@@ -671,11 +673,17 @@ fn spelling_message(lang: ProofLang) -> &'static str {
 
 /// The spelling issue of the word at `a..b` of `text`, if it is misspelled in `lang`. Words in
 /// web and e-mail addresses are skipped (unless `opts` says otherwise); `internet` is the
-/// classification of the word's enclosing token, from [`enclosing_token`].
-fn spelling_issue(text: &str, a: usize, b: usize, lang: ProofLang, opts: &Options, internet: bool) -> Option<Issue> {
+/// classification of the word's enclosing token, from [`enclosing_token`]. Without the grammar
+/// checks (`grammar` false), which report a vowel letter typed in parts, a Hindi word accepted
+/// only as it should be typed is marked ([`hi::typed_in_parts`]), unless `opts` accepts it.
+fn spelling_issue(text: &str, a: usize, b: usize, lang: ProofLang, opts: &Options, internet: bool, grammar: bool) -> Option<Issue> {
     let w = text.get(a..b)?;
     // A word with a Vietnamese-only letter (a name like Nguyễn in English text) isn't English.
-    if (opts.ignore_internet && internet) || (lang.is_english() && vi::is_vietnamese_word(w)) || is_correct_in_with(w, lang, opts) {
+    if (opts.ignore_internet && internet)
+        || (lang.is_english() && vi::is_vietnamese_word(w))
+        || (is_correct_in_with(w, lang, opts)
+            && (grammar || lang != ProofLang::Hi || accepted_by_options(&composed(w), opts) || !hi::typed_in_parts(&composed(w), opts)))
+    {
         return None;
     }
     let message = spelling_message(lang);
@@ -792,7 +800,7 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
         let k = merged.partition_point(|(r, _)| r.end <= i);
         merged.get(k).filter(|(r, _)| r.start <= i).map_or(default, |s| s.1)
     };
-    let mut v: Vec<Issue> = spelling_issues(text, lang_at, opts);
+    let mut v: Vec<Issue> = spelling_issues(text, lang_at, opts, grammar);
     if !grammar {
         v.sort_by_key(|i| (i.start, i.end));
         return v;

@@ -320,6 +320,7 @@ impl FamilyInfos {
         if let Some((_, rows)) = cache.iter().find(|(held, _)| *held == key) {
             return (rows.clone(), false);
         }
+        let favorites: HashSet<&str> = key.favorites.iter().map(String::as_str).collect();
         let matcher = Matcher::new(language.folder, listing.query);
         let style_search = listing.search_styles && !matcher.is_empty();
         let mut styles = style_search.then(StyleMatches::new);
@@ -349,7 +350,7 @@ impl FamilyInfos {
                 };
                 let row = FamilyRow {
                     family: family.clone(),
-                    starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
+                    starred: favorites.contains(family.as_str()),
                     class: self.traits(family).and_then(|t| t.class),
                     format: Some(info.format),
                     styles: info.styles,
@@ -361,12 +362,13 @@ impl FamilyInfos {
                 Some((rank, row))
             })
             .collect();
+        let mut served = HashSet::new();
         for name in listing.served {
-            if self.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
+            if self.families.contains_key(name) || !served.insert(name.as_str()) {
                 continue;
             }
             if let Some(found) = matcher.score(name) {
-                let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
+                let starred = favorites.contains(name.as_str());
                 let row = FamilyRow {
                     family: name.clone(),
                     shown: name.clone(),
@@ -555,17 +557,16 @@ impl FamilyInfos {
         scripts
     }
 
-    /// What a family's sample says, in its row and in the banner: `sample` when the family's regular face (`face`, as
-    /// the face registry loaded it) draws it, else its name, else the first of [`SCRIPT_SAMPLES`] it draws, else the
-    /// first glyphs the face has (a symbol face, or a face without the sample's script).
-    pub(super) fn sample_text(&self, family: &str, sample: &str, shown: &str, face: &FaceBytes) -> String {
+    /// What a family's sample says, in its row and in the banner, once `choose` has it ([`sample_choice`] of the
+    /// family's regular face): kept per family and sample.
+    pub(super) fn sample_text(&self, family: &str, sample: &str, choose: impl FnOnce() -> Option<String>) -> Option<String> {
         let key = (family.to_owned(), sample.to_owned());
         if let Some(text) = lock(&self.samples).get(&key) {
-            return text.clone();
+            return Some(text.clone());
         }
-        let text = draws(face, sample, shown).unwrap_or_default();
+        let text = choose()?;
         lock(&self.samples).insert(key, text.clone());
-        text
+        Some(text)
     }
 }
 
@@ -609,6 +610,14 @@ const SCRIPT_SAMPLES: [&str; 2] = [
     // Arabic: "أبجد هوز", the first words of the abjad order.
     "\u{623}\u{628}\u{62C}\u{62F} \u{647}\u{648}\u{632}",
 ];
+
+/// What a face's sample says where `sample` is asked for in a family shown as `shown`: `sample` when the face draws
+/// it, else its name, else the first of [`SCRIPT_SAMPLES`] it draws, else the first glyphs the face has (a symbol face,
+/// or a face without the sample's script); nothing when the face can't be read.
+pub(crate) fn sample_choice(sample: &str, shown: &str) -> impl Fn(&FaceBytes) -> String + Clone + Send + 'static {
+    let (sample, shown) = (sample.to_owned(), shown.to_owned());
+    move |face| draws(face, &sample, &shown).unwrap_or_default()
+}
 
 fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     let font = FontRef::from_index(&face.bytes, face.index).ok()?;

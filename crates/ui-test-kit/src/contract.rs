@@ -167,6 +167,12 @@ impl<'a> Panel<'a> {
         self
     }
 
+    /// The rank by which the panel leaves a shrinking row or a short stack (`ContainerProps::fit_rank`).
+    pub fn fit_rank(mut self, rank: u8) -> Self {
+        self.props = self.props.fit_rank(rank);
+        self
+    }
+
     /// Whether the panel's body is an arena.
     pub fn arena(mut self, on: bool) -> Self {
         self.props = self.props.arena(on);
