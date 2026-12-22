@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xml: a character XML cannot carry no longer turns an instruction, comment or CDATA section into markup
+
+- The writer removes such characters before it looks for `?>`, `--` or `]]>`. Removing one afterwards could join the two
+  halves of an end marker, so that part of the data was read back as elements and text. Now the instruction or comment is
+  left out and the CDATA section is split, as for the same data without the character.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
