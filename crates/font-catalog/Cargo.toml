@@ -12,9 +12,11 @@ default = ["system"]
 # The platform's font service through fontique: CoreText on macOS, DirectWrite on Windows,
 # fontconfig on Linux and FreeBSD. The same version and features craft-ui's system fonts use, so
 # the apps build fontique once.
-system = ["dep:fontique", "dep:craft-font-os-windows"]
+system = ["dep:fontique", "dep:craft-font-os-windows", "dep:craft-font-os-fontconfig"]
 
 [dependencies]
+# Name records in the legacy Chinese, Japanese and Korean encodings (scan.rs).
+encoding_rs = { workspace = true }
 harfrust = "0.13"
 kurbo = { workspace = true }
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
@@ -25,6 +27,10 @@ unicode-segmentation = "1.13"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# The files of all installed fonts in one pass, which fontique gives one family at a time (system.rs).
+craft-font-os-fontconfig = { workspace = true, optional = true }
+
 [target.'cfg(windows)'.dependencies]
 # The files of the fonts GDI has loaded, which DirectWrite's collection doesn't always hold (system.rs).
 craft-font-os-windows = { workspace = true, optional = true }
@@ -32,6 +38,10 @@ windows-registry = "0.6"
 
 [dev-dependencies]
 write-fonts = "0.54"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
+# Tells the tests whether fontconfig's library is there.
+yeslogic-fontconfig-sys = { version = "6", features = ["dlopen"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 craft-font-os-windows = { workspace = true, features = ["test-support"] }

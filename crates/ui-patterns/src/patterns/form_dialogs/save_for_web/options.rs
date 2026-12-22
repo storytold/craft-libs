@@ -10,13 +10,13 @@ use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use super::model::set_pixels;
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample, resize_from_scale};
 use crate::patterns::presets::{
@@ -134,29 +134,35 @@ pub(super) struct Asked {
 pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, sizing, units, has_slices, document, .. } = *kit;
     let vector = matches!(document, WebDocument::Vector { .. });
-    FieldGroup::new(words.settings.clone()).show(ui, |ui, _| {
-        preset_row(ui, kit, options, live, asked);
-        if kit.optimize {
-            optimize_rows(ui, kit, options, live, asked);
-        }
-        format_row(ui, kit, options);
-        format_options(ui, kit, options);
+    FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
+        Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
+            preset_row(ui, kit, options, live, asked);
+            if kit.optimize {
+                optimize_rows(ui, kit, options, live, asked);
+            }
+        });
+        Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
+            format_row(ui, kit, options);
+            format_options(ui, kit, options);
+        });
         if options.format.indexed() {
             color_table_section(ui, kit, live, asked);
         }
-        if options.has_matte() {
-            matte_row(ui, words, options, &mut asked.color);
-        }
-        if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
-            options.convert_srgb = on;
-        }
-        metadata_row(ui, words, options);
-        if vector {
-            output_row(ui, words, options);
-        }
-        if has_slices {
-            slices_rows(ui, words, options, vector);
-        }
+        Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
+            if options.has_matte() {
+                matte_row(ui, words, options, &mut asked.color);
+            }
+            if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
+                options.convert_srgb = on;
+            }
+            metadata_row(ui, words, options);
+            if vector {
+                output_row(ui, words, options);
+            }
+            if has_slices {
+                slices_rows(ui, words, options, vector);
+            }
+        });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
     });
 }
@@ -697,14 +703,14 @@ fn size_section(
                     }
                 });
             }
-            WebDocument::Vector { artboards } => vector_rows(ui, words, options, artboards),
+            WebDocument::Vector { artboards, artboard_fill_control } => vector_rows(ui, words, options, artboards, *artboard_fill_control),
         }
     });
 }
 
 /// A vector document's rows of Image Size: Anti-aliasing, Clip to Artboard and, while clipped with more than one
 /// artboard, the Artboard.
-fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String]) {
+fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String], artboard_fill_control: bool) {
     let entries = [
         Entry::new(WebAntiAlias::None, words.anti_alias_none.clone()),
         Entry::new(WebAntiAlias::Art, words.anti_alias_art.clone()),
@@ -717,6 +723,17 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     });
     if let Some(on) = check(ui, &words.clip_to_artboard, "clip", options.clip_to_artboard) {
         options.clip_to_artboard = on;
+    }
+    if artboard_fill_control
+        && let Some(on) = Checkbox::new(Bind::given(options.include_artboard_fill))
+            .label(words.include_artboard_fill.clone())
+            .id_salt("include-artboard-fill")
+            .enabled(options.clip_to_artboard)
+            .show(ui)
+            .value()
+            .copied()
+    {
+        options.include_artboard_fill = on;
     }
     if options.clip_to_artboard && artboards.len() > 1 {
         let entries: Vec<Entry<usize>> = artboards.iter().enumerate().map(|(at, name)| Entry::new(at, Label::from(name.clone()))).collect();

@@ -34,7 +34,7 @@ fn picture(ui: &Ui) -> SizedTexture {
 }
 
 /// A print dialog over a fixed sheet of `paper` points; the events of the image box drag land in the log.
-fn rig(paper: Vec2) -> (Fixture, Log) {
+fn rig(paper: Vec2, color: Option<Color32>) -> (Fixture, Log) {
     let log: Log = Rc::default();
     let seen = log.clone();
     let mut settings = Settings::default();
@@ -42,7 +42,10 @@ fn rig(paper: Vec2) -> (Fixture, Log) {
     let printers = vec![Printer::new("Office")];
     let mut fixture = Fixture::new(move |ui| {
         let image = Rect::from_min_size(IMAGE_AT, IMAGE_SIZE);
-        let sheet = PrintSheet::new(paper, image, picture(ui), "200 × 300 pt".into());
+        let mut sheet = PrintSheet::new(paper, image, picture(ui), "200 × 300 pt".into());
+        if let Some(color) = color {
+            sheet = sheet.paper_color(color);
+        }
         let out = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
         seen.borrow_mut().extend(out.moved);
         // Every frame runs twice; the second pass has no new input, and a repeated move would show in the log.
@@ -57,7 +60,7 @@ fn rig(paper: Vec2) -> (Fixture, Log) {
 
 /// One drag gesture on a sheet of `paper` points: the preview scale differs with the paper.
 fn check(paper: Vec2) {
-    let (mut fixture, log) = rig(paper);
+    let (mut fixture, log) = rig(paper, None);
     assert!(fixture.by_label("Print preview image").is_some(), "the preview is named as production names it");
     let image = fixture.by_label("Image box").expect("the image box is in the access tree");
     let scale = image.rect.width() / IMAGE_SIZE.x;
@@ -95,11 +98,32 @@ fn the_image_box_drag_reports_the_new_position() {
     check(vec2(306.0, 396.0));
 }
 
+#[trial]
+fn dark_paper_stays_put_while_the_picture_moves() {
+    let (mut fixture, log) = rig(LETTER, Some(Color32::BLACK));
+    let preview = fixture.by_label("Print preview image").expect("the preview is in the access tree").rect;
+    let image = fixture.by_label("Image box").expect("the picture can be dragged").center();
+    let paper = |fixture: &mut Fixture| {
+        fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) if preview.contains_rect(rect.rect) && rect.fill == Color32::BLACK && rect.rect.contains(image) => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the preview paints its black paper behind the artwork")
+    };
+    let first = paper(&mut fixture);
+    fixture.drag_hold_at(image, vec2(31.0, 17.0));
+    assert!(matches!(log.borrow().last(), Some(EditEvent::Update { .. })), "the picture moved");
+    assert_eq!(paper(&mut fixture), first, "the paper stays put");
+}
+
 /// The drag keeps reporting while the pointer is far outside the sheet: the position follows the pointer's travel from
 /// the press wherever it goes, so a box dragged off the page keeps its capture, and the release commits it there.
 #[trial]
 fn the_image_box_drag_keeps_its_capture_off_the_sheet() {
-    let (mut fixture, log) = rig(vec2(612.0, 792.0));
+    let (mut fixture, log) = rig(vec2(612.0, 792.0), None);
     let image = fixture.by_label("Image box").expect("the image box is in the access tree");
     let scale = image.rect.width() / IMAGE_SIZE.x;
     let from = image.center();

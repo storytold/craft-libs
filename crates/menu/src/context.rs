@@ -7,6 +7,7 @@
 
 use craft_behavior::IconId;
 use craft_keymap::{CommandRef, Platform, mnemonic};
+use craft_theme::Srgba;
 use craft_ui::contract::{Props as _, Show as _, TooltipSpec};
 use craft_ui::display::Divider;
 use craft_ui::menu::{Menu, MenuItem};
@@ -226,11 +227,11 @@ impl<'a> Rows<'a> {
                 Node::Separator => {
                     Divider::horizontal().show(ui);
                 }
-                Node::Submenu { custom: Some(content), enabled, key, .. } if self.custom.is_some() => {
+                Node::Submenu { custom: Some(content), enabled, key, tint, .. } if self.custom.is_some() => {
                     // The app's content in place of the children: it is drawn while open, so the row opens while enabled.
                     let draw = self.custom.unwrap_or(&|_, _| {});
                     let key = key.as_deref().unwrap_or(content.as_str());
-                    let head = self.submenu_head(ui, &label, Some(key), *enabled);
+                    let head = self.submenu_head(ui, &label, Some(key), *enabled, *tint);
                     Menu::show_submenu_for(ui, label.label, head, |ui, _| {
                         // An idle open menu replays the bar, which would keep the content of the last run. Asking for the next
                         // pass runs the bar again, so the drawer runs every frame the submenu is open, as documented.
@@ -238,9 +239,9 @@ impl<'a> Rows<'a> {
                         draw(content, ui);
                     });
                 }
-                Node::Submenu { children, enabled, key, open_with_disabled_children, .. } => {
+                Node::Submenu { children, enabled, key, open_with_disabled_children, tint, .. } => {
                     let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children, self.custom.is_some()));
-                    let head = self.submenu_head(ui, &label, key.as_deref(), live);
+                    let head = self.submenu_head(ui, &label, key.as_deref(), live, *tint);
                     if live || key.is_some() {
                         Menu::show_submenu_for(ui, label.label, head, |ui, _| self.show(ui, children, &text.children));
                     }
@@ -253,8 +254,12 @@ impl<'a> Rows<'a> {
         }
     }
 
-    fn submenu_head(&self, ui: &mut Ui, label: &Shown, key: Option<&str>, enabled: bool) -> craft_ui::menu::MenuItemOutput {
+    /// The row that opens a submenu, shaded with the submenu's own `tint` (the rows inside keep theirs).
+    fn submenu_head(&self, ui: &mut Ui, label: &Shown, key: Option<&str>, enabled: bool, tint: Option<Srgba>) -> craft_ui::menu::MenuItemOutput {
         let mut row = MenuItem::submenu(label.label.clone()).enabled(enabled).no_icon(!self.icons).compact(self.compact);
+        if let Some(tint) = tint {
+            row = row.tint(tint);
+        }
         if let Some(key) = key {
             row = row.automation_key(key.to_owned());
         }
@@ -304,7 +309,16 @@ fn local<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>) -> Me
     if let Some(shortcut) = shortcut {
         row = row.shortcut(shortcut);
     }
-    row
+    extras(row, item)
+}
+
+/// `row` with `item`'s detail line and keep-open choice.
+fn extras<'a>(row: MenuItem<'a>, item: &Item) -> MenuItem<'a> {
+    let row = row.keep_open(item.keep_open);
+    match &item.detail {
+        Some(detail) => row.detail(detail.clone()),
+        None => row,
+    }
 }
 
 /// `row` with `item`'s tooltip. While the row is disabled (`enabled` is false: the item, the command the row runs and the
@@ -358,7 +372,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some((aspect, face)) = &item.sample {
         row = row.sample(*aspect, face.clone());
     }
-    row
+    extras(row, item)
 }
 
 /// Whether `node` shows no row of its own to choose, so it takes no mnemonic letter and leaves its siblings'

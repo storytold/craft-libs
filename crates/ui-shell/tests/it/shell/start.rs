@@ -5,6 +5,7 @@ use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandInput};
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::shell::{
@@ -670,6 +671,50 @@ fn the_recent_section_takes_the_apps_title() {
     }
 }
 
+#[trial]
+fn a_column_recent_view_switch_keeps_the_same_files_and_open_actions() {
+    let files = [RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let mut view = RecentView::List;
+    let log: Log = Rc::default();
+    let actions = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = StartScreen::column_with_recent_views(&mut view, &files).offers_new(false).offers_open(false).show(ui);
+        actions.borrow_mut().extend(out.actions);
+    });
+    let catalog = AppCatalog::new(Vec::new(), 0).unwrap().replace_defaults("startRecent.remove", vec![Binding::parse("F18").unwrap()]);
+    fixture.commands(CommandInput::new().catalog(catalog)).room(egui::Vec2::new(1100.0, 800.0)).settle();
+    let row = target(&fixture, "Poster.psd, /tmp/work");
+    let grid = target(&fixture, "Grid");
+    assert_eq!(fixture.tree().role_of(grid.node), Some(Role::RADIO_BUTTON));
+    let focused = |fixture: &Fixture| fixture.focused_stop().and_then(|(_, part)| part).and_then(|part| part.index);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(1), "Tab focuses the selected List segment");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(0), "Left moves focus to Grid");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let card = target(&fixture, "Poster.psd");
+    assert!(card.rect.height() > row.rect.height());
+    assert_eq!(focused(&fixture), Some(0), "the view switch keeps keyboard focus");
+    fixture.click(&card).settle();
+    let path = PathBuf::from("/tmp/work/Poster.psd");
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::OpenRecent(path.clone())]);
+    fixture.key(Key::F18, Modifiers::NONE).settle();
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::RemoveRecent(path.clone())]);
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::RemoveRecent(path)]);
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focused(&fixture), Some(0), "Shift+Tab returns keyboard focus to Grid");
+    fixture.key(Key::F18, Modifiers::NONE).settle();
+    assert_eq!(&*log.borrow(), &[], "The remove shortcut leaves the files alone on the view switch");
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(&*log.borrow(), &[], "Delete on the view switch leaves the files alone");
+    assert!(fixture.by_label("Poster.psd").is_some(), "Delete leaves Grid selected");
+    let list = target(&fixture, "List");
+    fixture.click(&list).settle();
+    assert!(target(&fixture, "Poster.psd, /tmp/work").rect.height() < card.rect.height());
+    assert!(fixture.by_label("Flyer.psd, /tmp/work").is_some());
+}
+
 /// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the
 /// fixture, in a 1600 by 900 room.
 fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell<egui::Color32>>, Log) {
@@ -1093,28 +1138,78 @@ fn desktop_home_recent_cards_give_the_picture_and_caption_room() {
     assert_eq!(*log.borrow(), vec![StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))]);
 }
 
+/// A Home page asked to stand on the start page surface fills its room with `surface.page`, not the canvas surround, so
+/// an app can change its pasteboard grey and keep its start page's.
+#[trial]
+fn a_home_page_on_the_start_page_fills_its_room_with_the_page_surface() {
+    use craft_theme::ThemeId;
+    use craft_ui::testing::Frames;
+    use egui::{Color32, Shape, vec2};
+
+    let backdrop = |on_page: bool| {
+        let mut frames = Frames::new();
+        // A theme whose start page grey differs from its canvas grey.
+        frames.root(RootEnv::default().theme(ThemeId::parse("craft.vectorcraft-modern").expect("a valid id")).mode(craft_theme::Mode::Light));
+        frames.screen(vec2(1100.0, 700.0));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let (mut canvas, mut page) = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            let colors = &Env::of(ui).tokens.color.surface;
+            canvas = Color32::from(craft_theme::Srgba::from(colors.canvas));
+            page = Color32::from(craft_theme::Srgba::from(colors.page));
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]);
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
+        });
+        let mut paint = frames.take_paint().expect("the frame drew Home");
+        paint.textures_delta.clear();
+        let fill = paint
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.rect.width() > 1000.0 && rect.rect.height() > 600.0 && rect.fill.a() != 0 => Some(rect.fill),
+                _ => None,
+            })
+            .expect("a fill across the page's room");
+        (fill, canvas, page)
+    };
+    let (surround, canvas, page) = backdrop(false);
+    assert_ne!(canvas, page, "the theme's start page and canvas greys differ");
+    assert_eq!(surround, canvas, "by default Home stands on the canvas surround");
+    assert_eq!(backdrop(true).0, page, "asked to, Home stands on the start page surface");
+}
+
 /// The Home surround can have the same colour as ordinary separators. The title and drop card still need visible ink.
 #[trial]
 fn the_home_title_and_drop_card_keep_their_outlines_visible() {
+    use craft_host::{AppInfo, Host};
+    use craft_theme::{Mode, ThemeId};
     use craft_ui::runtime::env::{Env, RootEnv};
     use craft_ui::testing::Frames;
     use egui::{Color32, Shape, vec2};
 
     let ppp = 1.25;
-    for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+    // PhotoCraft's Pro overrides give its start page another grey than its canvas.
+    for (mode, on_page) in [(Mode::Light, false), (Mode::Dark, false), (Mode::Light, true), (Mode::Dark, true)] {
         let mut frames = Frames::new();
-        frames.root(RootEnv::default().mode(mode));
+        let mut root = RootEnv::default().mode(mode);
+        if on_page {
+            frames.host(Arc::new(Host::builder(AppInfo { id: "photocraft", name: "Photo app", version: "0" }).build()));
+            root = root.theme(ThemeId::parse("craft.pro").expect("a valid id"));
+        }
+        frames.root(root);
         frames.screen(vec2(1100.0, 700.0));
         frames.pixels_per_point(ppp);
         let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
-        let mut canvas = Color32::TRANSPARENT;
+        let mut backdrop = Color32::TRANSPARENT;
         frames.record_paint();
         frames.frame(Vec::new(), |ui| {
-            canvas = Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.surface.canvas));
-            let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[])
-                .home_layout("Photo app", &[])
-                .drop_hint("Drop an image")
-                .show(ui);
+            let surface = Env::of(ui).tokens.color.surface;
+            assert_eq!(surface.page != surface.canvas, on_page, "only PhotoCraft's start page has its own grey");
+            backdrop = Color32::from(craft_theme::Srgba::from(if on_page { surface.page } else { surface.canvas }));
+            let screen =
+                StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]).drop_hint("Drop an image");
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
         });
         let tree = frames.tree();
         let title =
@@ -1133,7 +1228,7 @@ fn the_home_title_and_drop_card_keep_their_outlines_visible() {
                 _ => None,
             })
             .expect("a full-width title rule");
-        assert!(rule.color.a() != 0 && rule.color != canvas, "the title rule contrasts with the {mode:?} surround");
+        assert!(rule.color.a() != 0 && rule.color != backdrop, "the title rule contrasts with the {mode:?} surround");
         assert!((rule.width * ppp - 1.0).abs() < 0.01);
 
         let card = paint
@@ -1148,7 +1243,7 @@ fn the_home_title_and_drop_card_keep_their_outlines_visible() {
                 _ => None,
             })
             .expect("the drop card has an outline");
-        assert!(card.stroke.color != canvas, "the drop card contrasts with the {mode:?} surround");
+        assert!(card.stroke.color != backdrop, "the drop card contrasts with the {mode:?} surround");
         assert!(card.corner_radius.nw < 12, "the drop card uses control corners");
     }
 }
