@@ -740,6 +740,22 @@ fn a_newtheorem_inside_another_ones_title_is_not_a_definition() {
 }
 
 #[test]
+fn a_newtheorem_inside_a_macro_definition_is_not_a_definition() {
+    let body = "\\begin{document}\\begin{thm} x\\end{thm}\\begin{lem} y\\end{lem}\\end{document}";
+    for definition in [
+        "\\newcommand{\\unused}{\\newtheorem{thm}{Wrong}}",
+        "\\newcommand\\unused[1][a]{\\newtheorem{thm}{Wrong}}",
+        "\\newenvironment{unused}{\\newtheorem{thm}{Wrong}}{\\newtheorem{thm}{Wrong}}",
+        "\\def\\unused#1{\\newtheorem{thm}{Wrong}}",
+    ] {
+        // The declarations on both sides of the macro still count.
+        let ps = texts(&format!("\\newtheorem{{thm}}{{Theorem}}{definition}\\newtheorem{{lem}}{{Lemma}}{body}"));
+        assert!(ps[0].starts_with("Theorem. "), "{definition}: {ps:?}");
+        assert!(ps[1].starts_with("Lemma. "), "{definition}: {ps:?}");
+    }
+}
+
+#[test]
 fn many_nested_or_unclosed_newtheorems_stay_bounded() {
     // Each definition sits in the title of the one before, and the last title never closes.
     let n = 300;

@@ -1076,6 +1076,10 @@ fn shown_text(toks: &[Tok], depth: usize) -> String {
     squash(&text.join(" "))
 }
 
+/// The commands of [`DROP_WITH_ARGS`] whose arguments hold a macro's or an environment's body.
+const MACRO_DEFINITIONS: &[&str] =
+    &["newcommand", "renewcommand", "providecommand", "newcommand*", "renewcommand*", "providecommand*", "newenvironment", "renewenvironment", "def"];
+
 /// The display names `\newtheorem{name}[counter]{Title}[within]` and `\newtheorem*{name}{Title}` give.
 fn theorem_names(toks: &[Tok]) -> std::collections::HashMap<String, String> {
     let mut names = std::collections::HashMap::new();
@@ -1088,6 +1092,13 @@ fn theorem_names(toks: &[Tok]) -> std::collections::HashMap<String, String> {
         let starred = match tok {
             Tok::Cmd(c) if c == "newtheorem" => false,
             Tok::Cmd(c) if c == "newtheorem*" => true,
+            // Macros are not expanded, so a definition in a macro's body declares nothing.
+            Tok::Cmd(c) if MACRO_DEFINITIONS.contains(&c.as_str()) => {
+                let mut p = Parser::new(toks.get(i..).unwrap_or_default(), 0);
+                p.drop_args(c);
+                i += p.pos;
+                continue;
+            }
             _ => continue,
         };
         if count == MAX_THEOREMS {
