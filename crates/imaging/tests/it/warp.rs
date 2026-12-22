@@ -13,6 +13,7 @@ use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A move of the pointer, in points.
 fn shift(dx: f32, dy: f32) -> Vec2 {
@@ -741,12 +742,12 @@ fn kept_fields(region: &str) -> (Fixture, Rc<RefCell<WarpFieldValues>>) {
     (fixture, values)
 }
 
-/// The number field named `label`, with the text it shows.
+/// The number field named `label`, with the number it shows, its unit aside.
 fn number_field(fixture: &Fixture, label: &str) -> (Target, String) {
     let tree = fixture.tree();
     let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| tree.name_of(field.node) == Some(label));
     let field = field.unwrap_or_else(|| panic!("the {label} field"));
-    let text = tree.value_of(field.node).unwrap_or_default().to_owned();
+    let text = tree.value_of(field.node).unwrap_or_default().trim_end_matches('%').trim().to_owned();
     (field, text)
 }
 
@@ -761,11 +762,7 @@ fn bend_and_the_distortions_keep_and_show_one_decimal() {
             .collect::<Vec<_>>();
         let [bend, horizontal, vertical] = names.as_slice() else { panic!("three number fields, got {names:?}") };
         for (name, start) in [(bend, "50.0"), (horizontal, "0.0"), (vertical, "0.0")] {
-            assert!(
-                number_field(&fixture, name).1.starts_with(&start.replace('.', mark)),
-                "{region}: {name} reads {:?}",
-                number_field(&fixture, name).1
-            );
+            assert_eq!(number_field(&fixture, name).1, start.replace('.', mark), "{region}: {name} at the start");
             for (typed, kept) in [("12.5", 12.5), ("-20.5", -20.5), ("12.34", 12.3), ("30", 30.0)] {
                 let (field, _) = number_field(&fixture, name);
                 fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed.replace('.', mark)).key(Key::Enter, Modifiers::NONE).settle();
@@ -778,8 +775,7 @@ fn bend_and_the_distortions_keep_and_show_one_decimal() {
                     held.vertical_distortion
                 };
                 assert_eq!(got, kept, "{region}: {typed} typed into {name}");
-                let shown = number_field(&fixture, name).1;
-                assert!(shown.contains(&format!("{:.1}", kept.abs()).replace('.', mark)), "{region}: {name} holds {kept} and reads {shown:?}");
+                assert_eq!(number_field(&fixture, name).1, format!("{kept:.1}").replace('.', mark), "{region}: {typed} typed into {name}");
             }
         }
     }
