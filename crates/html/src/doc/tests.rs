@@ -2771,3 +2771,15 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// A browser puts quotation marks around a `<q>`, which has none in its text: they were lost, and
+/// with them what was a quotation.
+#[test]
+fn a_q_element_gets_its_quotation_marks() {
+    let text = |html: &str| parse(html).blocks.iter().map(|b| if let FBlock::Para(p) = b { p.text() } else { String::new() }).collect::<Vec<_>>();
+    assert_eq!(text("<p>He said <q>she said <q>no</q> twice</q>.</p>"), ["He said “she said ‘no’ twice”."]);
+    assert_eq!(text("<p><q>First</q> and <b><q>second</q></b></p>"), ["“First” and “second”"]);
+    // Its CSS can take them away, and an unclosed one ends with its paragraph.
+    assert_eq!(text("<style>q { quotes: none }</style><p><q>bare</q></p>"), ["bare"]);
+    assert_eq!(text("<p><q>open</p><p>next</p>"), ["“open”", "next"]);
+}

@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-html: a `<q>` keeps its quotation marks
+
+- Import: the quotation marks a browser shows around a `<q>` are in the text, single ones inside another quotation. `quotes: none` in its CSS leaves them out.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

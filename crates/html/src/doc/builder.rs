@@ -48,6 +48,8 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// The marks a `<q>` shows before and after its text.
+    quotes: Option<(char, char)>,
 }
 
 struct TableB {
@@ -889,6 +891,21 @@ impl<'r> Builder<'r> {
         self.start_para().inlines.push(Inline::Ruby { base, ruby, fmt: f });
     }
 
+    /// The quotation marks a `<q>` shows around its text: single ones inside another's. None when
+    /// its CSS takes them away (`quotes: none`).
+    fn quotes_of(&self, name: &str, css: &str) -> Option<(char, char)> {
+        if name != "q" || decls(css).filter(|(k, _)| k == "quotes").last().is_some_and(|(_, v)| v.eq_ignore_ascii_case("none")) {
+            return None;
+        }
+        let outer = self.stack.iter().filter(|e| e.name == "q").count();
+        Some(if outer % 2 == 0 { ('“', '”') } else { ('‘', '’') })
+    }
+
+    fn push_quote(&mut self, mark: char, f: &Fmt) {
+        self.note_edge(false);
+        self.start_para().push_text(mark.encode_utf8(&mut [0; 4]), f);
+    }
+
     fn pre_fresh(&self) -> bool {
         self.stack.iter().rev().find(|e| e.kind == ElKind::Pre).is_some_and(|e| !e.used)
     }
@@ -922,6 +939,9 @@ impl<'r> Builder<'r> {
         }
         if e.kind != ElKind::Inline {
             self.flush();
+        }
+        if let Some((_, end)) = e.quotes {
+            self.push_quote(end, &e.fmt);
         }
         match e.kind {
             ElKind::Cell => {
@@ -1419,6 +1439,10 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let quotes = self.quotes_of(name, &css);
+        if let Some((start, _)) = quotes {
+            self.push_quote(start, &fmt);
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1431,6 +1455,7 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            quotes,
         });
     }
 
