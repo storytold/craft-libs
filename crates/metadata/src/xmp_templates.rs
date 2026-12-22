@@ -2,7 +2,7 @@
 //! Extracted from PhotoCraft #24023; field selection and UI policy remain with the caller.
 //! This property model is not a lexical round trip for ordinary metadata edits.
 use craft_xml::{El, Node};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum input or expanded property budget for one template packet.
 pub const MAX_TEMPLATE_BYTES: usize = 4 * 1024 * 1024;
@@ -68,7 +68,7 @@ fn properties(
     output: &mut Vec<Property>,
     bytes: &mut usize,
     depth: usize,
-    subjects: &mut std::collections::BTreeSet<String>,
+    subjects: &mut BTreeSet<String>,
 ) -> Result<()> {
     if depth > 64 {
         return Err(error("the packet is nested too deeply"));
@@ -144,7 +144,14 @@ fn charge_property(bytes: usize, subject: &str, element: &El) -> Result<usize> {
     bytes.checked_add(cost).filter(|total| *total <= MAX_TEMPLATE_BYTES).ok_or_else(|| error("the expanded packet exceeds 4 MiB"))
 }
 
-fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> Result<(Vec<Property>, String)> {
+#[derive(Default)]
+struct ParsedPacket {
+    properties: Vec<Property>,
+    subject: String,
+    subjects: BTreeSet<String>,
+}
+
+fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> Result<ParsedPacket> {
     if packet.trim().is_empty() || packet.len() > MAX_TEMPLATE_BYTES {
         return Err(error("the XMP packet is empty or exceeds 4 MiB"));
     }
@@ -158,7 +165,7 @@ fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> R
     };
     let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..craft_xml::Options::default() }.strict().with_limits(limits);
     let raw = options.parse(packet.as_bytes()).map_err(|why| error(why.to_string()))?;
-    let mut uris = std::collections::BTreeSet::new();
+    let mut uris = BTreeSet::new();
     for element in std::iter::once(&raw).chain(raw.descendants()) {
         uris.extend(element.ns_decls().filter(|(_, uri)| !uri.is_empty()).map(|(_, uri)| uri.to_owned()));
     }
@@ -166,7 +173,7 @@ fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> R
         return Err(error("the packet declares too many namespaces"));
     }
     let mut original = Vec::new();
-    let mut subjects = std::collections::BTreeSet::new();
+    let mut subjects = BTreeSet::new();
     properties(&raw, &Namespaces::new(), false, &mut original, &mut 0, 0, &mut subjects)?;
     let bindings: Vec<_> = uris
         .into_iter()
@@ -206,7 +213,7 @@ fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> R
         return Err(error("the file is not an XMP RDF packet"));
     }
     let mut result = Vec::new();
-    properties(&root, &Namespaces::new(), false, &mut result, &mut 0, 0, &mut std::collections::BTreeSet::new())?;
+    properties(&root, &Namespaces::new(), false, &mut result, &mut 0, 0, &mut BTreeSet::new())?;
     if result.len() != original.len() {
         return Err(error("the packet's property context could not be retained"));
     }
@@ -224,13 +231,13 @@ fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> R
     // An empty or opaque sibling description must not hide the document's Basic fields.
     // Prefer the default subject when it has Basic properties, then the first one with any.
     let subject = if subjects.len() == 1 {
-        subjects.pop_first().unwrap_or_default()
+        subjects.first().cloned().unwrap_or_default()
     } else if result.iter().any(|property| basic(property, "", editable)) {
         String::new()
     } else {
         result.iter().find(|property| editable(&property.key.1, &property.key.2)).map(|property| property.key.0.clone()).unwrap_or_default()
     };
-    Ok((result, subject))
+    Ok(ParsedPacket { properties: result, subject, subjects })
 }
 
 /// Validate a complete packet before it can replace document metadata.
@@ -248,11 +255,21 @@ fn list_kind(property: &El) -> Option<(usize, Namespaces)> {
     })
 }
 
-fn append_list(existing: &mut El, incoming: &El) -> bool {
-    let Some((old_index, _)) = list_kind(existing) else { return false };
-    let Some((new_index, bindings)) = list_kind(incoming) else { return false };
-    let Some(Node::El(new_list)) = incoming.children.get(new_index) else { return false };
-    let Some(Node::El(old_list)) = existing.children.get_mut(old_index) else { return false };
+fn list_context<'a>(property: &'a El, list: &'a El) -> [Option<&'a str>; 3] {
+    ["xml:lang", "xml:space", "xml:base"].map(|key| list.attr(key).or_else(|| property.attr(key)))
+}
+
+fn append_list(existing: &mut El, incoming: &El) -> Result<bool> {
+    let Some((old_index, _)) = list_kind(existing) else { return Ok(false) };
+    let Some((new_index, bindings)) = list_kind(incoming) else { return Ok(false) };
+    let Some(Node::El(new_list)) = incoming.children.get(new_index) else { return Ok(false) };
+    let Some(Node::El(old_list)) = existing.children.get(old_index) else { return Ok(false) };
+    // Moving a list item must not change the context it inherits. For base, compare
+    // the two layers too: a relative list base is interpreted against its property.
+    if list_context(existing, old_list) != list_context(incoming, new_list) || existing.attr("xml:base") != incoming.attr("xml:base") {
+        return Err(error("cannot append lists with different inherited XML context"));
+    }
+    let Some(Node::El(old_list)) = existing.children.get_mut(old_index) else { return Ok(false) };
     for child in &new_list.children {
         let mut child = child.clone();
         if let Node::El(element) = &mut child {
@@ -260,7 +277,7 @@ fn append_list(existing: &mut El, incoming: &El) -> bool {
         }
         old_list.children.push(child);
     }
-    true
+    Ok(true)
 }
 
 /// Routing for a complete template applied to an existing packet.
@@ -280,12 +297,14 @@ pub enum TemplateMode {
 /// For a document without metadata, pass an empty RDF packet (with its RDF namespace
 /// declared); the app adapter creates such a packet before merging.
 pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
-    let (incoming, _) = parse_with_subject(template, &editable)?;
-    let (mut merged, subject) = if mode == TemplateMode::ReplaceAll { Default::default() } else { parse_with_subject(base, &editable)? };
+    let ParsedPacket { properties: incoming, subjects, .. } = parse_with_subject(template, &editable)?;
+    let ParsedPacket { properties: mut merged, subject, .. } =
+        if mode == TemplateMode::ReplaceAll { Default::default() } else { parse_with_subject(base, &editable)? };
     // A single-subject template describes the receiving document. Preserve explicit
     // relationships in multi-subject templates and keep Replace All independent of the base.
-    let retarget = mode != TemplateMode::ReplaceAll && incoming.first().is_some_and(|first| incoming.iter().all(|p| p.key.0 == first.key.0));
+    let retarget = mode != TemplateMode::ReplaceAll && subjects.len() == 1;
     let mut expanded = 0usize;
+    let mut seen = BTreeSet::new();
     for mut property in incoming {
         if retarget {
             expanded = expanded
@@ -294,13 +313,17 @@ pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: 
                 .ok_or_else(|| error("the expanded packet exceeds 4 MiB"))?;
             property.key.0.clone_from(&subject);
         }
-        if mode == TemplateMode::Append
-            && let Some(existing) = merged.iter_mut().find(|old| old.key == property.key)
-            && append_list(&mut existing.element, &property.element)
-        {
-            continue;
+        // Match the base once. Later occurrences in the template are additional
+        // statements, not instructions to overwrite earlier template values.
+        if seen.insert(property.key.clone()) {
+            if mode == TemplateMode::Append
+                && let Some(existing) = merged.iter_mut().find(|old| old.key == property.key)
+                && append_list(&mut existing.element, &property.element)?
+            {
+                continue;
+            }
+            merged.retain(|old| old.key != property.key);
         }
-        merged.retain(|old| old.key != property.key);
         merged.push(property);
     }
     if mode != TemplateMode::ReplaceAll && !subject.is_empty() {
@@ -353,7 +376,7 @@ pub struct TemplatePacket {
 impl TemplatePacket {
     /// Parse a packet, preferring subjects with fields selected by the expanded-name predicate.
     pub fn parse(source: &str, editable: impl Fn(&str, &str) -> bool) -> Result<Self> {
-        let (properties, subject) = parse_with_subject(source, &editable)?;
+        let ParsedPacket { properties, subject, .. } = parse_with_subject(source, &editable)?;
         Ok(Self { properties, subject })
     }
 
@@ -375,10 +398,13 @@ impl TemplatePacket {
     }
 
     /// Replace the preferred subject's selected fields, preserving opaque properties and siblings.
-    /// The replacement must be a complete packet containing only selected fields.
+    /// The replacement must be a complete packet with at most one subject and only selected fields.
     pub fn replace_selected(self, replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
         let Self { mut properties, subject } = self;
-        let (replacements, _) = parse_with_subject(replacement, &editable)?;
+        let ParsedPacket { properties: replacements, subjects, .. } = parse_with_subject(replacement, &editable)?;
+        if subjects.len() > 1 {
+            return Err(error("replacement describes more than one RDF subject"));
+        }
         if replacements.iter().any(|p| !editable(&p.key.1, &p.key.2)) {
             return Err(error("replacement contains a property outside the selected fields"));
         }
@@ -471,6 +497,44 @@ mod tests {
         let template = rdf("<rdf:Description><b:title>New title</b:title></rdf:Description>");
         let output = merge_template(&empty, &template, TemplateMode::Append, editable)?;
         assert!(output.contains("New title"));
+        Ok(())
+    }
+
+    #[test]
+    fn append_refuses_different_inherited_language() {
+        let base = rdf(r#"<rdf:Description><b:list xml:lang="en"><rdf:Bag><rdf:li>Hello</rdf:li></rdf:Bag></b:list></rdf:Description>"#);
+        let template = rdf(r#"<rdf:Description><b:list><rdf:Bag xml:lang="fr"><rdf:li>Bonjour</rdf:li></rdf:Bag></b:list></rdf:Description>"#);
+        assert!(merge_template(&base, &template, TemplateMode::Append, editable).is_err());
+    }
+
+    #[test]
+    fn merge_keeps_repeated_values_in_original_order() -> Result<()> {
+        let base = rdf("<rdf:Description><b:item>Old</b:item></rdf:Description>");
+        let template = rdf("<rdf:Description><b:item>First</b:item><b:item>Second</b:item></rdf:Description>");
+        for mode in [TemplateMode::ReplaceAll, TemplateMode::ReplaceMatching, TemplateMode::Append] {
+            let result = merge_template(&base, &template, mode, editable)?;
+            assert!(matches!((result.find("First"), result.find("Second")), (Some(a), Some(b)) if a < b));
+            assert!(!result.contains("Old"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replace_selected_refuses_separate_subjects() -> Result<()> {
+        let base = rdf("<rdf:Description><b:title>Old</b:title></rdf:Description>");
+        let template = rdf(
+            r#"<rdf:Description rdf:about="one"><b:title>First</b:title></rdf:Description><rdf:Description rdf:about="two"><b:title>Second</b:title></rdf:Description>"#,
+        );
+        assert!(TemplatePacket::parse(&base, editable)?.replace_selected(&template, editable).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_sibling_still_makes_a_template_multi_subject() -> Result<()> {
+        let base = rdf(r#"<rdf:Description rdf:about="base"><b:title>Old</b:title></rdf:Description>"#);
+        let template = rdf(r#"<rdf:Description rdf:about="template"><b:title>New</b:title></rdf:Description><rdf:Description rdf:about="empty"/>"#);
+        let result = merge_template(&base, &template, TemplateMode::ReplaceMatching, editable)?;
+        assert!(result.contains("rdf:about=\"base\"") && result.contains("rdf:about=\"template\""));
         Ok(())
     }
 }
