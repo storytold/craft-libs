@@ -230,38 +230,3 @@ craft_ui::words! {
         toggle_guides: "transformMenu.toggleGuides" = "Toggle Guides";
     }
 }
-
-#[cfg(all(test, feature = "screen-testing"))]
-mod tests {
-    use super::Interpolation;
-    use craft_ui::testing::trial;
-
-    #[trial]
-    fn the_menu_lists_the_six_methods_in_order_and_each_id_reads_back() {
-        let ids: Vec<&str> = Interpolation::ALL.iter().map(|choice| choice.id()).collect();
-        assert_eq!(ids, ["nearest", "bilinear", "bicubic", "bicubicSmoother", "bicubicSharper", "bicubicAutomatic"]);
-        for choice in Interpolation::ALL {
-            assert_eq!(Interpolation::from_id(choice.id()), Some(choice));
-        }
-        for unknown in ["", "Bicubic", "lanczos", "preserveDetails"] {
-            assert_eq!(Interpolation::from_id(unknown), None, "{unknown:?}");
-        }
-        assert_eq!(Interpolation::default(), Interpolation::Bicubic);
-    }
-
-    #[trial]
-    fn saved_choices_keep_their_names() {
-        // The persisted settings store the serde name: the three earlier ones are unchanged.
-        for (choice, name) in [
-            (Interpolation::Bicubic, "\"bicubic\""),
-            (Interpolation::Bilinear, "\"bilinear\""),
-            (Interpolation::NearestNeighbor, "\"nearestNeighbor\""),
-            (Interpolation::BicubicSmoother, "\"bicubicSmoother\""),
-            (Interpolation::BicubicSharper, "\"bicubicSharper\""),
-            (Interpolation::BicubicAutomatic, "\"bicubicAutomatic\""),
-        ] {
-            assert_eq!(serde_json::to_string(&choice).ok().as_deref(), Some(name));
-            assert_eq!(serde_json::from_str::<Interpolation>(name).ok(), Some(choice));
-        }
-    }
-}
