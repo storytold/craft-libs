@@ -702,10 +702,22 @@ impl FontStore {
 
     /// Withdraws copies left by an interrupted removal of a family missing from the manifest.
     fn finish_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
-        if self.available_to_all_supported() && self.check_withdrawal(source, name, files)? {
-            return self.withdraw_for_removal(source, name, files);
+        let copies = files.map(|f| self.copies_to_withdraw(source, name, f, &[])).transpose()?;
+        if self.available_to_all_supported() && self.check_withdrawal(source, name, copies.as_deref())? {
+            return self.withdraw_for_removal(source, name, copies.as_deref());
         }
         Err(Error::NotInstalled(name.to_string()))
+    }
+
+    /// `files` and, for a family an app made, the files of earlier builds of the same faces whose
+    /// copies are still in the OS user font folder, unless `staying` has the face.
+    fn copies_to_withdraw(&self, source: &str, name: &str, files: &[String], staying: &[InstalledFile]) -> Result<Vec<String>, Error> {
+        let mut copies = files.to_vec();
+        if own::is_own_source(source) {
+            let earlier = |n: &String| files.iter().any(|f| own::same_face(f, n)) && !staying.iter().any(|f| own::same_face(&f.name, n));
+            copies.extend(self.shared_store_files(source, name)?.into_iter().filter(earlier));
+        }
+        Ok(copies)
     }
 
     /// Removes some files of an installed family (one style, say), by their names in its folder,
@@ -736,28 +748,23 @@ impl FontStore {
         // Only listed, safe names become paths, so a request can't reach outside the folder.
         let asked = |n: &String| safe_file_name(n) && files.is_none_or(|f| f.contains(n));
         let removing: Vec<String> = entry.files.iter().map(|f| f.name.clone()).filter(asked).collect();
-        if removing.is_empty() && files.is_some() {
-            return self.withdraw_for_removal(source, name, files);
-        }
         let listed = entry.files.clone();
         entry.files.retain(|f| !removing.contains(&f.name));
-        let last = entry.files.is_empty();
-        // Earlier builds of an app's styles go too, whose files have other names.
-        let own = own::is_own_source(source);
-        let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
         // Names the manifest no longer lists can still have copies.
-        let mut copies = files.map_or_else(|| removing.clone(), <[String]>::to_vec);
-        if own {
-            let shared = self.shared_store_files(source, name)?;
-            copies.extend(shared.into_iter().filter(|n| earlier(n) && !listed.iter().any(|f| f.name == *n)));
+        let copies = files.map(|f| self.copies_to_withdraw(source, name, f, &entry.files)).transpose()?;
+        if removing.is_empty() && files.is_some() {
+            return self.withdraw_for_removal(source, name, copies.as_deref());
         }
-        let copies = (!last).then_some(copies.as_slice());
+        let last = entry.files.is_empty();
+        let copies = copies.as_deref().filter(|_| !last);
         self.check_withdrawal(source, name, copies)?;
         let folder = self.dir.join(&entry.dir);
         let stage = Stage::new(&self.dir)?;
         let taking = |n: &OsStr| (folder.join(n), staged_out(&stage, n));
         let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
-        if own {
+        if own::is_own_source(source) {
+            // Earlier builds of an app's styles go too, whose files have other names.
+            let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
             let old = own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))?;
             moving.extend(old.iter().filter(|n| n.to_str().is_some_and(earlier)).map(|n| taking(n)));
         }

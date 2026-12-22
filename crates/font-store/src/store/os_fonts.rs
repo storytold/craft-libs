@@ -426,7 +426,7 @@ type FileId = PathBuf;
 
 /// What makes two paths one file, through links and bind mounts (Flatpak shows the host's user
 /// fonts again at `/run/host/user-fonts`).
-fn file_id(path: &Path) -> Option<FileId> {
+pub(super) fn file_id(path: &Path) -> Option<FileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

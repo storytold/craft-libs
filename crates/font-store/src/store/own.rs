@@ -3,10 +3,11 @@
 //!
 //! A family is an entry of the manifest like any other, under the app's own source
 //! ([`own_source`], `own:<app>`), in the folder `own-<app>-<family>-<hash of both>`. Each file
-//! is named `<stem>-<first 16 digits of its sha256>.<ttf or otf>`. The stem uses the PostScript
-//! name, the style name if absent, or `font`. An update moves the new files in, writes the manifest,
-//! then takes the older files out: the manifest lists the old build or the new one, and the files
-//! it lists are there the whole time.
+//! is named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`, where the
+//! face is the PostScript name, or the style name without one. So builds of one face share the
+//! start of their names and none overwrites another. An update moves the new files in, writes the
+//! manifest, then takes the older files out: the manifest lists the old build or the new one, and
+//! the files it lists are there the whole time, except a damaged one while it is repaired.
 //!
 //! A crash between the steps, or a file another program keeps Windows from moving, leaves a file
 //! the manifest doesn't list. The family's next install or removal takes it out: its name holds
@@ -15,6 +16,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use super::os_fonts::file_id;
 use super::transaction::{Rename, staged_out};
 use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, sha256_hex};
 use crate::index::MAX_FILE_BYTES;
@@ -31,7 +33,9 @@ const OWN: &str = "own:";
 const MAX_APP: usize = 32;
 /// Digits of a file's sha256 in its name.
 const NAME_HASH: usize = 16;
-/// Characters of the PostScript name in a file's name.
+/// Digits of the hash of its face's name in a file's name.
+const FACE_HASH: usize = 8;
+/// Characters of the face's name in a file's name.
 const MAX_STEM: usize = 64;
 
 /// Why [`FontStore::install_own_family`] refused a family before changing anything. `file` counts
@@ -176,16 +180,18 @@ fn read_family<'a>(files: &[&'a [u8]]) -> Result<(String, Vec<OwnFile<'a>>), Own
     Ok((family.ok_or(OwnFontError::NoFiles)?, read))
 }
 
-/// Uses the PostScript or style name as the stem, filtered to ASCII letters, digits, hyphens
-/// and underscores and limited to `MAX_STEM`. An empty stem becomes `font`.
+/// The file name of a build of the face `identity`, its PostScript or style name. The face's name
+/// is cut to `MAX_STEM` ASCII letters, digits, hyphens and underscores (`font` when none is left);
+/// its hash, which ignores case, tells faces apart that look alike then.
 fn file_name(identity: &str, sha256: &str, extension: &str) -> String {
     let stem: String = identity.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(MAX_STEM).collect();
     let stem = if stem.is_empty() { "font" } else { &stem };
+    let face: String = sha256_hex(identity.to_lowercase().as_bytes()).chars().take(FACE_HASH).collect();
     let hash: String = sha256.chars().take(NAME_HASH).collect();
-    format!("{stem}-{hash}.{extension}")
+    format!("{stem}-{face}-{hash}.{extension}")
 }
 
-/// Whether two names from [`file_name`] have the same stem, ignoring ASCII case.
+/// Whether two names from [`file_name`] are builds of one face: only the last hash differs.
 pub(super) fn same_face(a: &str, b: &str) -> bool {
     a.rsplit_once('-').zip(b.rsplit_once('-')).is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b))
 }
@@ -217,8 +223,10 @@ fn regular_file_sha256(path: &Path) -> Option<String> {
 /// `before` lists, and the ones an update left there ([`is_own_file`]). None in a folder that isn't
 /// there.
 pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OsString>> {
-    // Windows and macOS take names that differ in case for one file.
-    let listed = |files: &[InstalledFile], name: &OsString| files.iter().any(|f| name.eq_ignore_ascii_case(&f.name));
+    // Where names that differ in case are one file, the listed file can show either.
+    let same_file = |a: &OsString, b: &str| file_id(&folder.join(a)).is_some_and(|id| Some(id) == file_id(&folder.join(b)));
+    let is = |name: &OsString, f: &InstalledFile| name == f.name.as_str() || (name.eq_ignore_ascii_case(&f.name) && same_file(name, &f.name));
+    let listed = |files: &[InstalledFile], name: &OsString| files.iter().any(|f| is(name, f));
     let entries = match std::fs::read_dir(folder) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,

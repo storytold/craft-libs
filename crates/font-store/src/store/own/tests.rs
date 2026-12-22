@@ -428,9 +428,10 @@ fn a_family_folder_that_cant_be_read_isnt_removed() {
     let family = f.install(&[&font("My Sans", "Regular", 500)]);
     let set_mode = |mode| std::fs::set_permissions(f.folder(&family), std::fs::Permissions::from_mode(mode)).unwrap();
     // A folder whose files can't be reached, then one whose files can't be listed.
-    for mode in [0o000, 0o333] {
+    let file = f.folder(&family).join(&family.files[0].name);
+    for mode in [0o444, 0o333] {
         set_mode(mode);
-        if std::fs::read_dir(f.folder(&family)).is_ok() {
+        if std::fs::read_dir(f.folder(&family)).is_ok() && std::fs::metadata(&file).is_ok() {
             set_mode(0o755);
             return; // Modes don't hold root back.
         }
@@ -551,20 +552,21 @@ fn a_blocked_copy_leaves_the_new_build_pending() {
 fn removing_a_style_takes_its_earlier_builds_and_no_other_styles() {
     for with_postscript in [true, false] {
         let f = Fixture::new();
-        let build = |style, width| {
-            if with_postscript { font("My Sans", style, width) } else { font_named(&[(1, "My Sans"), (2, style)], width) }
+        // Two styles whose names look alike in a file name.
+        let build = |width| {
+            ["Semi Bold", "SemiBold"].map(|style| match with_postscript {
+                true => font_named(&[(1, "My Sans"), (2, style), (6, &format!("MySans-{}", style.replace(' ', "+")))], width),
+                false => font_named(&[(1, "My Sans"), (2, style)], width),
+            })
         };
-        let (regular, bold) = (build("Regular", 500), build("Bold", 500));
-        let old = f.install(&[&regular, &bold]);
-        if !with_postscript {
-            assert!(old.files.iter().all(|file| file.postscript.is_empty()));
-        }
+        let olds = build(500);
+        let old = f.install(&olds.each_ref().map(|b| &b[..]));
+        assert_eq!(old.files.iter().all(|file| file.postscript.is_empty()), !with_postscript);
         let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
         assert_eq!(copies.len(), 2);
-        assert_eq!(std::fs::read(&copies[0]).unwrap(), bold);
-        assert_eq!(std::fs::read(&copies[1]).unwrap(), regular);
-        let new = f.agent().install_own_family(APP, &[&build("Regular", 600), &build("Bold", 600)]).unwrap();
-        for (file, bytes) in old.files.iter().zip([&bold, &regular]) {
+        let new = f.agent().install_own_family(APP, &build(600).each_ref().map(|b| &b[..])).unwrap();
+        for file in &old.files {
+            let bytes = olds.iter().find(|b| sha256_hex(b) == file.sha256).unwrap();
             std::fs::write(f.folder(&new).join(&file.name), bytes).unwrap();
         }
         f.store.remove_files(SOURCE, "My Sans", &["Other.ttf".into()]).unwrap();
@@ -580,10 +582,15 @@ fn removing_a_style_takes_its_earlier_builds_and_no_other_styles() {
 
 #[test]
 fn removing_again_withdraws_the_copies_an_interrupted_removal_left() {
-    for whole_family in [false, true] {
+    for (whole_family, updated) in [(false, false), (true, false), (false, true), (true, true)] {
         let f = Fixture::new();
-        let family = f.install(&[&font("My Sans", "Bold", 500), &font("My Sans", "Regular", 500)]);
+        let mut family = f.install(&[&font("My Sans", "Bold", 500), &font("My Sans", "Regular", 500)]);
         let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        if updated {
+            // The copies keep the earlier build's names.
+            let files = [font("My Sans", "Bold", 600), font("My Sans", "Regular", 600)];
+            family = f.agent().install_own_family(APP, &[&files[0], &files[1]]).unwrap();
+        }
         let bold = &family.files[0].name;
         let mut manifest = f.store.read_manifest();
         if whole_family {
@@ -628,11 +635,15 @@ fn a_removal_withdraws_a_left_copy_along_with_a_listed_style() {
 }
 
 #[test]
-fn a_file_name_that_differs_in_case_is_the_listed_file() {
+fn a_file_renamed_to_another_case_leaves_no_second_font() {
     let f = Fixture::new();
     let family = f.install(&[&font("My Sans", "Regular", 500)]);
     let (folder, name) = (f.folder(&family), &family.files[0].name);
     std::fs::rename(folder.join(name), folder.join(name.replace("MySans", "mysans"))).unwrap();
-    assert!(old_files(&folder, &family.files, &[]).unwrap().is_empty());
-    assert_eq!(old_files(&folder, &[], &[]).unwrap().len(), 1);
+    // One file whether or not the disk tells the two names apart.
+    assert_eq!(f.install(&[&font("My Sans", "Regular", 500)]), family);
+    assert_eq!(f.store.verify(), []);
+    assert_eq!(entries(&folder).len(), 1);
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!folder.exists());
 }
