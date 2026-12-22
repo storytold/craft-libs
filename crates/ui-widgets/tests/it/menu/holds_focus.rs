@@ -4,7 +4,7 @@
 use craft_behavior::EditPolicy;
 use craft_host::target::Os;
 use craft_ui::buttons::{Button, ToggleButton};
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::bar::{MenuBar, MenuTitle};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::popover::Popover;
