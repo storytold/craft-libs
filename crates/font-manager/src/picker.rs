@@ -1000,7 +1000,7 @@ struct Typing {
     popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
-    expanded: Vec<String>,
+    expanded: Arc<Vec<String>>,
     rested: HashSet<String>,
     focused: bool,
     /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
@@ -1874,7 +1874,9 @@ impl Component for FontPicker<'_> {
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
         typing.highlight = None;
-        typing.expanded.clear();
+        if !typing.expanded.is_empty() {
+            typing.expanded = Arc::default();
+        }
         typing.rested.clear();
         typing.unavailable = None;
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
