@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use super::reader::find;
 use super::state::{
     LENGTHS, LoadGuard, Noted, ObjStm, ObjectNotes, ObjectReader, ReadFrame, ReadState, ScanLengths, Slot, SourceIdentity, loaded_bytes, loading,
     note_overlay_read, note_read, objstm_member, overlay_reads,
@@ -847,9 +846,12 @@ impl Document {
         let data = readable.decoded_within(self.stream_limit)?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
+        // A member whose body starts where an earlier member's does is an alias of it: parsing each
+        // would repeat one large body for every entry of a small index, so only the first is read.
+        let mut starts = HashSet::new();
         for _ in 0..n {
             let (Some(Object::Int(onum)), Some(Object::Int(off))) = (lx.object().ok(), lx.object().ok()) else { break };
-            index.push(objstm_member(onum, off, first, data.len()));
+            index.push(objstm_member(onum, off, first, data.len()).filter(|(_, start)| starts.insert(*start)));
         }
         let stm = Arc::new(ObjStm { index, data: Arc::new(data), reads: frame.reads() });
         // A stream whose load or decoding read this document's edits (its `/Length`, its
@@ -891,25 +893,23 @@ impl Document {
         length
     }
 
-    /// Last-resort lookup: scan the file for `num G obj`. What isn't there is remembered: each miss
-    /// reads the whole file, and a file can refer to such an object from everywhere.
+    /// Last-resort lookup: find `num G obj` in the file. The headers are indexed by one read of the
+    /// file, the first time; what isn't there is remembered too, since a file can refer to such an
+    /// object from everywhere.
     fn scan_for(&self, num: u32) -> Option<(ObjRef, Object)> {
         if self.unfound.lock().is_ok_and(|unfound| unfound.contains(&num)) {
             return None;
         }
-        #[cfg(test)]
-        super::tests::FILE_SCANS.with(|scans| scans.set(scans.get() + 1));
-        let needle = format!("{num} ");
         let data = &self.data;
+        let headers = self.headers.get_or_init(|| {
+            #[cfg(test)]
+            super::tests::FILE_SCANS.with(|scans| scans.set(scans.get() + 1));
+            header_positions(data)
+        });
         let budget = ScanLengths::enter();
         let resolve = |r: ObjRef| if budget.take() { self.stream_length(r) } else { None };
         let mut found = None;
-        let mut i = 0;
-        while let Some(p) = find(data, needle.as_bytes(), i, data.len()) {
-            i = p + 1;
-            if p > 0 && !is_whitespace(data[p - 1]) {
-                continue;
-            }
+        for &p in headers.get(&num).map(Vec::as_slice).unwrap_or_default() {
             // An indirect `/Length` is resolved, as at the object's offset, or a stream that ends
             // in a misspelt `endstream` is searched on into a later object's. A header that parses
             // as far as the `/Length` starts with `num` itself, after white space. A budget shared
@@ -1192,4 +1192,37 @@ impl std::ops::Deref for Held<'_> {
             Held::Resolved(o) => o,
         }
     }
+}
+
+/// Where the object headers (`num gen obj`) of `data` start, by object number, in file order: a
+/// number written without a leading zero, at the start or after white space, then a generation
+/// number and `obj` (white space or a comment between them is skipped as the lexer skips it).
+fn header_positions(data: &[u8]) -> std::collections::HashMap<u32, Vec<usize>> {
+    let mut out: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    let mut p = 0;
+    while p < data.len() {
+        // A candidate starts a digit run at the start of the file or after white space.
+        if !data[p].is_ascii_digit() || (p > 0 && !is_whitespace(data[p - 1])) {
+            p += 1;
+            continue;
+        }
+        let end = p + data[p..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let run = &data[p..end];
+        // The number is followed by one space, then the generation: digits, white space, `obj`.
+        if end < data.len() && data[end] == b' ' && (run[0] != b'0' || run.len() == 1) && run.len() <= 10 {
+            let gen_start = end + 1 + data[end + 1..].iter().take_while(|b| is_whitespace(**b)).count();
+            let gen_end = gen_start + data[gen_start..].iter().take_while(|b| b.is_ascii_digit()).count();
+            if gen_end > gen_start {
+                let mut lx = Lexer::new(data, gen_end);
+                lx.skip_ws();
+                if data.get(lx.pos..lx.pos + 3) == Some(b"obj")
+                    && let Some(num) = std::str::from_utf8(run).ok().and_then(|s| s.parse::<u32>().ok())
+                {
+                    out.entry(num).or_default().push(p);
+                }
+            }
+        }
+        p = end;
+    }
+    out
 }
