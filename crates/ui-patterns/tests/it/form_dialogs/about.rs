@@ -1156,3 +1156,41 @@ fn the_sidebar_shows_and_copies_the_apps_words_in_the_scopes_language() {
     }
     assert!(copied.contains("Maler") && !copied.contains("Painter"), "the name is copied translated: {copied:?}");
 }
+
+/// In a short RTL window, every sidebar link keeps its accessible name and Tab reaches the links and Copy button.
+#[trial]
+fn the_sidebars_keyboard_focus_and_link_names_work_in_a_short_rtl_window() {
+    use craft_ui::runtime::env::Direction;
+
+    let info = sidebar_info();
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        seen.borrow_mut().extend(shown.link);
+    });
+    fixture.direction(Direction::Rtl).room(Vec2::new(720.0, 260.0)).idle(30);
+
+    let link_names: Vec<String> =
+        fixture.by_role(Role::LINK).iter().map(|link| fixture.tree().name_of(link.node).unwrap_or_default().to_owned()).collect();
+    assert_eq!(link_names, ["Wiki", "Chat", "example.org", "example.org/source", "Bare link"]);
+
+    let mut focused_names = Vec::new();
+    for _ in 0..16 {
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+        if let Some(name) =
+            fixture.focused().and_then(|id| fixture.node_of(id)).and_then(|target| fixture.tree().name_of(target.node).map(str::to_owned))
+        {
+            if name == "Bare link" {
+                fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+            }
+            if !focused_names.contains(&name) {
+                focused_names.push(name);
+            }
+        }
+    }
+    for expected in ["Copy", "Wiki", "Chat", "example.org", "example.org/source", "Bare link"] {
+        assert!(focused_names.iter().any(|n| n == expected), "Tab did not reach {expected:?} in short RTL window: {focused_names:?}");
+    }
+    assert_eq!(links.borrow().as_slice(), ["https://example.org/bare".to_owned()]);
+}
