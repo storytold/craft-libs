@@ -355,7 +355,21 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         if self.open
             && self.preview_shortcut
             && stack.top() == Some(self.id)
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::P))
+            && ui.input_mut(|input| {
+                // Holding Alt+P auto-repeats: consume every matching press so repeats
+                // cannot leak elsewhere, but toggle only for fresh presses.
+                let mut fresh_presses = 0;
+                input.events.retain(|event| match event {
+                    egui::Event::Key { key: egui::Key::P, pressed: true, repeat, modifiers, .. }
+                        if modifiers.alt && !modifiers.ctrl && !modifiers.command =>
+                    {
+                        fresh_presses += usize::from(!repeat);
+                        false
+                    }
+                    _ => true,
+                });
+                fresh_presses % 2 == 1
+            })
         {
             self.preview = !self.preview;
             let words = Env::of(ui).words::<AdjustDialogWords>();

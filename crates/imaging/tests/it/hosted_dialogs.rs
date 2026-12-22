@@ -151,6 +151,27 @@ fn a_side_button_dialog_toggles_preview_with_alt_p() {
     assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
 }
 
+#[trial]
+fn holding_alt_p_toggles_preview_once() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    let repeat = || egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: true, modifiers: Modifiers::ALT };
+    let press = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![press]).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+    for _ in 0..3 {
+        fixture.frame(vec![repeat()]).idle(4);
+        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "holding Alt+P toggles Preview once");
+    }
+    let release = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: false, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![release]).idle(4);
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true), "a fresh Alt+P press toggles Preview again");
+}
+
 // A covered adjustment dialog must not consume the active dialog's shortcut.
 #[trial]
 fn a_covered_adjustment_dialog_does_not_toggle_preview() {
