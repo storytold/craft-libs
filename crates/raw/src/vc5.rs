@@ -698,8 +698,8 @@ fn pack(c: [&[i16]; CHANNELS], dims: &Dims, layout: Layout) -> Vec<u16> {
 /// band holds `lowpass[channel]` everywhere and every highpass coefficient is `highpass` (0, or a magnitude codebook
 /// 17 codes in a run of one). With `highpass` 0 the four components come out as `lowpass / 4` (`lowpass` a multiple
 /// of 4, at most 32764).
-#[cfg(any(test, feature = "testdata"))]
-pub fn synthetic_stream(width: usize, height: usize, lowpass: [u16; CHANNELS], highpass: i16) -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn synthetic_stream(width: usize, height: usize, lowpass: [u16; CHANNELS], highpass: i16) -> Vec<u8> {
     struct Writer {
         out: Vec<u8>,
         acc: u64,
