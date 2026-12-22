@@ -167,6 +167,8 @@ impl<K> Default for Lead<K> {
 struct Renaming<K> {
     key: Option<K>,
     draft: String,
+    /// The item's text when the editor opened, even if its displayed text changes during the edit.
+    original: Option<String>,
     gesture: GestureId,
     focused: bool,
     /// The field has held the focus: losing it afterwards ends the rename.
@@ -177,7 +179,7 @@ struct Renaming<K> {
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), gesture: GestureId::default(), focused: false, held: false, proposed: false }
+        Renaming { key: None, draft: String::new(), original: None, gesture: GestureId::default(), focused: false, held: false, proposed: false }
     }
 }
 

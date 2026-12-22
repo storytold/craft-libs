@@ -39,6 +39,26 @@ pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) +
 }
 
 impl Env<'_> {
+    /// A built-in set's displayed label, or the stored name for all other sets.
+    pub(crate) fn set_label(&self, name: &str) -> String {
+        if self.sets.as_ref().is_some_and(|(profiles, builtins)| !profiles.sets().contains_key(name) && Profiles::is_builtin(name, builtins))
+            && let Some(label) = self.options.builtin_set_labels.get(name).filter(|label| !label.trim().is_empty())
+        {
+            return label.clone();
+        }
+        name.to_owned()
+    }
+
+    /// The same collision-resolved label used by the main set picker.
+    pub(crate) fn shown_set_label(&self, name: &str) -> String {
+        self.sets
+            .as_ref()
+            .and_then(|(profiles, builtins)| {
+                super::sets::picker_labels(self, &profiles.names(builtins), None).into_iter().find(|(key, _)| key == name).map(|(_, label)| label)
+            })
+            .unwrap_or_else(|| self.set_label(name))
+    }
+
     /// The automation key of the dialog's part `part`, when the dialog has a key.
     pub(crate) fn part_key(&self, part: &str) -> Option<std::sync::Arc<str>> {
         self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
@@ -1812,7 +1832,7 @@ impl DialogState {
         let (name, heading) = match env.sets.as_ref() {
             Some((p, b)) => {
                 let name = p.active_name(b).to_string();
-                let heading = fill!(env, title_set, ("title", &title), ("set", &name));
+                let heading = fill!(env, title_set, ("title", &title), ("set", &env.shown_set_label(&name)));
                 (name, heading)
             }
             None => (title.clone(), title),

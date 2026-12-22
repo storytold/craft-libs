@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use crate::server::MAX_BATCH_OUTPUT;
 use crate::{
     Contents, Effect, Info, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, check_arguments, object, string, text_result,
     tool,
@@ -200,6 +201,101 @@ fn batches_answer_their_requests_up_to_the_limit() {
     let over: Vec<Value> = (0..1001).map(ping).collect();
     let r = reply(&mut s, &Value::Array(over)).unwrap();
     assert_eq!(r, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "batch too large"}}));
+}
+
+/// A tool whose every result is `size` bytes of text (1 MiB by default), counting its calls.
+struct Large {
+    calls: usize,
+    size: usize,
+}
+
+impl Default for Large {
+    fn default() -> Self {
+        Large { calls: 0, size: 1 << 20 }
+    }
+}
+
+impl Tools for Large {
+    fn instructions(&self) -> String {
+        "Large results.".into()
+    }
+    fn list(&mut self) -> Vec<Value> {
+        vec![tool("large", "Large", "Return 1 MiB.", object(json!({}), &[]), Effect::ReadOnly)]
+    }
+    fn call(&mut self, _: &str, _: &Value) -> Value {
+        self.calls += 1;
+        text_result("x".repeat(self.size), false)
+    }
+}
+
+/// A batch stops running once the replies it keeps pass its output budget: the reply that passed
+/// it and every request after it get an error, so each request is still answered while the reply
+/// stays near the budget instead of holding every result.
+#[test]
+fn a_batch_stops_once_its_replies_pass_the_output_budget() {
+    let mut s = Server::new(info(), Large::default());
+    let call = |id: usize| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "large"}});
+    let mut batch: Vec<Value> = (0..200).map(call).collect();
+    batch.push(notification());
+    // A notification after the stop is not run either: it would mark the server initialized.
+    batch.push(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    batch.push(ping(200));
+    // Malformed messages after the stop get the same errors as before it, without running.
+    batch.push(json!(42));
+    batch.push(json!({"jsonrpc": "2.0", "id": 201}));
+    batch.push(json!({"id": 202, "method": "ping"}));
+    let line = s.handle_line(&Value::Array(batch).to_string()).unwrap();
+    let ran = s.tools().calls;
+    assert!(ran < 200, "{ran} calls ran");
+    assert!(!s.is_initialized(), "a notification after the stop ran");
+    assert!(line.len() <= MAX_BATCH_OUTPUT, "{} bytes", line.len());
+    let replies: Vec<Value> = serde_json::from_str::<Value>(&line).unwrap().as_array().cloned().unwrap();
+    // Every request is answered, in order, and only the ones that fitted carry a result.
+    assert_eq!(replies.len(), 204);
+    assert!(replies[..201].iter().enumerate().all(|(i, r)| r["id"] == json!(i)));
+    assert_eq!(replies.iter().filter(|r| r.get("result").is_some()).count(), ran - 1);
+    assert!(replies[ran - 1..].iter().all(|r| r.get("error").is_some()));
+    for (msg, r) in [json!(42), json!({"jsonrpc": "2.0", "id": 201}), json!({"id": 202, "method": "ping"})].iter().zip(&replies[201..]) {
+        assert_eq!(Some(r), reply(&mut Server::new(info(), Large::default()), msg).as_ref());
+    }
+    // The next batch starts with a fresh budget.
+    let r = reply(&mut s, &json!([call(1)])).unwrap();
+    assert!(r[0].get("result").is_some());
+}
+
+/// A result that fits the budget alone but leaves no room for the errors owed to the requests
+/// after it is left out, so the whole reply line stays within the budget.
+#[test]
+fn a_batch_keeps_room_for_the_errors_it_still_owes() {
+    let mut s = Server::new(info(), Large { calls: 0, size: MAX_BATCH_OUTPUT - 200 });
+    let mut batch = vec![json!({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": "large"}})];
+    batch.extend((1..20).map(ping));
+    let line = s.handle_line(&Value::Array(batch).to_string()).unwrap();
+    assert!(line.len() <= MAX_BATCH_OUTPUT, "{} bytes", line.len());
+    let replies: Vec<Value> = serde_json::from_str::<Value>(&line).unwrap().as_array().cloned().unwrap();
+    assert_eq!(replies.len(), 20);
+    assert!(replies.iter().enumerate().all(|(i, r)| r["id"] == json!(i) && r.get("error").is_some()));
+    assert_eq!(s.tools().calls, 1);
+}
+
+/// A one-request batch whose reply line is exactly the budget keeps its result; one byte more and
+/// the result is replaced by an error that says the request ran.
+#[test]
+fn a_batch_reply_of_exactly_the_budget_is_kept() {
+    let call = json!([{"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": {"name": "large"}}]);
+    // The reply line without any text is the array around one reply; the text adds a byte a character.
+    let base = Server::new(info(), Large { calls: 0, size: 0 }).handle_line(&call.to_string()).unwrap().len();
+    let mut s = Server::new(info(), Large { calls: 0, size: MAX_BATCH_OUTPUT - base });
+    let line = s.handle_line(&call.to_string()).unwrap();
+    assert_eq!(line.len(), MAX_BATCH_OUTPUT);
+    assert!(serde_json::from_str::<Value>(&line).unwrap()[0].get("result").is_some());
+    let mut s = Server::new(info(), Large { calls: 0, size: MAX_BATCH_OUTPUT - base + 1 });
+    let line = s.handle_line(&call.to_string()).unwrap();
+    assert!(line.len() < MAX_BATCH_OUTPUT);
+    let r: Value = serde_json::from_str(&line).unwrap();
+    assert!(r[0].get("result").is_none());
+    assert!(r[0]["error"]["message"].as_str().unwrap().contains("ran"));
+    assert_eq!(s.tools().calls, 1);
 }
 
 /// We send no requests, so a response is never answered, alone or in a batch; a message with

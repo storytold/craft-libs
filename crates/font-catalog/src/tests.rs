@@ -1700,6 +1700,38 @@ fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succee
     assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
 }
 
+/// A target without threads (wasm32) can't start the scan's thread: the scan runs on the calling thread, so the catalog
+/// becomes ready, lists the faces the app added and wakes its waiters, instead of a font picker waiting for good
+/// (storytold/wordcraft#10441).
+#[test]
+fn without_threads_the_scan_runs_on_the_calling_thread() {
+    let root = temp("no_threads");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let lister: Lister = Arc::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let bundled: &'static [u8] = Box::leak(font(&spec("Bundled Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(bundled, Source::Bundled).unwrap();
+    cat.add_bytes(font(&spec("User Serif", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let woke = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&woke);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let no_threads = |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    assert!(cat.start_scan_with(no_threads).is_none(), "no thread was started");
+    assert!(cat.is_ready(), "the scan ran without a thread");
+    assert_eq!(woke.load(Ordering::Relaxed), 1, "the waiters were woken");
+    let families = cat.families();
+    assert!(["Bundled Sans", "User Serif"].iter().all(|f| families.iter().any(|g| g == f)), "the added faces are listed: {families:?}");
+    // Asked again (a picker asks every frame until it is ready), nothing scans again.
+    assert!(cat.start_scan_with(no_threads).is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "the catalog was scanned once");
+}
+
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
 /// only when a lookup needs them.
 #[test]
@@ -1846,6 +1878,18 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
 
 /// Ubuntu Regular: a real font, with every table a drawing face has.
 const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+
+#[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
 
 #[test]
 fn a_face_of_a_collection_loads_alone_from_its_own_tables() {

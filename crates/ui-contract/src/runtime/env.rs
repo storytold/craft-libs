@@ -142,9 +142,9 @@ pub(crate) struct Flow {
     cell: Option<(u32, bool)>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
-    /// The bits of the centre and height of the row line a memoized view's children take their slots on
-    /// (`Flow::on_line`), so a moved line runs the view.
-    line: Option<(u32, u32)>,
+    /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
+    /// (`Flow::on_line`) is settled. A moved or newly settled line runs the view.
+    line: Option<(u32, u32, bool)>,
     /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
     /// line of another height runs the view.
     wrap_line: Option<u32>,
@@ -209,10 +209,10 @@ impl Flow {
         Flow { share: share.map(f32::to_bits), ..self }
     }
 
-    /// These facts for a view whose children take their slots on the row line `line` (`centre`, `height`).
-    pub(crate) fn on_line(self, line: Option<(Option<f32>, Option<f32>)>) -> Flow {
+    /// These facts for a view whose children take their slots on the row line `line`.
+    pub(crate) fn on_line(self, line: Option<RowLine>) -> Flow {
         let bits = |value: Option<f32>| value.map_or(u32::MAX, f32::to_bits);
-        Flow { line: line.map(|(centre, height)| (bits(centre), bits(height))), ..self }
+        Flow { line: line.map(|line| (bits(line.centre), bits(line.height), line.settled)), ..self }
     }
 }
 
