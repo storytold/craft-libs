@@ -125,6 +125,16 @@ fn the_horizontal_bar_shows_only_when_the_pages_are_wider_than_the_view() {
     assert!(has_horizontal_bar(3.0), "pages wider than the view scroll sideways");
 }
 
+/// A width fit fills the view exactly, so the rounding of its scale leaves nothing to scroll sideways.
+#[trial]
+fn a_width_fit_shows_no_horizontal_bar_at_any_window_width() {
+    let (mut fixture, _, _) = layout_rig(3, PageViewState::default());
+    for width in 900_u16..960 {
+        fixture.room(vec2(f32::from(width), 600.0)).settle();
+        assert!(horizontal_bar(&fixture).is_none(), "a view {width} wide shows no horizontal bar");
+    }
+}
+
 #[trial]
 fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
     let measure = |align: bool, ppp: f32| {

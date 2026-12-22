@@ -778,7 +778,8 @@ impl<'a> PageView<'a> {
         // The canvas is given the view of the state as the pass will read it.
         let mut start = state.clone();
         start.normalise();
-        let build = Geometry { sizes: &sizes, viewport, options, spacing, bodies, go_to_place, fill_screen, cache: RefCell::new(None) };
+        let rtl = Env::of(ui).direction.is_rtl();
+        let build = Geometry { sizes: &sizes, viewport, options, rtl, spacing, bodies, go_to_place, fill_screen, cache: RefCell::new(None) };
         let geo = build.of(&start);
         let frame = Frame::of(&geo);
         let given = frame.view(rect, start.offset, geo.scale / SCREEN_POINTS_PER_POINT);
@@ -1366,7 +1367,7 @@ fn run_pass(
         // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
         // decides, as the bars measure it.
         let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);
-        let bars = if x_lo >= x_hi { bars.bars(ShownBars::Vertical) } else { bars };
+        let bars = if x_hi - x_lo < OFFSET_EPSILON { bars.bars(ShownBars::Vertical) } else { bars };
         // Full screen's edge-to-edge view (`PageView::fill_screen`) has no scroll bars: nothing is drawn and nothing takes a press
         // along the window's edges.
         let bar_moved = if build.fill_screen {
@@ -1922,6 +1923,7 @@ struct LayoutKey {
     sizes: Vec<Size>,
     viewport: Size,
     options: LayoutOptions,
+    rtl: bool,
     spacing: PageSpacing,
     fit: Fit,
     /// The fixed zoom; a fit ignores it.
@@ -1951,6 +1953,8 @@ struct Geometry<'a> {
     sizes: &'a [Size],
     viewport: Size,
     options: LayoutOptions,
+    /// The interface runs right to left, so the balloons are left of the pages.
+    rtl: bool,
     spacing: PageSpacing,
     bodies: Option<&'a [(f64, f64)]>,
     /// Where Go To puts a page's top (`PageView::go_to_place`).
@@ -1972,6 +1976,7 @@ impl Geometry<'_> {
             sizes: self.sizes.to_vec(),
             viewport: self.viewport,
             options,
+            rtl: self.rtl,
             spacing: self.spacing,
             fit: state.fit,
             zoom: (state.fit == Fit::None).then_some(state.zoom),
@@ -2020,6 +2025,10 @@ impl Geometry<'_> {
         let whole = DocRect::new(0.0, 0.0, layout.size.width, layout.size.height);
         let pages = row.clone().map(|p| band_rect(&layout, p)).reduce(|a, b| a.union(b));
         let doc = pages.map_or(whole, |shown| DocRect::new(0.0, shown.y0 - self.spacing.margin, layout.size.width, shown.y1 + self.spacing.margin));
+        // The layout keeps the markup area right of each page. Right to left the balloons are left of the pages, so the
+        // view scrolls that much further left instead of right.
+        let left = if self.rtl && options.display != PageDisplay::TwoUp { crate::layout::sane_extent(options.markup) * scale } else { 0.0 };
+        let doc = doc - craft_behavior::kurbo::Vec2::new(left, 0.0);
         let scroll_rows = scroll_rows(&layout, &options, self.viewport.height, self.spacing.margin);
         Placed { layout, scale, row, doc, pages: pages.unwrap_or(whole), scroll_rows }
     }

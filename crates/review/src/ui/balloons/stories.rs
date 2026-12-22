@@ -116,7 +116,7 @@ fn balloons_revision(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         heading: "Slide 3 changed".into(),
         details: vec!["Title text changed".into(), "Picture moved".into()],
     }];
-    beside_page(ui, data, &threads, &revisions, None, BalloonPlace::Column, false)
+    beside_page(ui, data, &threads, &revisions, None, BalloonPlace::Floating, false)
 }
 
 #[story(CommentBalloons<'static>, covers = [], drive = Drive::Never)]
