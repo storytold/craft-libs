@@ -5,6 +5,7 @@ use crate::runtime::env::{self, SystemReader, system};
 use crate::runtime::pen::PenSource;
 use crate::runtime::{commands, frame, pen, windows};
 use crate::style::{DuplicateStyle, StyleReplacements};
+use craft_behavior::placement::Placement;
 use craft_host::Jobs;
 use craft_host::target::{Backend, Os, Runtime, ShellInfo};
 use craft_window::policy::Decision;
@@ -37,6 +38,12 @@ pub struct InstallSpec {
     /// The frame decided for the root window; `runtime::windows` takes its chrome and captions and keeps the
     /// caption layout current on focus gain.
     pub frame: Option<Decision>,
+    /// The saved placement the root window was opened at, as `place` gave it: `shell::app::run` sets the one
+    /// `native_options` opens the window at, and an app that builds its root window from the placement store itself
+    /// sets the one it used. Once the window shows, the runtime finishes the restore where the platform did not: on
+    /// X11, where the window manager ignores a maximize asked of the hidden window, it maximizes the window again.
+    /// `None`: the root window opened at the app's defaults.
+    pub restored: Option<Placement>,
     /// Where the root's `System` choices read the OS's appearance. `new` gives a reader with no desktop watcher,
     /// which answers only the colour scheme egui's integration reports; a host passes one it started. Install waits
     /// for a started reader's first answer, at most a second, so the first frame is drawn with it.
@@ -106,6 +113,7 @@ impl InstallSpec {
             frame_layers: None,
             looks: StyleReplacements::new(),
             frame: None,
+            restored: None,
             system: SystemReader::unwatched(),
             wheel: WheelModifiers::default(),
             app_id: String::new(),
@@ -180,6 +188,12 @@ impl InstallSpec {
     /// Sets the root window's decided frame (`craft_window::policy::decide_for`).
     pub fn frame(mut self, decision: Decision) -> Self {
         self.frame = Some(decision);
+        self
+    }
+
+    /// Sets the saved placement the root window was opened at.
+    pub fn restored(mut self, placement: Placement) -> Self {
+        self.restored = Some(placement);
         self
     }
 
@@ -286,7 +300,7 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     }
     #[cfg(feature = "testing")]
     let machine_shell = spec.machine_shell && spec.shell_info == ShellInfo::default();
-    windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
+    windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id, spec.restored);
     #[cfg(feature = "testing")]
     windows::set_machine_shell(ctx, machine_shell);
     frame::set_frame_layers(ctx, spec.frame_layers);

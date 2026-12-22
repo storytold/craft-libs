@@ -13,6 +13,7 @@ use crate::runtime::overlay;
 use crate::runtime::pass_state;
 use crate::runtime::pending::{self, Job, Pending};
 use crate::style::AppIconArt;
+use craft_behavior::placement::Placement;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
@@ -53,7 +54,7 @@ pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_inp
 pub use native::route_root;
 pub use native::{WindowAction, act, double_click_action};
 pub use placement::StandardRestart;
-use placement::record_placement;
+use placement::{Restore, follow_restore, record_placement, wake_restore};
 pub(crate) use shell::base_shell;
 #[doc(hidden)]
 pub use shell::os_of;
@@ -178,6 +179,9 @@ pub(crate) struct Shared {
     stacking: Vec<ViewportId>,
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
     presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
+    /// What the runtime still does for the root window opened at a saved placement (`InstallSpec::restored`) once it
+    /// shows ([`follow_restore`]); the root window's placement is not recorded meanwhile.
+    restore: Option<Restore>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
@@ -471,7 +475,8 @@ fn made_window_icon(ctx: &Context, art: Arc<AppIconArt>) -> Option<Option<Arc<eg
     made
 }
 
-/// Called by `install`: keeps the shell, the app id, the OS services and the placement store.
+/// Called by `install`: keeps the shell, the app id, the OS services, the placement store and what the runtime still
+/// does for the root window opened at the saved placement `restored` once it shows.
 pub(crate) fn install(
     ctx: &Context,
     shell: ShellInfo,
@@ -479,14 +484,17 @@ pub(crate) fn install(
     store: Option<Arc<Mutex<Store>>>,
     frame: Option<Decision>,
     app_id: String,
+    restored: Option<Placement>,
 ) {
     // The watch may read the desktop's settings, so it is built outside the lock.
     let layouts = frame.as_ref().map(LayoutWatch::new);
+    let restore = restored.and_then(|placed| Restore::of(&shell, placed));
     shared(ctx, |shared| {
         shared.shell = Some(shell);
         shared.app_id = app_id;
         shared.system = Some(system);
         shared.store = store;
+        shared.restore = restore;
         shared.input_zoom = None;
         match frame.zip(layouts) {
             Some((decision, layouts)) => keep_root_frame(shared, decision, layouts),
@@ -1201,8 +1209,9 @@ fn reshow_cursor(ctx: &Context, viewport: ViewportId) {
     }
 }
 
-/// The end hook: sets the window's `movable` flag, keeps the root window's placement, writes a changed placement store
-/// once a second, and drops the close requests the viewport mounts did not take in this frame.
+/// The end hook: sets the window's `movable` flag, finishes the restore of a root window opened at a saved placement
+/// once it shows, keeps the root window's placement, writes a changed placement store once a second, and drops the
+/// close requests the viewport mounts did not take in this frame.
 pub(crate) fn end(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     publish_regions(ctx, viewport);
@@ -1219,10 +1228,13 @@ pub(crate) fn end(ctx: &Context) {
     follow_activity(ctx);
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
-    // The root window's placement is the app's `main` entry; a windowless root has no window to place.
+    // The root window's placement is the app's `main` entry, which waits while the window's restore runs; a windowless
+    // root has no window to restore or to place.
     if !root::windowless(ctx) {
+        let restoring = follow_restore(ctx);
+        wake_restore(ctx);
         placement::observe_root_standard(ctx);
-        if shared(ctx, |shared| shared.store.is_some()) {
+        if !restoring && shared(ctx, |shared| shared.store.is_some()) {
             record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
         }
     }

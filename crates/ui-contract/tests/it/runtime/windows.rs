@@ -6,9 +6,9 @@
 //! window that has the keys, a wheel with no known pointer, the wheel over a container's body in a window of its own,
 //! what a layer in a popup window keeps while it is open, that the wheel scrolls it, that it closes after its timeout,
 //! the placement of a minimized window, the placement in zoom-1 points through changes of zoom and starts and without a
-//! position, the root frame decided again, a held close, `act`, a hosted window's Control-click and window-input
-//! policy, the shown windows under a desktop point, and a menu of the main window shown above a palette, with its
-//! input.
+//! position, the maximize again for a window restored maximized on X11, the root frame decided again, a held close,
+//! `act`, a hosted window's Control-click and window-input policy, the shown windows under a desktop point, and a menu
+//! of the main window shown above a palette, with its input.
 
 use craft_behavior::placement::Placement;
 use craft_behavior::{Cursor, CursorIcon, PartKey, PointerButton, ScrollPos, Sense};
@@ -503,6 +503,165 @@ fn a_window_without_a_position_records_its_size_and_state() {
         }
         assert_eq!(recorded(), Some(expected), "maximized: {maximized}");
     }
+}
+
+/// A root window saved maximized over a normal 1440 × 920 at (132, 78), restored on X11 (`InstallSpec::restored`) from
+/// a store holding that placement.
+fn restored_x11_window() -> (Windows, Arc<Mutex<Store>>, Placement) {
+    let mut saved = Placement::new([1440.0, 920.0], 1.0);
+    saved.position_px = Some([132, 78]);
+    saved.maximized = true;
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    store.lock().unwrap().set(craft_window::restore::MAIN, &saved);
+    let x11 = ShellInfo::default().os(Os::Linux).backend(Backend::X11);
+    let windows = Windows::with(InstallSpec::new(x11, Arc::new(FakeSystem::new())).placement(store.clone()).restored(saved.clone()));
+    (windows, store, saved)
+}
+
+/// One frame in which the root window reports itself at `at` on a 1× display, `maximized` or not; the maximizes the
+/// frame asked of it.
+fn x11_frame(windows: &Windows, at: Rect, maximized: bool) -> usize {
+    let info = ViewportInfo {
+        inner_rect: Some(at),
+        outer_rect: Some(at),
+        maximized: Some(maximized),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    };
+    windows.root_info(info);
+    let out = windows.frame(vec![], vec![], |_| {});
+    out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Maximized(true)).count()
+}
+
+/// eframe shows the root window after its first frame, and an X11 window manager ignores a maximize asked of a hidden
+/// window. A root window restored maximized on X11 is maximized again, once, in the frame after the hidden first one,
+/// and the store keeps the normal place the window opened with, though the shown window reported itself where its
+/// contents were before the window manager's frame went round them. On Wayland, where the builder's maximize works,
+/// nothing is asked.
+#[trial]
+fn a_root_window_restored_maximized_on_x11_is_maximized_again_once_shown() {
+    let (windows, store, saved) = restored_x11_window();
+    let window = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
+    let contents = window.translate(Vec2::new(0.0, 20.0));
+    let screen = Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0));
+    let asked = [(window, false), (contents, false), (screen, true), (screen, true)].map(|(at, maximized)| x11_frame(&windows, at, maximized));
+    assert_eq!((asked[0], asked.iter().sum::<usize>()), (0, 1), "asked once, not in the hidden first frame: {asked:?}");
+    let kept = main_entry(&store).expect("the window's placement");
+    assert_eq!((kept.position_px, kept.normal.size, kept.maximized), (saved.position_px, saved.normal.size, true));
+    let wayland = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland);
+    let windows = Windows::with(InstallSpec::new(wayland, Arc::new(FakeSystem::new())).restored(saved));
+    assert_eq!((0..3).map(|_| x11_frame(&windows, window, false)).sum::<usize>(), 0, "nothing on Wayland");
+}
+
+/// A maximize the window manager refuses ends the X11 restore once the user resizes the window: the user's place is
+/// recorded, and a later maximize by the user keeps it as the normal place, not the one the window opened with.
+#[trial]
+fn a_refused_restore_maximize_on_x11_leaves_the_users_later_place_alone() {
+    let (windows, store, _) = restored_x11_window();
+    let opened = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
+    x11_frame(&windows, opened, false);
+    x11_frame(&windows, opened, false);
+    let chosen = Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(900.0, 700.0));
+    for _ in 0..8 {
+        x11_frame(&windows, chosen, false);
+    }
+    x11_frame(&windows, Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0)), true);
+    let kept = main_entry(&store).expect("the placement after the user's maximize");
+    assert_eq!((kept.position_px, kept.normal.size, kept.maximized), (Some([300, 200]), [900.0, 700.0], true));
+}
+
+/// A maximize the window manager leaves unanswered ends the X11 restore after two seconds: until then the store keeps
+/// the placement the window opened with, and from then on records where the window is, here moved by the user.
+#[trial]
+fn an_unanswered_restore_maximize_on_x11_ends_after_two_seconds() {
+    let (windows, store, saved) = restored_x11_window();
+    let moved = Rect::from_min_size(Pos2::new(400.0, 250.0), Vec2::new(1440.0, 920.0));
+    // The kit runs 60 frames a second.
+    let asked: usize = (0..60).map(|_| x11_frame(&windows, moved, false)).sum();
+    assert_eq!((asked, main_entry(&store)), (1, Some(saved)), "asked once; a second on, the store keeps the opened placement");
+    for _ in 0..80 {
+        x11_frame(&windows, moved, false);
+    }
+    let kept = main_entry(&store).expect("the placement after the wait");
+    assert_eq!((kept.position_px, kept.maximized), (Some([400, 250]), false), "recorded where the window is");
+}
+
+/// An idle app draws a frame only when one was asked for. An unanswered maximize ends the X11 restore there too, and the
+/// window is recorded as it is, whether a frame runs one pass or two: the trial drops a request once a later pass has
+/// run, as eframe does.
+#[trial]
+fn an_unanswered_restore_maximize_on_x11_ends_in_an_idle_app() {
+    for passes in [1, 2] {
+        let (windows, store, saved) = restored_x11_window();
+        let asked: Arc<Mutex<Vec<egui::RequestRepaintInfo>>> = Arc::default();
+        let requests = asked.clone();
+        windows.ctx.set_request_repaint_callback(move |request| requests.lock().unwrap().push(request));
+        // The window stays at its saved normal size.
+        let mut frames = Frames::over(windows.ctx.clone());
+        frames.screen(saved.normal.size.into());
+        frames.pixels_per_point(1.0);
+        let mut next = Some(std::time::Duration::ZERO);
+        // More frames than the restore takes, and far fewer than an app kept awake through the wait would draw.
+        for _ in 0..20 {
+            let Some(wait) = next else { break };
+            frames.advance(wait.as_secs_f64());
+            frames.frame(vec![], |ui| {
+                if ui.ctx().current_pass_index() + 1 < passes {
+                    ui.ctx().request_discard("another pass of the frame");
+                }
+            });
+            let ran = windows.ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+            next = asked.lock().unwrap().drain(..).filter(|request| request.current_cumulative_pass_nr + 1 >= ran).map(|request| request.delay).min();
+        }
+        let maximized = main_entry(&store).map(|kept| kept.maximized);
+        assert_eq!((maximized, next), (Some(false), None), "{passes} passes a frame: recorded as it is, then idle again");
+    }
+}
+
+/// What the window reports while the X11 restore waits is not its state for a graceful restart either. An app that quits
+/// in full screen after such a start is told that the window was maximized, and no place, as after a start in which the
+/// system opened the window maximized. That holds whether the app entered full screen after the window manager's answer
+/// or before it, and for a second entry.
+#[trial]
+fn a_graceful_restart_takes_no_place_from_the_wait_of_an_x11_restore() {
+    let window = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
+    let contents = window.translate(Vec2::new(0.0, 20.0));
+    let screen = Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0));
+    // The frames after the hidden first one: where the window reports itself, whether maximized and in full screen, and
+    // the full screen that the app sets in the frame.
+    let after = [(contents, false, false, None), (screen, true, false, None), (screen, true, false, Some(true))];
+    let before = [(contents, false, false, Some(true)), (screen, true, true, None), (screen, true, true, None)];
+    let again = [(contents, false, false, Some(true)), (screen, true, true, Some(false)), (screen, true, false, Some(true))];
+    let told = [after, before, again].map(|shown| {
+        let (windows, ..) = restored_x11_window();
+        let host = WindowHost::of(&windows.ctx);
+        for (at, maximized, fullscreen, set) in [(window, false, false, None)].into_iter().chain(shown) {
+            windows.root_info(reported_root(at, maximized, fullscreen));
+            windows.frame(vec![], vec![], |_| assert!(set.is_none_or(|on| host.act(ViewportId::ROOT, WindowAction::SetFullscreen(on)))));
+        }
+        windows.ctx.on_exit();
+        let standard = host.standard_for_graceful_restart().expect("the window before full screen");
+        (standard.maximized, standard.placement.map(|placement| placement.position_px))
+    });
+    assert_eq!(told, [(true, None); 3], "maximized, with no place from the wait");
+}
+
+/// A windowless root has no window to restore, and what is asked of it goes to a document window. A maximized root
+/// placement, which a store can still hold from a version of the app that had a root window, maximizes none of them.
+#[trial]
+fn a_saved_maximize_of_a_windowless_root_maximizes_no_document_window() {
+    let mut saved = Placement::new([1440.0, 920.0], 1.0);
+    saved.maximized = true;
+    // Windows has no choice of backend, which counts as X11.
+    let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).windowless_root().restored(saved));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("doc", Some(WindowSpec::document())).show(ui, |_, _| {});
+        })
+    };
+    let asked: Vec<_> = (0..4).flat_map(|_| frame().commands).filter(|(_, command)| *command == ViewportCommand::Maximized(true)).collect();
+    assert!(asked.is_empty(), "no window is maximized: {asked:?}");
 }
 
 /// On native Wayland a child window with a saved key reports no rect either. It opens at its saved size, and once its

@@ -1,12 +1,44 @@
-//! Saved window placement: reading, writing and recording it in the placement store.
+//! Saved window placement: reading, writing and recording it in the placement store, and what the runtime still does
+//! for a root window opened at a saved placement once the window shows.
 
 use super::host::{monitors, scale_of};
-use super::{Geometry, Record, shared};
-use crate::runtime::egui::viewports;
+use super::{Geometry, Record, WindowAction, act, shared};
+use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::Monitor;
 use craft_behavior::placement::{Placement, monitor_of};
-use egui::{Context, Rect, ViewportId, ViewportInfo};
+use craft_host::target::{Backend, Os, ShellInfo};
+use egui::{Context, Rect, Vec2, ViewportId, ViewportInfo};
+
+/// The least a restored window can come out off its saved size, in points, that is not the rounding of its size to
+/// whole pixels.
+const SHORT_LEAST: f32 = 1.0;
+
+/// How long the window manager has to maximize a root window the runtime maximizes again on X11 before the request
+/// counts as refused, in seconds: it answers within a few frames.
+const MAXIMIZE_WAIT: f64 = 2.0;
+
+/// What the runtime still does for a root window opened at a saved placement (`InstallSpec::restored`) once the window
+/// shows ([`follow_restore`]). Until it is done, the root window's placement is not recorded, so the store keeps the
+/// placement the window opened at.
+pub(super) enum Restore {
+    /// X11: eframe shows the root window after its first frame, and the window manager ignores a maximize asked of a
+    /// hidden window, so the window is maximized again once it shows ([`maximize`]). `size` is the saved normal size,
+    /// in points at zoom 1; `asked` the pass time the maximize was asked at.
+    Maximize { size: [f32; 2], asked: Option<f64> },
+}
+
+impl Restore {
+    /// What a root window opened at `placed` on `shell` still needs once it shows: a window opened maximized is
+    /// maximized again on X11. A full-screen placement opens at the system's size, and so does a maximized window on
+    /// macOS.
+    pub(super) fn of(shell: &ShellInfo, placed: Placement) -> Option<Restore> {
+        if placed.fullscreen || shell.os == Os::Mac {
+            return None;
+        }
+        (shell.backend == Backend::X11 && placed.maximized).then_some(Restore::Maximize { size: placed.normal.size, asked: None })
+    }
+}
 
 /// The root window's state just before it entered full screen, available at graceful shutdown.
 #[derive(Clone, Debug)]
@@ -14,7 +46,7 @@ use egui::{Context, Rect, ViewportId, ViewportInfo};
 pub struct StandardRestart {
     /// Its most recent known unmaximized geometry. An app that launched maximized may have none.
     pub placement: Option<Placement>,
-    /// Whether it reported maximized in Standard before entering full screen.
+    /// Whether it reported maximized in Standard before entering full screen, or was still being restored maximized.
     pub maximized: bool,
 }
 
@@ -60,15 +92,20 @@ impl RootStandardRestart {
     }
 }
 
-/// The root's input for the running pass, including changes since its last rendered frame.
+/// The root's input for the running pass, including changes since its last rendered frame. While the X11 restore runs
+/// ([`Restore::Maximize`]) the window counts as maximized, as it was saved, with no normal place, whatever it reports.
 fn root_standard_facts(ctx: &Context) -> Option<(bool, Option<bool>, Option<Placement>)> {
     let zoom = ctx.zoom_factor();
     // Read before `ctx.input`, which holds the context while the closure runs.
     let monitors = monitors(ctx);
+    let restoring = shared(ctx, |shared| matches!(shared.restore, Some(Restore::Maximize { .. })));
     ctx.input(|input| {
         // A really minimized window has no rects. macOS keeps `minimized` set after a restore from the Dock, so the
         // flag alone does not drop a report that carries its inner rect.
         let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true) || info.inner_rect.is_some())?;
+        if restoring {
+            return Some((info.fullscreen?, Some(true), None));
+        }
         Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors)))
     })
 }
@@ -203,4 +240,57 @@ pub(super) fn placement_of(ctx: &Context, facts: &viewports::Facts, previous: Op
         }
     }
     Some(next)
+}
+
+/// Finishes the restore of a root window opened at a saved placement ([`Restore`]), in the root's end hook before its
+/// placement is recorded. Returns whether the restore still runs, so the record waits. A frame's later passes have
+/// its first pass's facts, so only the first decides.
+pub(super) fn follow_restore(ctx: &Context) -> bool {
+    if !pass::first_of_frame(ctx) {
+        return shared(ctx, |shared| shared.restore.is_some());
+    }
+    let Some(mut restore) = shared(ctx, |shared| shared.restore.take()) else { return false };
+    let done = match &mut restore {
+        Restore::Maximize { size, asked } => maximize(ctx, *size, asked),
+    };
+    if !done {
+        shared(ctx, |shared| shared.restore = Some(restore));
+    }
+    !done
+}
+
+/// The X11 restore: maximizes the root window again in the first frame after eframe's hidden first one, once. Done
+/// when the window reports maximized, or when the window manager refused it: no answer within [`MAXIMIZE_WAIT`]
+/// seconds, or a window whose size the user changed from the saved one first, whose placement is recorded from then
+/// on. Until the window manager has maximized it, X11 can report the window where its contents were before the window
+/// manager's frame went round them, which would record its normal place a title bar lower. Returns whether it is done.
+fn maximize(ctx: &Context, size: [f32; 2], asked: &mut Option<f64>) -> bool {
+    let facts = viewports::current(ctx);
+    if facts.maximized {
+        return true;
+    }
+    let now = pass::now(ctx);
+    let Some(at) = *asked else {
+        if pass::root_frame_nr(ctx) > 0 {
+            *asked = Some(now);
+            act(ctx, ViewportId::ROOT, WindowAction::SetMaximized(true));
+        }
+        return false;
+    };
+    let resized =
+        settled_zoom(ctx).zip(facts.inner).is_some_and(|(zoom, inner)| (inner.size() * zoom - Vec2::from(size)).abs().max_elem() > SHORT_LEAST);
+    resized || now - at > MAXIMIZE_WAIT
+}
+
+/// Asks for the frame in which the X11 restore takes an unanswered maximize as refused ([`MAXIMIZE_WAIT`]): an idle app
+/// draws none of its own. Every pass of the wait asks, as eframe drops a request once a later pass has run, one of the
+/// same frame included.
+pub(super) fn wake_restore(ctx: &Context) {
+    let asked = shared(ctx, |shared| match shared.restore {
+        Some(Restore::Maximize { asked, .. }) => asked,
+        _ => None,
+    });
+    if let Some(at) = asked {
+        repaint::request_after(ctx, ViewportId::ROOT, at + MAXIMIZE_WAIT - pass::now(ctx));
+    }
 }

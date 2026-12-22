@@ -7,7 +7,7 @@ use super::SuiteFollow;
 use super::embed::{self, CloseDecision};
 use crate::runtime::InstallSpec;
 use crate::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
-use craft_behavior::placement::Defaults;
+use craft_behavior::placement::{Defaults, Placement};
 use craft_host::target::{Backend, ShellInfo};
 use craft_platform::diagnostics::RuntimeDiagnostics;
 use craft_platform::open::Intake;
@@ -328,9 +328,16 @@ impl<A: ShellApp> eframe::App for Driver<A> {
 /// root's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
+    options_at(spec, saved_root(spec).as_ref())
+}
+
+/// [`native_options`] for a root window that opens at `saved` ([`saved_root`]), else at the defaults.
+#[cfg(not(target_arch = "wasm32"))]
+fn options_at(spec: &AppSpec, saved: Option<&Placement>) -> eframe::NativeOptions {
+    use craft_behavior::placement::place;
     use craft_window::policy::apply;
     use egui::{Pos2, ViewportBuilder};
-    let placed = root_placement(spec);
+    let placed = place(saved, &[], None, &spec.defaults);
     let scale = placed.scale.max(f32::EPSILON);
     // The empty icon, which eframe takes as "leave it alone": macOS keeps the bundle's icon, which the system draws in
     // its own style, and elsewhere the window shows no icon until the runtime gives it the app's own in the first
@@ -363,14 +370,14 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     eframe::NativeOptions { viewport, event_loop_builder: event_loop_hook(spec), ..eframe::NativeOptions::default() }
 }
 
-/// The root window's saved placement, else the defaults. The monitors are not known before the window exists, so the
-/// saved geometry is kept as it is.
+/// The saved placement the root window opens at: the store's `main` entry, kept as it is saved because the monitors are
+/// not known before the window exists. `None` when nothing usable is saved, and the window opens at the defaults.
 #[cfg(not(target_arch = "wasm32"))]
-fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
+fn saved_root(spec: &AppSpec) -> Option<Placement> {
     use craft_behavior::placement::place;
     use craft_window::restore::MAIN;
-    let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN);
-    place(saved.as_ref(), &[], None, &spec.defaults)
+    let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN)?.repaired()?;
+    Some(place(Some(&saved), &[], None, &spec.defaults))
 }
 
 /// Moves the opened `window` to `placement`'s saved position, in the space [`Placement::outer_position`] gives for the
@@ -436,10 +443,12 @@ fn event_loop_hook(spec: &AppSpec) -> Option<eframe::EventLoopBuilderHook> {
     Some(Box::new(move |builder| craft_host::target::configure_event_loop(builder, automated, prefer_x11)))
 }
 
-/// Installs the runtime on eframe's context, then builds the app with `make`. An install error (two style
-/// replacements for one style key) ends the start with it.
+/// Installs the runtime on eframe's context, then builds the app with `make`. `restored` is the saved placement the
+/// root window was opened at, if any. An install error (two style replacements for one style key) ends the start with
+/// it.
 fn create<A: ShellApp + 'static>(
     spec: AppSpec,
+    restored: Option<Placement>,
     #[cfg(not(target_arch = "wasm32"))] requests: OpenRequests,
     make: impl FnOnce(&Context) -> A + 'static,
 ) -> impl FnOnce(&eframe::CreationContext<'_>) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
@@ -447,14 +456,18 @@ fn create<A: ShellApp + 'static>(
         #[cfg(not(target_arch = "wasm32"))]
         if !spec.windowless_root
             && let Some(window) = cc.winit_window()
+            && let Some(placement) = &restored
         {
-            restore_position_with_defaults(window, &root_placement(&spec), &spec.defaults);
+            restore_position_with_defaults(window, placement, &spec.defaults);
         }
         let ctx = cc.egui_ctx.clone();
         let system = crate::runtime::env::SystemReader::start(move || ctx.request_repaint());
         let mut install = InstallSpec::new(spec.shell_info, spec.window_system).placement(spec.placement).system(system).app_id(spec.app_id.clone());
         if let Some(decision) = spec.frame {
             install = install.frame(decision);
+        }
+        if let Some(placement) = restored {
+            install = install.restored(placement);
         }
         if spec.stories {
             install = install.stories();
@@ -483,10 +496,12 @@ fn create<A: ShellApp + 'static>(
 /// before `make` runs; an install error ends the run with it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run<A: ShellApp + 'static>(spec: AppSpec, make: impl FnOnce(&Context) -> A + 'static) -> eframe::Result {
-    let options = native_options(&spec);
+    // Read once, so the window opens, moves and is maximized again by one placement, whatever the app saves meanwhile.
+    let restored = saved_root(&spec);
+    let options = options_at(&spec, restored.as_ref());
     let title = spec.app_id.clone();
     let requests = OpenRequests::start(std::env::args_os().skip(1));
-    eframe::run_native(&title, options, Box::new(create(spec, requests, make)))
+    eframe::run_native(&title, options, Box::new(create(spec, restored, requests, make)))
 }
 
 /// Runs `make`'s app on `canvas`. The runtime is installed on eframe's context before `make` runs. The returned
@@ -498,6 +513,6 @@ pub async fn start_web<A: ShellApp + 'static>(
     make: impl FnOnce(&Context) -> A + 'static,
 ) -> Result<eframe::WebRunner, eframe::wasm_bindgen::JsValue> {
     let runner = eframe::WebRunner::new();
-    runner.start(canvas, eframe::WebOptions::default(), Box::new(create(spec, make))).await?;
+    runner.start(canvas, eframe::WebOptions::default(), Box::new(create(spec, None, make))).await?;
     Ok(runner)
 }
