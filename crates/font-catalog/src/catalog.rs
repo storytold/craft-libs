@@ -1768,11 +1768,12 @@ impl Catalog {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
                     c.faces
                 }
-                // The store's files are read by their header too: not all of them have a font extension.
+                // The store's files are read by their header too: not all of them have a font extension. A `.part` file is a
+                // font still being installed.
                 None if walk.explicitly_named_files.contains(&key)
                     || scan::is_font_file(&path)
                     || crate::suitcase::is_suitcase(&path)
-                    || (source == Source::Store && scan::has_font_header(&path)) =>
+                    || (source == Source::Store && path.extension().is_none_or(|e| e != "part") && scan::has_font_header(&path)) =>
                 {
                     let mut faces = match scan::confined_faces(&path, MAX_SCAN_READ, source, confinement) {
                         Ok(faces) => faces,

@@ -386,17 +386,19 @@ fn explicitly_listed_extensionless_font_survives_the_folder_walk() {
 }
 
 /// The scan alone finds the store's fonts: one without an extension, and one deeper than other
-/// font folders are walked.
+/// font folders are walked. A font still being installed is left out.
 #[test]
 fn the_scan_finds_store_fonts_by_header_and_in_deep_folders() {
     let root = temp("store-walk");
     let store = root.join("store");
     write(&store.join("family/30112"), font(&spec("Bare Store", "Regular", 400)));
+    write(&store.join(".staging/1/face.part"), font(&spec("Staged Store", "Regular", 400)));
     let deep = (0..16).fold(store.clone(), |dir, i| dir.join(i.to_string()));
     write(&deep.join("Deep.ttf"), font(&spec("Deep Store", "Regular", 400)));
     let cat = Catalog::new(FontEnv { font_store: Some(store), ..linux_env(&root) }).with_font_service(false);
     assert_eq!(cat.family("Bare Store").as_deref(), Some("Bare Store"));
     assert_eq!(cat.family("Deep Store").as_deref(), Some("Deep Store"));
+    assert_eq!(cat.family("Staged Store"), None);
 }
 
 #[test]
