@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: spline-fit polylines in `paths::import`
+
+- A polyline that a drawing program smoothed into a spline imports as its curve. The control points it was made from were drawn too, as a zigzag joined to the start of the curve.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

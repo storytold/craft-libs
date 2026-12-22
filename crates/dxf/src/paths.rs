@@ -186,7 +186,7 @@ fn estimated_elements(kind: &crate::model::EntityKind) -> usize {
             let vertices: Vec<_> = poly
                 .vertices
                 .iter()
-                .filter(|vertex| !vertex.is_face())
+                .filter(|vertex| on_curve(vertex))
                 .map(|vertex| (Point::new(vertex.location[0], vertex.location[1]), vertex.bulge))
                 .collect();
             polyline_count(&vertices, poly.closed())
@@ -229,6 +229,12 @@ fn units_to_mm(code: i64, _measurement: Option<i64>) -> f64 {
     }
 }
 
+/// Whether the polyline goes through `vertex`: not a face record, and not a control point that a
+/// spline-fit polyline keeps beside the vertices of its curve.
+fn on_curve(vertex: &crate::model::Vertex) -> bool {
+    !vertex.is_face() && !vertex.is_spline_frame()
+}
+
 fn entity_paths(kind: &crate::model::EntityKind, normal: crate::model::Point) -> Vec<BezPath> {
     use crate::model::EntityKind as E;
     match kind {
@@ -248,7 +254,7 @@ fn entity_paths(kind: &crate::model::EntityKind, normal: crate::model::Point) ->
             let is_3d = poly.flags & 8 != 0;
             let z = if is_3d { 0.0 } else { poly.elevation };
             let path =
-                polyline(poly.vertices.iter().filter(|v| !v.is_face()).map(|v| (Point::new(v.location[0], v.location[1]), v.bulge)), poly.closed());
+                polyline(poly.vertices.iter().filter(|v| on_curve(v)).map(|v| (Point::new(v.location[0], v.location[1]), v.bulge)), poly.closed());
             vec![if is_3d { path } else { map_ocs_path(path, normal, z) }]
         }
         E::Ellipse { center, major, ratio, start, end } if ratio.is_finite() && *ratio > 0.0 => {
@@ -1012,6 +1018,20 @@ mod insert_tests {
         let got = import(&array).unwrap();
         assert_eq!(got.paths.len(), 6);
         assert!(ends(&got).contains(&(60.0, 7.0, 70.0, 7.0)), "{:?}", ends(&got));
+    }
+
+    #[test]
+    fn a_spline_fit_polyline_is_its_curve_without_the_control_points() {
+        // The control points (flag 16) come before the vertices of the curve (flag 8).
+        let vertex =
+            |x: &'static str, y: &'static str, flags: &'static str| [("0", "VERTEX"), ("8", "0"), ("10", x), ("20", y), ("30", "0"), ("70", flags)];
+        for (kind, control, curve) in [("4", "16", "8"), ("12", "48", "40")] {
+            let mut polyline = vec![("0", "POLYLINE"), ("8", "0"), ("66", "1"), ("70", kind)];
+            polyline.extend([("0", "0", control), ("10", "90", control), ("20", "0", control)].into_iter().flat_map(|(x, y, f)| vertex(x, y, f)));
+            polyline.extend([("0", "0", curve), ("10", "45", curve), ("20", "0", curve)].into_iter().flat_map(|(x, y, f)| vertex(x, y, f)));
+            polyline.push(("0", "SEQEND"));
+            assert_eq!(ends(&import(&dxf(&[], &polyline)).unwrap()), vec![(0.0, 0.0, 20.0, 45.0)], "flags {kind}");
+        }
     }
 
     #[test]
