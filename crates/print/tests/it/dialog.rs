@@ -728,6 +728,7 @@ fn hatch(fixture: &mut Fixture) -> Vec<[Pos2; 2]> {
 #[trial]
 fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
     const WHY: &str = "Does not fit the paper";
+    const UNPRINTABLE: &str = "Outside the printable area";
     let show = |overflow: Vec<Rect>| {
         let mut settings = Settings::default();
         let mut fields = DialogFields::default();
@@ -758,6 +759,16 @@ fn content_that_does_not_fit_is_hatched_on_the_paper_and_said_in_text() {
     assert!(lines.iter().flatten().all(|point| point.x < room.right() - 1.0), "the paper cuts the hatch: {lines:?} in {room:?}");
     assert!(cut.by_label(WHY).is_some(), "the text stands under the preview");
     assert_eq!(said(&cut).as_deref(), Some(WHY));
+
+    // On the paper, up to its very edge, only the printer's reach is missed.
+    let mut on_paper = show(vec![Rect::from_min_max(pos2(0.0, 774.0), pos2(612.0, 792.0))]);
+    assert!(!hatch(&mut on_paper).is_empty(), "the area is hatched");
+    assert!(on_paper.by_label(WHY).is_none(), "the content fits the paper");
+    assert!(on_paper.by_label(UNPRINTABLE).is_some());
+    assert_eq!(said(&on_paper).as_deref(), Some(UNPRINTABLE));
+    // One area off the paper decides, whatever the others do.
+    let both = show(vec![Rect::from_min_max(pos2(0.0, 774.0), pos2(612.0, 792.0)), Rect::from_min_max(pos2(600.0, 0.0), pos2(620.0, 9.0))]);
+    assert!(both.by_label(WHY).is_some() && both.by_label(UNPRINTABLE).is_none());
 
     // Wholly beyond the paper there is nothing to hatch, and the text still says it.
     let mut beyond = show(vec![Rect::from_min_max(pos2(700.0, 100.0), pos2(900.0, 300.0))]);

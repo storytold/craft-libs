@@ -342,6 +342,22 @@ fn four_up_sheet(ui: &Ui) -> PrintSheet {
     PrintSheet::pages(LETTER, pages, "Letter, 4 pages per sheet".into()).borders(boxes).cuts(cuts)
 }
 
+/// A page as large as the paper: only the band the printer cannot reach misses, which lies on the paper.
+#[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
+fn print_dialog_outside_printable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let printers = printers();
+    let page = SheetPage::new(upright(Rect::from_min_size(Pos2::ZERO, LETTER)), "1").picture(page_picture(ui), whole());
+    let sheet = PrintSheet::pages(LETTER, vec![page], "Letter, 1 page".into())
+        .printable(Rect::from_min_size(pos2(18.0, 18.0), LETTER_PRINTABLE))
+        .overflow(vec![Rect::from_min_max(pos2(0.0, 774.0), pos2(612.0, 792.0))]);
+    PrintDialog::new(data.bind("settings", office()), &printers, Bind::given(DialogFields::default()))
+        .sheet(&sheet)
+        .layout(PrintLayout::Document)
+        .ready(true)
+        .show(ui)
+        .into()
+}
+
 /// The page of [`overflowing_sheet`], which ends below a Letter sheet, in paper points.
 const TALL_PAGE: Rect = Rect::from_min_max(pos2(60.0, 72.0), pos2(552.0, 860.0));
 /// The part of [`TALL_PAGE`] past the printable area, in paper points.

@@ -63,6 +63,7 @@ craft_ui::words! {
         next: "printDialog.next" = "Next";
         sheet_of: template "printDialog.sheetOf" = "{n} of {count}";
         overflow: "printDialog.overflow" = "Does not fit the paper";
+        overflow_printable: "printDialog.overflowPrintable" = "Outside the printable area";
         preview_view: "printDialog.previewView" = "Preview view";
         view_standard: "printDialog.viewStandard" = "Standard";
         view_text: "printDialog.viewText" = "Text";
@@ -95,6 +96,9 @@ const DRAWING: PartKey = PartKey::new("drawing");
 
 /// One text of the Text or Paper view.
 const DETAIL: PartKey = PartKey::new("detail");
+
+/// How far, in paper points, an area may pass the paper's edge by rounding alone.
+const PAPER_TOLERANCE: f32 = 0.01;
 
 /// How opaque the fill of an area that does not fit is, of 255: the page shows through it.
 const OVERFLOW_FILL_ALPHA: u8 = 72;
@@ -229,6 +233,25 @@ pub struct PrintSheet {
     announce: Option<Label>,
 }
 
+/// What the content of a sheet that does not fit misses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missed {
+    /// Every area lies on the paper, where the printer does not reach.
+    PrintableArea,
+    /// Some area leaves the paper.
+    Paper,
+}
+
+impl Missed {
+    /// What the dialog says of it, and how grave it is.
+    fn said(self, words: &PrintDialogWords) -> (&Label, Tone) {
+        match self {
+            Missed::PrintableArea => (&words.overflow_printable, Tone::Warn),
+            Missed::Paper => (&words.overflow, Tone::Bad),
+        }
+    }
+}
+
 impl PrintSheet {
     /// A sheet of `paper` with the image box `image` holding `picture`, `readout` under the preview, no printable area
     /// and no marks.
@@ -277,9 +300,12 @@ impl PrintSheet {
         self.paper_color.unwrap_or(Color32::WHITE)
     }
 
-    /// Whether some of the sheet's content does not fit.
-    fn overflows(&self) -> bool {
-        self.overflow.iter().any(|area| area.is_positive())
+    /// What the areas that do not fit miss; `None` while everything fits.
+    fn missed(&self) -> Option<Missed> {
+        let paper = Rect::from_min_size(Pos2::ZERO, self.paper).expand(PAPER_TOLERANCE);
+        let mut areas = self.overflow.iter().filter(|area| area.is_positive()).peekable();
+        areas.peek()?;
+        Some(if areas.all(|area| paper.contains_rect(*area)) { Missed::PrintableArea } else { Missed::Paper })
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -347,8 +373,9 @@ impl PrintSheet {
     }
 
     /// The areas where the sheet's content does not fit, in paper points: filled in red with a cross hatch, cut at the
-    /// paper's edges. While there is one, on the paper or beyond it, the print dialog says "Does not fit the paper"
-    /// under the readout, and so does the accessible description of the preview.
+    /// paper's edges. While there is one the print dialog says so under the readout, and the accessible description of the
+    /// preview says it too: "Does not fit the paper" when an area leaves the paper, "Outside the printable area" when every
+    /// area lies on it.
     #[must_use]
     pub fn overflow(mut self, areas: Vec<egui::Rect>) -> Self {
         self.overflow = areas;
@@ -775,8 +802,8 @@ impl<'a> PrintPreview<'a> {
     /// lists them.
     fn description(&self, words: &PrintDialogWords, env: &EnvView<'_>) -> Option<String> {
         let mut said: Vec<String> = Vec::new();
-        if self.sheet.overflows() {
-            said.push(words.overflow.as_str().to_owned());
+        if let Some(missed) = self.sheet.missed() {
+            said.push(missed.said(words).0.as_str().to_owned());
         }
         if self.shown_view() != PrintPreviewView::Text {
             said.extend(self.rows(env).iter().map(|(label, value)| views::spoken(label, value)));
@@ -1382,10 +1409,11 @@ fn preview_room(
     }
 }
 
-/// Says under the readout that the sheet's content does not fit, so the red hatch is not the only sign of it.
+/// Says under the readout what the sheet's content does not fit, so the red hatch is not the only sign of it.
 fn overflow_note(ui: &mut Ui, words: &PrintDialogWords, sheet: &PrintSheet) {
-    if sheet.overflows() {
-        Text::new(words.overflow.clone()).tone(Tone::Bad).show(ui);
+    if let Some(missed) = sheet.missed() {
+        let (text, tone) = missed.said(words);
+        Text::new(text.clone()).tone(tone).show(ui);
     }
 }
 

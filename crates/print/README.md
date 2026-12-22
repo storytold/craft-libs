@@ -371,8 +371,8 @@ and `define` (`HostedPrint::define_presets`) adds a Define… button whose press
 
 A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" and Next under the preview; a step is
 `PrintDialogOutput::sheet` and `HostedPrint::sheet_index`. `outlines` draws each sheet's rectangle on the paper.
-`overflow` marks what does not fit, in red with a cross hatch cut at the paper's edges, and the dialog says "Does not fit
-the paper" under the readout. `slugs` outlines the slug areas in dots, and `hatch_unprintable` hatches the band outside
+`overflow` marks what does not fit, in red with a cross hatch cut at the paper's edges, and the dialog says under the
+readout "Does not fit the paper", or "Outside the printable area" when every marked area lies on the paper. `slugs` outlines the slug areas in dots, and `hatch_unprintable` hatches the band outside
 `printable`. `announce` reads a text out politely, once, for a change made away from the preview.
 
 `preview_view` (on `PrintDialog` a binding, on `HostedPrint` the first view) shows a control over three views of the
