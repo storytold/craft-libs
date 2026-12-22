@@ -231,12 +231,9 @@ impl Lengths<'_> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-            let field = length_field(self.unit, label.clone(), points, range.clone())
-                .presets(presets)
-                .preview_presets(preview)
-                .scrub_by_label()
-                .mixed_word(true)
-                .sizing(Sizing::FillWidth);
+            let field = length_field(self.unit, label.clone(), points, range.clone()).scrub_by_label().mixed_word(true).sizing(Sizing::FillWidth);
+            // A row without choices has no preset menu. Its numeric field keeps its normal step keys.
+            let field = if presets.is_empty() { field } else { field.presets(presets).preview_presets(preview) };
             let field = match auto.clone() {
                 Some(word) => field.derived(true).derived_word(word),
                 None => field,
@@ -313,8 +310,8 @@ impl Lengths<'_> {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-            let field =
-                NumberField::new(label.clone(), Bind::given(value)).range(range.clone()).presets(presets).scrub_by_label().sizing(Sizing::FillWidth);
+            let field = NumberField::new(label.clone(), Bind::given(value)).range(range.clone()).scrub_by_label().sizing(Sizing::FillWidth);
+            let field = if presets.is_empty() { field } else { field.presets(presets) };
             let field = if percent {
                 field.unit_kind(UnitKind::Percent).step(UnitKind::Percent.step())
             } else {
@@ -702,6 +699,7 @@ pub(crate) fn family_field_keyed(
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
                 .properties(source.properties)
+                .sample_texts(source.sample_texts)
                 .search_styles(source.search_styles)
                 .emoji_section(source.emoji_section)
                 .escape_leaves(source.escape_leaves)
@@ -721,6 +719,9 @@ pub(crate) fn family_field_keyed(
             }
             if let Some(text) = source.preview_text {
                 field = field.preview_text(text);
+            }
+            if let Some(save) = source.popup_size.clone() {
+                field = field.remember_popup_size(save);
             }
             if let Some(key) = key {
                 field = field.doc_key(key);

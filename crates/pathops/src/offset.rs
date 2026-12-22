@@ -182,9 +182,9 @@ fn offset_region(
     if path.is_empty() {
         return Ok(PathData::default());
     }
-    let subpaths: Vec<SubPath> = path.subpaths.iter().map(close_if_ends_meet).collect();
-    let closed = PathData::new(subpaths.iter().filter(|s| s.closed && s.anchors.len() > 1).cloned().collect());
-    let open: Vec<SubPath> = subpaths.into_iter().filter(|s| !s.closed && s.anchors.len() > 1).collect();
+    let (closed, open): (Vec<SubPath>, Vec<SubPath>) =
+        path.subpaths.iter().map(close_if_ends_meet).filter(|s| s.anchors.len() > 1).partition(|s| s.closed);
+    let closed = PathData::new(closed);
     let d = delta.abs();
     let fill = fill_bezpath(&closed);
     let ring = if d > 0.0 { stroke_bez(&closed.to_bezpath(), 2.0 * d, Cap::Butt, join, miter_limit) } else { BezPath::new() };

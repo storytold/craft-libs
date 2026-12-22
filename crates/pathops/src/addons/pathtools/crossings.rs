@@ -440,10 +440,13 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
     // Each split segment's pieces, cut from the original curve so their parameters stay true.
     let mut anchors = sp.anchors.clone();
     let mut added: BTreeMap<usize, Vec<Anchor>> = BTreeMap::new();
+    let mut pieces: Vec<CubicBez> = Vec::new();
     for (&seg, ts) in &inner {
         let c = sp.segment(seg);
-        let bounds: Vec<f64> = std::iter::once(0.0).chain(ts.iter().copied()).chain([1.0]).collect();
-        let pieces: Vec<CubicBez> = bounds.windows(2).filter_map(|w| Some(c.subsegment(*w.first()?..*w.get(1)?))).collect();
+        let starts = std::iter::once(0.0).chain(ts.iter().copied());
+        let ends = ts.iter().copied().chain([1.0]);
+        pieces.clear();
+        pieces.extend(starts.zip(ends).map(|(start, end)| c.subsegment(start..end)));
         if sp.segment_is_line(seg) {
             added.insert(seg, pieces.iter().skip(1).map(|q| Anchor::corner(q.p0)).collect());
             continue;
