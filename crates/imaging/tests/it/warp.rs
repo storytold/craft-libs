@@ -764,7 +764,7 @@ fn bend_and_the_distortions_keep_and_show_one_decimal() {
         let [bend, horizontal, vertical] = names.as_slice() else { panic!("three number fields, got {names:?}") };
         for (name, start) in [(bend, "50.0"), (horizontal, "0.0"), (vertical, "0.0")] {
             assert_eq!(number_field(&fixture, name).1, start.replace('.', mark), "{region}: {name} at the start");
-            for (typed, kept) in [("12.5", 12.5), ("-20.5", -20.5), ("12.34", 12.3), ("30", 30.0)] {
+            for (typed, kept) in [("12.5", 12.5), ("-20.5", -20.5), ("12.34", 12.3), ("12.36", 12.4), ("30", 30.0)] {
                 let (field, _) = number_field(&fixture, name);
                 fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed.replace('.', mark)).key(Key::Enter, Modifiers::NONE).settle();
                 let held = values.borrow();
