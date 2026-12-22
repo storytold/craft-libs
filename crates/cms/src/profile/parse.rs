@@ -448,9 +448,12 @@ fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
                     return Err(CmsError::Invalid("lutBtoA without CLUT changes channel count".into()));
                 }
             }
-            // Without a matrix the M curves aren't used, but their bytes are still theirs.
-            if om == 0 && omc != 0 {
-                parts.push(omc..curves_end(d, omc, side));
+            // Without a matrix the M curves aren't used, nor the A curves without a CLUT (when there
+            // are as many as B curves), but their bytes are still theirs.
+            for (off, used) in [(omc, om != 0), (oa, oc != 0)] {
+                if off != 0 && !used {
+                    parts.push(off..curves_end(d, off, side));
+                }
             }
             let matrix = (om != 0).then(|| om..om + 48);
             // Curves may share bytes. Bytes of the table or the matrix that are also another part's
@@ -771,16 +774,21 @@ mod tests {
     #[test]
     fn a_lut_ab_matrix_that_overlaps_another_part_is_refused() {
         reset_budgets();
-        let lut = |matrix: u32| {
+        // Zeros from 32 on, the B and M curves at 100 and the A curves, not used, at 136.
+        let lut = |matrix: u32, a: u32| {
             let mut d = b"mAB \0\0\0\0\x03\x03\0\0".to_vec();
-            d.extend([32, matrix, 32, 0, 0].map(be).concat());
-            d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(3));
+            d.extend([100, matrix, 100, 0, a].map(be).concat());
+            d.resize(100, 0);
+            d.extend(b"curv\0\0\0\0\0\0\0\0".repeat(6));
             d.resize(d.len() + 48, 0);
             parse_lut(&d, true)
         };
-        assert!(lut(68).is_ok(), "the B and M curves are the same, and the matrix follows them");
-        for matrix in [16, 32, 64] {
-            assert!(matches!(lut(matrix), Err(CmsError::Invalid(why)) if why.contains("overlaps")), "matrix at {matrix}");
+        for (matrix, a) in [(32, 0), (52, 136), (136, 0), (172, 136)] {
+            assert!(lut(matrix, a).is_ok(), "matrix at {matrix}, A curves at {a}");
+        }
+        // The header, then the B and M curves, then the A curves.
+        for (matrix, a) in [(16, 0), (56, 0), (100, 0), (132, 0), (136, 136), (168, 136)] {
+            assert!(matches!(lut(matrix, a), Err(CmsError::Invalid(why)) if why.contains("overlaps")), "matrix at {matrix}, A curves at {a}");
         }
     }
 
