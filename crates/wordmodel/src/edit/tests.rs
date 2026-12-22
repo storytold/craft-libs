@@ -1131,24 +1131,22 @@ fn adopting_pictures_that_share_a_fallback_looks_its_raster_up_once() {
     let source = |paired: bool| {
         let mut d = doc(&[""]);
         let raster = d.add_media(vec![7; 64], "png");
-        let mut last = raster.clone();
         for i in 0..16 {
             let vector = d.add_media(format!("<svg id='v{i}'/>").into_bytes(), "svg");
-            if paired {
-                last = d.add_svg_picture(&raster, &vector).expect("both are in the document");
-            }
+            let media = if paired { d.add_svg_picture(&raster, &vector).expect("both are in the document") } else { raster.clone() };
+            // Each picture is named after its vector, so the adopted ones can be told apart.
+            let picture = InlineObject::Image {
+                media,
+                w: 1.0,
+                h: 1.0,
+                alt: format!("v{i}"),
+                float: Default::default(),
+                crop: [0.0; 4],
+                ole: None,
+                fx: Default::default(),
+            };
+            d.insert_object(&Pos::body(0, 0), picture, &CharProps::default()).unwrap();
         }
-        let picture = InlineObject::Image {
-            media: last,
-            w: 1.0,
-            h: 1.0,
-            alt: String::new(),
-            float: Default::default(),
-            crop: [0.0; 4],
-            ole: None,
-            fx: Default::default(),
-        };
-        d.insert_object(&Pos::body(0, 0), picture, &CharProps::default()).unwrap();
         d
     };
     let adopt = |src: Document| {
@@ -1165,12 +1163,15 @@ fn adopting_pictures_that_share_a_fallback_looks_its_raster_up_once() {
     // The fallbacks are keys on the one raster, not copies of it.
     let allocations = |d: &Document| d.media.values().map(Arc::as_ptr).collect::<std::collections::HashSet<_>>().len();
     assert_eq!(allocations(&paired), allocations(&plain));
-    // The adopted picture still shows the shared raster, and stands for its own vector.
-    let InlineObject::Image { media, .. } = &paired.body[0].as_para().unwrap().objects[0] else { panic!("a picture") };
-    assert_eq!(paired.media[media].as_slice(), [7; 64]);
-    assert_eq!(paired.media[&paired.svg_pictures[media]].as_slice(), b"<svg id='v15'/>");
+    // Each adopted picture still shows the shared raster, and stands for its own vector.
+    let pictures = &paired.body[0].as_para().unwrap().objects;
+    assert_eq!(pictures.len(), 16);
+    for picture in pictures {
+        let InlineObject::Image { media, alt, .. } = picture else { panic!("a picture") };
+        assert_eq!(paired.media[media].as_slice(), [7; 64], "{alt}");
+        assert_eq!(paired.media[&paired.svg_pictures[media]], format!("<svg id='{alt}'/>").into_bytes().into(), "{alt}");
+    }
     // No vector came along without the picture it is for.
-    let vectors: std::collections::HashSet<&String> = paired.svg_pictures.values().collect();
-    assert_eq!(vectors.len(), 16);
+    assert_eq!(paired.svg_pictures.len(), 16);
     assert!(plain.svg_pictures.is_empty());
 }

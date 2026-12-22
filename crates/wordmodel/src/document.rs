@@ -71,8 +71,17 @@ impl Document {
         let mut key = base.clone();
         let mut n = 0usize;
         while let Some(existing) = self.media.get(&key) {
-            if Arc::ptr_eq(existing, &bytes) && self.svg_pictures.get(&key).is_some_and(|s| s == svg) {
-                return Some(key);
+            if self.svg_pictures.get(&key).is_some_and(|s| s == svg) {
+                if Arc::ptr_eq(existing, &bytes) {
+                    return Some(key);
+                }
+                // A document read back from its JSON holds each key's bytes apart. The pair is
+                // the same one if they are equal; it shares the raster again, so this comparison
+                // is made once a fallback.
+                if **existing == *bytes {
+                    self.media.insert(key.clone(), bytes);
+                    return Some(key);
+                }
             }
             n += 1;
             key = format!("{n}-{base}");

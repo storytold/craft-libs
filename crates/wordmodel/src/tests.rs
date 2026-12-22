@@ -958,6 +958,25 @@ fn a_new_picture_with_a_fallbacks_pixels_does_not_take_its_vector() {
     assert_eq!(d.add_svg_picture(&raster, "absent.svg"), None);
 }
 
+/// A document read back from its JSON holds a fallback's bytes apart from its raster's, and still
+/// knows the pair: pairing them again adds no entry, while another vector gets its own.
+#[test]
+fn a_restored_svg_picture_is_paired_once() {
+    let mut d = Document::new();
+    let raster = d.add_media(vec![1, 2, 3], "png");
+    let vector = d.add_media(b"<svg id='a'/>".to_vec(), "svg");
+    let with_vector = d.add_svg_picture(&raster, &vector).expect("both are in the document");
+    let mut back: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+    assert_eq!(back.add_svg_picture(&raster, &vector).as_ref(), Some(&with_vector), "the same pair is one entry");
+    assert_eq!(back.media.len(), d.media.len());
+    assert_eq!(back.svg_pictures, d.svg_pictures);
+    let other = back.add_media(b"<svg id='b'/>".to_vec(), "svg");
+    let with_other = back.add_svg_picture(&raster, &other).expect("both are in the document");
+    assert_ne!(with_other, with_vector);
+    assert_eq!(back.svg_pictures.get(&with_other), Some(&other));
+    assert_eq!(back.svg_pictures.get(&with_vector), Some(&vector));
+}
+
 /// Pairing each new vector with a fallback does not make the next `add_media` rebuild its index.
 #[test]
 fn many_svg_pictures_add_in_linear_time() {
