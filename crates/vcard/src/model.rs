@@ -7,11 +7,13 @@ use chrono::NaiveDate;
 pub struct Labeled {
     pub label: String,
     pub value: String,
+    /// The preferred entry of its kind (`PREF`); not a rank.
+    pub preferred: bool,
 }
 
 impl Labeled {
     pub fn new(label: impl Into<String>, value: impl Into<String>) -> Labeled {
-        Labeled { label: label.into(), value: value.into() }
+        Labeled { label: label.into(), value: value.into(), preferred: false }
     }
 }
 
