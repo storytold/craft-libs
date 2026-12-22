@@ -419,16 +419,30 @@ fn a_crashed_apps_connection_file_counts_as_closed() {
 }
 
 /// A connection file whose app is gone counts as a closed app also when another program has taken
-/// the port: nothing connects to it.
+/// the port: nothing connects to it. When the system can't tell whether the process still runs,
+/// the listening port still counts as the window.
 #[test]
 fn a_crashed_apps_port_taken_by_another_program_counts_as_closed() {
     let dir = temp_dir("taken");
     let (_other_program, c) = publish(dir.path());
     write_connection(dir.path(), &Connection { pid: NO_PROCESS, ..c }).unwrap();
     let made = Arc::new(Made::default());
-    headless_folders(TestLive::new(config(dir.path(), Consent::default(), &made)).resolve());
+
+    let mut cfg = config(dir.path(), Consent::default(), &made);
+    cfg.process_running = Box::new(|pid| {
+        assert_eq!(pid, NO_PROCESS);
+        Some(false)
+    });
+    headless_folders(TestLive::new(cfg).resolve());
     assert_eq!(made.connects.load(Ordering::Relaxed), 0);
-    assert_eq!(find_window(dir.path(), "Test").unwrap(), None);
+
+    let mut cfg = config(dir.path(), Consent::default(), &made);
+    cfg.process_running = Box::new(|pid| {
+        assert_eq!(pid, NO_PROCESS);
+        None
+    });
+    assert_eq!(window(TestLive::new(cfg).resolve()).pid, NO_PROCESS);
+    assert_eq!(made.connects.load(Ordering::Relaxed), 1);
 }
 
 /// A token file that isn't a token, is too big, is missing, isn't a regular file or (on Unix)
