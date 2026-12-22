@@ -862,6 +862,9 @@ pub struct TrackEvent {
     pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
     /// A change of the selected points of a value line, with the owner of the line.
     pub line_select: Option<(LineOwner, SelectionChange<usize>)>,
+    /// Where the active gain or fade press began, when the lane reports it
+    /// ([`ClipLaneEvents::handle_press`]). The host can exclude it from a cross-track sweep.
+    pub handle_press: Option<Pos2>,
     /// A drag of a clip's gain or fade handle, with the clip.
     pub handle: Option<(ClipId, EditEvent<ClipHandleEdit>)>,
     /// Under `HeaderLayout::NameAbove`, a double click or Enter on the name: the host renames the track. That double
@@ -1787,6 +1790,7 @@ impl Component for TrackRow<'_> {
             self.event.transitions = events.transitions;
             self.event.line = events.line;
             self.event.line_select = events.line_select;
+            self.event.handle_press = events.handle_press;
             self.event.handle = events.handle;
             self.event.refused = events.refused;
             self.event.snapped_at = events.snapped_at;

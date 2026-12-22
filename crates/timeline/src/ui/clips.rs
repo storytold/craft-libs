@@ -747,6 +747,9 @@ pub struct ClipLaneEvents {
     pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
     /// A change of the selected points of a value line, with the owner of the line.
     pub line_select: Option<(LineOwner, SelectionChange<usize>)>,
+    /// The origin of the primary press owned by a gain or fade handle, through release, when
+    /// [`ClipLane::sweep_handles`] is enabled. A host sweeping across lanes leaves that press to the handle.
+    pub handle_press: Option<Pos2>,
     /// A drag of a gain or fade handle, with the clip it is on.
     pub handle: Option<(ClipId, EditEvent<ClipHandleEdit>)>,
     /// A drag the track's lock refused.
@@ -1151,6 +1154,10 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
+    /// Keep gain and fade handles editable with the Mute and Delete tools. By default a sweep
+    /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
+    #[prop]
+    sweep_handles: bool,
     /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
     /// The lane keeps its body tool, gain and fade handles and value lines. The choice is latched
     /// on press, and the final position on release is included in the stretch.
@@ -1316,6 +1323,7 @@ impl<'a> ClipLane<'a> {
             tool: TimelineTool::Selection,
             backdrop_cursor: None,
             no_modifier_trims: false,
+            sweep_handles: false,
             stretch_edges: None,
             snap: None,
             locked: false,
@@ -1453,7 +1461,8 @@ impl<'a> ClipLane<'a> {
 
     /// The clips' gain and fade handles take drags: the lane edits, is not locked, and its tool drags handles.
     fn handles_live(&self) -> bool {
-        self.editing && !self.locked && self.tool.works_handles()
+        let sweeping = self.sweep_handles && matches!(self.tool, TimelineTool::Mute | TimelineTool::Delete);
+        self.editing && !self.locked && (self.tool.works_handles() || sweeping)
     }
 
     /// The handles take this pass's drags: [`handles_live`](Self::handles_live), and the lane is neither read-only nor
@@ -1819,8 +1828,9 @@ impl<'a> ClipLane<'a> {
         for clip in self.clips.iter().filter(|clip| clip.handles.is_some()) {
             for handle in Handle::ALL {
                 let Some(press) = cx.part_if_declared(handle.key().at(clip.id.0)).map(|result| result.press) else { continue };
-                if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
-                    continue;
+                let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
+                if self.sweep_handles {
+                    events.handle_press = Some(start.origin);
                 }
                 if let Some(edit) = Self::handle_step(cx, geometry, clip, handle, press, events) {
                     events.handle = Some((clip.id, edit));
