@@ -259,12 +259,13 @@ fn cyan_under_a_group(cs: &str, content: &str, glyph: &str) -> Vec<u8> {
     let mut out =
         String::from("%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
     out += "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R /Resources 20 0 R >> endobj\n";
-    let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /I true {cs} >> /Resources 20 0 R");
+    let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /I true {cs} >> /Resources 22 0 R");
     for (id, dict, data) in [(4, "", "1 0 0 0 k 0 0 40 40 re f /A Do"), (5, form.as_str(), content), (6, "", glyph)] {
         out += &format!("{id} 0 obj << {dict} /Length {} >> stream\n{data}\nendstream endobj\n", data.len());
     }
     let gold = "[/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.3 1 0] /N 1 >>]";
-    out += &format!("20 0 obj << /XObject << /A 5 0 R >> /Font << /F1 21 0 R >> /ColorSpace << /Gold {gold} >>");
+    out += "20 0 obj << /XObject << /A 5 0 R >> >> endobj\n";
+    out += &format!("22 0 obj << /Font << /F1 21 0 R >> /ColorSpace << /Gold {gold} >>");
     out += " /ExtGState << /OP << /OP true /op true /OPM 1 >> /D << /BM /Difference >> >>";
     // From x 15 to 25 only.
     out += &format!(" /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {gold} /Coords [15 0 25 0]");
