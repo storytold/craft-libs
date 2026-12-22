@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-markdown: link addresses are read with their escapes and entities
+
+- A link address decodes entity references: `[x](/find?a=1&amp;b=2)` leads to `/find?a=1&b=2`. The `&amp;` was kept, so the link led somewhere else.
+- A reference definition's address (`[x]: /my\_file.md`) decodes backslash escapes and entities, as an inline address does.
+- An escaped quote in a link's title (`[x](/u "the \"best\" one")`) no longer leaves the whole link as text.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

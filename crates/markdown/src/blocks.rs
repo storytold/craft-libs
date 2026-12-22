@@ -1,4 +1,4 @@
-use super::inlines::parse_inlines;
+use super::inlines::{parse_inlines, unescape, unescaped};
 use super::{Align, Arc, Cell, Document, FBlock, FTable, Fmt, HashMap, Kind, ListInfo, MAX_COLS, MAX_ROWS, Para, model};
 
 /// Nesting limit for block containers (quotes, list items) and inline links.
@@ -72,12 +72,12 @@ fn link_definition(line: &str) -> Option<(String, String)> {
     // The destination: `<...>`, else up to the next space. What follows may only be a title.
     let (dest, after) = match rest.strip_prefix('<') {
         Some(inner) => {
-            let end = inner.find('>')?;
-            (inner.get(..end)?.to_string(), inner.get(end + 1..)?)
+            let end = unescaped(inner, b'>')?;
+            (unescape(inner.get(..end)?), inner.get(end + 1..)?)
         }
         None => {
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            (rest.get(..end)?.to_string(), rest.get(end..)?)
+            (unescape(rest.get(..end)?), rest.get(end..)?)
         }
     };
     if dest.is_empty() {

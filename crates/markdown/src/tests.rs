@@ -978,3 +978,29 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// An address in a file is often written with `&amp;`, and a definition's with escapes. They were
+/// kept as text, so the link led elsewhere, and a title with a quote in it left no link at all.
+#[test]
+fn a_link_address_is_read_as_it_is_meant() {
+    let link = |md: &str| -> Option<String> {
+        let blocks = parse(md).blocks;
+        let Some(FBlock::Para(p)) = blocks.first() else { return None };
+        p.inlines.iter().find_map(|i| if let Inline::Text(t, f) = i { f.link.as_deref().filter(|_| t == "x").map(str::to_string) } else { None })
+    };
+    for (written, meant) in [
+        ("/find?a=1&amp;b=2", "/find?a=1&b=2"),
+        ("/caf&eacute;", "/café"),
+        ("/find?a=1&copy=2", "/find?a=1&copy=2"),
+        ("/find?a=1\\&amp;b=2", "/find?a=1&amp;b=2"),
+        ("/my\\_file.md", "/my_file.md"),
+        ("</a\\>b c>", "/a>b c"),
+    ] {
+        for md in [format!("[x]({written})"), format!("[x]({written} \"title\")"), format!("[x][r]\n\n[r]: {written}\n")] {
+            assert_eq!(link(&md).as_deref(), Some(meant), "{md:?}");
+        }
+    }
+    for title in ["\"the \\\"best\\\" one\"", "'it\\'s'", "(one \\(1\\))"] {
+        assert_eq!(link(&format!("[x](/u {title})")).as_deref(), Some("/u"), "{title}");
+    }
+}

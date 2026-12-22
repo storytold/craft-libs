@@ -198,18 +198,9 @@ fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
     let r = s.get(i..)?;
     let (dest, used) = if let Some(inner) = r.strip_prefix('<') {
         // The first `>` not escaped by a backslash ends it; a line break first means no link.
-        let b = inner.as_bytes();
-        let mut k = 0;
-        let end = loop {
-            match b.get(k)? {
-                b'\\' => k += 1,
-                b'>' => break k,
-                b'\n' => return None,
-                _ => {}
-            }
-            k += 1;
-        };
-        (inner.get(..end)?.to_string(), end + 2)
+        let end = unescaped(inner, b'>')?;
+        let dest = inner.get(..end).filter(|d| !d.contains('\n'))?;
+        (dest.to_string(), end + 2)
     } else {
         let mut depth = 0i32;
         let mut end = r.len();
@@ -240,8 +231,8 @@ fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
     i += ws;
     let r = s.get(i..)?;
     if let Some(q) = r.chars().next().filter(|c| matches!(c, '"' | '\'' | '(')) {
-        let close = if q == '(' { ')' } else { q };
-        let end = r.get(1..)?.find(close)?;
+        let close = if q == '(' { b')' } else { r.bytes().next()? };
+        let end = unescaped(r.get(1..)?, close)?;
         i += end + 2;
         let r = s.get(i..)?;
         i += r.len() - r.trim_start().len();
@@ -249,18 +240,48 @@ fn link_dest(s: &str, at: usize) -> Option<(String, usize)> {
     if s.get(i..)?.starts_with(')') { Some((unescape(&dest), i + 1)) } else { None }
 }
 
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\'
-            && let Some(n) = chars.peek().copied().filter(char::is_ascii_punctuation)
-        {
-            out.push(n);
-            chars.next();
-        } else {
-            out.push(c);
+/// Where the first ASCII `end` not escaped by a backslash is in `s`.
+pub(super) fn unescaped(s: &str, end: u8) -> Option<usize> {
+    let mut escaped = false;
+    s.bytes().position(|c| {
+        let found = c == end && !escaped;
+        escaped = c == b'\\' && !escaped;
+        found
+    })
+}
+
+/// The character reference at the start of `rest`, which begins with `&`: its text and its length.
+fn entity(rest: &str) -> Option<(String, usize)> {
+    let k = within(rest, 33).find(';')?;
+    let name = rest.get(1..k)?;
+    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
+    if let Some(num) = name.strip_prefix('#') {
+        let (digits, max) = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 6),
+            None => (num, 7),
+        };
+        if digits.len() > max {
+            return None;
         }
+    }
+    decode_entity(name).map(|text| (text, k + 1))
+}
+
+/// A link destination as it is meant: backslash escapes and character references decoded
+/// (`?a=1&amp;b=2` is the address `?a=1&b=2`).
+pub(super) fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        let after = rest.get(c.len_utf8()..).unwrap_or("");
+        let (text, used) = match c {
+            '\\' => after.chars().next().filter(char::is_ascii_punctuation).map(|n| (n.to_string(), 2)),
+            '&' => entity(rest),
+            _ => None,
+        }
+        .unwrap_or_else(|| (c.to_string(), c.len_utf8()));
+        out.push_str(&text);
+        rest = rest.get(used..).unwrap_or("");
     }
     out
 }
@@ -399,31 +420,15 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                     i += 1;
                 }
             }
-            b'&' => {
-                let rest = s.get(i..).unwrap_or("");
-                match within(rest, 33).find(';').and_then(|k| {
-                    let name = rest.get(1..k)?;
-                    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
-                    if let Some(num) = name.strip_prefix('#') {
-                        let (digits, max) = match num.strip_prefix(['x', 'X']) {
-                            Some(hex) => (hex, 6),
-                            None => (num, 7),
-                        };
-                        if digits.len() > max {
-                            return None;
-                        }
-                    }
-                    decode_entity(name).map(|ch| (ch, k))
-                }) {
-                    Some((ch, k)) => {
-                        flush!();
-                        push_text(&mut nodes, &ch, base);
-                        i += k + 1;
-                        text_start = i;
-                    }
-                    None => i += 1,
+            b'&' => match entity(s.get(i..).unwrap_or("")) {
+                Some((ch, len)) => {
+                    flush!();
+                    push_text(&mut nodes, &ch, base);
+                    i += len;
+                    text_start = i;
                 }
-            }
+                None => i += 1,
+            },
             _ => i += 1,
         }
     }
