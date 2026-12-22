@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-material-graph: a curve's key count is limited
+
+- A `curve_keys` node with more than 1024 keys is an error that names the node. The count is a number in the graph file
+  and was used unchecked, so a one-line node could ask for gigabytes, or panic with `n=inf`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

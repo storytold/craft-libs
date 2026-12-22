@@ -29,7 +29,7 @@ pub const SPECS: &[Spec] = &[
         kind: "curve_keys",
         req: &["in"],
         opt: &[],
-        doc: "tone curve from Bezier keys: n, then per key k xk yk (point) lxk lyk (left handle) rxk ryk (right handle); ramp=1 draws the curve left to right instead of applying it",
+        doc: "tone curve from Bezier keys: n (at most 1024), then per key k xk yk (point) lxk lyk (left handle) rxk ryk (right handle); ramp=1 draws the curve left to right instead of applying it",
     },
     Spec {
         kind: "triangle_strips",
@@ -69,7 +69,11 @@ pub fn compute(kind: &str, id: u32, n: &Node, ins: &BTreeMap<String, Rc<Tex>>, s
     let need = |slot: &str| -> Result<&Tex, Error> { ins.get(slot).map(|r| r.as_ref()).ok_or_else(|| Error::MissingInput(id, slot.to_string())) };
     Ok(Some(match kind {
         "curve_keys" => {
-            let keys: Vec<CurveKey> = (0..f("n", 0.0).max(0.0) as usize)
+            let count = f("n", 0.0).max(0.0) as usize;
+            if count > MAX_CURVE_KEYS {
+                return Err(Error::BadParam(id, format!("curve_keys has {count} keys, more than the {MAX_CURVE_KEYS} it can have")));
+            }
+            let keys: Vec<CurveKey> = (0..count)
                 .map(|k| {
                     let g = |name: &str| f(&format!("{name}{k}"), 0.0);
                     CurveKey { point: [g("x"), g("y")], left: [g("lx"), g("ly")], right: [g("rx"), g("ry")] }
@@ -385,6 +389,10 @@ pub struct CurveKey {
 /// identified, by fitting" (0x2c: "Bezier keys through a 1024-entry table").
 const CURVE_TABLE: usize = 1024;
 
+/// The most keys a `curve_keys` node may ask for: one per entry of the table, which can't show more. The count comes from
+/// the file, so it is checked before the keys are allocated.
+const MAX_CURVE_KEYS: usize = CURVE_TABLE;
+
 /// The curve's value at `CURVE_TABLE` evenly spaced inputs from 0 to 1. Before the first key and after the last the
 /// value stays that key's.
 pub fn curve_table(keys: &[CurveKey]) -> Vec<f32> {
@@ -479,6 +487,15 @@ mod tests {
         let t = &Graph::parse(g).unwrap_or_else(|e| panic!("{e}")).evaluate(Some(64)).unwrap()["o"];
         assert!(t.px[10 * 64 + 1][0] > 0.9 && t.px[10 * 64 + 62][0] < 0.1, "{:?}", t.px[10 * 64 + 1]);
         assert_eq!(t.px[3 * 64 + 40], t.px[60 * 64 + 40]);
+    }
+
+    #[test]
+    fn a_curve_with_more_keys_than_its_table_is_refused_before_they_are_allocated() {
+        let run = |n: &str| Graph::parse(&format!("size 16\nnode 1 color\nnode 2 curve_keys in=@1 n={n}\noutput o 2\n")).unwrap().evaluate(Some(16));
+        assert!(run(&MAX_CURVE_KEYS.to_string()).is_ok());
+        for n in [(MAX_CURVE_KEYS + 1).to_string(), "inf".into()] {
+            assert!(matches!(run(&n), Err(Error::BadParam(2, _))), "n={n}");
+        }
     }
 
     fn eval(body: &str) -> Tex {
