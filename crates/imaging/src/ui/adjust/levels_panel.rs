@@ -15,12 +15,12 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
-use craft_ui::style::TypeRole;
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
 use super::{AdjustContext, AdjustWords, Levels, LevelsClip, LevelsEditor, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow};
-use crate::ui::histogram::{ChannelColor, HistogramData};
+use crate::ui::histogram::{ChannelColor, HistogramData, HistogramScale};
 
 impl Levels {
     /// Photoshop's Auto: the black and white inputs clip 0.1 % of the pixels at each end of
@@ -222,8 +222,8 @@ impl<'a> LevelsPanel<'a> {
             let counts = histograms.get(channel);
             // Nothing to measure in an all-zero histogram: Auto would only move the inputs to 253 and 255.
             let measurable = counts.filter(|counts| Levels::has_samples(counts));
-            let color = channels.as_slice().get(channel).map_or(ChannelColor::Neutral, |c| c.color());
-            let data = counts.map(|counts| HistogramData::tone(counts, color));
+            let color = channels.as_slice().get(channel).map_or(ChannelColor::Channel(DataChannel::Luma), |c| c.color());
+            let data = counts.map(|counts| HistogramData::tone(counts, color).scale(HistogramScale::ClipSpikes));
             let name = channels.as_slice().get(channel).map(|c| c.label(&words)).unwrap_or(craft_ui::runtime::env::Label::Empty);
 
             let mut picked = channel;

@@ -230,23 +230,24 @@ impl ParametricShape {
         self.check().ok()?;
         let (rx, ry) = (self.width / 2.0, self.height / 2.0);
         let at = |x: f64, y: f64| Point::new(x * rx, y * ry);
-        let polygon = |pts: Vec<Point>| vec![SubPath::polyline(&pts, true)];
+        let polygon = |pts: &[Point]| vec![SubPath::polyline(pts, true)];
         let (a, b) = (self.a, self.b);
-        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> Vec<Point> {
-            (0..n)
+        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> SubPath {
+            let anchors = (0..n)
                 .map(|i| {
                     let (s, c) = (i as f64 * turn).sin_cos();
                     let r = radius_at(i);
-                    at(r * s, -r * c)
+                    Anchor::corner(at(r * s, -r * c))
                 })
-                .collect()
+                .collect();
+            SubPath::new(anchors, true)
         };
         let n = self.count as usize;
         let subpaths = match self.kind {
-            ShapeKind::Rectangle => polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
+            ShapeKind::Rectangle => polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
             ShapeKind::Ellipse => vec![ellipse(rx, ry)],
-            ShapeKind::Polygon => polygon(around(n, TAU / n as f64, &|_| 1.0)),
-            ShapeKind::Star => polygon(around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })),
+            ShapeKind::Polygon => vec![around(n, TAU / n as f64, &|_| 1.0)],
+            ShapeKind::Star => vec![around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })],
             ShapeKind::Ring => {
                 let mut hole = ellipse(rx * a, ry * a);
                 hole.reverse();
@@ -255,13 +256,13 @@ impl ParametricShape {
             ShapeKind::Arrow => {
                 // The head from the top down to `yb`, the shaft below it.
                 let (yb, sw) = (-1.0 + 2.0 * a, b);
-                polygon(vec![at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
+                polygon(&[at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
             }
             ShapeKind::Cross => {
                 // The bar across, `a` of the way from the middle to an end of the upright.
                 let (t, y0) = (b, a * (1.0 - b));
                 let (top, bottom) = (y0 - t, y0 + t);
-                polygon(vec![
+                polygon(&[
                     at(-t, -1.0),
                     at(t, -1.0),
                     at(t, top),
@@ -281,20 +282,20 @@ impl ParametricShape {
                 // Each tooth's flanks and tip, centred on its angle; straight roots between them.
                 let step = TAU / n as f64;
                 let root = 1.0 - a;
-                let mut pts = Vec::with_capacity(4 * n);
+                let mut anchors = Vec::with_capacity(4 * n);
                 for i in 0..n {
                     for (f, r) in [(-0.3, root), (-0.15, 1.0), (0.15, 1.0), (0.3, root)] {
                         let (s, c) = ((i as f64 + f) * step).sin_cos();
-                        pts.push(at(r * s, -r * c));
+                        anchors.push(Anchor::corner(at(r * s, -r * c)));
                     }
                 }
-                polygon(pts)
+                vec![SubPath::new(anchors, true)]
             }
             ShapeKind::Bubble => {
                 // The body above `by`, the tail's base on its bottom edge, its tip on the bottom.
                 let by = 1.0 - 2.0 * a;
                 let (mid, half) = (b * 0.5, 0.3);
-                polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
+                polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
             }
         };
         let mut path = PathData::new(subpaths);
@@ -314,12 +315,10 @@ impl ParametricShape {
     /// anchors were edited, or it was skewed or mirrored.
     pub fn recover(&self, path: &PathData) -> Option<Self> {
         let drawn = self.path()?;
-        let pts = |p: &PathData| p.anchors().map(|(_, _, a)| a.p).collect::<Vec<_>>();
-        let (from, to) = (pts(&drawn), pts(path));
-        if from.len() != to.len() || drawn.subpaths.len() != path.subpaths.len() {
+        if drawn.anchor_count() != path.anchor_count() || drawn.subpaths.len() != path.subpaths.len() {
             return None;
         }
-        let m = fit_affine(&from, &to)? * self.frame();
+        let m = fit_affine(&drawn, path)? * self.frame();
         let [m0, m1, m2, m3, ..] = m.as_coeffs();
         let (x, y) = (Vec2::new(m0, m1), Vec2::new(m2, m3));
         let (sx, sy) = (x.hypot(), y.hypot());
@@ -381,6 +380,10 @@ fn heart(depth: f64, round: f64, at: &dyn Fn(f64, f64) -> Point) -> SubPath {
 /// A place on a closed subpath: segment `k` at parameter `t` (0 up to 1).
 type Spot = (usize, f64);
 
+/// How far past either end of its segment (in segment parameter) a ray hit still counts as on
+/// it: rounding error at a corner.
+const ON_SEGMENT: f64 = 1e-12;
+
 /// Segment `k` of `sp`: a line when it has no handles, else a cubic.
 fn piece(sp: &SubPath, k: usize) -> PathSeg {
     let c = sp.segment(k);
@@ -389,18 +392,26 @@ fn piece(sp: &SubPath, k: usize) -> PathSeg {
 
 /// Where the ray from the origin along `dir` crosses closed `sp` (the farthest crossing), or
 /// `None` when it misses. `reach` is longer than any point of `sp` is from the origin.
+///
+/// The intersection also reports hits up to 1e-9 past either end of a segment. Near a corner
+/// such a hit on the extension of one side can lie farther along the ray than the real crossing
+/// on the next side, so a hit more than [`ON_SEGMENT`] past its segment counts only when no
+/// hit lies on its segment.
 fn crossing(sp: &SubPath, dir: Vec2, reach: f64) -> Option<Spot> {
     let n = sp.segment_count();
     let ray = Line::new(Point::ZERO, (dir.normalize() * reach).to_point());
-    let mut best: Option<(f64, Spot)> = None;
+    // The farthest hit on its segment and the farthest past one: (where along the ray, spot).
+    let mut on: Option<(f64, Spot)> = None;
+    let mut past: Option<(f64, Spot)> = None;
     for k in 0..n {
         for hit in piece(sp, k).intersect_line(ray) {
+            let best = if (-ON_SEGMENT..=1.0 + ON_SEGMENT).contains(&hit.segment_t) { &mut on } else { &mut past };
             if best.is_none_or(|(far, _)| hit.line_t > far) {
-                best = Some((hit.line_t, (k, hit.segment_t.clamp(0.0, 1.0))));
+                *best = Some((hit.line_t, (k, hit.segment_t.clamp(0.0, 1.0))));
             }
         }
     }
-    let (_, (k, t)) = best?;
+    let (_, (k, t)) = on.or(past)?;
     // The end of one segment is the start of the next.
     Some(if t >= 1.0 { ((k + 1) % n, 0.0) } else { (k, t) })
 }
@@ -490,13 +501,12 @@ fn slice(path: &PathData, rx: f64, ry: f64, start: f64, end: f64) -> Option<Path
 
 /// The affine map taking each of `from` to the point of `to` at its index, worked out from
 /// three of them far apart; `None` when they all lie on a line.
-fn fit_affine(from: &[Point], to: &[Point]) -> Option<Affine> {
-    let (&p0, &q0) = (from.first()?, to.first()?);
-    let far = (0..from.len()).max_by(|&i, &j| dist(from, i, p0).total_cmp(&dist(from, j, p0)))?;
-    let p1 = *from.get(far)?;
-    let wide = |i: usize| from.get(i).map_or(0.0, |p| (p1 - p0).cross(*p - p0).abs());
-    let third = (0..from.len()).max_by(|&i, &j| wide(i).total_cmp(&wide(j)))?;
-    let (p2, q1, q2) = (*from.get(third)?, *to.get(far)?, *to.get(third)?);
+fn fit_affine(from: &PathData, to: &PathData) -> Option<Affine> {
+    let pairs = || from.anchors().zip(to.anchors()).map(|((_, _, p), (_, _, q))| (p.p, q.p));
+    let (p0, q0) = pairs().next()?;
+    let ((p1, q1), _) = pairs().map(|pair| (pair, pair.0.distance(p0))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let span = p1 - p0;
+    let ((p2, q2), _) = pairs().map(|pair| (pair, span.cross(pair.0 - p0).abs())).max_by(|a, b| a.1.total_cmp(&b.1))?;
     let basis = |o: Point, u: Vec2, v: Vec2| Affine::new([u.x, u.y, v.x, v.y, o.x, o.y]);
     let g = basis(p0, p1 - p0, p2 - p0);
     let det = g.determinant();
@@ -505,10 +515,6 @@ fn fit_affine(from: &[Point], to: &[Point]) -> Option<Affine> {
         return None;
     }
     Some(basis(q0, q1 - q0, q2 - q0) * g.inverse())
-}
-
-fn dist(pts: &[Point], i: usize, from: Point) -> f64 {
-    pts.get(i).map_or(0.0, |p| p.distance(from))
 }
 
 /// Are `a` and `b` the same outline, anchor for anchor and handle for handle (to well under a
@@ -556,6 +562,11 @@ pub fn fingerprint(path: &PathData) -> u64 {
 /// stretched along its own axes at most. The shape's outline starts at its own first anchor, so
 /// the path's anchors may come in a different order.
 pub fn recognise(path: &PathData) -> Option<ParametricShape> {
+    recognise_with_order(path).map(|(shape, _)| shape)
+}
+
+/// Recognize a shape and return the original anchor index at each outline index.
+pub fn recognise_with_order(path: &PathData) -> Option<(ParametricShape, Vec<usize>)> {
     let [sp] = path.subpaths.as_slice() else { return None };
     let n = sp.anchors.len();
     if !sp.closed || !(3..=MAX_COUNT as usize).contains(&n) {
@@ -571,16 +582,18 @@ pub fn recognise(path: &PathData) -> Option<ParametricShape> {
     let unit = |kind| ParametricShape { count: n as u32, ..ParametricShape::new(kind, Point::ZERO, 2.0, 2.0) };
     // The path read from each anchor in turn, either way round.
     for reversed in [false, true] {
-        let mut sp = sp.clone();
+        let mut candidate = PathData::single(sp.clone());
+        let mut order: Vec<usize> = (0..n).collect();
         if reversed {
-            sp.reverse();
+            candidate.subpaths[0].reverse();
+            order.reverse();
         }
         for _ in 0..n {
-            let candidate = PathData::single(sp.clone());
             if let Some(s) = kinds.iter().find_map(|k| unit(*k).recover(&candidate)) {
-                return Some(s);
+                return Some((s, order));
             }
-            sp.anchors.rotate_left(1);
+            candidate.subpaths[0].anchors.rotate_left(1);
+            order.rotate_left(1);
         }
     }
     None
@@ -771,6 +784,20 @@ mod tests {
             let s = sliced(ShapeKind::Star, start, end);
             assert!(!s.sliced());
             assert_eq!(s.path(), shape(ShapeKind::Star).path(), "{start} {end}");
+        }
+    }
+
+    #[test]
+    fn a_hairline_slice_through_a_corner_stays_a_hairline() {
+        // Across the rectangle's corners (45°, 135°, ...) and the points of the other kinds.
+        let area = |p: &PathData| p.subpaths.iter().map(|s| s.signed_area()).sum::<f64>().abs();
+        for kind in ShapeKind::ALL.into_iter().filter(|k| k.slices()) {
+            let whole = area(&shape(kind).path().unwrap());
+            for at in [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+                let (start, end) = ((at - 1e-8_f64).rem_euclid(360.0), at + 1e-8);
+                let p = sliced(kind, start, end).path().unwrap();
+                assert!(area(&p) < 1e-6 * whole, "{kind:?} at {at}°: {} of {whole}", area(&p));
+            }
         }
     }
 

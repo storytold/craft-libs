@@ -8,7 +8,7 @@ use crate::runtime::egui::text_layout;
 use crate::runtime::env::Env;
 use crate::style::{DataColor, Ink, StyleCx, UiTokens, ink_color};
 use craft_i18n::{Direction, Format, WordSet};
-use egui::epaint::text::{FontId, TextDirection, VariationCoords};
+use egui::epaint::text::{FontFeatures, FontId, TextDirection, VariationCoords};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, FontFamily, Painter, Stroke};
 use std::borrow::Cow;
@@ -59,6 +59,11 @@ impl<'a> ContentPainterCx<'a> {
         StyleCx::of_env(self.painter.ctx(), self.env).surface_ink(self.ink)
     }
 
+    /// The light or dark mode of this painter's scope, including a container's theme override.
+    pub fn mode(&self) -> craft_theme::Mode {
+        self.env.view().mode()
+    }
+
     /// Paints framework content with the scope's tokens, direction and surface ink. The draw inherits this
     /// painter's clipping, fades and disabled data treatment.
     pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R {
@@ -98,6 +103,14 @@ impl<'a> ContentPainterCx<'a> {
             data: self.data,
         };
         paint(&faded);
+    }
+
+    /// Runs `paint` with a `ContentPainterCx` that paints as under `direction`: a specimen of the other reading
+    /// direction, such as an icon sheet's right-to-left samples, where the content cannot have its own scope.
+    pub fn directed(&self, direction: Direction, paint: impl FnOnce(&ContentPainterCx<'_>)) {
+        let directed =
+            ContentPainterCx { painter: self.painter.clone(), tokens: self.tokens, direction, env: self.env, ink: self.ink, data: self.data };
+        paint(&directed);
     }
 
     /// Runs `paint` with a `ContentPainterCx` whose painting is clipped to `rect` (inside the clip it already has).
@@ -197,6 +210,7 @@ impl<'a> DocText<'a> {
                     underline: line(run.underline),
                     strikethrough: line(run.strikethrough),
                     coords: VariationCoords::new(run.coords.iter().copied()),
+                    font_features: FontFeatures::new(run.features.iter().copied()),
                     ..TextFormat::default()
                 },
             );
@@ -235,6 +249,9 @@ pub struct DocRun<'a> {
     /// ([`FaceBytes::coords`](crate::fonts::FaceBytes::coords)): one variable face registered once draws every style a
     /// document or an axis slider asks for. Empty draws the face as it is registered.
     pub coords: Cow<'a, [([u8; 4], f32)]>,
+    /// The OpenType features the run is shaped with (tag, value): `1` turns a feature on, `0` off, and a higher value
+    /// picks an alternate. A face without a feature ignores it. Empty shapes with the face's default features.
+    pub features: Cow<'a, [([u8; 4], u32)]>,
 }
 
 /// A run of text in one face of a document's fonts, which [`Draw::face_run`](super::Draw::face_run) draws on a
@@ -296,6 +313,7 @@ impl<'a> DocRun<'a> {
             strikethrough: false,
             indent: 0.0,
             coords: Cow::Borrowed(&[]),
+            features: Cow::Borrowed(&[]),
         }
     }
 
@@ -341,7 +359,14 @@ impl<'a> DocRun<'a> {
         self
     }
 
-    /// The run owning its text and coordinates.
+    /// The run shaped with the OpenType `features` (tag, value), for example `(*b"tnum", 1)`.
+    #[must_use]
+    pub fn features(mut self, features: impl Into<Cow<'a, [([u8; 4], u32)]>>) -> Self {
+        self.features = features.into();
+        self
+    }
+
+    /// The run owning its text, coordinates and features.
     pub fn into_owned(self) -> DocRun<'static> {
         DocRun {
             text: Cow::Owned(self.text.into_owned()),
@@ -354,6 +379,7 @@ impl<'a> DocRun<'a> {
             strikethrough: self.strikethrough,
             indent: self.indent,
             coords: Cow::Owned(self.coords.into_owned()),
+            features: Cow::Owned(self.features.into_owned()),
         }
     }
 }
