@@ -311,7 +311,8 @@ impl<'a> WarpFields<'a> {
                     .filter(|entry| !(on_type && !entry.over_type))
                     .map(|entry| Entry::new(entry.key.clone(), entry.label.clone()).enabled(!(on_type && entry.greyed_over_type)))
                     .collect();
-                let pick = Select::new(words.warp.clone(), Bind::given(values.style.clone()), &entries).sizing(Sizing::Content).show(ui);
+                let pick =
+                    Select::new(words.warp.clone(), Bind::given(values.style.clone()), &entries).sizing(Sizing::Content).no_wheel_picking().show(ui);
                 if let Some(picked) = pick.value()
                     && *picked != values.style
                 {

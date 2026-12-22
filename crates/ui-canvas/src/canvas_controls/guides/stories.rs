@@ -1,10 +1,10 @@
 //! Stories of `Guides`.
 
-use super::{GUIDE, GuideReadout, Guides, GuidesOutput};
+use super::{GUIDE, GuideDragLine, GuideReadout, Guides, GuidesOutput};
 use crate::canvas::testing::canvas_story::{StoryDocument, on_canvas_with, show_document, story_view};
 use crate::canvas::{Canvas, Guide, GuideKey, GuideLine, RasterSource, RulerText, Rulers};
 use crate::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, Validity};
-use crate::runtime::env::{Message, UnitKind};
+use crate::runtime::env::{Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, stage, story};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, Mixed, RulerUnits};
@@ -144,4 +144,18 @@ fn readout_from_centre(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .readout(GuideReadout::FromCentre)
             .show_at(ui, at)
     })
+}
+
+/// An app whose dragged guide shows in the guides' own colour (`GuideDragLine::GuideColor`, FilmCraft's): drag a guide
+/// to see the line under the pointer in the guide colour, with its outline, where the default draws it dark grey.
+#[story(Guides<'static>, covers = [Default], drive = Drive::Custom(drag_first))]
+fn guides_dragged_in_their_own_colour(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (guides, guides_at) = data.value_at("guides", guides());
+    with_env(
+        ui,
+        |env| {
+            env.values.set(GuideDragLine::GuideColor);
+        },
+        |ui| on_guides_canvas(ui, |ui, at, canvas| Guides::new("Guides", canvas, guides_at.bind(&mut *guides)).interactive(true).show_at(ui, at)),
+    )
 }

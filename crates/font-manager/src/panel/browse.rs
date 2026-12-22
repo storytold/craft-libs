@@ -16,14 +16,13 @@ use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, Link};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
-    Access, ActivateOn, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry,
-    ItemOutput, MeasureCx, Name, NoValue, Outcome, PartsCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, clicked,
+    Access, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry, ItemOutput,
+    MeasureCx, Name, NoValue, Outcome, PartsCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    clicked,
 };
 use craft_ui::display::{Badge, Progress, Shade, Spinner, Text};
 use craft_ui::form::{SliderField, SliderFieldLayout};
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
@@ -35,7 +34,7 @@ use craft_ui::text::TextField;
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
-use crate::index::{Category, Family, Index, source_label};
+use crate::index::{Category, Family, Index, ProblemKind, source_label};
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
@@ -45,10 +44,13 @@ use crate::panel::samples;
 use crate::panel::specimen::{FontSample, HeldFace};
 use crate::panel::subsets::{Row as SubsetRow, Subsets};
 
-/// The language filter lists this many matches under its search field.
-const LANGUAGE_MATCHES: usize = 8;
 /// The most source problems the panel spells out.
 const SOURCE_NOTICES: usize = 4;
+
+/// The day a font list was issued, `YYYY-MM-DD` in every language.
+pub(crate) fn issued_date(unix: u64) -> String {
+    i64::try_from(unix).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map_or_else(String::new, |d| d.date_naive().to_string())
+}
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
 
@@ -74,8 +76,6 @@ craft_ui::words! {
         all_categories: "fontsBrowse.allCategories" = "All categories";
         language: "fontsBrowse.language" = "Language";
         any_language: "fontsBrowse.anyLanguage" = "Any language";
-        language_placeholder: "fontsBrowse.languagePlaceholder" = "Name in English or in the language";
-        find_language: "fontsBrowse.findLanguage" = "Find a language";
         script: "fontsBrowse.script" = "Script";
         any_script: "fontsBrowse.anyScript" = "Any script";
         source: "fontsBrowse.source" = "Source";
@@ -105,6 +105,13 @@ craft_ui::words! {
         sources_failed: count "fontsBrowse.sourcesFailed" = "{n} font source couldn't be loaded" | "{n} font sources couldn't be loaded";
         source_error: template "fontsBrowse.sourceError" = "{source}: {error}";
         try_again: "fontsBrowse.tryAgain" = "Try again";
+        /// `{date}`: when the font list in use was issued.
+        list_unreachable_dated: template "fontsBrowse.listUnreachableDated" = "Couldn't check for a newer font list. Showing the list from {date}.";
+        list_unreachable: "fontsBrowse.listUnreachable" = "Couldn't check for a newer font list. Showing the built-in list.";
+        list_not_verified: "fontsBrowse.listNotVerified" = "A newer font list failed its check, so it wasn't used.";
+        list_rollback: "fontsBrowse.listRollback" = "The font list offered is older than the one in use, so it wasn't used.";
+        list_needs_app: "fontsBrowse.listNeedsApp" = "A newer font list needs an app update.";
+        list_incomplete: "fontsBrowse.listIncomplete" = "A newer font list couldn't be used in full, so the list in use stays.";
         looking: "fontsBrowse.looking" = "Looking for installed fonts…";
         no_installed: "fontsBrowse.noInstalled" = "No installed fonts match";
         installed_empty: "fontsBrowse.installedEmpty" = "Fonts you install from Browse go here, for every Craft app.";
@@ -131,6 +138,10 @@ craft_ui::words! {
         remove_family: template "fontsBrowse.removeFamily" = "Remove {family}";
         not_curated: "fontsBrowse.notCurated" = "Not curated";
         not_curated_tip: "fontsBrowse.notCuratedTip" = "This family comes from a source you added. Craft doesn't review it.";
+        installed_from: template "fontsBrowse.installedFrom" = "Installed from {source}";
+        installed_from_tip: template "fontsBrowse.installedFromTip" = "The {source} family of this name is installed. Install offers to replace it.";
+        same_name_installed: "fontsBrowse.sameNameInstalled" = "Same name installed";
+        same_name_tip: "fontsBrowse.sameNameTip" = "A font installed outside the font store has this name. Remove it with your system's font tools to install this one.";
         card_sample: "fontsBrowse.cardSample" = "Sample";
     }
 }
@@ -240,7 +251,7 @@ impl FontsPanel {
         let (browse, panel) = (texts.browse, texts.panel);
         let Ok(c) = &self.catalogue else { return };
         let index = Arc::clone(&c.index);
-        let matches = c.search.languages(&self.language_text);
+        let languages: Vec<usize> = c.search.languages().to_vec();
         let scripts: Vec<usize> = c.search.scripts().to_vec();
 
         let mut rows = vec![(None, browse.all_categories.clone(), self.category_counts[0])];
@@ -254,40 +265,17 @@ impl FontsPanel {
             radio_column(ui, browse.category.clone(), texts.format, &mut self.query.category, &rows);
         });
 
-        Section::fixed(browse.language.clone()).id_salt("language").show(ui, |ui, _| {
-            TextField::search(browse.find_language.clone(), Bind::bound(&mut self.language_text))
-                .placeholder(browse.language_placeholder.clone())
-                .show(ui);
-            let label = |i: usize| {
-                index.languages().get(i).map_or_else(String::new, |l| match l.autonym.as_deref() {
-                    Some(autonym) if autonym != l.name => format!("{} · {autonym}", l.name),
-                    _ => l.name.clone(),
-                })
+        let mut entries = vec![Entry::new(None, browse.any_language.clone())];
+        entries.extend(languages.iter().filter_map(|&i| {
+            let l = index.languages().get(i)?;
+            let label = match l.autonym.as_deref() {
+                Some(autonym) if autonym != l.name => format!("{} · {autonym}", l.name),
+                _ => l.name.clone(),
             };
-            // Row 0 is "Any language"; row n + 1 is language n. The chosen language stays listed while the search hides it.
-            let mut rows = vec![0usize];
-            rows.extend(self.query.language.filter(|l| !matches.contains(l)).map(|l| l + 1));
-            rows.extend(matches.iter().take(LANGUAGE_MATCHES).map(|l| l + 1));
-            let current = Selection::single(self.query.language.map_or(0, |l| l + 1));
-            let any = browse.any_language.clone();
-            let listed = List::<usize>::new(browse.language.clone())
-                .select(SelectMode::Single)
-                .activate(ActivateOn::Click)
-                .allow_empty(false)
-                .header(false)
-                .sizing(Sizing::FillWidth)
-                .natural_height(true)
-                .selection(Bind::given(current))
-                .show_items(ui, &CardKeys::new(&rows, |_| None), &mut |key, _| {
-                    ListRow::new(if *key == 0 { any.clone() } else { Label::from(label(*key - 1)) })
-                });
-            for event in listed.events {
-                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                    && let Some(key) = keys.into_iter().last()
-                {
-                    self.query.language = key.checked_sub(1);
-                }
-            }
+            Some(Entry::new(Some(i), label))
+        }));
+        Section::fixed(browse.language.clone()).id_salt("language").show(ui, |ui, _| {
+            Select::new(browse.language.clone(), Bind::bound(&mut self.query.language), &entries).searchable().sizing(Sizing::FillWidth).show(ui);
         });
 
         let mut entries = vec![Entry::new(None, browse.any_script.clone())];
@@ -473,9 +461,7 @@ impl FontsPanel {
     /// The family at `i` in the index as a row drawn with a subset: `None` when it is installed or previewed whole.
     fn subset_row<'a>(&self, index: &'a Index, i: usize) -> Option<SubsetRow<'a>> {
         let family = index.families().get(i)?;
-        if self.installed_by_name.contains_key(&family.family.to_lowercase())
-            || self.previewed.contains_key(&family_key(&family.source, &family.family))
-        {
+        if self.installs.installed(&family.source, &family.family) || self.previewed.contains_key(&family_key(&family.source, &family.family)) {
             return None;
         }
         Some((family, self.family_sample(index, family)))
@@ -496,23 +482,40 @@ impl FontsPanel {
     /// Sources that couldn't be loaded, one note each above the list; the others show as usual.
     fn source_problems(&mut self, ui: &mut Ui, texts: &Texts<'_>, index: &Index, host: Option<&Arc<Host>>) {
         let browse = texts.browse;
-        let problems = index.problems();
-        if problems.is_empty() {
-            return;
-        }
+        let (list, problems): (Vec<_>, Vec<_>) = index.problems().iter().partition(|p| p.kind != ProblemKind::Source);
         let retry = self.allowed() && !self.fetching_sources();
-        let title = browse.sources_failed.text(problems.len() as u64, &texts.format.integer(problems.len() as u64));
         let mut again = false;
-        for (at, problem) in problems.iter().take(SOURCE_NOTICES).enumerate() {
-            let message = browse.source_error.fill(&[("source", problem.name.as_str()), ("error", problem.error.as_str())]);
-            let mut notice = Notice::new(Tone::Warn, Label::from(message)).id_salt(at);
-            if at == 0 {
-                notice = notice.title(Label::from(title.clone()));
-            }
+        for (at, problem) in list.iter().enumerate() {
+            let words = match problem.kind {
+                ProblemKind::Unreachable => match index.issued() {
+                    Some(issued) => Label::from(browse.list_unreachable_dated.fill(&[("date", &issued_date(issued))])),
+                    None => browse.list_unreachable.clone(),
+                },
+                ProblemKind::NotVerified => browse.list_not_verified.clone(),
+                ProblemKind::Rollback => browse.list_rollback.clone(),
+                ProblemKind::NeedsNewerApp => browse.list_needs_app.clone(),
+                _ => browse.list_incomplete.clone(),
+            };
+            let tone = if problem.kind == ProblemKind::Unreachable { Tone::Info } else { Tone::Warn };
+            let mut notice = Notice::new(tone, words).id_salt(SOURCE_NOTICES + at);
             if retry {
                 notice = notice.action(NoticeAction::new(browse.try_again.clone()));
             }
             again |= notice.show(ui).action == Some(0);
+        }
+        if !problems.is_empty() {
+            let title = browse.sources_failed.text(problems.len() as u64, &texts.format.integer(problems.len() as u64));
+            for (at, problem) in problems.iter().take(SOURCE_NOTICES).enumerate() {
+                let message = browse.source_error.fill(&[("source", problem.name.as_str()), ("error", problem.error.as_str())]);
+                let mut notice = Notice::new(Tone::Warn, Label::from(message)).id_salt(at);
+                if at == 0 {
+                    notice = notice.title(Label::from(title.clone()));
+                }
+                if retry {
+                    notice = notice.action(NoticeAction::new(browse.try_again.clone()));
+                }
+                again |= notice.show(ui).action == Some(0);
+            }
         }
         if again {
             self.fetch_sources(host);
@@ -545,8 +548,13 @@ impl FontsPanel {
             match event {
                 CollectionEvent::Activate(i) => {
                     if let Some(family) = self.installed.get(i).cloned() {
-                        let in_index =
-                            self.index().and_then(|index| index.families().iter().position(|f| f.family.eq_ignore_ascii_case(&family.name)));
+                        // A store family opens as its own source's family; another's of the name, as the first.
+                        let owner = family.faces.iter().find_map(|f| self.installs.owner(f));
+                        let in_index = self.index().and_then(|index| {
+                            let named = |f: &&Family| f.family.eq_ignore_ascii_case(&family.name);
+                            let own = owner.as_ref().and_then(|o| index.families().iter().position(|f| f.source == o.source && f.family == o.family));
+                            own.or_else(|| index.families().iter().position(|f| named(&f)))
+                        });
                         self.detail = Some(match in_index {
                             Some(i) if family.source == Source::Store => Detail::Family(i),
                             _ => Detail::Installed(family.name.clone(), family.source),
@@ -578,7 +586,7 @@ impl FontsPanel {
     fn catalogue_card(&self, index: &Index, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = index.families().get(i) else { return CardData::empty() };
         let key = family_key(&family.source, &family.family);
-        let installed = self.installed_by_name.get(&family.family.to_lowercase()).and_then(|f| regular(f)).cloned();
+        let installed = regular(&self.installs.faces(&family.source, &family.family)).cloned();
         let previewed = self.previewed.get(&key).and_then(|f| regular(f)).cloned();
         let row = self.subset_row(index, i);
         let drawn = row.as_ref().is_some_and(|row| self.subsets.draws(index, row));
@@ -586,10 +594,21 @@ impl FontsPanel {
             CardState::Running(job.kind, job.fraction())
         } else if let Some(failure) = self.failed.get(&key) {
             CardState::Failed(failure.kind, failure.error.clone(), failure.retry.is_some())
+        } else if self.installs.outside_only(&family.source, &family.family) {
+            CardState::SameName
         } else if installed.is_some() {
             CardState::Installed
         } else {
-            CardState::Offer { preview: !drawn && !self.previewed.contains_key(&key), destinations: self.installer.available_to_all_supported() }
+            let installed_from = self
+                .installs
+                .others(&family.source, &family.family)
+                .first()
+                .map(|key| index.source(&key.source).map_or_else(|| key.source.clone(), |s| s.name.clone()));
+            CardState::Offer {
+                preview: !drawn && !self.previewed.contains_key(&key),
+                destinations: self.installer.available_to_all_supported(),
+                installed_from,
+            }
         };
         let (source, curated) = source_label(index, family);
         let meta = [texts.styles(style_count(family)), category_label(texts.panel, family), source.to_owned()].join(" · ");
