@@ -106,7 +106,7 @@ impl Pointer for CxCore<'_> {
         if !self.stated || self.face_mode {
             return Hover::default();
         }
-        self.memory.recall::<Hover>(crate::contract::steps::ShownState::hover_slot(self.id))
+        self.hover_report
     }
 
     fn part(&self, part: impl Into<PartRef>) -> &PartResult {

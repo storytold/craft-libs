@@ -3,7 +3,7 @@
 use super::parts::{PartKeys, Toggle};
 use super::pointer::Pointer;
 use super::scroll::ScrollMove;
-use crate::contract::{Component, Resolved, Validity, ValueOf};
+use crate::contract::{Component, Hover, Resolved, Validity, ValueOf};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::{PaintRecord, TextLayout};
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
@@ -126,6 +126,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// Step 12's report for this run. Only the hover and click history in `ShownState` crosses passes.
+    pub(crate) hover_report: Hover,
     /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
     pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host

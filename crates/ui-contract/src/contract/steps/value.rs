@@ -27,14 +27,6 @@ pub(crate) struct ShownState {
     pub tweens: Option<StateTweens>,
 }
 
-impl ShownState {
-    /// The shown slot under which step 12 leaves the pass's `Hover` report of component `id`, for `Pointer::hover`:
-    /// the core that answers it cannot name the typed `Shown` record this state lives in.
-    pub(crate) fn hover_slot(id: Id) -> Id {
-        crate::runtime::memory::sub(id, "hover")
-    }
-}
-
 impl<V> Clone for Shown<V> {
     fn clone(&self) -> Self {
         Shown { copy: self.copy.clone(), state: self.state.clone() }

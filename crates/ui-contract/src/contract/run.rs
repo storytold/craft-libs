@@ -404,6 +404,7 @@ fn blank_core<'a>(
         command,
         state: StateSet::default(),
         stated: false,
+        hover_report: Default::default(),
         on_look: false,
         parted: false,
         ink,

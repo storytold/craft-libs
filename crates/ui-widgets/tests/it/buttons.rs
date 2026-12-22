@@ -342,6 +342,32 @@ impl HoverTrial {
     }
 }
 
+/// Only the previous hover and click state survives a pass. A one-pass report needs no separate slot per button.
+#[trial]
+fn a_button_reports_hover_without_storing_the_report_between_passes() {
+    use craft_ui::testing::memory::{slot_records_at, sub};
+
+    let last = Rc::new(Cell::new(None));
+    let out = last.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Button::new("Play").show(ui);
+        out.set(Some((shown.response.id, shown.hover)));
+    });
+    fixture.settle();
+    let (id, idle) = last.get().expect("the button ran");
+    let report = sub(id, "hover");
+    assert_eq!(idle, Hover::default());
+    assert_eq!(slot_records_at(fixture.ctx(), report), 0, "an idle button keeps no report slot");
+
+    let button = fixture.by_label("Play").expect("the button is in the access tree").center();
+    fixture.frame(vec![moved(button)]);
+    assert!(last.get().expect("the pointer entered").1.over);
+    fixture.frame(Vec::new());
+    let stayed = last.get().expect("the pointer stayed").1;
+    assert!(stayed.over && !stayed.entered);
+    assert_eq!(slot_records_at(fixture.ctx(), report), 0, "entering the button keeps no report slot");
+}
+
 #[trial]
 fn a_click_holds_until_the_pointer_leaves() {
     let mut trial = HoverTrial::new();
