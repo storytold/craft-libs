@@ -899,12 +899,15 @@ impl Writer {
             vec![total / cols as f32; cols]
         };
         let rtl = t.extra.as_ref().is_some_and(|x| x.rtl);
+        // Every row says where a floating table is.
+        let place = t.extra.as_ref().and_then(|x| x.float.as_ref()).map(table_place).unwrap_or_default();
         for row in &t.rows {
             out.push_str("\\trowd\\trgaph108\\trleft0");
             // Its cells run right to left (RTF 1.9.1 `\taprtl`, `\rtlrow`).
             if rtl {
                 out.push_str("\\rtlrow\\taprtl");
             }
+            out.push_str(&place);
             if !row.is_empty() && row.iter().all(|c| c.header) {
                 out.push_str("\\trhdr");
             }
@@ -988,6 +991,54 @@ const MAX_GENERATOR: usize = 255;
 /// RTF text of a document, naming [`GENERATOR`] as the application that wrote it.
 pub fn export(doc: &Document) -> String {
     export_with_generator(doc, GENERATOR)
+}
+
+/// The row words that place a floating table: what it is measured from, its offsets or
+/// alignments, its distances from the text and whether it may overlap (RTF 1.6, positioned
+/// wrapped tables).
+fn table_place(f: &craft_wordmodel::props::TableFloat) -> String {
+    use craft_wordmodel::para::{Anchor, FloatAlign};
+    let tw = |v: f32| if v.is_finite() { (v.clamp(-31_680.0, 31_680.0) * 20.0).round() as i64 } else { 0 };
+    let offset = |axis: char, v: f32| match tw(v) {
+        v if v < 0 => format!("\\tposneg{axis}{v}"),
+        v => format!("\\tpos{axis}{v}"),
+    };
+    let mut o = String::from(match f.h_rel {
+        Anchor::Page => "\\tphpg",
+        Anchor::Margin => "\\tphmrg",
+        _ => "\\tphcol",
+    });
+    o.push_str(match f.v_rel {
+        Anchor::Page => "\\tpvpg",
+        Anchor::Margin => "\\tpvmrg",
+        _ => "\\tpvpara",
+    });
+    match f.h_align {
+        Some(FloatAlign::Start) => o.push_str("\\tposxl"),
+        Some(FloatAlign::Center) => o.push_str("\\tposxc"),
+        Some(FloatAlign::End) => o.push_str("\\tposxr"),
+        Some(FloatAlign::Inside) => o.push_str("\\tposxi"),
+        Some(FloatAlign::Outside) => o.push_str("\\tposxo"),
+        None => o.push_str(&offset('x', f.x)),
+    }
+    match f.v_align {
+        Some(FloatAlign::Start) => o.push_str("\\tposyt"),
+        Some(FloatAlign::Center) => o.push_str("\\tposyc"),
+        Some(FloatAlign::End) => o.push_str("\\tposyb"),
+        Some(FloatAlign::Inside) => o.push_str("\\tposyin"),
+        Some(FloatAlign::Outside) => o.push_str("\\tposyout"),
+        None => o.push_str(&offset('y', f.y)),
+    }
+    let [left, top, right, bottom] = f.dist_from_text().map(tw);
+    for (side, v) in [("Left", left), ("Top", top), ("Right", right), ("Bottom", bottom)] {
+        if v > 0 {
+            o.push_str(&format!("\\tdfrmtxt{side}{v}"));
+        }
+    }
+    if !f.overlap {
+        o.push_str("\\tabsnoovrlp");
+    }
+    o
 }
 
 /// [`export`], naming `generator` as the application that wrote it (`{\*\generator …;}`), for an

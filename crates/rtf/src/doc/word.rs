@@ -3,6 +3,49 @@ use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
 impl Reader {
+    /// A row definition's words for a floating table (RTF 1.6, positioned wrapped tables).
+    /// Returns whether `w` is one.
+    fn table_place_word(&mut self, w: &str, pv: i32) -> bool {
+        use craft_wordmodel::para::{Anchor, FloatAlign};
+        let f = &mut self.row_place.float;
+        // The same limits as a DOCX table's.
+        let pt = (pv as f32 / 20.0).clamp(-31_680.0, 31_680.0);
+        let apart = pt.clamp(0.0, 1584.0);
+        let [left, top, right, bottom] = &mut f.dist;
+        match w {
+            "tdfrmtxtLeft" => *left = apart,
+            "tdfrmtxtTop" => *top = apart,
+            "tdfrmtxtRight" => *right = apart,
+            "tdfrmtxtBottom" => *bottom = apart,
+            "tabsnoovrlp" => f.overlap = false,
+            _ => {
+                match w {
+                    "tphcol" => f.h_rel = Anchor::Column,
+                    "tphmrg" => f.h_rel = Anchor::Margin,
+                    "tphpg" => f.h_rel = Anchor::Page,
+                    "tpvpara" => f.v_rel = Anchor::Paragraph,
+                    "tpvmrg" => f.v_rel = Anchor::Margin,
+                    "tpvpg" => f.v_rel = Anchor::Page,
+                    "tposx" | "tposnegx" => f.x = pt,
+                    "tposy" | "tposnegy" => f.y = pt,
+                    "tposxl" => f.h_align = Some(FloatAlign::Start),
+                    "tposxc" => f.h_align = Some(FloatAlign::Center),
+                    "tposxr" => f.h_align = Some(FloatAlign::End),
+                    "tposxi" => f.h_align = Some(FloatAlign::Inside),
+                    "tposxo" => f.h_align = Some(FloatAlign::Outside),
+                    "tposyt" => f.v_align = Some(FloatAlign::Start),
+                    "tposyc" => f.v_align = Some(FloatAlign::Center),
+                    "tposyb" => f.v_align = Some(FloatAlign::End),
+                    "tposyin" => f.v_align = Some(FloatAlign::Inside),
+                    "tposyout" => f.v_align = Some(FloatAlign::Outside),
+                    _ => return false,
+                }
+                self.row_place.placed = true;
+            }
+        }
+        true
+    }
+
     /// The logical alignment for a side word (`Left` for `\ql`, `Right` for `\qr`). The model's
     /// alignment is logical (start/end), and Word reads a side word that comes after `\rtlpar` as
     /// start/end: the sides swap in a paragraph already marked right to left. Before `\rtlpar`
@@ -302,6 +345,7 @@ impl Reader {
                 self.def_cur = CellDef::default();
                 self.row_header = false;
                 self.row_rtl = false;
+                self.row_place = Default::default();
             }
             "trhdr" => self.row_header = true,
             // RTF 1.9.1: `\taprtl`, the table's direction, and `\rtlrow`, the cells' right-to-left
@@ -334,7 +378,7 @@ impl Reader {
             "margt" => self.page.top = Some(pv),
             "margb" => self.page.bottom = Some(pv),
             "landscape" => self.page.landscape = on,
-            _ if self.section_word(w, p) => {}
+            _ if self.section_word(w, p) || self.table_place_word(w, pv) => {}
             "cellx" => {
                 self.cell_side = None;
                 let mut d = std::mem::take(&mut self.def_cur);

@@ -1,11 +1,12 @@
 use super::parse::column_grid;
 use super::state::{
     CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
-    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
+    MAX_SECTIONS, NoteData, Output, PageGeom, RowPlace, SecFmt, St, Sub,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
 use crate::date::{dttm_to_iso, iso_date};
+use craft_wordmodel::props::TableFloat;
 
 pub(super) struct BookmarkCapture {
     depth: usize,
@@ -106,6 +107,10 @@ pub(super) struct Reader {
     pub(super) row_rtl: bool,
     /// The table being read runs right to left (its first row does).
     pub(super) table_rtl: bool,
+    /// Where the row definition places its table (`\tposx` and the words around it), and where
+    /// the table being read floats.
+    pub(super) row_place: RowPlace,
+    table_float: Option<TableFloat>,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
     pub(super) rule_pending: bool,
     // Notes and comments (only when the caller wants them).
@@ -157,6 +162,8 @@ impl Reader {
         std::mem::swap(&mut o.row_header, &mut self.row_header);
         std::mem::swap(&mut o.row_rtl, &mut self.row_rtl);
         std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
+        std::mem::swap(&mut o.row_place, &mut self.row_place);
+        std::mem::swap(&mut o.table_float, &mut self.table_float);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
         o
@@ -628,10 +635,16 @@ impl Reader {
             }
             out.push(c);
         }
+        // The position must be the same for all rows of a table (RTF 1.6, positioned wrapped
+        // tables), so a row placed elsewhere starts another one.
+        if !out.is_empty() && self.table_float != self.row_place.float() {
+            self.push_table();
+        }
         if !out.is_empty() && self.table.len() < craft_wordmodel::table::MAX_ROWS {
             rights.truncate(out.len());
             if self.table.is_empty() {
                 self.table_rtl = self.row_rtl;
+                self.table_float = self.row_place.float();
             }
             self.table.push(out);
             self.table_rights.push(rights);
@@ -646,12 +659,18 @@ impl Reader {
             }
             self.end_row();
         }
+        self.push_table();
+    }
+
+    /// The rows read so far are a whole table.
+    fn push_table(&mut self) {
         if !self.table.is_empty() {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
+            let (rtl, float) = (std::mem::take(&mut self.table_rtl), self.table_float.take());
+            let extra = (rtl || float.is_some()).then(|| Box::new(model::TableExtra { rtl, float, ..Default::default() }));
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }
