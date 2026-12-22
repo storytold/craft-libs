@@ -5766,7 +5766,7 @@ fn a_shape_s_shadow_and_glow_take_their_theme_colours() {
 /// shadow but no recorded effect extent saves room for both.
 #[test]
 fn a_picture_keeps_its_shadow_and_glow_and_their_room_through_a_save() {
-    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:effectLst><a:glow rad="63500"><a:schemeClr val="accent1"><a:alpha val="60000"/></a:schemeClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:srgbClr val="203040"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="Synthetic picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:effectLst><a:glow rad="63500"><a:schemeClr val="accent1"><a:alpha val="60000"/></a:schemeClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="7680006"><a:srgbClr val="203040"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
     let file = docx(
         body,
         &[("rId1", "image", "media/marker.png"), ("rId2", "theme", "theme/theme1.xml")],
@@ -5779,18 +5779,28 @@ fn a_picture_keeps_its_shadow_and_glow_and_their_room_through_a_save() {
     assert_eq!(effects.glow.map(|g| g.color), Some(Rgb(0x44, 0x72, 0xC4)));
     assert!(!float.is_bare_turn(), "the shadow and glow need room past the frame");
     let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
-    for (attr, value) in [("blurRad", "50800"), ("dist", "38100"), ("dir", "2700000")] {
+    for (attr, value) in [("blurRad", "50800"), ("dist", "38100"), ("dir", "7680006")] {
         assert_eq!(attr_values(&xml, "a:outerShdw", attr), [value], "{xml}");
     }
     assert_eq!(attr_values(&xml, "a:glow", "rad"), ["63500"], "{xml}");
     assert_eq!(attr_values(&xml, "a:srgbClr", "val"), ["4472C4", "203040"], "{xml}");
     assert_eq!(attr_values(&xml, "a:alpha", "val"), ["60000", "40000"], "{xml}");
-    let left = attr_values(&xml, "wp:effectExtent", "l");
-    assert_eq!(left.len(), 1, "{xml}");
-    assert_ne!(left[0], "0", "{xml}");
+    // The turn alone already pads the frame: the decoration's room comes on top of it.
+    let room = effects.extent();
+    assert!(room.iter().all(|r| *r > 0.0), "{room:?}");
+    let (px, py) = float.effect_spin_pad(100.0, 100.0);
+    for (side, pad, room) in [("l", px, room[0]), ("t", py, room[1]), ("r", px, room[2]), ("b", py, room[3])] {
+        let saved = attr_values(&xml, "wp:effectExtent", side);
+        assert_eq!(saved.len(), 1, "{xml}");
+        let saved = saved[0].parse::<f32>().unwrap() / 12_700.0;
+        assert!(saved > pad && saved >= pad + room - 0.01, "{side}: {saved} for a turn's {pad} and {room} of decoration");
+    }
     let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
-    let Some(InlineObject::Image { fx: saved, .. }) = paras(&again)[0].objects.first() else { panic!("no picture") };
+    let Some(InlineObject::Image { fx: saved, float: kept, .. }) = paras(&again)[0].objects.first() else { panic!("no picture") };
     assert_eq!(saved, fx);
+    for (kept, room) in kept.effect_extent().into_iter().zip(room) {
+        assert!(kept >= room - 0.01, "{kept} of {room}");
+    }
 }
 
 /// An effect whose colour does not resolve (a placeholder colour outside a theme's style, an

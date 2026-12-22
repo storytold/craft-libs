@@ -30,6 +30,9 @@ use serde::{Deserialize, Serialize};
 /// The largest magnitude of a correction (100 %).
 pub const FX_MAX: i32 = 100_000;
 
+/// A full turn in a shadow's angle unit, 1/60000 degree.
+const FULL_TURN: i32 = 21_600_000;
+
 const MAX_SOFT_EDGE_EMU: i64 = crate::effects::MAX_SOFT_EDGE as i64 * 12_700;
 
 /// Per-picture effects (see the module docs).
@@ -63,6 +66,8 @@ pub struct PictureShadow {
     pub transparency: u32,
     pub blur_emu: u32,
     pub distance_emu: u32,
+    /// Clockwise, 1/60000 degree. `f32` degrees ([`PicFx::shape_effects`]) round it, so a file's
+    /// own value is set here directly.
     pub angle: i32,
     pub rot_with_shape: bool,
 }
@@ -90,7 +95,25 @@ impl PicFx {
 
     /// The same corrections, each clamped to its range (for values that came from anywhere).
     pub fn clamped(self) -> PicFx {
-        PicFx::new(self.bright, self.contrast, self.transparency).with_shape_effects(self.shape_effects())
+        use crate::effects::{MAX_BLUR, MAX_DISTANCE, MAX_GLOW, MAX_SOFT_EDGE};
+        // The decoration stays in its integers: `f32` degrees cannot hold every stored angle, so
+        // a trip through `shape_effects` would move one on each call.
+        let emu = |v: u32, max_pt: f32| v.min(max_pt as u32 * 12_700);
+        PicFx {
+            shadow: self.shadow.map(|s| PictureShadow {
+                transparency: s.transparency.min(100_000),
+                blur_emu: emu(s.blur_emu, MAX_BLUR),
+                distance_emu: emu(s.distance_emu, MAX_DISTANCE),
+                angle: s.angle.rem_euclid(FULL_TURN),
+                ..s
+            }),
+            glow: self
+                .glow
+                .map(|g| PictureGlow { transparency: g.transparency.min(100_000), radius_emu: emu(g.radius_emu, MAX_GLOW), ..g })
+                .filter(|g| g.radius_emu != 0),
+            soft_edge_emu: self.soft_edge_emu.map(|r| emu(r, MAX_SOFT_EDGE)).filter(|r| *r != 0),
+            ..PicFx::new(self.bright, self.contrast, self.transparency)
+        }
     }
 
     /// Convert the picture's decoration to the common shape-effects painter.
@@ -120,7 +143,7 @@ impl PicFx {
             transparency: (s.transparency * 1000.0).round() as u32,
             blur_emu: emu(s.blur),
             distance_emu: emu(s.distance),
-            angle: (s.angle * 60_000.0).round() as i32,
+            angle: ((f64::from(s.angle) * 60_000.0).round() as i32).rem_euclid(FULL_TURN),
             rot_with_shape: s.rot_with_shape,
         });
         self.glow =
@@ -268,5 +291,20 @@ mod tests {
         // Contrast 100 %: a threshold at mid-grey, no NaN.
         let t = PicFx::new(0, FX_MAX, 0).table();
         assert_eq!((t[0], t[127], t[128], t[255]), (0, 0, 255, 255));
+    }
+
+    /// A stored shadow angle that `f32` degrees cannot hold stays as it is, however often the
+    /// effects are clamped; out-of-range decoration is still bounded.
+    #[test]
+    fn clamping_keeps_a_shadow_s_integer_angle() {
+        let shadow = PictureShadow { angle: 7_680_007, blur_emu: 50_800, distance_emu: 38_100, ..Default::default() };
+        let fx = PicFx { shadow: Some(shadow), ..PicFx::default() };
+        assert_eq!(fx.clamped(), fx);
+        assert_eq!(fx.clamped().clamped(), fx);
+        let wild = PicFx { shadow: Some(PictureShadow { angle: -1, blur_emu: u32::MAX, transparency: u32::MAX, ..shadow }), ..fx };
+        let bounded = wild.clamped().shadow.unwrap();
+        assert!((0..FULL_TURN).contains(&bounded.angle));
+        assert!(bounded.blur_emu < u32::MAX && bounded.transparency <= 100_000);
+        assert_eq!(wild.clamped().clamped(), wild.clamped());
     }
 }

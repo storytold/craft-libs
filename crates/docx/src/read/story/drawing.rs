@@ -342,8 +342,15 @@ impl Reader<'_> {
         let media = self.media_for(rels, embed)?;
         let rect = pic.find("a:srcRect");
         let crop = ["l", "t", "r", "b"].map(|side| rect.and_then(|r| r.attr(side)).and_then(crop_fraction).unwrap_or(0.0));
-        let effects = props.and_then(|e| e.child("a:effectLst")).map(|l| effect_list(l, &self.doc.settings.theme_colors)).unwrap_or_default();
-        let fx = crate::units::blip_fx(blip).with_shape_effects(effects);
+        let list = props.and_then(|e| e.child("a:effectLst"));
+        let effects = list.map(|l| effect_list(l, &self.doc.settings.theme_colors)).unwrap_or_default();
+        let mut fx = crate::units::blip_fx(blip).with_shape_effects(effects);
+        // The effects hold the shadow's angle in `f32` degrees, which round a 60000th: a picture
+        // keeps the file's own.
+        let dir = list.and_then(|l| l.child("a:outerShdw")).and_then(|e| e.attr("dir")).and_then(int);
+        if let (Some(s), Some(dir)) = (fx.shadow.as_mut(), dir) {
+            s.angle = dir.rem_euclid(21_600_000) as i32;
+        }
         Some(InlineObject::Image { media, w, h, alt, float, crop, fx, ole: None })
     }
 
