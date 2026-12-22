@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-behavior: a corner that shears a box which refuses distorting
-
-- `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
-  side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
-  scales as before (storytold/photocraft#25351).
-
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
@@ -26,6 +20,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   outline touching its neighbors at one point, the pockets it closed off ran together into one region.
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
+
+### craft-behavior: a corner that shears a box which refuses distorting
+
+- `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
+  side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
+  scales as before (storytold/photocraft#25351).
 
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
