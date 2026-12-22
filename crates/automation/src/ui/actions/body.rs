@@ -243,6 +243,19 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
         }
     }
     let (mut selected, sets) = kept(list, &selection);
+    if !moves.is_empty() {
+        state.follow(list, |rows| {
+            for (source, to) in &moves {
+                if let (ActionSelection::Action(from), ActionPlace::Action { index, .. }) = (source, to)
+                    && *from < rows.len()
+                    && *index < rows.len()
+                {
+                    let row = rows.remove(*from);
+                    rows.insert(*index, row);
+                }
+            }
+        });
+    }
     for (source, to) in &moves {
         selected = selected.map(|selected| remapped(selected, source, to));
     }
@@ -281,7 +294,7 @@ pub(super) fn delete_locked(host: Option<&dyn ActionsHost>) -> bool {
 fn apply_open(state: &mut ActionsPanelState, list: &ActionList, change: &OpenChange<ActionSelection>) {
     if change.all {
         if change.open {
-            state.expanded.extend(list.actions().iter().map(|action| action.name.clone()));
+            state.expanded.extend((0..list.actions().len()).filter_map(|index| ActionsPanelState::expand_key(list, index)));
             state.settings.collapsed_sets.clear();
         } else {
             state.expanded.clear();
@@ -291,13 +304,7 @@ fn apply_open(state: &mut ActionsPanelState, list: &ActionList, change: &OpenCha
     }
     match &change.key {
         ActionSelection::Action(index) => {
-            if let Some(action) = list.action(*index) {
-                if change.open {
-                    state.expanded.insert(action.name.clone());
-                } else {
-                    state.expanded.remove(&action.name);
-                }
-            }
+            state.set_expanded(list, *index, change.open);
         }
         ActionSelection::Set(name) => {
             state.settings.collapsed_sets.retain(|set| set != name);

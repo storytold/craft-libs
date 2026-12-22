@@ -1741,6 +1741,16 @@ fn smooth_seam(sp: &mut SubPath, original: &SubPath, tol: f64) {
     }
 }
 
+/// The seam indices are set by the fitted path. An original path with a different segment count
+/// uses those same indices only when they exist in it.
+fn seam_indices(segment_count: usize, fitted_count: usize) -> impl Iterator<Item = usize> {
+    [0, fitted_count.saturating_sub(1)].into_iter().take(fitted_count.min(2)).filter(move |&index| {
+        #[cfg(test)]
+        tests::count_seam_index();
+        index < segment_count
+    })
+}
+
 /// How far the segments on either side of the start anchor of `fit` (a refit of the closed
 /// `original` whose other segments match `before`) are from `original`, both ways: the largest
 /// distance from those segments to `original`, and from the parts of `original` that `before`'s
@@ -1751,20 +1761,27 @@ fn seam_error(original: &SubPath, before: &SubPath, fit: &SubPath, tol: f64) -> 
     if n == 0 || before.segment_count() != n || original.segment_count() == 0 {
         return f64::INFINITY;
     }
-    let is_seam = |j: usize| j == 0 || j + 1 == n;
     let dist = |q: Point, sp: &SubPath, seam: bool| {
-        (0..sp.segment_count())
-            .filter(|&j| is_seam(j) == seam)
-            .map(|j| sp.segment(j).nearest(q, 1e-9).distance_sq)
-            .fold(f64::INFINITY, f64::min)
-            .sqrt()
+        let nearest = |j| sp.segment(j).nearest(q, 1e-9).distance_sq;
+        let count = sp.segment_count();
+        let squared = if seam {
+            seam_indices(count, n).map(nearest).fold(f64::INFINITY, f64::min)
+        } else {
+            (1..count).filter(|&j| j + 1 != n).map(nearest).fold(f64::INFINITY, f64::min)
+        };
+        squared.sqrt()
     };
     let samples = |sp: &SubPath, seam_only: bool| {
         let mut pts = Vec::new();
-        for j in (0..sp.segment_count()).filter(|&j| !seam_only || is_seam(j)) {
+        let mut add = |j| {
             let c = sp.segment(j);
             let m = ((measured_arclen(&PathSeg::Cubic(c), 1e-6) / (tol.max(1e-6) * 0.5)).ceil() as usize).clamp(4, 256);
             sample(&c, m, &mut pts, true);
+        };
+        if seam_only {
+            seam_indices(sp.segment_count(), n).for_each(&mut add);
+        } else {
+            (0..sp.segment_count()).for_each(add);
         }
         pts
     };
@@ -1800,9 +1817,9 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
         // leaves. (Merging at the first joint of a dense line one at a time shifts the rest each time.)
         let total = segs.len();
         let mut merged = 0;
-        let mut done: Vec<Seg> = Vec::with_capacity(total);
+        let mut done: Vec<RedundantSegment> = Vec::with_capacity(total);
         for s in segs.drain(..) {
-            done.push(s);
+            done.push(RedundantSegment { seg: s, line_deviation: 0.0 });
             while done.len() >= 2 && total - merged > min_segs {
                 let n = done.len();
                 let Some(m) = merge_pair(&done[n - 2], &done[n - 1], tol) else { break };
@@ -1811,21 +1828,20 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 merged += 1;
             }
         }
-        segs = done;
         let mut changed = true;
-        while changed && segs.len() > min_segs {
+        while changed && done.len() > min_segs {
             changed = false;
-            let n = segs.len();
+            let n = done.len();
             let joints = if sp.closed { n } else { n - 1 };
             for j in 0..joints {
                 let (i0, i1) = if sp.closed { ((j + n - 1) % n, j) } else { (j, j + 1) };
-                if let Some(m) = merge_pair(&segs[i0], &segs[i1], tol) {
-                    segs[i0] = m;
-                    segs.remove(i1);
+                if let Some(m) = merge_pair(&done[i0], &done[i1], tol) {
+                    done[i0] = m;
+                    done.remove(i1);
                     if sp.closed && i1 == 0 {
                         // The merged segment now starts the loop.
-                        if let Some(last) = segs.pop() {
-                            segs.insert(0, last);
+                        if let Some(last) = done.pop() {
+                            done.insert(0, last);
                         }
                     }
                     changed = true;
@@ -1833,6 +1849,7 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
                 }
             }
         }
+        segs.extend(done.into_iter().map(|s| s.seg));
         if let Some(s) = segs_to_subpath(&segs, sp.closed) {
             out.push(s);
         }
@@ -1840,7 +1857,15 @@ pub fn remove_redundant_points(path: &PathData, tolerance: f64) -> PathData {
     PathData::new(out)
 }
 
-fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
+struct RedundantSegment {
+    seg: Seg,
+    // A bound on the displacement of the original straight segments from this chord.
+    line_deviation: f64,
+}
+
+fn merge_pair(a: &RedundantSegment, b: &RedundantSegment, tol: f64) -> Option<RedundantSegment> {
+    let prior = a.line_deviation.max(b.line_deviation);
+    let (a, b) = (&a.seg, &b.seg);
     if a.line && b.line {
         let chord = b.c.p3 - a.c.p0;
         let len = chord.hypot();
@@ -1849,7 +1874,11 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
         }
         let mid = a.c.p3 - a.c.p0;
         let along = mid.dot(chord) / len;
-        return ((mid.cross(chord) / len).abs() <= tol && along >= 0.0 && along <= len).then(|| Seg::line(a.c.p0, b.c.p3));
+        // Both old chords lie within the joint's perpendicular distance of the new
+        // chord, provided the joint projects onto it. Add the earlier displacement
+        // bound so deleting several nearby joints cannot compound the tolerance.
+        let line_deviation = prior + (mid.cross(chord) / len).abs();
+        return (line_deviation <= tol && along >= 0.0 && along <= len).then(|| RedundantSegment { seg: Seg::line(a.c.p0, b.c.p3), line_deviation });
     }
     // Only merge across (near-)smooth joints.
     if end_tangent(&a.c).dot(start_tangent(&b.c)) < 0.99 {
@@ -1859,7 +1888,7 @@ fn merge_pair(a: &Seg, b: &Seg, tol: f64) -> Option<Seg> {
     sample(&a.c, 16, &mut pts, true);
     sample(&b.c, 16, &mut pts, false);
     let (c, err, _) = fit_single(&pts, start_tangent(&a.c), end_tangent(&b.c));
-    (err <= tol).then_some(Seg { c, line: false })
+    (err <= tol).then_some(RedundantSegment { seg: Seg { c, line: false }, line_deviation: 0.0 })
 }
 
 /// Remove anchor `index` without opening the path (the Delete Anchor Point tool and Object → Path
@@ -2206,10 +2235,40 @@ mod tests {
 
     thread_local! {
         static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static SEAM_INDICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub(super) fn count_flow_cells() {
         FLOW_CELLS.set(FLOW_CELLS.get() + 1);
+    }
+
+    pub(super) fn count_seam_index() {
+        SEAM_INDICES.set(SEAM_INDICES.get() + 1);
+    }
+
+    #[test]
+    fn closed_path_seam_error_visits_only_candidate_seam_indices() {
+        let n = 500usize;
+        let points: Vec<_> = (0..n)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / n as f64;
+                Point::new(100.0 * angle.cos(), 100.0 * angle.sin())
+            })
+            .collect();
+        let path = SubPath::polyline(&points, true);
+        SEAM_INDICES.set(0);
+        let error = seam_error(&path, &path, &path, 2.0);
+        assert!(error <= 2.0, "an unchanged outline stays within the seam tolerance: {error}");
+        let visits = SEAM_INDICES.get();
+        assert!(visits <= 32 * n, "seam-only searches visited {visits} indices for {n} segments");
+    }
+
+    #[test]
+    fn seam_indices_keep_the_fitted_count_when_original_count_differs() {
+        assert_eq!(seam_indices(5, 3).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(seam_indices(2, 5).collect::<Vec<_>>(), [0]);
+        assert_eq!(seam_indices(4, 1).collect::<Vec<_>>(), [0]);
+        assert_eq!(seam_indices(0, 5).count(), 0);
     }
 
     #[test]

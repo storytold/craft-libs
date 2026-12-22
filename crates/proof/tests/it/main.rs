@@ -6,6 +6,7 @@ use craft_proof::affix;
 mod affix_compatibility;
 mod french_dictionary;
 mod french_packs;
+mod indic_packs;
 mod liturgical_latin;
 
 /// Held by each test that sets the packs folder, which is shared by the whole process.

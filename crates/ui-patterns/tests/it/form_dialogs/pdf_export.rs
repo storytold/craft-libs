@@ -303,6 +303,43 @@ fn the_subset_fields_suffix_stands_after_the_field() {
     assert!((suffix.center().y - field.center().y).abs() <= 3.0, "on its line: {suffix:?} {field:?}");
 }
 
+/// Save Summary… stays where it is when the host's warnings change, and a press held while they change still saves the
+/// Summary, with the warnings it then shows.
+#[trial]
+fn save_summary_keeps_its_place_when_the_warnings_change() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("summary")), Ok(()));
+    let warn = |warnings: &[String]| host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").set_host_warnings(warnings.to_vec());
+    let saved = || host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").take_save_summary();
+
+    let checking = vec!["Checking the document".to_owned()];
+    let several: Vec<String> = (1..=3).map(|at| format!("Image {at} has a low resolution")).collect();
+    // More than the section has room for, so it scrolls.
+    let many: Vec<String> = (1..=60).map(|at| format!("Image {at} has a low resolution")).collect();
+    let none = Vec::new();
+    for (before, after) in [(&checking, &several), (&checking, &many), (&many, &checking), (&several, &none), (&none, &several)] {
+        let change = format!("{} warnings, then {}", before.len(), after.len());
+        warn(before);
+        fixture.idle(6);
+        let button = fixture.by_label("Save Summary…").expect("the button");
+        fixture.press(&button);
+        warn(after);
+        fixture.idle(6);
+        let now = fixture.by_label("Save Summary…").expect("the button");
+        assert_eq!(now.rect, button.rect, "{change}");
+        assert_eq!(saved(), None, "{change}: nothing is saved before the release");
+        fixture.release(&button).idle(1);
+        let text = saved().unwrap_or_else(|| panic!("{change}: the click saves the summary"));
+        let warned: Vec<&str> = text.lines().filter(|line| before.iter().chain(after).any(|warning| warning == line)).collect();
+        assert_eq!(warned, *after, "{change}: the saved warnings are the shown ones");
+    }
+}
+
 #[trial]
 fn summary_text_writes_lf_whatever_the_values_hold() {
     let words = Rc::new(RefCell::new(None));

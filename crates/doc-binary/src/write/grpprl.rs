@@ -278,7 +278,7 @@ pub(crate) fn colorref(c: Rgb) -> u32 {
 /// The automatic colour (`fAuto` in the high byte).
 pub(crate) const CV_AUTO: u32 = 0xFF00_0000;
 
-/// A 10-byte `Shd` ([MS-DOC] §2.9.248): automatic foreground, `fill` as background, clear
+/// A 10-byte `Shd` ([MS-DOC] §2.9.247): automatic foreground, `fill` as background, clear
 /// pattern; no fill is an all-automatic one.
 pub(crate) fn shd(fill: Option<Rgb>) -> [u8; 10] {
     let mut b = [0u8; 10];
@@ -528,6 +528,8 @@ pub(crate) fn papx(p: &ParaProps, ctx: &dyn ParaCtx) -> Grpprl {
     }
     if let Some(c) = p.shading {
         g.var(P_SHD, &shd(Some(c)));
+    } else if p.shading_auto {
+        g.var(P_SHD, &shd(None));
     }
     if let Some(b) = &p.borders {
         para_borders(&mut g, b);

@@ -1,0 +1,1 @@
+A host can draw a swatch in another color than the one it reports, to preview how the color prints: `Swatch::drawn`, `SwatchTable::drawn`, `SwatchPalette::drawn`, `ColorPanel::recent_drawn`, `HarmonyPanel::base_drawn` and `cell_drawn`, and `ColorPickerDialog::swatches_drawn`. Picks, selections, drag payloads, names and accessible values keep the swatch's own color.
