@@ -99,12 +99,12 @@ impl Reader<'_> {
         };
         if let InlineObject::Image { float, .. } = &mut obj {
             // Only a root picture has an extent of its own beside the frame's; a group's members
-            // are placed by theirs.
-            float.picture_extent = gd.find("pic:spPr").and_then(|p| p.child("a:xfrm")).and_then(|x| x.child("a:ext")).and_then(|ext| {
-                let size = [ext.attr("cx").and_then(u32_of)?, ext.attr("cy").and_then(u32_of)?];
-                (size.iter().all(|&v| v > 0 && v <= 50_800_000) && size != [(w * 12_700.0).round() as u32, (h * 12_700.0).round() as u32])
-                    .then_some(size)
-            });
+            // are placed by theirs, and a picture in a picture-filled shape's text is not this one.
+            // Compared as written: the frame's size in points is not exact.
+            let emus = |e: &El| Some([e.attr("cx").and_then(u32_of)?, e.attr("cy").and_then(u32_of)?]);
+            let frame = c.child("wp:extent").and_then(emus);
+            let own = gd.child("pic:pic").and_then(|p| p.child("pic:spPr")).and_then(|p| p.child("a:xfrm")).and_then(|x| x.child("a:ext"));
+            float.picture_extent = own.and_then(emus).filter(|size| size.iter().all(|&v| v > 0 && v <= 50_800_000) && Some(*size) != frame);
         }
         if !alt.is_empty() {
             obj.set_alt_text(&alt);

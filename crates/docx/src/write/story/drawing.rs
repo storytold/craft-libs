@@ -68,7 +68,8 @@ impl Writer<'_> {
         w.close("a:stretch");
         w.close("pic:blipFill");
         w.open("pic:spPr", &[("bwMode", "auto")]);
-        if let Some([cx, cy]) = float.picture_extent {
+        // A group's member is sized by its own `w` and `h`; its `float` is unused.
+        if let (Some([cx, cy]), None) = (float.picture_extent, member.id) {
             xfrm_extent(w, member.off, &cx.to_string(), &cy.to_string(), float.spin());
         } else {
             xfrm(w, member.off, *iw, *ih, float.spin());
