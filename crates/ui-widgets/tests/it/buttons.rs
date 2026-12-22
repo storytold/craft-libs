@@ -8,6 +8,7 @@ use craft_behavior::{GesturePhase, IconId, PartKey};
 use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_theme::ControlSize;
+use craft_theme::Size;
 use craft_theme::Variant;
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
@@ -22,6 +23,7 @@ use craft_ui::pickers::ComboBox;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Dispatch, Scope};
 use craft_ui::runtime::env::{Env, InBar, in_room, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
@@ -620,18 +622,25 @@ fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     );
 }
 
-/// An icon-only toggle with a trailing icon has room for both icons and the gap between them.
+/// An icon-only toggle with a trailing icon has room for both icons and the gap between them: side by side, and one over the
+/// other.
 #[trial]
 fn an_icon_only_toggle_has_room_for_its_trailing_icon() {
-    let width = |trailing: bool| {
-        let mut fixture = Fixture::new(move |ui| {
-            let toggle = ToggleButton::new("Bold", Bind::given(false)).icon(IconId::new("plus")).icon_only();
-            let _ = if trailing { toggle.trailing_icon(IconId::new("check")) } else { toggle }.show(ui);
-        });
-        fixture.settle();
-        fixture.by_label("Bold").expect("the toggle is shown").rect.width()
-    };
-    assert!(width(true) > width(false), "{} with two icons against {}", width(true), width(false));
+    for density in [Size::Compact, Size::Comfortable] {
+        for arrangement in [Arrangement::Inline, Arrangement::Stacked] {
+            let mut fixture = Fixture::new(move |ui| {
+                let toggle = ToggleButton::new("Bold", Bind::given(false)).icon(IconId::new("plus")).trailing_icon(IconId::new("check"));
+                toggle.icon_only().arrangement(arrangement).show(ui);
+            });
+            fixture.density(density).settle();
+            let shown = fixture.by_label("Bold").expect("the toggle is shown").rect;
+            let (room, wanted) = StyleCx::with_root(fixture.ctx(), |cx| match arrangement {
+                Arrangement::Stacked => (shown.height(), cx.tokens.size.icon.lg + cx.control().gap + cx.glyph()),
+                _ => (shown.width(), 2.0 * cx.glyph() + cx.control().gap),
+            });
+            assert!(room + 0.5 >= wanted, "{density:?}, {arrangement:?}: {room} for {wanted}");
+        }
+    }
 }
 
 /// A stacked button or toggle takes the control corners: the capsule an inline button may take, stretched over an

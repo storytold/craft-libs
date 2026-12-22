@@ -6,8 +6,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui: five layouts that kept another size than they drew
 
-- An icon-only `ToggleButton` with a trailing icon is as wide as both icons and the gap between them. It kept the width of
-  one, and the icons reached past its edges.
+- An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
+  was measured without the gap, and the icons reached past its edges.
 - The number field of a stacked `SliderField` is as high as the other fields of a ribbon whose rows (`RibbonLook::row`) are
   higher than a control. It was squeezed to a control's height, and the room kept for it stayed empty.
 - A `ToolRail` with a `ThemeScope` of its own, a dock's columns collapsed to icons and the shortcut dialog's category list

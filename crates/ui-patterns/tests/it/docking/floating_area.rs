@@ -854,7 +854,7 @@ fn a_collapsed_window_takes_its_height_from_the_area_its_dock_is_in() {
 /// A docked collapsed column whose icons fit at the window's density but not at its area's scrolls to its last icon.
 #[trial]
 fn a_collapsed_column_taller_than_the_room_only_in_its_area_scrolls_to_its_last_icon() {
-    const LAST: usize = 12;
+    const LAST: usize = 16;
     let mut column = Column::new(vec![Group::new((2..=LAST).collect(), 0)]);
     column.iconic = true;
     let probe = Fixture::new(|_| {});
@@ -865,7 +865,7 @@ fn a_collapsed_column_taller_than_the_room_only_in_its_area_scrolls_to_its_last_
     let (compact, comfortable) = (icons(Size::Compact), icons(Size::Comfortable));
     // Between the two heights, past the bar and the card's insets around the icons.
     let room = Vec2::new(800.0, comfortable - 4.0);
-    assert!(compact + 60.0 < room.y, "the icons fit at the window's density: {compact} in {room:?}");
+    assert!(compact + 60.0 < room.y, "the icons and the bar fit at the window's density: {compact} in {room:?}");
     let root = Node::split(Axis::X, SplitSize::FixedFirst(60.0), Node::dock(DockEdge::Start, vec![column.clone()]), Node::tabs(vec![1], 0));
     let mut fixture = dock_in_area(Layout::new(Some(root), Vec::new()), Size::Comfortable, Size::Compact, room);
     let first = rect_in(&fixture, Role::BUTTON, &title(2)).expect("the column shows its first icon");
