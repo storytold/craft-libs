@@ -4,7 +4,7 @@
 use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
-use craft_ui::dialog::DialogHost;
+use craft_ui::dialog::{Alert, DialogHost, HostedAlert, StackDialog as _};
 use craft_ui::form::AfterSlider;
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
@@ -14,7 +14,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::{Label, Scale, UnitKind};
+use craft_ui::runtime::env::{Env, Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -2963,8 +2963,16 @@ fn an_alert_without_unit_names_bare_bounds_and_keeps_the_unit_beside_the_field()
             assert_eq!(values.borrow().number("opacity"), Some(100.0));
             let noted = alert.borrow();
             let alert = noted.as_ref().expect("range alert");
-            assert_eq!(alert.unit.is_none() && alert.unit_kind.is_none(), opt_in);
+            let hosted = HostedAlert::new(Alert::range("Form", alert, &Env::of_root(fixture.ctx())));
+            let fields = hosted.json_fields().expect("the alert's message");
+            let message = fields["message"].as_str().expect("a text");
+            if opt_in {
+                assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
+            } else {
+                assert!(message.contains('%'), "an ordinary alert keeps the unit: {message}");
+            }
         }
+        assert!(shown_texts[0].as_deref().is_some_and(|text| text.contains('%')), "the field shows its unit: {shown_texts:?}");
         assert_eq!(shown_texts[0], shown_texts[1], "the field shows the same text either way");
     }
 }
