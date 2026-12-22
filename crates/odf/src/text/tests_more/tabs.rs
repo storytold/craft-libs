@@ -388,25 +388,31 @@ fn a_kept_list_is_written_anew_from_the_indent_of_its_paragraph_style() {
 #[test]
 fn kept_lists_in_styles_of_one_name_in_two_files_stay_apart() {
     // content.xml and styles.xml may each have an automatic style P1 (ODF 1.3 §19.502.2). The
-    // body's adds a stop to its style's one, the header's has another in place of it.
+    // header's adds a stop to its style's one, the body's has another in place of it.
     let p1 =
         |at: &[f32]| format!(r#"<style:style style:name="P1" style:family="paragraph" style:parent-style-name="One">{}</style:style>"#, list_of(at));
     let p = r#"<text:p text:style-name="P1">a</text:p>"#;
     let content = format!(
         r#"<office:document-content {NS_T}><office:automatic-styles>{}</office:automatic-styles><office:body><office:text>{p}</office:text></office:body></office:document-content>"#,
-        p1(&[45.0, 200.0])
+        p1(&[200.0])
     );
     let styles = format!(
         r#"<office:document-styles {NS_T}><office:styles><style:style style:name="One" style:family="paragraph">{}</style:style></office:styles><office:automatic-styles><style:page-layout style:name="L1"/>{}</office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="L1"><style:header>{p}</style:header></style:master-page></office:master-styles></office:document-styles>"#,
         list_of(&[45.0]),
-        p1(&[250.0])
+        p1(&[45.0, 250.0])
     );
     let mut d = import(&package(&content, Some(&styles))).unwrap();
+    let in_header = |d: &Document| {
+        let p = d.parts.values().flat_map(|part| &part.blocks).find_map(|b| b.as_para()).unwrap();
+        d.styles.resolve_para(&p.props).tabs.iter().map(|t| t.pos).collect::<Vec<_>>()
+    };
+    assert_eq!(in_header(&d), [45.0, 250.0]);
     restyle(&mut d, "One", |s| s.para.tabs.as_mut().unwrap().push(TabStop { pos: 300.0, align: TabAlign::Left, leader: TabLeader::None }));
     let saved = export(&d).unwrap();
     let (content, styles) = (crate::text::tests::content_of(&saved), crate::text::tests::styles_of(&saved));
-    assert!(content.contains(&p1(&[45.0, 200.0, 300.0])), "{content}");
-    assert!(styles.contains(&p1(&[250.0, 300.0])), "{styles}");
+    assert!(content.contains(&p1(&[200.0, 300.0])), "{content}");
+    assert!(styles.contains(&p1(&[45.0, 250.0, 300.0])), "{styles}");
+    assert_eq!(in_header(&import(&saved).unwrap()), [45.0, 250.0, 300.0]);
 }
 
 #[test]

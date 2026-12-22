@@ -915,7 +915,6 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     if pages.first.is_none() {
         pages.first = Some(unstated_page(paper));
     }
-    styles.read(&content, true);
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
@@ -960,6 +959,9 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     let mut parts =
         styles_xml.as_deref().map(|x| page_parts::read(x, &styles, &mut pages, &mut fetch, objects, &mut spaces_left)).unwrap_or_default();
     first_pages(&mut pages);
+    // Only after the headers and footers: they use the automatic styles of their own file,
+    // styles.xml, and content.xml may have others by the same names (ODF 1.3 §19.502.2).
+    styles.read(&content, true);
     let mut body = Body::new(&styles, &pages, &mut fetch);
 
     (body.entries, body.manifest) = (objects.0, Some(objects.1));
