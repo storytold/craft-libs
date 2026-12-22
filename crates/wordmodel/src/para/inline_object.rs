@@ -242,6 +242,9 @@ pub struct CanvasStyle {
     pub stroke_width: f32,
 }
 
+/// The `format` of the [`InlineObject::Opaque`] that is a link to a subdocument.
+const SUBDOCUMENT: &str = "subDocument";
+
 impl InlineObject {
     /// A picture, chart or diagram, shape, text box or group: something drawn with a frame, sized and wrapped.
     pub fn is_drawing(&self) -> bool {
@@ -463,6 +466,19 @@ impl InlineObject {
                 "<w:r><w:continuationSeparator/></w:r>" => Some(true),
                 _ => None,
             },
+            _ => None,
+        }
+    }
+    /// A master document's link to one of its subdocuments (ECMA-376 Part 1 §17.17.2, `w:subDoc`):
+    /// `target` is the file as the master names it (a relative or absolute URI), `text` what is
+    /// shown for it. The subdocument's own content is not here, and nothing has opened the file.
+    pub fn subdocument(target: String, text: String) -> InlineObject {
+        InlineObject::Opaque { format: SUBDOCUMENT.into(), xml: target, text }
+    }
+    /// For an [`InlineObject::subdocument`]: the target it links to.
+    pub fn as_subdocument(&self) -> Option<&str> {
+        match self {
+            InlineObject::Opaque { format, xml, .. } if format == SUBDOCUMENT => Some(xml),
             _ => None,
         }
     }

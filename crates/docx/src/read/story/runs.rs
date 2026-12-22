@@ -54,6 +54,17 @@ impl Reader<'_> {
                 self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
             }
             "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(k),
+            // A master document's subdocument (ECMA-376 Part 1 §17.17.2): the link is kept, shown
+            // as the file it names. The file isn't opened: it is outside the package, and a path
+            // from an untrusted document. An app that shows subdocuments does that with its user.
+            "w:subDoc" => {
+                let target = k.attr("r:id").and_then(|id| rels.by_id(id)).filter(|r| r.external).map(|r| r.target.trim());
+                if let Some(target) = target.filter(|t| !t.is_empty()) {
+                    let props = self.run_props_none(ctx);
+                    let shown = clean_text(&craft_opc::percent_decode(target));
+                    self.emit_obj(sc, pb, InlineObject::subdocument(target.to_string(), shown), &props);
+                }
+            }
             "w:fldSimple" => {
                 let instr = k.attr("w:instr").unwrap_or("").to_string();
                 let props = k.child("w:r").and_then(|r| r.child("w:rPr")).map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx));
