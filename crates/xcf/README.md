@@ -46,7 +46,7 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
   the image header. Masks, channels and floating selections set `transfer_is_assumed`.
   Only `Xcf::parse_with_source_precision` accepts version 12 code 675
   (perceptual float). Use `source_precision().transfer` for colour interpretation.
-  The existing `parse` and `parse_with` entry points still reject this precision.
+  `Precision::from_header`, `Xcf::parse` and `Xcf::parse_with` reject this precision.
   See `PROVENANCE.md`.
 - `Xcf::image_properties`, `layer_properties` and `channel_properties` expose
   ordered property records; `records::parasites` preserves parasite names, flags
