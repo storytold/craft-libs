@@ -6,12 +6,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
-- `DecodeBudget` charges each decode at least the length of the stream's encoded data, on success and on failure, a
+- `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
+  charge each decode of a filtered stream at least the length of its encoded data, on success and on failure, a
   decode stopped by its own limit included. A long stream that decodes to little or nothing (whitespace under
   `/ASCIIHexDecode`, say) referenced thousands of times from one page's `/Contents` used to be scanned each time for
-  free. Streams that decode to at least their encoded size (Flate, LZW, unfiltered) are charged as before. A stream
-  whose `/Filter` can't be read, or whose chain can't be decoded here, still pays nothing.
-- What `DecodeBudget` returns keeps no more than twice its length in spare capacity.
+  free. Unfiltered streams, and decodes that make at least their encoded size (as Flate and LZW usually do), are
+  charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
+  nothing. `decode_stages_within` is unchanged.
+- What those methods return has a capacity of at most twice its length.
 
 ### craft-audio: check a WAV file from its header alone
 
