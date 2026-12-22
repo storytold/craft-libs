@@ -155,9 +155,16 @@ fn u32_at(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(le(bytes, at)) as usize
 }
 
-/// A fixed-size, NUL-terminated name.
+/// A fixed-size, NUL-terminated name: UTF-8, else Windows-1252, as older editors wrote it.
 fn name(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes.split(|b| *b == 0).next().unwrap_or_default()).trim().to_string()
+    let bytes = bytes.split(|b| *b == 0).next().unwrap_or_default();
+    let mut chunks = bytes.utf8_chunks();
+    let text = match chunks.next() {
+        // A UTF-8 name can be cut in the middle of its last character, which is left out.
+        Some(first) if chunks.next().is_none() && (first.invalid().is_empty() || !first.valid().is_ascii()) => first.valid().to_string(),
+        _ => bytes.iter().map(|&b| craft_codepage::cp1252(b)).collect(),
+    };
+    text.trim().to_string()
 }
 
 /// The body of the first chunk called `id` in `data`, a run of RIFF chunks. With `form` it is the
@@ -363,6 +370,17 @@ mod tests {
         };
         assert_eq!((spans(63, 100), spans(64, 1), spans(127, 100)), (vec![(0, 100)], vec![(146, 226)], vec![(146, 226)]));
         assert!(spans(64, 101).is_empty(), "outside the preset's velocity range");
+    }
+
+    #[test]
+    fn names_are_read_in_the_character_set_they_are_in() {
+        assert_eq!(name(b"Piano\0\0rest"), "Piano");
+        assert_eq!(name(b""), "");
+        assert_eq!(name("Flügel ♪".as_bytes()), "Flügel ♪");
+        assert_eq!(name(b"Fl\xFCgel \x96 hell\0"), "Flügel – hell");
+        assert_eq!(name(b"Caf\xE9"), "Café");
+        // The field is twenty bytes: a longer UTF-8 name can end inside a letter.
+        assert_eq!(name("Flügel, alter, schöner".as_bytes().get(..20).unwrap()), "Flügel, alter, sch");
     }
 
     /// What every font that parses must keep, however damaged the file was.

@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-sf2: names from older SoundFonts
+
+- Preset and font names that are not UTF-8 are read as Windows-1252, which most SoundFont editors wrote. `Flügel` came in
+  as `Fl�gel`. A UTF-8 name that the 20-byte field cuts inside a letter loses that letter instead of ending in `�`.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

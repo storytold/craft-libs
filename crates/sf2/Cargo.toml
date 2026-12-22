@@ -15,6 +15,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+craft-codepage.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
