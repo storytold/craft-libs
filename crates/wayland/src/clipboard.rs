@@ -253,6 +253,18 @@ impl WaylandClipboard {
         recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
     }
 
+    /// Observes pending selection events and checks the receipt without fetching a payload.
+    /// Use from a worker thread within the same deadline as the associated reads.
+    pub fn validate_offer(&self, receipt: &OfferReceipt, end: Instant) -> Result<bool, ReadError> {
+        if !Arc::ptr_eq(&self.published, &receipt.published) {
+            return Ok(false);
+        }
+        let (reply, read) = mpsc::channel();
+        self.send_and_wake(Command::ValidateOffer { generation: receipt.generation, end, reply })
+            .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
+        recv_bounded(&read, end.saturating_duration_since(Instant::now())).map_err(ReadError::Failed)?
+    }
+
     /// MIME types offered by the current clipboard selection.
     pub fn formats(&self) -> Result<Vec<String>, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -388,6 +400,7 @@ enum Command {
     Formats(Sender<Vec<String>>),
     Read { mime: String, marker: Option<String>, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
     ReadOffer { generation: u64, mime: String, limit: u64, end: Instant, reply: Sender<Result<OfferRead, ReadError>> },
+    ValidateOffer { generation: u64, end: Instant, reply: Sender<Result<bool, ReadError>> },
     Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
     Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
     Stop,
@@ -772,13 +785,7 @@ fn handle_commands(
                 drain_events(queue, state);
                 let formats = if marker.is_some() { state.current_formats() } else { Vec::new() };
                 let target = match marker {
-                    Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => formats
-                        .iter()
-                        .find(|format| format.as_str() == mime.as_str())
-                        .or_else(|| {
-                            if formats.len() < MAX_OFFER_MIMES { formats.iter().find(|format| format.eq_ignore_ascii_case(&mime)) } else { None }
-                        })
-                        .map(String::as_str),
+                    Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => offered_mime(&formats, &mime),
                     Some(_) => None,
                     None => Some(mime.as_str()),
                 };
@@ -789,18 +796,16 @@ fn handle_commands(
                 // A compositor barrier observes pending selection/focus events before the
                 // exact receipt check. A replacement after the check cannot change the object
                 // carried by the receive request.
-                let result = end
-                    .checked_duration_since(Instant::now())
-                    .ok_or_else(|| ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()))
-                    .and_then(|wait| sync_bounded(queue, state, display, wait, stop, None).map_err(ReadError::Failed))
-                    .and_then(|()| {
-                        state.publish_offer();
-                        if state.generation != generation || state.published_identity.is_none() {
-                            return Ok(OfferRead::Changed);
-                        }
-                        read_captured_offer(queue, state, display, &mime, limit, end, stop).map(OfferRead::Current)
-                    });
+                let result = validate_receipt(queue, state, display, generation, end, stop).and_then(|current| {
+                    if !current {
+                        return Ok(OfferRead::Changed);
+                    }
+                    read_captured_offer(queue, state, display, &mime, limit, end, stop).map(OfferRead::Current)
+                });
                 let _ = reply.send(result);
+            }
+            Command::ValidateOffer { generation, end, reply } => {
+                let _ = reply.send(validate_receipt(queue, state, display, generation, end, stop));
             }
             Command::Write { offer, deadline, reply } => {
                 if Instant::now() >= deadline {
@@ -815,6 +820,21 @@ fn handle_commands(
         }
     }
     true
+}
+
+fn validate_receipt(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    generation: u64,
+    end: Instant,
+    stop: &AtomicBool,
+) -> Result<bool, ReadError> {
+    let wait =
+        end.checked_duration_since(Instant::now()).ok_or_else(|| ReadError::Failed("timed out checking Wayland clipboard offer".to_owned()))?;
+    sync_bounded(queue, state, display, wait, stop, None).map_err(ReadError::Failed)?;
+    state.publish_offer();
+    Ok(state.generation == generation && state.published_identity.is_some())
 }
 
 fn check_owns(
@@ -934,18 +954,24 @@ fn read_captured_offer(
 ) -> Result<Option<Vec<u8>>, ReadError> {
     let Some((seat, _)) = state.published_identity.as_ref() else { return Ok(None) };
     if !state.data_control.tracks(*seat) {
-        return read_offer(queue, state, display, mime, limit, end, stop);
+        let target = state.seats.get(seat).and_then(|seat| seat.selection.as_ref()).and_then(|offer| offered_mime(&offer.mimes, mime));
+        let Some(target) = target.map(str::to_owned) else { return Ok(None) };
+        return read_offer(queue, state, display, &target, limit, end, stop);
     }
     let Some((offer, formats)) = state.data_control.selection(*seat) else { return Ok(None) };
-    let Some(target) = formats
-        .iter()
-        .find(|format| format.as_str() == mime)
-        .or_else(|| (formats.len() < MAX_OFFER_MIMES).then(|| formats.iter().find(|format| format.eq_ignore_ascii_case(mime))).flatten())
-    else {
-        return Ok(None);
-    };
-    let (offer, target) = (offer.clone(), target.clone());
+    let Some(target) = offered_mime(formats, mime) else { return Ok(None) };
+    let (offer, target) = (offer.clone(), target.to_owned());
     receive_offer(queue, state, display, limit, end, stop, |fd| offer.receive(target, fd))
+}
+
+/// Resolve the protocol's advertised spelling, preferring exact matches. A full format list may
+/// have lost an exact match past the cap, so it only authorizes exact matches.
+fn offered_mime<'a>(formats: &'a [String], mime: &str) -> Option<&'a str> {
+    let mut names = formats.iter().map(String::as_str);
+    names
+        .clone()
+        .find(|name| *name == mime)
+        .or_else(|| if formats.len() < MAX_OFFER_MIMES { names.find(|name| name.eq_ignore_ascii_case(mime)) } else { None })
 }
 
 fn receive_offer(
@@ -2228,9 +2254,10 @@ mod tests {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         let (done, destroyed) = mpsc::channel();
         let mime = "text/uri-list";
+        let advertised = "TEXT/URI-LIST";
         let original = b"file:///original.mov".to_vec();
         let replacement = b"file:///replacement.mov".to_vec();
-        let items = vec![(mime.to_owned(), original.clone())];
+        let items = vec![(advertised.to_owned(), original.clone())];
         let shared = server::Shared { offer_destroyed: Some(done), data_control_offer: data_control.then(|| items.clone()), ..Default::default() };
         if !data_control {
             *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = items;
@@ -2240,9 +2267,11 @@ mod tests {
         let clip = WaylandClipboard::start("test-offer-receipt", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
 
         let receipt = clip.snapshot_offer().expect("focused external offer");
+        let original_valid = clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
         let original_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
-        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(mime.to_owned(), replacement.clone())]);
+        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(advertised.to_owned(), replacement.clone())]);
         let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let stale_valid = clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
         let stale_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
         // The stale read's roundtrip has also drained the replacement event and published its identity.
         let replacement_read = clip.snapshot_offer().map(|receipt| clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT));
@@ -2251,6 +2280,8 @@ mod tests {
         server_thread.join().unwrap();
 
         replaced.expect("the client must have processed the external selection");
+        assert_eq!(original_valid, Ok(true));
+        assert_eq!(stale_valid, Ok(false));
         assert_eq!(original_read, Ok(OfferRead::Current(Some(original))));
         assert_eq!(stale_read, Ok(OfferRead::Changed));
         assert_eq!(replacement_read, Some(Ok(OfferRead::Current(Some(replacement)))));

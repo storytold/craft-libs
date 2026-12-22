@@ -279,6 +279,7 @@ impl State {
         let Ok(handle) = display.display_handle() else { return };
         let RawDisplayHandle::Wayland(raw) = handle.as_raw() else { return };
         self.on_wayland = true;
+        self.receipt_tracker = None;
         let ptr = raw.display.as_ptr() as usize;
         let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = slot.as_ref().and_then(Weak::upgrade)
@@ -307,7 +308,7 @@ impl State {
         if self.on_wayland {
             return;
         }
-        if self.receipt_tracker.is_none() && std::env::var_os("DISPLAY").is_some() {
+        if self.receipt_tracker.as_ref().is_none_or(|tracker| !tracker.is_running()) && std::env::var_os("DISPLAY").is_some() {
             self.receipt_tracker = x11_receipt::ReceiptTracker::start().map(Arc::new);
         }
     }
@@ -350,6 +351,8 @@ impl State {
 
     #[cfg(target_os = "linux")]
     pub(super) fn attach_wayland_client(&mut self, wl: Arc<WaylandClipboard>) {
+        self.on_wayland = true;
+        self.receipt_tracker = None;
         self.wayland = Some(wl);
     }
 
@@ -387,9 +390,11 @@ impl WaylandOffer {
     pub(in crate::clipboard) fn read_paste(&self, text_limit: u64, file_limit: usize) -> Result<SystemPaste, ClipboardError> {
         let end = Instant::now() + x11::PIECES_WAIT;
         let mut text = None;
-        for mime in &TEXT_ALIASES[..2] {
-            if let Some(bytes) = self.read(mime, text_limit, end)? {
-                text = Some(decode_clipboard_text(bytes)?);
+        for mime in TEXT_ALIASES {
+            if let Some(bytes) = self.read(mime, text_limit, end)?
+                && let Some(decoded) = decode_clipboard_text(bytes, false, text_limit)?
+            {
+                text = Some(decoded);
                 break;
             }
         }
@@ -413,7 +418,12 @@ impl WaylandOffer {
             |_| self.read(GNOME_COPIED_FILES, FILE_LIST_BYTES, end),
             |_| {
                 let key = self.read(PORTAL_FILE_TRANSFER, MAX_PORTAL_KEY_BYTES, end)?.as_deref().and_then(parse_portal_key);
-                key.as_deref().map(|key| portal_retrieve_files(key, limit)).transpose()
+                let Some(key) = key else { return Ok(None) };
+                let paths = portal_retrieve_files(&key, limit);
+                if !self.client.validate_offer(&self.receipt, end).map_err(|error| wayland_read_error(error, MAX_PORTAL_KEY_BYTES))? {
+                    return Err(ClipboardError::Changed);
+                }
+                paths.map(Some)
             },
         )?;
         bounded_files(files, limit)
@@ -441,8 +451,9 @@ pub(in crate::clipboard) fn read_x11_paste(
         for mime in ["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"] {
             if let Some(target) = x11_target(&formats, cut, mime)
                 && let Some(bytes) = state.read_content(target, text_limit)?
+                && let Some(decoded) = decode_clipboard_text(bytes, mime == "STRING", text_limit)?
             {
-                text = Some(if mime == "STRING" { bytes.into_iter().map(char::from).collect() } else { decode_clipboard_text(bytes)? });
+                text = Some(decoded);
                 break;
             }
         }
@@ -454,6 +465,10 @@ pub(in crate::clipboard) fn read_x11_paste(
 
 fn with_x11_offer<T>(state: &mut State, offer: &X11Offer, read: impl FnOnce(&mut State) -> Result<T, ClipboardError>) -> Result<T, ClipboardError> {
     let end = Instant::now() + x11::PIECES_WAIT;
+    #[cfg(target_os = "linux")]
+    if state.on_wayland {
+        return Err(ClipboardError::Changed);
+    }
     if !offer.client.validate(&offer.receipt, end) {
         return Err(ClipboardError::Changed);
     }
@@ -485,8 +500,25 @@ fn bounded_files(files: Option<Vec<PathBuf>>, limit: usize) -> Result<Option<Vec
     Ok(files)
 }
 
-fn decode_clipboard_text(bytes: Vec<u8>) -> Result<String, ClipboardError> {
-    String::from_utf8(bytes).map_err(|error| ClipboardError::Other(error.to_string()))
+fn decode_clipboard_text(bytes: Vec<u8>, latin1: bool, limit: u64) -> Result<Option<String>, ClipboardError> {
+    let text = if latin1 {
+        bytes.into_iter().map(char::from).collect()
+    } else {
+        let Ok(text) = String::from_utf8(bytes) else { return Ok(None) };
+        text
+    };
+    if text.len() as u64 > limit {
+        return Err(ClipboardError::TooLarge { limit });
+    }
+    Ok(Some(text))
+}
+
+#[cfg(test)]
+#[test]
+fn captured_text_rejects_invalid_utf8_and_counts_decoded_latin1_bytes() {
+    assert!(decode_clipboard_text(vec![0xff], false, 1).unwrap().is_none());
+    assert_eq!(decode_clipboard_text(vec![0xe9], true, 2).unwrap().as_deref(), Some("é"));
+    assert!(matches!(decode_clipboard_text(vec![0xe9], true, 1), Err(ClipboardError::TooLarge { limit: 1 })));
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.

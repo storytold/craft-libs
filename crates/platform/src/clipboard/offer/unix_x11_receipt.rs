@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection as _;
@@ -33,6 +34,7 @@ struct Barrier {
 pub(super) struct ReceiptTracker {
     state: Arc<AtomicUsize>,
     barriers: mpsc::SyncSender<Barrier>,
+    worker: JoinHandle<()>,
 }
 
 impl ReceiptTracker {
@@ -40,14 +42,19 @@ impl ReceiptTracker {
         let state = Arc::new(AtomicUsize::new(0));
         let worker_state = Arc::clone(&state);
         let (barriers, pending) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("craft-x11-clipboard-receipt".into())
             .spawn(move || {
                 observe(&worker_state, &pending);
                 worker_state.store(0, Ordering::Release);
             })
             .ok()?;
-        Some(Self { state, barriers })
+        Some(Self { state, barriers, worker })
+    }
+
+    /// A running worker can still be initializing and have no observable generation.
+    pub(super) fn is_running(&self) -> bool {
+        !self.worker.is_finished()
     }
 
     pub(super) fn snapshot(&self) -> Option<Receipt> {

@@ -428,6 +428,7 @@ const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 impl SystemClipboard {
     /// Starts tracking offers on platforms that deliver clipboard changes to a worker.
     /// Call when installing paste support, so capturing an offer later performs no I/O.
+    /// Calling again replaces an X11 observer whose worker stopped.
     pub fn track_offers(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.offer.track_x11_offers();
