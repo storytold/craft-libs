@@ -615,12 +615,14 @@ fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops()
     let color = |t: f32| InkColor::Tints(spots.iter().take(9).map(|id| (*id, t)).collect());
     let geometry =
         GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
-    // A gradient of nine spots with magenta at 50% over it, and with all the spots under it. The
-    // first page's picture is separated and converts pixel by pixel.
+    // A gradient of nine spots, with all the spots under it on the second page. The first page's
+    // picture is separated and converts pixel by pixel. The magenta over it makes it a picture and
+    // overprints, so it leaves the cyan as it is.
     let pages = [0, 36].map(|under| {
-        let mut items: Vec<Item> = (0..under).map(|i| fill(all(), solid(&inks, 4 + i, 1.0), false)).collect();
+        // They overprint, so the picture's items keep all of them.
+        let mut items: Vec<Item> = (0..under).map(|i| fill(all(), solid(&inks, 4 + i, 1.0), true)).collect();
         items.push(fill(all(), Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.9))], geometry: geometry.clone() }, false));
-        items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), false)]));
+        items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), true)]));
         items
     });
     let (out, _) = listed(&drawn(&inks, &pages), limited(), PdfVersion::Pdf14);
