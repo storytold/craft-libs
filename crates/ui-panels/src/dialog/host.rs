@@ -1161,16 +1161,17 @@ impl DialogHost {
     }
 
     fn open_with_parent(&mut self, dialog: Box<dyn AnyStackDialog>, parent: Option<DialogId>) -> DialogId {
-        let (type_id, instance) = (dialog.result_type(), dialog.instance());
+        let (type_id, instance, id) = (dialog.result_type(), dialog.instance(), dialog.id());
         self.results.retain(|stored| stored.type_id != type_id || stored.instance != instance);
+        let mut took_over = false;
         if let Some(at) = self.open.iter().position(|open| open.result_type() == type_id && open.instance() == instance) {
             let (mut old, shown) = self.remove_at(at);
             let result = old.cancelled();
             self.store_result(&mut old, result);
+            took_over = shown && old.id() == id;
             self.replaced.push((old, shown));
             self.cancel_orphans(None);
         }
-        let id = dialog.id();
         self.opens += 1;
         // The child belongs to the opening of `parent` that the by-id calls reach, the one `run` shows.
         let parent = parent.map(|parent| (parent, self.position_by_id(parent).map(|at| self.open[at].serial)));
@@ -1181,7 +1182,11 @@ impl DialogHost {
                 child.parent = Some((id, Some(self.opens)));
             }
         }
+        // `run` shows the first dialog of an id. One that replaces it shows in its place, and the others of the id go
+        // on waiting behind it.
+        let waiting: Vec<OpenedDialog> = if took_over { self.open.extract_if(.., |open| open.id() == id).collect() } else { Vec::new() };
         self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent });
+        self.open.extend(waiting);
         self.sync_stack();
         id
     }
