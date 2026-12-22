@@ -231,6 +231,21 @@ fn a_full_inherited_list_and_the_stops_added_to_it_come_back_whole() {
 }
 
 #[test]
+fn a_cleared_stop_leaves_the_others_in_place_in_an_indented_document() {
+    // The stops are measured from the indent, which only the document's defaults give.
+    let [first, second] = [45.0, 90.0].map(|pos| TabStop { pos, align: TabAlign::Left, leader: TabLeader::None });
+    let clear = TabStop { align: TabAlign::Clear, ..first };
+    let mut d = styled(&[("Two", "Normal", vec![first, second])], &[("Two", vec![clear])], None);
+    d.settings.odf = Some(craft_wordmodel::OdfLayout { tabs_from_indent: true });
+    std::sync::Arc::make_mut(&mut d.styles).default_para.indent_left = Some(18.0);
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        assert_eq!(resolved(&d), [[second]]);
+        assert!(tabs(&d).contains(&second), "a stop that the file lists for the paragraph is its own");
+    }
+}
+
+#[test]
 fn hostile_tab_stops_are_bounded() {
     let many: String = (0..5000).map(|i| format!(r#"<style:tab-stop style:position="{i}pt"/>"#)).collect();
     let xml = format!(

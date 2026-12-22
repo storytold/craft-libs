@@ -1802,8 +1802,9 @@ impl Styles {
         let break_after = own().take(1).any(|(_, s)| s.break_after);
         let hyphenate = chain.iter().find_map(|(_, s)| s.hyphenate);
         // Where LibreOffice measures the tab stops from: the indent the paragraph ends up with,
-        // whichever style in the chain gives it.
-        let tab_origin = chain.iter().find_map(|(_, s)| s.spacing.left).filter(|v| v.is_finite()).unwrap_or(0.0);
+        // whichever style in the chain gives it, else the document's.
+        let left = chain.iter().find_map(|(_, s)| s.spacing.left).or(self.doc_spacing().left);
+        let tab_origin = left.filter(|v| v.is_finite()).unwrap_or(0.0);
         ParaLook {
             kind,
             align,
