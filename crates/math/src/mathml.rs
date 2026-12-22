@@ -693,9 +693,10 @@ fn elem(e: &El, depth: usize, budget: &mut usize) -> Arg {
             match mark {
                 Some('\u{203E}' | '¯' | '‾') if upper => vec![MNode::Bar { top: true, e: base }],
                 Some('_' | '\u{203E}' | '¯') if !upper => vec![MNode::Bar { top: false, e: base }],
-                Some(c @ ('⏞' | '⏟' | '⏜' | '⏝' | '⎴' | '⎵' | '←' | '→' | '↔' | '⇐' | '⇒' | '⇔')) if !word(&base) => {
-                    vec![MNode::GroupChr { chr: c, top: upper, e: base }]
-                }
+                Some(c @ ('⏞' | '⏟' | '⏜' | '⏝' | '⎴' | '⎵')) if !word(&base) => vec![MNode::GroupChr { chr: c, top: upper, e: base }],
+                // An arrow over its base is a vector's (`\vec`, `\overrightarrow`). Any other
+                // arrow is a limit: the linear format has no grouping form for one, and would put
+                // it before the base as an operator.
                 Some(c) if upper && combining_accent(c).is_some() => vec![MNode::Acc { chr: combining_accent(c).unwrap_or(c), e: base }],
                 _ => vec![MNode::Lim { upper, e: base, lim: if upper { over } else { under } }],
             }
@@ -951,6 +952,24 @@ mod tests {
         // Hostile nesting is bounded.
         let deep = format!("<math>{}<mi>x</mi>{}</math>", "<mrow>".repeat(5000), "</mrow>".repeat(5000));
         assert!(pasted(&deep).len() <= 1);
+    }
+
+    /// The arrow of a vector was read as an operator before it: "→v".
+    #[test]
+    fn an_arrow_over_a_letter_is_a_vector_accent() {
+        for (html, want) in [
+            // MathJax and Wikipedia, pandoc, and KaTeX with the combining arrow.
+            ("<math><mover><mi>v</mi><mo stretchy='false'>→</mo></mover></math>", "v\u{20D7}"),
+            ("<math><mover><mi>v</mi><mo accent='true'>→</mo></mover></math>", "v\u{20D7}"),
+            ("<math><mover accent='true'><mi>v</mi><mo>\u{20D7}</mo></mover></math>", "v\u{20D7}"),
+            ("<math><mover><mi>v</mi><mo>↔</mo></mover></math>", "v\u{20E1}"),
+            // Any other arrow stays over or under its base, and text over an arrow over the arrow.
+            ("<math><mover><mi>v</mi><mo>⇒</mo></mover></math>", "v┴⇒"),
+            ("<math><munder><mi>v</mi><mo>→</mo></munder></math>", "v┬→"),
+            ("<math><mover><mo>→</mo><mi>f</mi></mover></math>", "→┴f"),
+        ] {
+            assert_eq!(pasted(html).first().map(|g| g.0.as_str()), Some(want), "{html}");
+        }
     }
 
     #[test]

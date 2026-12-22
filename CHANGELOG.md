@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-math: vector arrows in MathML
+
+- Import: an arrow over its base (`\vec{v}`, `\overrightarrow{AB}` as MathJax, KaTeX, Wikipedia and pandoc write them) is a vector accent. It was read as an operator before the base ("→v"). Other arrows over or under a base stay there.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
