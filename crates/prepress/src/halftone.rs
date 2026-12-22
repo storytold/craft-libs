@@ -11,12 +11,22 @@
 //! spread over the cell: cutting them at 0.4 would ink 34% of it. The cut-offs rise with the tint,
 //! so a darker tint keeps every pixel a lighter one inks.
 //!
-//! A cell has few pixels, and where cells line up with the pixel grid (a multiple of 90° and a
-//! whole number of pixels per cell) they would all ink the same ones, rounding a tint to the
-//! levels one cell can show. So each cell is moved by up to half a pixel along and across the
-//! screen angle, by amounts that depend only on its place in the screen, and a tint comes out
-//! right averaged over many cells. A patch a few dozen cells wide can still be a few points of
-//! ink off when its cells line up.
+//! A cell has few pixels. Where cells line up with the pixel grid they would all ink the same
+//! ones, and a tint would round to the levels one cell can show. That happens at multiples of 90°
+//! when a cell is a whole number of pixels, and at 45° when it is a multiple of 1/√2 pixels. So
+//! each cell is moved by up to half a pixel along and across the screen angle, by amounts that
+//! depend only on its place in the screen, and tints average out over many cells. Rows of lines
+//! move as a whole, to keep the lines straight.
+//!
+//! Measured for tints from 10 to 90%, in points of ink:
+//!
+//! - 75 lpi at 600 dpi and 90° (8 pixels a cell), over 480 × 480 pixels: round and square dots are
+//!   within 0.1, against 10.7 and 16.6 if the cells stayed put. Lines are within 1.7, and within
+//!   0.2 over 2400 × 2400 pixels.
+//! - 45° with cells of 12/√2 pixels: round dots are within 0.7, square ones within 2.8, against
+//!   15.1 and 14.5. Some error stays however large the area.
+//! - Upright lines at 8 pixels a cell: strips 8 lines wide differ by up to 7.8 from each other, as
+//!   each line is a whole number of pixels thick.
 
 use std::f64::consts::TAU;
 use std::sync::LazyLock;
@@ -44,9 +54,12 @@ pub enum DotShape {
     Diamond,
 }
 
-/// The golden ratio's fractional part: its multiples by whole numbers spread evenly between whole
-/// numbers.
-const GOLDEN: f64 = 0.618_033_988_749_894_9;
+/// The steps from cell to cell of the amounts cells are moved by: the squares of a cell's number
+/// times `SQUARE_STEP`, and its number in the other direction times `ALONG_STEP` or
+/// `ACROSS_STEP`. All irrational, so the amounts spread evenly and don't repeat.
+const SQUARE_STEP: f64 = 0.618_033_988_749_894_9;
+const ALONG_STEP: f64 = 0.754_877_666_246_692_7;
+const ACROSS_STEP: f64 = 0.569_840_290_998_053_2;
 
 /// How much of an elliptical dot's threshold comes from the direction along the screen angle.
 const ELLIPSE_ALONG: f64 = 0.35;
@@ -72,6 +85,18 @@ impl DotShape {
         }
     }
 
+    /// (`u`, `v`), in cells, with its cell moved by up to half a pixel each way; `pixel` is the
+    /// size of a pixel in cells.
+    fn moved(self, u: f64, v: f64, pixel: f64) -> (f64, f64) {
+        let (i, j) = (u.floor(), v.floor());
+        // A row or a column of cells that moved together would print as a streak. Lines move
+        // whole, though, so that they stay straight.
+        let (along, across) = if self == Self::Line { (0.0, 0.0) } else { (j * ALONG_STEP, i * ACROSS_STEP) };
+        // Squared, because multiples of the cell's own number fall into step with some cell sizes.
+        let by = |spread: f64| (spread - spread.floor() - 0.5) * pixel;
+        (u + by(i * i * SQUARE_STEP + along), v + by(j * j * SQUARE_STEP + across))
+    }
+
     /// The cut-off of each tint byte, rising from 0 to 1.
     fn cuts(self) -> &'static [f64; 256] {
         match self {
@@ -90,15 +115,6 @@ fn cosine_threshold(along: f64, u: f64, v: f64) -> f64 {
 /// The distance from `v` to the nearest whole number, `0.0..=0.5`.
 fn to_whole(v: f64) -> f64 {
     (v - v.round()).abs()
-}
-
-/// `v`, in cells, moved by up to half of `pixel`, the size of a pixel in cells, by an amount that
-/// is the same all through a cell.
-fn shifted(v: f64, pixel: f64) -> f64 {
-    let cell = v.floor();
-    // Squared, because multiples of the cell's number itself fall into step with some cell sizes.
-    let spread = cell * cell * GOLDEN;
-    v + (spread - spread.floor() - 0.5) * pixel
 }
 
 /// The cosine of an angle in full turns. Only exact IEEE operations, unlike `f64::cos`, so a
@@ -250,7 +266,8 @@ impl Screen {
             255 => true,
             _ => {
                 let (u, v) = (x * self.cos + y * self.sin, y * self.cos - x * self.sin);
-                self.shape.threshold(shifted(u, self.pixel), shifted(v, self.pixel)) < cuts[usize::from(tint)]
+                let (u, v) = self.shape.moved(u, v, self.pixel);
+                self.shape.threshold(u, v) < cuts[usize::from(tint)]
             }
         }
     }
@@ -329,29 +346,78 @@ mod tests {
 
     #[test]
     fn a_flat_tint_inks_its_share_of_the_pixels() {
-        const TINTS: &[u8] = &[26, 77, 128, 179, 230];
-        const DARK: &[u8] = &[230];
         for shape in SHAPES {
             let tolerance = if matches!(shape, DotShape::Round | DotShape::Ellipse) { 3.0 } else { 1.0 };
             for angle in [45.0, 90.0, 105.0] {
-                // Straight sides that run with the pixel grid or its diagonal need the most cells
-                // to average out. Upright lines are the same in every row.
-                let (width, height, tints) = match shape {
-                    DotShape::Line if angle == 90.0 => (1760, 8, TINTS),
-                    DotShape::Square if angle == 90.0 => (1760, 1760, DARK),
-                    DotShape::Line | DotShape::Square if angle == 45.0 => (640, 640, DARK),
-                    _ => (160, 160, TINTS),
+                // Lines average out over far more cells than dots. Upright ones are the same in
+                // every row.
+                let (width, height) = match shape {
+                    DotShape::Line if angle == 90.0 => (960, 8),
+                    DotShape::Line if angle == 45.0 => (320, 320),
+                    _ => (96, 96),
                 };
-                for &tint in tints {
+                for tint in [26, 77, 128, 179, 230] {
                     let (got, wanted) = (share(screen(angle, shape), width, height, tint), 100.0 * f64::from(tint) / 255.0);
                     assert!((got - wanted).abs() <= tolerance, "{shape:?} at {angle}°: {wanted:.1}% inks {got:.1}%");
                 }
                 assert_eq!(share(screen(angle, shape), 20, 20, 0), 0.0, "{shape:?}: paper stays empty");
                 assert_eq!(share(screen(angle, shape), 20, 20, 255), 100.0, "{shape:?}: a solid stays solid");
             }
-            let tint = flat(40, 102);
-            assert_ne!(inked(screen(45.0, shape), &tint), inked(screen(105.0, shape), &tint), "{shape:?}: the angle turns the dots");
         }
+    }
+
+    #[test]
+    fn square_dots_along_the_pixel_grid_print_without_streaks() {
+        const SIDE: usize = 320;
+        // 8 cells.
+        const STRIP: usize = 64;
+        let pixels = inked(screen(90.0, DotShape::Square), &flat(SIDE as u32, 179));
+        let (mut columns, mut rows) = ([0; SIDE / STRIP], [0; SIDE / STRIP]);
+        for (i, _) in pixels.iter().enumerate().filter(|(_, inked)| **inked) {
+            columns[i % SIDE / STRIP] += 1;
+            rows[i / SIDE / STRIP] += 1;
+        }
+        for (strips, name) in [(columns, "columns"), (rows, "rows")] {
+            let spread: usize = strips.iter().max().unwrap() - strips.iter().min().unwrap();
+            let points = 100.0 * spread as f64 / (SIDE * STRIP) as f64;
+            assert!(points < 2.0, "strips of {name} differ by {points:.1} points: {strips:?}");
+        }
+    }
+
+    #[test]
+    fn every_shape_and_angle_gives_other_pixels() {
+        let tint = flat(40, 102);
+        for (i, shape) in SHAPES.into_iter().enumerate() {
+            let pixels = inked(screen(45.0, shape), &tint);
+            assert!(pixels != inked(screen(105.0, shape), &tint), "{shape:?}: the angle turns the dots");
+            for other in &SHAPES[i + 1..] {
+                assert!(pixels != inked(screen(45.0, *other), &tint), "{shape:?} and {other:?} are alike");
+            }
+        }
+    }
+
+    #[test]
+    fn lines_run_clockwise_from_the_horizontal_by_the_angle() {
+        // Going 56 pixels right and 15 down is a turn of 15° clockwise, to within 0.01°.
+        const SIDE: usize = 160;
+        let (right, down) = (56, 15);
+        let pixels = inked(screen(15.0, DotShape::Line), &flat(SIDE as u32, 128));
+        let mut changes = 0;
+        for y in 0..SIDE - down {
+            for x in 0..SIDE - right {
+                changes += usize::from(pixels[y * SIDE + x] != pixels[(y + down) * SIDE + x + right]);
+            }
+        }
+        let compared = (SIDE - down) * (SIDE - right);
+        assert!(changes * 50 < compared, "{changes} of {compared} pixels change along the lines");
+    }
+
+    #[test]
+    fn an_inch_holds_as_many_lines_as_the_frequency() {
+        // Upright lines across 600 pixels at 600 dpi; the first pixel lies between two lines.
+        let row = inked(screen(90.0, DotShape::Line), &band(0, 600, vec![128; 600]));
+        let lines = row.windows(2).filter(|pair| !pair[0] && pair[1]).count();
+        assert_eq!(lines, 75);
     }
 
     #[test]

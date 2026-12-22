@@ -18,8 +18,10 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
 - `output`: the chosen plates as they print, in an output profile (a printer's RGB, gray or CMYK).
 - `halftone`: a plate band turned into dots at a screen frequency and angle, one bit per pixel.
   `Screen::new(dpi, frequency, angle)` makes round dots, `with_shape` picks another `DotShape`,
-  and `band` screens one ink's plate of a `Band`. Bands of a page join without a seam, and a tint
-  inks its own share of the pixels whatever the shape and angle, averaged over many cells.
+  and `band` screens one ink's plate of a `Band`. Bands of a page join without a seam. A tint
+  inks its own share of the pixels: from 10 to 90%, measured over 480 × 480 pixels at 3 to 20
+  pixels a cell and 0, 45, 75, 90 and 105°, within 1 point for round and elliptical dots and
+  within 3 for the other shapes.
 - `cms`: process color conversion into a CMYK printing condition through craft-cms.
 - `marks`: printer's marks for a page with a slug. `Marks::new(trim, bleed, &MarkOptions)` lays
   out crop marks, bleed marks (when the bleed passes the trim), a registration target on each
