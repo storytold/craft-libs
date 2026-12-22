@@ -760,7 +760,8 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
-    /// The grid the lane's clip drags land on, in place of the view's frames ([`TimelineModel::edit_grid`]).
+    /// The grid the lane's clip drags and its Razor cuts without Shift land on, in place of the view's frames
+    /// ([`TimelineModel::edit_grid`]).
     ///
     /// [`TimelineModel::edit_grid`]: crate::TimelineModel::edit_grid
     #[prop(optional)]

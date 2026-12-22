@@ -431,7 +431,9 @@ pub struct TimelineRuler<'a> {
     look: RulerLook,
     /// The earliest and latest times a scrub proposes for the playhead, both included: a host that keeps its playhead
     /// inside a span (a monitor's clip, which stops on its last frame) gets no time it would change, so a scrub that
-    /// reaches past an end stops there and still follows the pointer back. `None` proposes any time.
+    /// reaches past an end stops there and still follows the pointer back. The ruler proposes a limit as it is given, also
+    /// between two frames, so both must be times the host's playhead can stand on: whole frames for a playhead that only
+    /// stands on frames. `None` proposes any time.
     #[prop]
     scrub_limits: Option<(Tick, Tick)>,
     work: Option<DragEvent<TimeRange>>,

@@ -385,9 +385,9 @@ pub trait TimelineModel {
         Vec::new()
     }
 
-    /// The grid the clips of `track` land on when they are dragged, when that is not the view's frames: an audio track
-    /// edited in audio time units gives its sample rate, so its clips move and trim between frames. `None`, the
-    /// default, keeps the frames.
+    /// The grid the clips of `track` land on when they are dragged, and a Razor cut without Shift, when that is not the
+    /// view's frames: an audio track edited in audio time units gives its sample rate, so its clips move, trim and are cut
+    /// between frames. `None`, the default, keeps the frames.
     fn edit_grid(&self, track: TrackId) -> Option<FrameRate> {
         let _ = track;
         None
