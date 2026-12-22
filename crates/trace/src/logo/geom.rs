@@ -504,6 +504,19 @@ mod tests {
     }
 
     #[test]
+    fn corner_at_the_exact_seam_spacing_is_removed() {
+        let points: Vec<_> = (0..12)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::TAU / 12.0;
+                let radius = if i % 5 == 0 { 20.0 } else { 10.0 };
+                Point::new(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        // Peaks 0, 5 and 10 pass the linear spacing rule. Across the closed seam, 10 is exactly two samples from 0.
+        assert_eq!(find_corners(&points, 2, 25.0), vec![0, 5]);
+    }
+
+    #[test]
     fn line_and_circle_fits_recover_their_shapes() {
         let line: Vec<Point> = (0..50).map(|i| Point::new(i as f64, 2.0 * i as f64 + 1.0)).collect();
         let l = line_fit(&line).expect("line");
