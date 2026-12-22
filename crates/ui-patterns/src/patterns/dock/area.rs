@@ -3647,6 +3647,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let area_dock = std::mem::replace(&mut self.dock, dock);
             let drawn = self.report.sources.len();
             let first_group = self.report.shown.len();
+            let first_action = self.report.actions.len();
             let shown = group.show_group(ui, |ui, body| {
                 for (command, state) in states.iter().cloned() {
                     body.publish(command, state);
@@ -3743,14 +3744,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // A fit records the shown size of an in-app window at rest when it shows every panel it holds and every
             // panel may move.
             let at_rest = output.placed.is_none() && !output.moving && began.is_none() && continued.is_none();
-            // Focus can temporarily change the shown host tab. Only persist a fit once the
-            // workspace owns that selection and the window is at rest.
-            let focus_changes_tab = scene.focus.is_some_and(|focus| {
+            // Record the fit with the selection that it was measured for. A click can override
+            // the host's focus request for this pass.
+            let transient_focus = scene.focus.is_some_and(|focus| {
                 window.column.groups.iter().any(|group| group.panels.contains(focus) && group.active_panel() != Some(focus))
+                    && !self.report.actions[first_action..].iter().any(|action| matches!(action, Action::Activate { panel, .. } if panel == focus))
             });
             let fitted = shape.fitted.filter(|_| {
                 at_rest
-                    && !focus_changes_tab
+                    && !transient_focus
                     && opening.spec.is_none()
                     && scene
                         .unpruned
