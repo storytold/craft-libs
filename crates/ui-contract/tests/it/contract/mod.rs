@@ -6,6 +6,7 @@ pub(crate) mod ghost;
 pub(crate) mod hit_order;
 pub(crate) mod hovered_hint;
 pub(crate) mod inspect_region;
+pub(crate) mod kept_leaf;
 pub(crate) mod level;
 pub(crate) mod live_room;
 pub(crate) mod memo_in_view;
