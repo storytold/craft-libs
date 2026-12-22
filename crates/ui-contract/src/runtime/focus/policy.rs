@@ -29,6 +29,11 @@ pub enum Initial {
     /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
     /// group it shows does not take the focus.
     Control,
+    /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
+    /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
+    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
+    /// restoring scope gives the focus back to.
+    KeyboardControl,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.
@@ -247,6 +252,10 @@ pub enum KeepKeys {
     InlineArrows,
     /// All four arrows.
     BlockArrows,
+    /// Plain Tab and all four arrows.
+    TabAndBlockArrows,
+    /// Up and Down; a surrounding roving group still takes Left and Right.
+    VerticalArrows,
 }
 
 impl KeepKeys {
@@ -255,10 +264,29 @@ impl KeepKeys {
     pub(crate) fn keeps_arrow(self, mv: craft_behavior::NavMove) -> bool {
         use craft_behavior::NavMove;
         match self {
-            KeepKeys::BlockArrows => matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward),
+            KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows => {
+                matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward)
+            }
+            KeepKeys::VerticalArrows => matches!(mv, NavMove::Up | NavMove::Down),
             KeepKeys::InlineArrows => matches!(mv, NavMove::Back | NavMove::Forward),
             KeepKeys::None | KeepKeys::Tab => false,
         }
+    }
+
+    /// Whether a focused component with these keys keeps plain Tab from the focus order.
+    pub(crate) fn keeps_tab(self) -> bool {
+        matches!(self, KeepKeys::Tab | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps all four arrows.
+    pub(crate) fn keeps_block_arrows(self) -> bool {
+        matches!(self, KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps Up and Down: every keep of all four arrows, and
+    /// `VerticalArrows`.
+    pub(crate) fn keeps_vertical_arrows(self) -> bool {
+        self.keeps_block_arrows() || self == KeepKeys::VerticalArrows
     }
 }
 

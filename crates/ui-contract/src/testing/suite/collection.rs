@@ -83,9 +83,10 @@ fn end_meaning(fixture: &Fixture) -> EndKey {
     crate::runtime::focus::focused_rec(fixture.ctx()).map_or(EndKey::LastItem, |rec| rec.stop.keys.end)
 }
 
-/// Whether the focused stop leaves the arrows to the component around the collection (`ItemKeys::Owner`).
+/// Whether the focused stop's arrows move no lead: it leaves them to the component around the collection
+/// (`ItemKeys::Owner`) or to a cursor of its own (`ItemKeys::Cursor`).
 fn owner_arrows(fixture: &Fixture) -> bool {
-    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.owner_arrows)
+    crate::runtime::focus::focused_rec(fixture.ctx()).is_some_and(|rec| rec.stop.role.owner_arrows || rec.stop.role.cursor_arrows)
 }
 
 /// The row Ctrl+Home goes to, as the focused stop declares it.
@@ -117,7 +118,7 @@ pub(super) fn keys_move_the_lead(subject: &Subject) -> Result<(), String> {
         // Where the second item sits beside the first, the items wrap in rows and Down moves a whole row.
         let wrapped = shown.iter().skip(1).any(|other| (other.rect.min.y - shown[0].rect.min.y).abs() < shown[0].rect.height() / 2.0);
         if owner_arrows(&fixture) {
-            // The arrows reach the owner's commands: they are no moves of the lead.
+            // The arrows reach the owner's commands or the collection's cursor: they are no moves of the lead.
             fixture.key(Key::ArrowDown, Modifiers::NONE);
             fixture.settle();
             expect(&mut fixture, Key::ArrowUp, Modifiers::NONE, first, "Down and Up (the owner's arrows)")?;

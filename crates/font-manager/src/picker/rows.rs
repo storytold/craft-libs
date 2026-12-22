@@ -120,6 +120,22 @@ impl Slot {
         }
     }
 
+    /// Compare a borrowed key while scanning the slots, without copying each row's font names.
+    fn matches_key(&self, key: &SlotKey) -> bool {
+        match (self, key) {
+            (Slot::HostHeading { group, .. }, SlotKey::HostHeading(other)) => group == other,
+            (Slot::Host { group, at, .. }, SlotKey::Host { group: other_group, at: other_at }) => group == other_group && at == other_at,
+            (Slot::Family { row, .. }, SlotKey::Family { family, recent, language_group }) => {
+                &row.family == family && row.recent == *recent && row.language_group == *language_group
+            }
+            (Slot::Style { family, face, .. }, SlotKey::Style { family: other, style }) => family == other && &face.style == style,
+            (Slot::Gap(gap), SlotKey::Gap(other)) => gap == other,
+            (Slot::Heading(heading), SlotKey::Heading(other)) => heading == other,
+            (Slot::Action(at), SlotKey::Action(other)) => at == other,
+            _ => false,
+        }
+    }
+
     /// The family the slot stands for, which the lead rests on. A host row has no catalogue family to preview or
     /// rest on.
     fn family(&self) -> Option<&str> {
@@ -137,7 +153,7 @@ impl Slot {
 }
 
 fn slot_of<'s>(slots: &'s [Slot], key: &SlotKey) -> Option<&'s Slot> {
-    slots.iter().find(|slot| slot.key() == *key)
+    slots.iter().find(|slot| slot.matches_key(key))
 }
 
 /// The list's slots as a collection source: a tree two levels deep. A family row is as high as its sample needs.
@@ -160,7 +176,7 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
     }
 
     fn index_of(&self, key: &SlotKey) -> Option<usize> {
-        self.slots.iter().position(|slot| slot.key() == *key)
+        self.slots.iter().position(|slot| slot.matches_key(key))
     }
 
     fn depth(&self, at: usize) -> usize {
@@ -266,9 +282,9 @@ fn slots(
         }
         slots.extend(dividers(at, recents, grouped, emoji, layout));
         let open = styles.is_none() && !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
-        let (family, shown) = (row.family.clone(), row.shown.clone());
+        let styles_for = open.then(|| (row.family.clone(), row.shown.clone()));
         slots.push(Slot::Family { row, open });
-        if open {
+        if let Some((family, shown)) = styles_for {
             slots.extend(style_faces(catalog, &family).into_iter().map(|face| Slot::Style {
                 family: family.clone(),
                 shown: shown.clone(),
@@ -594,12 +610,10 @@ fn sample_text_select(
     words: &FontPickerWords,
 ) {
     let Some(chosen) = chosen else { return };
-    let entries: Vec<Entry<String>> = texts.iter().map(|text| Entry::new(text.key.to_owned(), text.label.clone())).collect();
-    let mut picked = chosen.key.to_owned();
-    Select::new(words.sample_text.clone(), Bind::bound(&mut picked), &entries).show(ui);
-    if picked != chosen.key {
-        *key = Some(picked);
-    }
+    let entries: Vec<Entry<Option<String>>> = texts.iter().map(|text| Entry::new(Some(text.key.to_owned()), text.label.clone())).collect();
+    // Show the fallback when the stored key is absent or unavailable, without replacing it on open.
+    // Binding the actual key also commits an explicit pick of that fallback.
+    Select::new(words.sample_text.clone(), Bind::bound(key), &entries).unlisted_label(chosen.label.clone()).show(ui);
 }
 
 /// One Appearance choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
@@ -1139,8 +1153,8 @@ fn banner_shown_name(slots: &[Slot], infos: &FamilyInfos, family: &str, language
 /// Reports `family` as rested once per open list: the host fetches a served family on it.
 fn rest<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, family: &str) {
     let typing = cx.memory::<Typing>();
-    if !typing.rested.iter().any(|f| f == family) {
-        typing.rested.push(family.to_owned());
+    if !typing.rested.contains(family) {
+        typing.rested.insert(family.to_owned());
         picker.rested = Some(family.to_owned());
     }
 }
@@ -1247,7 +1261,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let words = cx.words::<FontPickerWords>();
     let (query, drafting, lead, highlight, expanded) = {
         let typing = cx.memory::<Typing>();
-        (typing.draft.clone().unwrap_or_default(), typing.draft.is_some(), typing.lead.clone(), typing.highlight.clone(), typing.expanded.clone())
+        (
+            typing.draft.clone().unwrap_or_default(),
+            typing.draft.is_some(),
+            typing.lead.clone(),
+            typing.highlight.clone(),
+            Arc::clone(&typing.expanded),
+        )
     };
     let mut hide_classes = cx.memory::<Typing>().hide_classes;
     let mut classes_room = cx.memory::<Typing>().classes_room;
@@ -1304,7 +1324,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
     let similar_view = has_filters && !chips && narrowing.similar.is_some();
-    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
+    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { expanded.as_slice() }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -1314,7 +1334,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
-    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, &expanded));
+    let list_size =
+        ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
@@ -1429,7 +1450,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     ));
                 }
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
-                let height = list_size.height(room.y, sample_size.row);
+                // A fitted remembered popup can clip its body before the layout's available room ends.
+                // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
+                let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
+                let height = list_size.height(room_height, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
@@ -1559,9 +1583,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             CollectionEvent::Open(change) => {
                 if let Some(Slot::Family { row, .. }) = slot_of(&slots, &change.key) {
                     let typing = cx.memory::<Typing>();
-                    typing.expanded.retain(|f| *f != row.family);
+                    let expanded = Arc::make_mut(&mut typing.expanded);
+                    expanded.retain(|f| *f != row.family);
                     if change.open {
-                        typing.expanded.push(row.family.clone());
+                        expanded.push(row.family.clone());
                     }
                 }
             }
@@ -1671,6 +1696,39 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             cx.set_draft(None);
         }
         popup.close(cx);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::{FamilyRow, Slot, Slots};
+    use craft_behavior::DisplayOrder;
+
+    #[test]
+    fn matching_family_keys_distinguishes_the_recent_and_language_rows() {
+        let row = |recent, language_group| Slot::Family {
+            row: FamilyRow {
+                family: "Inter".into(),
+                shown: "Inter".into(),
+                starred: false,
+                class: None,
+                format: None,
+                styles: 2,
+                recent,
+                language_group,
+                emoji: false,
+            },
+            open: false,
+        };
+        let rows = [row(true, false), row(false, true), row(false, false), Slot::Action(0)];
+        let slots = Slots { slots: &rows, style_search: false, row: 24.0, opens: true };
+        for (at, slot) in rows.iter().enumerate() {
+            let key = slot.key();
+            assert_eq!(slots.index_of(&key), Some(at));
+            for (other, candidate) in rows.iter().enumerate() {
+                assert_eq!(candidate.matches_key(&key), at == other);
+            }
+        }
     }
 }
 

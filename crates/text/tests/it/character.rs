@@ -27,6 +27,44 @@ fn character_leading_accepts_its_own_display_unit() {
     assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
 }
 
+#[cfg(feature = "font-picker")]
+#[trial]
+fn character_font_source_forwards_the_sample_text_dropdown() {
+    use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
+    use craft_font_manager::picker::{FilterLayout, FontFilters, FontPickerSettings, SampleText};
+    use craft_font_manager::{Catalog, FontEnv};
+    use craft_text::ui::character::FontPickerSource;
+    use craft_ui::contract::{Bind, SaveKey};
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    catalog.add_bytes(include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf").to_vec(), Source::Bundled, &Limits::default()).unwrap();
+    catalog.rescan();
+    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
+    let held = settings.clone();
+    let mut filters = FontFilters::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { family: Some("Inter".into()), size: Some(12.0), ..CharacterValues::default() };
+        let samples = [SampleText::new("hello", "Greeting", "Hello"), SampleText::new("digits", "Digits", "12345")];
+        let mut settings = held.borrow_mut();
+        let source = FontPickerSource::new(&catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(FilterLayout::Chips)
+            .sample_texts(&samples)
+            .remember_popup_size(SaveKey::new("craft_text_tests.character_font_popup"));
+        CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::PROPERTIES).font_picker(source).show(ui);
+    });
+    fixture.window(vec2(1000.0, 800.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let choice = fixture.by_label("Sample Text").expect("the Character family picker offers the sample choice");
+    fixture.click(&choice).settle();
+    let digits = fixture.by_label("Digits").expect("the host's sample text is offered");
+    fixture.click(&digits).settle();
+    assert_eq!(settings.borrow().sample_text.as_deref(), Some("digits"));
+}
+
 /// The leading edits typing `text` into a Leading field shown in picas, with bare numbers read in `bare`.
 fn leading_typed_in_picas(
     bare: Option<craft_ui::runtime::env::UnitKind>,
