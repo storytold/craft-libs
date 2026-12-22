@@ -4,15 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-latex: footnotes go both ways
-
-- `export` writes footnotes and endnotes as `\footnote{…}`; it used to leave them out with no warning. Endnotes become
-  footnotes (plain LaTeX has no endnotes), a note in a table or heading follows it as `\footnotetext`, and a note in
-  a code block is still left out.
-- `import` reads `\footnote{…}` as a note instead of text in parentheses. A footnote inside a note, title or author,
-  `\footnotetext` and `\marginpar` stay in parentheses, so a table or heading note written by `export` reads back
-  as text (#3392).
-
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -1355,6 +1346,15 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-latex: footnotes go both ways
+
+- `export` writes footnotes and endnotes as `\footnote{…}`; it used to leave them out with no warning. Endnotes become
+  footnotes (plain LaTeX has no endnotes), a note in a table or heading follows it as `\footnotetext`, and a note in
+  a code block is still left out.
+- `import` reads `\footnote{…}` as a note instead of text in parentheses. A footnote inside a note, title or author,
+  `\footnotetext` and `\marginpar` stay in parentheses, so a table or heading note written by `export` reads back
+  as text (#3392).
 
 ## v0.1.0 — 2026-10-12
 
