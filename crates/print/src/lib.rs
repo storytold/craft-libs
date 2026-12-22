@@ -640,26 +640,35 @@ fn local_ppd(printer: &str) -> Option<String> {
 /// The driver's job options for a CUPS queue or saved instance, without the ones Craft sets itself
 /// ([`HANDLED_OPTIONS`]). They come from the queue's local PPD or, when that gives none
 /// of them (a remote server's queue, a sandbox that hides `/etc`), from `lpoptions -p NAME -l`, which
-/// lists the choices too. Empty when neither gives any or on other platforms. Reads files and runs
-/// `lpoptions`, so call it when the user asks, not every frame.
+/// lists the choices too. Empty when neither gives any or on other platforms; [`read_printer_options`] tells a queue
+/// without options from one that could not be read. Reads files and runs `lpoptions`, so call it when the user asks, not
+/// every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
+    read_printer_options(printer).unwrap_or_default()
+}
+
+/// [`printer_options`], with an error when the options could not be read: `printer` can't be a queue's name, or the queue
+/// has no readable PPD and `lpoptions` is missing, fails or does not answer in time. An empty list is a queue whose driver
+/// offers no options besides [`HANDLED_OPTIONS`]; `lpoptions` also lists nothing, without failing, for a queue whose driver
+/// it can't read. Other platforms give an empty list.
+pub fn read_printer_options(printer: &str) -> Result<Vec<PrinterOption>, Error> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
-        let Some(queue) = cups::media::catalog_queue(printer) else { return Vec::new() };
+        let Some(queue) = cups::media::catalog_queue(printer) else { return Err(Error::Spool("invalid CUPS destination name".into())) };
         let ppd = cups::media::selected_scheduler().filter(cups::media::system_ppd_directory).and_then(|_| local_ppd(queue));
         let mut command = std::process::Command::new("lpoptions");
         command.args(["-p", printer, "-l"]);
-        let listing = output_within_status(&mut command, QUEUES_LIMIT, &Clock::REAL)
-            .ok()
-            .filter(|(_, status)| status.success())
-            .map(|(bytes, _)| bytes)
-            .unwrap_or_default();
-        cups::options::driver_options(ppd.as_deref(), &String::from_utf8_lossy(&listing))
+        let listing = match output_within_status(&mut command, QUEUES_LIMIT, &Clock::REAL) {
+            Ok((bytes, status)) if status.success() => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok((_, status)) => Err(Error::Spool(format!("lpoptions could not read the printer's options ({status})"))),
+            Err(error) => Err(Error::Spool(format!("lpoptions could not read the printer's options: {error}"))),
+        };
+        cups::options::read_options(ppd.as_deref(), listing)
     }
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
         let _ = printer;
-        Vec::new()
+        Ok(Vec::new())
     }
 }
 

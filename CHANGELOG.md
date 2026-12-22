@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: views and marks in the sheet preview, a settings-only dialog, and more about a CUPS queue
+
+- `PrintSheet` marks what does not fit (`overflow`, with the text "Does not fit the paper"), slug areas (`slugs`) and the
+  band outside the printable area (`hatch_unprintable`), and `announce` reads a change out once.
+- `preview_view` on `PrintDialog` and `HostedPrint` adds a control over the preview's views: Standard, Text (the sheet's
+  `rows`) and Paper (dimensions in the sheet's `dimension_unit`). A click on the drawing shows the next view.
+- `PrintPreview` is public, for a dialog of the app's own. `PrintMode::Settings` shows the sections with OK and Cancel only.
+- `PrintPresets::overridable` lists built-in names a typed name may take, and `define` adds a Define… button.
+- `HostedPrint::focus_field` and `refuse_field` point the user at a refused row. `opens_on_printer` opens the dialog on the
+  printer list, `own_window` shows it in an OS window of its own, `resizable` lets the user resize it, and `set_header`
+  replaces the header rows.
+- `printer_accepts_pdf` and `printer_driver` say whether a CUPS queue takes a PDF, and its driver kind and model.
+  `read_printer_options` is `printer_options` with an error when the options can't be read.
+- A dialog, sheet or preset row that uses none of these is unchanged.
+
+### craft-ui-patterns: focus a parameter row by its key
+
+- `ParamRows::focus_row` moves the focus to the control of the row with a key.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,

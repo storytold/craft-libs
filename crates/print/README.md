@@ -41,6 +41,7 @@ captured output.
   roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
   can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
   from this catalog requires the `lp` transport.
+- **Driver options:** `printer_options` lists them, and `read_printer_options` also says when they could not be read.
 - **PDF on a CUPS queue:** `printer_accepts_pdf` says whether the queue lists `application/pdf` among the formats it
   takes, asked of the scheduler `lpstat -H` names. It is `None` when the queue gives no list, and on other systems.
 - **The driver of a CUPS queue:** `printer_driver` says whether the queue prints through a PPD or is driverless, and the
@@ -355,6 +356,9 @@ printer, preset row, name field or preview. OK answers `PrintFinish::Done` with 
 
 `PrintPreview` is the drawing of a `PrintSheet` by itself, for a dialog of the app's own. `PrintPreviewOutput` reports the
 drag of the image box, the page box in pixels and the view a click asked for.
+
+`opens_on_printer` opens the dialog with the focus on the printer list instead of its first field. `own_window` shows it
+in an OS window of its own where the platform has such windows, and `resizable` lets the user resize it.
 
 `focus_field` moves the focus once to the row with a key, and `field_refusals` (`HostedPrint::refuse_field`) shows why the
 host refuses a row's value under its control, which then reads invalid.

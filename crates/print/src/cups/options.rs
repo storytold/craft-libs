@@ -1,6 +1,7 @@
 //! Driver option discovery, adapted from lordwotton29’s PdfCraft #4703.
 use crate::{
-    HANDLED_OPTIONS, MAX_CHOICES, MAX_OPTIONS, PrinterOption, apply_queue_defaults, is_ppd_keyword, name_label, parse_lpoptions, parse_ppd, ppd_label,
+    Error, HANDLED_OPTIONS, MAX_CHOICES, MAX_OPTIONS, PrinterOption, apply_queue_defaults, is_ppd_keyword, name_label, parse_lpoptions, parse_ppd,
+    ppd_label,
 };
 
 pub(crate) fn driver_options(ppd: Option<&str>, listing: &str) -> Vec<PrinterOption> {
@@ -10,6 +11,15 @@ pub(crate) fn driver_options(ppd: Option<&str>, listing: &str) -> Vec<PrinterOpt
     }
     apply_queue_defaults(&mut options, &parse_lpoptions(listing));
     options
+}
+
+/// [`driver_options`] with the outcome of the listing. A PPD alone answers; without one the listing has to.
+pub(crate) fn read_options(ppd: Option<&str>, listing: Result<String, Error>) -> Result<Vec<PrinterOption>, Error> {
+    match (ppd, listing) {
+        (_, Ok(listing)) => Ok(driver_options(ppd, &listing)),
+        (Some(ppd), Err(_)) => Ok(driver_options(Some(ppd), "")),
+        (None, Err(error)) => Err(error),
+    }
 }
 
 fn listed_option(line: &str) -> Option<PrinterOption> {
@@ -53,6 +63,16 @@ fn listed_option(line: &str) -> Option<PrinterOption> {
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    #[trial]
+    fn a_failed_listing_is_an_error_only_without_a_ppd() {
+        let error = || Error::Spool("lpoptions failed".into());
+        let failed = || Err(error());
+        assert_eq!(read_options(None, failed()), Err(error()), "nothing was read");
+        assert_eq!(read_options(None, Ok(String::new())), Ok(Vec::new()), "a queue without options");
+        let ppd = "*OpenUI *InputSlot/Tray: PickOne\n*DefaultInputSlot: Upper\n*InputSlot Upper/Upper: \"\"\n*CloseUI: *InputSlot\n";
+        assert_eq!(read_options(Some(ppd), failed()).map(|options| options.len()), Ok(1), "the PPD has them");
+    }
 
     #[trial]
     fn client_listing_keeps_instance_media_and_tray_without_a_readable_ppd() {
