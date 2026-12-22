@@ -103,35 +103,59 @@ fn the_label_fills_the_band_above_the_board_and_not_the_board() {
     assert!(!picks(400.0, 1.0, -2.0, -10.0), "left of the board is not on the label");
 }
 
-/// Beside the name there is no name to rename, so a drag right after a click there still moves the board.
-#[trial]
-fn a_drag_right_after_a_click_beside_the_name_moves_the_board() {
+/// Whether a drag from `then` right after a click at `first`, both from the board's corner, moves the board.
+fn moves_after_a_click(first: (f32, f32), then: (f32, f32)) -> bool {
     let mut rig = Rig::new("Board1", 400.0, 1.0, |view| view);
-    let at = rig.at(120.0, -5.0);
+    let at = rig.at(first.0, first.1);
     rig.press(at);
     rig.release(at);
-    rig.press(at);
-    let to = at + Vec2::new(40.0, 30.0);
+    let from = rig.at(then.0, then.1);
+    rig.press(from);
+    let to = from + Vec2::new(40.0, 30.0);
     rig.fixture.frame(vec![pointer::moved(to)]);
     rig.release(to);
     let moved = rig.events.borrow().iter().any(|event| matches!(event, ArtboardEvent::Move { event: EditEvent::Commit { .. }, .. }));
-    assert!(moved, "{:?}", rig.events.borrow());
+    moved
 }
 
-/// In a turned view the band above the corner can lie on the board, so only the name takes the press there.
+/// Only the name itself can be renamed by a double click, so a drag right after a click still moves the board when it
+/// starts beside, above or below the name.
 #[trial]
-fn in_a_turned_view_only_the_name_is_the_label() {
-    fn turned(mut view: CanvasView) -> CanvasView {
-        view.rotation = -45.0;
-        view
+fn a_drag_right_after_a_click_moves_the_board_except_from_the_name() {
+    assert!(moves_after_a_click((120.0, -5.0), (120.0, -5.0)), "a click and a drag beside the name");
+    for from in [(120.0, -10.0), (10.0, -20.5), (10.0, -1.0)] {
+        assert!(moves_after_a_click((10.0, -10.0), from), "a click on the name, then a drag from {from:?} off it");
     }
-    let picks = |dx: f32| {
-        let mut rig = Rig::new("Board1", 400.0, 1.0, turned);
-        let at = rig.at(dx, -10.0);
-        rig.press(at);
-        let picked = !rig.events.borrow().is_empty();
-        picked
-    };
-    assert!(picks(8.0), "the name");
-    assert!(!picks(120.0), "beside the name lies the board");
+    assert!(!moves_after_a_click((10.0, -10.0), (10.0, -10.0)), "the second press on the name is not the overlay's");
+}
+
+/// In a turned or mirrored view the band above the corner can lie on the board, so only the name takes the press there,
+/// however small the turn is.
+#[trial]
+fn in_a_turned_or_mirrored_view_only_the_name_is_the_label() {
+    let turns: [(&str, fn(CanvasView) -> CanvasView); 3] = [
+        ("turned", |mut view| {
+            view.rotation = -45.0;
+            view
+        }),
+        ("barely turned", |mut view| {
+            view.rotation = -0.05;
+            view
+        }),
+        ("mirrored", |mut view| {
+            view.flip_x = true;
+            view
+        }),
+    ];
+    for (name, turn) in turns {
+        let picks = |dx: f32| {
+            let mut rig = Rig::new("Board1", 400.0, 1.0, turn);
+            let at = rig.at(dx, -10.0);
+            rig.press(at);
+            let picked = !rig.events.borrow().is_empty();
+            picked
+        };
+        assert!(picks(8.0), "{name}: the name");
+        assert!(!picks(80.0), "{name}: beside the name");
+    }
 }

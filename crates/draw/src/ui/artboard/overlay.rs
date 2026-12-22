@@ -34,6 +34,9 @@ const BOARD: PartKey = PartKey::new("board");
 /// The name label of one board under [`ArtboardRules::move_by_label`]: `LABEL.at(index)`, over the `Pasteboard`'s name.
 const LABEL: PartKey = PartKey::new("label");
 
+/// The name inside one board's label while a second press there is the `Pasteboard`'s: `RENAMES.at(index)`.
+const RENAMES: PartKey = PartKey::new("renames");
+
 /// How far above a board's top edge its label's hit area reaches, in screen points.
 const LABEL_BAND: f32 = 21.0;
 
@@ -435,20 +438,24 @@ fn name_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::Canva
 fn label_area(view: &craft_behavior::CanvasView, item: &ArtboardItem, name: Rect) -> Rect {
     let rect = item.rect.abs();
     let corner = view.to_screen(Point::new(rect.x0, rect.y0));
-    let far = view.to_screen(Point::new(rect.x1, rect.y1));
-    let along = view.to_screen(Point::new(rect.x1, rect.y0));
-    if (along.y - corner.y).abs() > 0.5 || along.x <= corner.x || far.y <= corner.y {
+    if view.flip_x || view.rotation.rem_euclid(360.0) != 0.0 {
         return name;
     }
-    let width = along.x - corner.x;
+    let width = view.to_screen(Point::new(rect.x1, rect.y0)).x - corner.x;
     let reach = (width / 3.0).max(LABEL_LEAST).max(name.right() - corner.x).min(width);
     Rect::from_min_max(Pos2::new(corner.x + 1.0, corner.y - LABEL_BAND.max(corner.y - name.top())), Pos2::new(corner.x + reach, corner.y))
 }
 
-/// `rect` as a shape without its right and bottom edges: a press on the board's top row, or on the first point past the
-/// reach, is not in it.
-fn half_open(rect: Rect) -> HitShape {
-    HitShape::Polygon(vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()])
+/// `area` as a shape without its right and bottom edges: a press on the board's top row, or on the first point past the
+/// reach, is not in it. `hole` is cut out of it: the polygon runs around the area, then around the hole, and is filled
+/// even-odd.
+fn half_open(area: Rect, hole: Option<Rect>) -> HitShape {
+    let around = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+    let mut points = around(area).to_vec();
+    if let Some(hole) = hole.map(|hole| hole.intersect(area)).filter(|hole| hole.is_positive()) {
+        points.extend(around(hole));
+    }
+    HitShape::Polygon(points)
 }
 
 /// A gesture id no gesture of this context has had.
@@ -535,35 +542,35 @@ impl Component for ArtboardOverlay<'_> {
             let held = cx.press_slot::<Held>().is_some();
             // The second press of a double click on the label is the `Pasteboard`'s name's beneath (its rename field,
             // its `name_clicked`): a press goes to the shapes of the pass before it, so once the first press of the
-            // double click is over, its label only hovers until the double-click time has passed.
+            // double click is over, the name is cut out of its label until the double-click time has passed.
             let frame = craft_ui::runtime::pointer::frame(cx.ui.ctx());
             let after_press = !held || frame.release.is_some();
             let again =
                 cx.recall::<LabelPressed>().0.filter(|&(_, time)| after_press && frame.time - time <= MULTI_CLICK_TIME).map(|(index, _)| index);
             self.names = self.items.iter().map(|item| name_rect(cx, &view, item)).collect();
             for (index, item) in self.items.iter().enumerate() {
-                let mut area = match self.names[index] {
+                let area = match self.names[index] {
                     Some(name) => label_area(&view, item, name),
                     None if held => Rect::from_min_size(view.to_screen(Point::new(item.rect.abs().x0, item.rect.abs().y0)), Vec2::ZERO),
                     None => continue,
                 };
-                let mut sense = Sense::DRAG | Sense::CLICK;
-                if again == Some(index)
-                    && let Some(name) = self.names[index]
-                {
-                    // The area past the name's end stays the overlay's: a press there is no rename.
-                    if name.right() < area.right() {
-                        area.min.x = name.right();
-                    } else {
-                        sense = Sense::HOVER;
-                    }
+                let cursor = if item.locked { CursorIcon::Default } else { CursorIcon::Move };
+                let renames = self.names[index].filter(|_| again == Some(index));
+                if let Some(name) = renames {
+                    // Only the cursor: the press goes to the `Pasteboard`'s name beneath.
+                    cx.part(RENAMES.at(index as u64), name)
+                        .sense(Sense::HOVER)
+                        .exact_hit()
+                        .priority(HitPriority::new(HitLevel::Body, 1))
+                        .cursor(cursor)
+                        .pointer_only("the `Pasteboard`'s name beneath takes the press");
                 }
                 // Exact: grown to the pointer's target size it would reach into the board and past its right edge.
-                cx.part(LABEL.at(index as u64), half_open(area))
-                    .sense(sense)
+                cx.part(LABEL.at(index as u64), half_open(area, renames))
+                    .sense(Sense::DRAG | Sense::CLICK)
                     .exact_hit()
                     .priority(HitPriority::new(HitLevel::Body, 1))
-                    .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
+                    .cursor(cursor)
                     .pointer_only("the board's own stop selects it and the arrows move it");
             }
         }
