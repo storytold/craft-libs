@@ -77,6 +77,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             .moves(true)
             .deletes(props.deletable)
             .owner_arrows(props.item_keys == crate::contract::collection::ItemKeys::Owner)
+            .cursor_arrows(props.item_keys == crate::contract::collection::ItemKeys::Cursor)
             .stacked(self.stacked(comp))
             .home_row(self.layout.as_ref().map_or(0, |layout| layout.first_navigable()))
     }
@@ -316,14 +317,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             return;
         }
         let view = self.below_header(pcx.content_rect);
-        let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
-        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
         if self.horizontal_bar > 0.0 {
             let look = bar_look(pcx.tokens, pcx.env, true);
             let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
             pcx.scroll_with(SCROLL_X, lane, Axis::X, span, look.min_thumb);
         }
         self.offset = self.in_range(self.offset, view.height());
+        // Only a visible scrollbar owns clicks along the edge of a row.
+        if !self.shows_bar(view) {
+            return;
+        }
+        let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
+        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
         let span = ScrollSpan::new(
             self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
             self.offset..self.offset + f64::from(view.height()),
@@ -440,6 +445,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             cx.core.activation = None;
         }
         self.intent_actions(comp, cx, &props, shown_lead, header_held);
+        self.menu_on_keyed_activation(cx, &props, &layout, at);
         self.context_key(cx, &layout, at, lead_at);
         self.delete_key(cx, &props, lead_at);
         if !header_held {
@@ -503,9 +509,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
         let rect = self.rows_rect(cx);
         // The surface the props name lies under the header and the rows, as a container's lies under its regions.
-        let surface = comp.props(Internal::new()).surface;
+        let props = comp.props(Internal::new());
+        let surface = props.surface;
         if let Some(kind) = surface {
-            SurfaceSlot::reserve(ui, false).paint(&env.tokens, kind, cx.core.rect, env.direction);
+            SurfaceSlot::reserve(ui, false).paint(&env.tokens, kind, cx.core.rect, env.direction, props.framed_surface);
         }
         let rtl = env.direction.is_rtl();
         let node = matches!(C::ROLE, Role::Node(_));
@@ -802,7 +809,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
                 let row_node = if C::MEMBERS { super::members::shown_item_node(&ctx, id, &key) } else { item_id };
-                shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, shown_cells.clone()).with_hover(state.hovered));
+                shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, clip, shown_cells.clone()).with_hover(state.hovered));
                 let Some((mut row_ui, installed)) = row_ui else {
                     debug_assert!(tip.is_none() && detail.is_none(), "a member of a collection's run takes no rich tooltip and no detail body");
                     let shown = shown_rows.len() - 1;

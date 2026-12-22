@@ -284,6 +284,8 @@ pub struct NoticeStyle {
     icon: IconLook,
     /// The widest column of the centred layout.
     reading_width: f32,
+    /// The width of every card of a toast stack, padding included, where the room allows (`size.card.width`).
+    card_width: f32,
     /// The least width of a centred notice's buttons; 0 keeps them as wide as the widest label.
     actions_least: f32,
 }
@@ -291,9 +293,6 @@ pub struct NoticeStyle {
 /// The widest column of a centred notice, in body text sizes: about 460 at the 12 point body, the empty states'
 /// column in the source apps.
 const READING_IN_BODY_SIZES: f32 = 38.5;
-
-/// The width of every card of a toast stack, padding included, where the room allows, in points, in every density.
-const CARD_WIDTH: f32 = 360.0;
 
 /// A message in a tone. The tone picks the icon and the colours; the neutral tone reads muted and has no icon. The
 /// message is the label; a title above it is optional. A centred notice can host the app's own leaves under its
@@ -892,6 +891,7 @@ impl Component for Notice<'_> {
                 IconLook::new(control.icon, stateful(tone))
             },
             reading_width: cx.tokens.typography.get(TypeRole::Body).size * READING_IN_BODY_SIZES,
+            card_width: cx.tokens.size.card.width,
             actions_least: if feature { cx.tokens.typography.get(TypeRole::Body).size * FEATURE_ACTIONS_IN_BODY } else { 0.0 },
         }
     }
@@ -909,7 +909,7 @@ impl Component for Notice<'_> {
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
             // that hosts content (a progress bar) has no text width of its own and takes the card width.
             (NoticeLayout::Card | NoticeLayout::Toast, room) => {
-                let cap = CARD_WIDTH - padding.start - padding.end;
+                let cap = cx.style.card_width - padding.start - padding.end;
                 let width = if self.content_sizes.is_empty() { natural.min(cap) } else { cap };
                 room.map_or(width, |room| width.min(room))
             }
