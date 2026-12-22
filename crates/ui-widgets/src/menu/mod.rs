@@ -9,6 +9,7 @@ pub(crate) mod item;
 pub mod level;
 pub(crate) mod panel;
 pub(crate) mod popup;
+pub(crate) mod radial;
 pub mod search;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -19,13 +20,18 @@ pub use bar::{MenuBar, MenuBarOutput, MenuBarStyle, MenuHelp, MenuTitle, MenuTit
 pub(crate) use edit::text_menu;
 pub use edit::{EditMenu, EditMenuOutput};
 pub use icon_row::{MenuIcon, MenuIconRow, MenuIconRowOutput};
-pub use item::{MenuItem, MenuItemOutput, MenuItemStyle, MenuShortcut};
+pub use item::{ContextMenuShortcuts, MenuGutters, MenuIcons, MenuItem, MenuItemOutput, MenuItemStyle, MenuShortcut, MenuShortcutType};
+pub use level::ValueMark;
 pub use panel::{GroupItem, PanelMenu, PanelMenuOutput, PanelRow};
 #[doc(hidden)]
 pub use popup::entry_rows;
 #[doc(hidden)]
 pub use popup::layer;
 pub(crate) use popup::pick_values_from;
-pub use popup::{Menu, MenuOutput, MenuPick, MenuRow, MenuStep, MenuStyle, menu_rows};
+pub use popup::{Menu, MenuFieldRow, MenuFieldRowOutput, MenuFieldRowStyle, MenuOutput, MenuPick, MenuRow, MenuStep, MenuStyle, menu_rows};
+pub use radial::{
+    BUTTON_IN_CONTROLS, MAX_ITEMS, RADIUS_IN_CONTROLS, RadialItem, RadialMenu, RadialMenuStyle, RadialOutput, RadialRing, RingHit, caption_rect,
+    fit_center, hit, nearest_enabled, sector, slot_angle, slot_direction,
+};
 pub use search::{HelpEntry, SearchIndex, SearchWords, Synonyms, rank};
 pub use words::MenuWords;
