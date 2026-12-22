@@ -331,6 +331,8 @@ struct ArenaState {
     pass: u64,
     members: Vec<MemberDecl>,
     previous: Vec<MemberDecl>,
+    #[cfg(feature = "testing")]
+    member_lookups: u64,
     own: Registrations<PartDecl>,
     previous_own: Registrations<PartDecl>,
     /// The stack position of the root's own `over` parts: above the members its body showed and below the ones
@@ -1113,9 +1115,10 @@ pub(crate) fn close_host(ui: &mut Ui, id: Id, member: Option<ArenaId>, decls: &[
 /// widget has no node (`hidden`) keeps it hidden. Nothing for a disabled root, which only hovers, or a root with no
 /// arena this pass.
 pub(crate) fn widen_root(ctx: &Context, id: Id, hidden: bool) {
-    let read = PassRead::of(ctx);
-    let found = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
-        arenas.by_root.get(&id).filter(|state| state.pass == read.pass_nr && state.widens).map(|state| (state.union_sense, state.last_layer))
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let found = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        arenas.by_root.get(&id).filter(|state| state.pass == pass_nr && state.widens).map(|state| (state.union_sense, state.last_layer))
     });
     let Some((union, Some(layer))) = found else { return };
     if union.is_empty() {
@@ -1130,7 +1133,7 @@ pub(crate) fn widen_root(ctx: &Context, id: Id, hidden: bool) {
         crate::runtime::egui::access::hide(ctx, forward);
     }
     if union.contains(Sense::CLICK) {
-        pointer::record_widgets_in(ctx, read.viewport, layer, id, &[], true);
+        pointer::record_widgets_in(ctx, viewport, layer, id, &[], true);
     }
 }
 
@@ -1190,7 +1193,7 @@ pub(crate) fn sense_members(ui: &Ui, arena: ArenaId, specs: &[MemberSpec<'_>]) -
                 recorded.push(decl.clone());
             }
             join_member(state, decl, layer, target, &mut shapes);
-            joined.push((state.layer == Some(layer), known_in(state, spec.id)));
+            joined.push((state.layer == Some(layer), known_member(state, spec.id)));
         }
         state.outcome.filter(|outcome| outcome.pass == pass_nr).unwrap_or_default()
     });
@@ -1489,6 +1492,13 @@ fn in_owner_space(phase: PressPhase, target: &Hit, xf: Option<LayerMap>) -> Pres
     }
 }
 
+/// How many searches of the previous member list the current arena of `root` made for part reads.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn known_member_lookups(ctx: &Context, root: Id) -> u64 {
+    PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| arenas.by_root.get(&root).map_or(0, |state| state.member_lookups))
+}
+
 /// How many times the part reads of the current viewport of `ctx` searched an owner's parts of the last pass for a
 /// part they read (`part_press_in`).
 #[cfg(feature = "testing")]
@@ -1498,6 +1508,7 @@ pub fn known_part_lookups(ctx: &Context) -> u64 {
 }
 
 /// An owner's parts that last pass registered, which this pass's part results read.
+#[derive(Default)]
 struct Known {
     parts: Vec<(PartKey, Option<u64>)>,
     /// The owner's part the open press is on and its bounds when it was last declared.
@@ -1517,7 +1528,27 @@ impl Known {
     /// Adds the searches of `has` to the viewport's count (`known_part_lookups`).
     #[cfg(feature = "testing")]
     fn tally(&self, ctx: &Context, viewport: ViewportId) {
-        PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.known_lookups += self.lookups.get());
+        if self.lookups.get() != 0 {
+            PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.known_lookups += self.lookups.get());
+        }
+    }
+}
+
+/// Members read an already resolved outcome. Only a hit on a part needs the
+/// previous declarations, and a held part still updates its last bounds even
+/// when hidden. Searching the previous list for every idle member is quadratic.
+fn known_member(state: &mut ArenaState, owner: Id) -> Known {
+    let mine = |hit: &Hit| hit.owner == owner && hit.part.is_some();
+    if state.machine.target().as_ref().is_some_and(mine)
+        || state.outcome.as_ref().is_some_and(|outcome| {
+            outcome.target.as_ref().is_some_and(mine)
+                || outcome.hover.find(mine).is_some()
+                || outcome.aside.as_ref().is_some_and(|(hit, _)| mine(hit))
+        })
+    {
+        known_in(state, owner)
+    } else {
+        Known::default()
     }
 }
 
@@ -1525,6 +1556,10 @@ fn known_in(state: &mut ArenaState, owner: Id) -> Known {
     let parts: &[PartDecl] = if state.root.is_some_and(|root| root.id == owner) {
         &state.previous_own
     } else {
+        #[cfg(feature = "testing")]
+        {
+            state.member_lookups += 1;
+        }
         state.previous.iter().find(|member| member.id == owner).map_or(&[], |member| member.parts.as_slice())
     };
     let handed =
