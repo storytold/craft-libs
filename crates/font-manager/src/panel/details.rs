@@ -29,12 +29,12 @@ use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::primitives::Wrap;
 use craft_ui::runtime::access::announce;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::{self, FocusTarget, Initial};
+use craft_ui::runtime::focus::{self, Initial};
 use craft_ui::style::Variant;
 use craft_ui::text::TextField;
 use egui::{Id, Response, Ui};
 
-use self::rows::{Action, Lines, Pressed, StyleLine, StyleList, StyleRow};
+use self::rows::{Action, Lines, Pressed, StyleKey, StyleLine, StyleList, StyleRow};
 use crate::axes::{AxisSliders, AxisValues, FontAxis, OpticalSize, read_axes, shown_axes};
 use crate::index::{Family, FontFile, Index, script_name, source_label};
 use crate::installed::same_family_name;
@@ -575,16 +575,9 @@ impl<'a> DetailsSheet<'a> {
             show(ui)
         };
         panel.detail_cancels = cancel_focus.shown.into_inner();
-        if let Some(cancel) = previous.filter(|cancel| cancel_gone.is_none() && !panel.detail_cancels.contains(cancel)) {
-            if let Some((id, _)) = panel.detail_cancels.iter().find(|(_, job)| *job == cancel.1) {
-                // An installed style moves up the list, which can move the row of a pending one.
-                if !pressed {
-                    focus::request(ui.ctx(), FocusTarget::Id(*id));
-                }
-            } else {
-                // A row scrolled out of view is not shown and can keep the focus.
-                panel.detail_cancels.push(cancel);
-            }
+        if let Some(cancel) = previous.filter(|(_, job)| cancel_gone.is_none() && !panel.detail_cancels.iter().any(|(_, shown)| shown == job)) {
+            // A row scrolled out of view is not shown and can keep the focus.
+            panel.detail_cancels.push(cancel);
         }
         let text = sheet.preview_text();
         let family = sheet.index.zip(index.as_deref()).and_then(|(i, index)| Some((index, index.families().get(i)?, text)));
@@ -621,10 +614,12 @@ impl Sheet {
 
     /// The sheet of the panel's open detail; `None` when there is none or its family is gone.
     fn read(panel: &mut FontsPanel, env: &Env, words: &DetailsWords) -> Option<Sheet> {
-        match panel.detail.clone()? {
+        let mut sheet = match panel.detail.clone()? {
             Detail::Family(i) => Sheet::family(panel, env, words, i),
             Detail::Installed(name, source) => Sheet::installed(panel, env, words, &name, source),
-        }
+        }?;
+        Lines::number_repeats(&mut sheet.lines);
+        Some(sheet)
     }
 
     fn family(panel: &mut FontsPanel, env: &Env, words: &DetailsWords, i: usize) -> Option<Sheet> {
@@ -726,8 +721,13 @@ impl Sheet {
                 } else {
                     Action::None
                 };
-                StyleLine::new(style_name(&names, face), Some(HeldFace::local(Owner::Installed, face.clone(), &panel.catalog)), action)
-                    .applying(panel.applies(face).then(|| face.clone()))
+                StyleLine::new(
+                    StyleKey::installed(face),
+                    style_name(&names, face),
+                    Some(HeldFace::local(Owner::Installed, face.clone(), &panel.catalog)),
+                    action,
+                )
+                .applying(panel.applies(face).then(|| face.clone()))
             })
             .collect();
         let mut files: Vec<_> = family.faces.iter().filter_map(|f| f.path.clone()).collect();
@@ -897,21 +897,22 @@ impl Sheet {
         let count = env.format().integer(total as u64);
         let counted = if installed == total { &words.styles_installed } else { &words.styles };
         Text::new(counted.text(total as u64, &count)).shade(Shade::Faint).show(ui);
-        let source = Lines(&self.lines);
+        let source = Lines::new(&self.lines);
         let text = self.preview_text();
         let out = StyleList::new(self.title.clone(), words.no_styles.clone()).show_items(ui, &source, &mut |key, _| {
-            let line = &self.lines[*key];
+            let line = source.row(key);
             let selected = line.stock_selection || matches!(&line.face, Some(HeldFace::Local { .. }));
             let sample = text.selected.filter(|_| selected).unwrap_or(text.ordinary);
             StyleRow::new(line, &self.title, sample, points, words, cancel_focus)
         });
         for event in out.events {
             let CollectionEvent::Item(key, pressed) = event else { continue };
+            let Some(line) = source.get(&key) else { continue };
             if pressed == Pressed::Apply {
-                todo.extend(self.lines[key].apply.clone().map(Do::Apply));
+                todo.extend(line.apply.clone().map(Do::Apply));
                 continue;
             }
-            match &self.lines[key].action {
+            match &line.action {
                 Action::Downloading(id, _) => todo.push(Do::Cancel(*id)),
                 Action::Install(path) => {
                     if let Some(i) = self.index {
@@ -1045,7 +1046,7 @@ impl FamilyStyles<'_> {
             } else {
                 Action::None
             };
-            lines.push(self.line(Owner::Installed, face, action).applying(self.panel.applies(face).then(|| face.clone())));
+            lines.push(self.line(StyleKey::installed(face), Owner::Installed, face, action).applying(self.panel.applies(face).then(|| face.clone())));
         }
         if self.on_system {
             return (lines, subset_files);
@@ -1061,49 +1062,59 @@ impl FamilyStyles<'_> {
                 Some(job) => Action::Running(Kind::Install, job.fraction()),
                 None => Action::Install(file.path.clone()),
             };
+            let path = Arc::from(file.path.as_str());
             if !preview_faces.is_empty() {
                 // A variable file's instances install together: the file's action on its first.
                 let actions = std::iter::once(action).chain(std::iter::repeat(Action::None));
-                lines.extend(preview_faces.into_iter().zip(actions).map(|(face, action)| self.line(Owner::Preview, face, action)));
+                lines.extend(
+                    preview_faces
+                        .into_iter()
+                        .zip(actions)
+                        .enumerate()
+                        .map(|(at, (face, action))| self.line(StyleKey::File(Arc::clone(&path), at), Owner::Preview, face, action)),
+                );
             } else if self.panel.subsets.serves(self.family) {
                 subset_files.push(n);
-                self.subset_lines(file, action, &mut lines);
+                self.subset_lines(file, path, action, &mut lines);
             } else {
-                lines.push(StyleLine::new(file_label(file), None, action));
+                lines.push(StyleLine::new(StyleKey::File(path, 0), file_label(file), None, action));
             }
         }
         (lines, subset_files)
     }
 
-    fn line(&self, owner: Owner, face: &FaceInfo, action: Action) -> StyleLine {
+    fn line(&self, key: StyleKey, owner: Owner, face: &FaceInfo, action: Action) -> StyleLine {
         let catalog = match owner {
             Owner::Installed => &self.panel.catalog,
             Owner::Preview => &self.panel.previews,
         };
-        StyleLine::new(style_name(self.names, face), Some(HeldFace::local(owner, face.clone(), catalog)), action)
+        StyleLine::new(key, style_name(self.names, face), Some(HeldFace::local(owner, face.clone(), catalog)), action)
     }
 
     /// The rows of a file drawn by the preview service: a static file's one, or a variable file's named instances and
     /// the row that follows its axis sliders, all at coordinates of one subset that keeps every axis.
-    fn subset_lines(&self, file: &FontFile, action: Action, lines: &mut Vec<StyleLine>) {
+    fn subset_lines(&self, file: &FontFile, path: Arc<str>, action: Action, lines: &mut Vec<StyleLine>) {
         let (face, stock_selection) = self.subset(file).map_or((None, false), |(font, selected)| (Some(HeldFace::Subset(font)), selected));
         let start = lines.len();
         if !file.is_variable() {
-            lines.push(StyleLine { stock_selection, ..StyleLine::new(file_label(file), face, action) });
+            lines.push(StyleLine { stock_selection, ..StyleLine::new(StyleKey::File(path, 0), file_label(file), face, action) });
             return;
         }
         // A variable file installs whole: the file's action on its first row.
         if file.instances.is_empty() {
-            lines.push(StyleLine::new(self.words.default_style.as_str(), face.clone(), action));
+            lines.push(StyleLine::new(StyleKey::File(Arc::clone(&path), 0), self.words.default_style.as_str(), face.clone(), action));
         } else {
             let actions = std::iter::once(action).chain(std::iter::repeat(Action::None));
-            lines.extend(file.instances.iter().zip(actions).map(|(instance, action)| {
+            lines.extend(file.instances.iter().zip(actions).enumerate().map(|(at, (instance, action))| {
                 let coords = instance.coordinates.iter().filter_map(|(tag, v)| Some((axis_tag(tag)?, *v))).collect();
-                StyleLine::new(instance.name.clone(), face.clone(), action).at(coords)
+                StyleLine::new(StyleKey::File(Arc::clone(&path), at), instance.name.clone(), face.clone(), action).at(coords)
             }));
         }
         let values = self.panel.detail_axes.get(&file.sha256).cloned().unwrap_or_default();
-        lines.push(StyleLine { sliders: true, ..StyleLine::new(file_label(file), face, Action::None).at(values) });
+        lines.push(StyleLine {
+            sliders: true,
+            ..StyleLine::new(StyleKey::File(path, lines.len() - start), file_label(file), face, Action::None).at(values)
+        });
         for line in &mut lines[start..] {
             line.stock_selection = stock_selection;
         }

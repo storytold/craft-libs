@@ -2,6 +2,10 @@
 //! style, offers Apply, Install or Remove (or shows the job's progress, with Cancel) at its end, and shows the sample
 //! in the style's face under them.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
 use craft_behavior::{DisplayOrder, Flow, Insets, ItemSource, Proposal, Selection, SpanLayout};
 use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
@@ -45,9 +49,28 @@ enum Piece {
     Cancel,
 }
 
+/// What a row shows, independent of its position and action.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum StyleKey {
+    Installed(Option<Arc<Path>>, u32, Arc<str>),
+    File(Arc<str>, usize),
+    #[cfg(feature = "suite")]
+    Story(usize),
+    Empty,
+}
+
+impl StyleKey {
+    pub(super) fn installed(face: &FaceInfo) -> Self {
+        Self::Installed(face.path.as_deref().map(Arc::from), face.index, Arc::from(face.style.as_str()))
+    }
+}
+
+pub(super) type LineKey = (StyleKey, usize);
+
 /// One style of the sheet.
 #[derive(Clone)]
 pub(super) struct StyleLine {
+    pub key: LineKey,
     pub label: String,
     /// The face the sample is drawn in.
     pub face: Option<HeldFace>,
@@ -64,8 +87,8 @@ pub(super) struct StyleLine {
 
 impl StyleLine {
     /// A style drawn in `face` as it is.
-    pub(super) fn new(label: impl Into<String>, face: Option<HeldFace>, action: Action) -> Self {
-        StyleLine { label: label.into(), face, stock_selection: false, coords: AxisValues::new(), sliders: false, action, apply: None }
+    pub(super) fn new(key: StyleKey, label: impl Into<String>, face: Option<HeldFace>, action: Action) -> Self {
+        StyleLine { key: (key, 0), label: label.into(), face, stock_selection: false, coords: AxisValues::new(), sliders: false, action, apply: None }
     }
 
     /// The style with an Apply for `face` when there is one.
@@ -79,28 +102,54 @@ impl StyleLine {
     }
 }
 
-/// The lines as a collection source, keyed by position.
-pub(super) struct Lines<'a>(pub &'a [StyleLine]);
+/// The lines as a collection source, keyed by style and occurrence.
+pub(super) struct Lines<'a> {
+    lines: &'a [StyleLine],
+    empty: StyleLine,
+}
 
-impl DisplayOrder<usize> for Lines<'_> {
-    fn len(&self) -> usize {
-        self.0.len()
+impl<'a> Lines<'a> {
+    pub(super) fn new(lines: &'a [StyleLine]) -> Self {
+        Self { lines, empty: StyleLine::new(StyleKey::Empty, "", None, Action::None) }
     }
 
-    fn key(&self, at: usize) -> usize {
-        at
+    pub(super) fn number_repeats(lines: &mut [StyleLine]) {
+        let mut counts = HashMap::new();
+        for line in lines {
+            let count = counts.entry(line.key.0.clone()).or_insert(0);
+            line.key.1 = *count;
+            *count += 1;
+        }
     }
 
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < self.0.len()).then_some(*key)
+    pub(super) fn get(&self, key: &LineKey) -> Option<&'a StyleLine> {
+        self.index_of(key).and_then(|at| self.lines.get(at))
     }
 
-    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        Some(std::borrow::Cow::Borrowed(self.0[at].label.as_str()))
+    pub(super) fn row(&self, key: &LineKey) -> &StyleLine {
+        self.get(key).unwrap_or(&self.empty)
     }
 }
 
-impl ItemSource<usize> for Lines<'_> {}
+impl DisplayOrder<LineKey> for Lines<'_> {
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn key(&self, at: usize) -> LineKey {
+        self.lines[at].key.clone()
+    }
+
+    fn index_of(&self, key: &LineKey) -> Option<usize> {
+        self.lines.iter().position(|line| &line.key == key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(self.lines[at].label.as_str()))
+    }
+}
+
+impl ItemSource<LineKey> for Lines<'_> {}
 
 /// The button of a row that was pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +194,7 @@ impl StyleList {
 impl Component for StyleList {
     const ROLE: Role = Role::LIST;
     type Style = StyleListStyle;
-    type Output = CollectionResponse<usize, Pressed>;
+    type Output = CollectionResponse<LineKey, Pressed>;
 
     fn style(_: &StyleCx<'_>, _: StyleListStyleKey) -> StyleListStyle {
         StyleListStyle::default()
@@ -157,9 +206,9 @@ impl Component for StyleList {
 }
 
 impl Collection for StyleList {
-    type Key = usize;
+    type Key = LineKey;
     type ItemLayout = SpanLayout;
-    type Selection = Selection<usize>;
+    type Selection = Selection<LineKey>;
     type Item<'r> = StyleRow<'r>;
     type ItemEvent = Pressed;
 
@@ -167,7 +216,7 @@ impl Collection for StyleList {
         &self.items
     }
 
-    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
+    fn item_layout(&self, source: &dyn ItemSource<LineKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         SpanLayout::sized(source, width, cx.control().height)
     }
 }

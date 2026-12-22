@@ -2554,6 +2554,8 @@ fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
     let runner = std::thread::spawn(deferred.runner());
     started.recv_timeout(HANG).expect("the italic reached its write");
     rig.fx.settle();
+    let upright = "Variable 100–900";
+    let before = rig.named(Role::LIST_ITEM, upright).rect;
     let cancel = rig.sheet_button("Cancel");
     rig.fx.access(AccessActionKind::Focus, &cancel).settle();
     assert_eq!(rig.fx.tree().focused_key(), cancel.node);
@@ -2569,10 +2571,17 @@ fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
     started.recv_timeout(HANG).expect("the italic is installed and the upright style downloads");
     rig.fx.settle();
     let moved = rig.sheet_button("Cancel");
-    assert_ne!(moved.node, cancel.node, "the installed style is listed before the pending one");
-    assert_eq!(rig.fx.tree().focused_key(), moved.node);
+    assert!(rig.named(Role::LIST_ITEM, upright).rect.top() > before.top(), "the pending style moved down");
+    assert_eq!(moved.node, cancel.node);
+    assert_eq!(rig.fx.tree().focused_key(), cancel.node);
+    let _ = craft_ui::runtime::frame::take_output(rig.fx.ctx());
+    rig.key(Key::Enter);
     release_download.send(()).unwrap();
     runner.join().unwrap();
+    rig.fx.settle();
+    assert_eq!(canceled_announcements(&rig.fx), 1);
+    assert_eq!(rig.store.calls().last(), Some(&Call::InstallFile("Varia".into(), "ofl/varia/Varia[wght].ttf".into())));
+    assert!(rig.fx.by_label("Cancel").is_none() && rig.fx.by_label("Retry").is_none());
 }
 
 /// Browse and Installed cards and style rows cancel style downloads. The sheet header cancels the whole family.
