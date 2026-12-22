@@ -152,6 +152,23 @@ fn renderer_validator_rejects_corrupt_pixels_after_valid_dimensions_without_refu
     }
 }
 
+/// The decoder panicked on an animation whose first frame has alpha and a picture larger than the frame.
+#[test]
+fn an_animated_webp_that_would_panic_the_renderer_is_invalid() {
+    let chunk = |id: &[u8; 4], body: &[u8]| [&id[..], &u32::try_from(body.len()).unwrap().to_le_bytes(), body].concat();
+    // A 2x2 frame: opaque raw alpha (with its padding byte), then a 40x30 VP8 key frame.
+    let mut frame = vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 10, 0, 0, 0];
+    frame.extend(chunk(b"ALPH", &[0, 255, 255, 255, 255]));
+    frame.push(0);
+    frame.extend(chunk(b"VP8 ", &[&[0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a, 40, 0, 30, 0][..], &[0; 64]].concat()));
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &[0x12, 0, 0, 0, 1, 0, 0, 1, 0, 0]));
+    body.extend(chunk(b"ANIM", &[0; 6]));
+    body.extend(chunk(b"ANMF", &frame));
+    let (allowed, mut remaining) = (40 * 30, 40 * 30);
+    assert_eq!(validate_raster(&kind(Format::WebP, chunk(b"RIFF", &body)), allowed, &mut remaining), Err(RasterValidationFailure::Invalid));
+}
+
 #[test]
 fn twelve_bit_jpeg_is_valid_for_the_general_codec_but_not_the_svg_renderer() {
     for bits in [8, 12] {

@@ -11,6 +11,8 @@
 //! else, or the extended form (`VP8X`) with an uncompressed alpha plane and ICC, EXIF and XMP
 //! chunks in the order the specification gives.
 //!
+//! [`first_inconsistent_frame`] finds a frame that would make the `image-webp` decoder panic.
+//!
 //! With feature `frames`, `frames::read_frames` decodes every frame through the `image` crate's
 //! decoder with bounded memory.
 //!
@@ -113,6 +115,39 @@ fn vp8l_size(body: &[u8]) -> Option<(u32, u32, bool)> {
     }
     let bits = u32_at(body, 1)?;
     Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1, bits & (1 << 28) != 0))
+}
+
+/// The chunks of a RIFF body as (FourCC, payload); a cut last chunk keeps what is there.
+fn chunks(mut body: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let id = body.get(..4)?;
+        let size = usize::try_from(u32_at(body, 4)?).ok()?;
+        let end = size.checked_add(8)?;
+        let payload = body.get(8..end.min(body.len()))?;
+        body = body.get(end.checked_add(size % 2)?..).unwrap_or_default();
+        Some((id, payload))
+    })
+}
+
+/// The index of the first animation frame that must not reach `image-webp`, or `None` when every frame is safe to decode.
+///
+/// For a frame that starts with an `ALPH` chunk, `image-webp` 0.2.4 decodes the next chunk as VP8 whatever its FourCC,
+/// skips the size check it makes for frames without alpha, and indexes the frame's buffers by the picture's own size
+/// (0x0 for a non-key frame), which panics. So a frame counts here when that picture is not a VP8 key frame of the size
+/// its `ANMF` header gives. An odd-sized `ANMF` chunk counts too: a well-formed one is always even, and `image-webp`
+/// steps to the next frame without the padding byte, so later frames would not be the ones checked here.
+pub fn first_inconsistent_frame(bytes: &[u8]) -> Option<usize> {
+    chunks(bytes.get(12..)?).filter(|(id, _)| *id == b"ANMF").position(|(_, frame)| {
+        if frame.len() % 2 == 1 {
+            return true;
+        }
+        let (Some(width), Some(height)) = (u24(frame, 6), u24(frame, 9)) else { return false };
+        let mut inner = chunks(frame.get(16..).unwrap_or_default());
+        if inner.next().is_none_or(|(id, _)| id != b"ALPH") {
+            return false;
+        }
+        inner.next().and_then(|(_, picture)| vp8_size(picture)) != Some((width + 1, height + 1))
+    })
 }
 
 /// Walks the chunks of a WebP file without decoding any pixels, recording at most `max_frames`

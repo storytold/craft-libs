@@ -131,20 +131,31 @@ pub fn read_frames(bytes: &[u8], limits: &FrameLimits) -> Result<Animation, Fram
         }
         return Ok(Animation { width, height, frames: vec![AnimFrame { rgba, delay_ms: 0 }], stop: Stop::End });
     }
-    collect(width, height, decoder.into_frames(), limits)
+    collect(width, height, decoder.into_frames(), crate::first_inconsistent_frame(bytes), limits)
 }
 
-/// Keeps the frames `frames` yields under `limits`.
-fn collect(width: u32, height: u32, frames: image::Frames<'_>, limits: &FrameLimits) -> Result<Animation, FrameError> {
+const INCONSISTENT_FRAME: &str = "an animation frame's picture is not the size its frame header gives";
+
+/// Keeps the frames `frames` yields under `limits`, taking frame `inconsistent` as damaged without decoding it.
+fn collect(
+    width: u32,
+    height: u32,
+    mut frames: image::Frames<'_>,
+    inconsistent: Option<usize>,
+    limits: &FrameLimits,
+) -> Result<Animation, FrameError> {
     let frame_bytes = u64::from(width) * u64::from(height) * 4;
     let mut out: Vec<AnimFrame> = Vec::new();
     let mut stop = Stop::End;
-    for frame in frames {
-        let frame = match frame {
-            Ok(f) => f,
-            Err(e) if out.is_empty() => return Err(FrameError::Malformed(e.to_string())),
-            Err(e) => {
-                stop = Stop::Damaged(e.to_string());
+    for i in 0usize.. {
+        let next =
+            if inconsistent == Some(i) { Some(Err(INCONSISTENT_FRAME.to_owned())) } else { frames.next().map(|f| f.map_err(|e| e.to_string())) };
+        let frame = match next {
+            None => break,
+            Some(Ok(f)) => f,
+            Some(Err(e)) if out.is_empty() => return Err(FrameError::Malformed(e)),
+            Some(Err(e)) => {
+                stop = Stop::Damaged(e);
                 break;
             }
         };
@@ -293,6 +304,35 @@ mod tests {
         assert!(
             matches!(read_frames(&bytes, &FrameLimits::default()), Err(FrameError::Malformed(message)) if message.contains("conflicting canvas"))
         );
+    }
+
+    /// `anim`'s 3 x 2 canvas with one more frame: an `ALPH` chunk of opaque raw alpha, then `picture` under `fourcc`.
+    fn with_alpha_frame(mut file: Vec<u8>, fourcc: &[u8; 4], picture: &[u8]) -> Vec<u8> {
+        let mut anmf = vec![0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 10, 0, 0, 0x02];
+        anmf.extend(chunk(b"ALPH", &[0, 255, 255, 255, 255, 255, 255]));
+        anmf.extend(chunk(fourcc, picture));
+        file.extend(chunk(b"ANMF", &anmf));
+        let size = (file.len() - 8) as u32;
+        file[4..8].copy_from_slice(&size.to_le_bytes());
+        file
+    }
+
+    /// A frame with alpha whose picture is not the size of its header panicked in the decoder. It is refused like any
+    /// other damaged frame.
+    #[test]
+    fn a_frame_with_alpha_that_is_not_its_headers_size_is_refused() {
+        // A VP8 key frame header (RFC 6386 9.1) for a picture of w x h, then partition bytes.
+        let key = |w: u8, h: u8| [&[0x10, 0x02, 0x00, 0x9D, 0x01, 0x2A, w, 0, h, 0][..], &[0; 64][..]].concat();
+        let mut inter = key(3, 2);
+        inter[0] |= 1;
+        assert_eq!(read_frames(&with_alpha_frame(anim(&[(1, 10)]), b"VP8 ", &key(3, 2)), &FrameLimits::default()).unwrap().stop, Stop::End);
+        for (what, fourcc, picture) in [("larger", b"VP8 ", key(40, 30)), ("renamed", b"ABCD", key(40, 30)), ("not a key frame", b"VP8 ", inter)] {
+            let later = read_frames(&with_alpha_frame(anim(&[(1, 10)]), fourcc, &picture), &FrameLimits::default()).unwrap();
+            assert_eq!(reds(&later), [(1, 10)], "{what}: the frame before it is kept");
+            assert!(matches!(later.stop, Stop::Damaged(_)), "{what}: {:?}", later.stop);
+            let first = read_frames(&with_alpha_frame(anim(&[]), fourcc, &picture), &FrameLimits::default());
+            assert!(matches!(first, Err(FrameError::Malformed(_))), "{what}: {first:?}");
+        }
     }
 
     #[test]

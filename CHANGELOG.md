@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-webp, craft-svg: a damaged animated WebP with alpha no longer crashes
+
+- `craft_webp::frames::read_frames` and the SVG raster check refuse an animation frame whose alpha is followed by a picture of another size, which made the `image-webp` decoder panic. Frames before a damaged one are kept.
+- New `craft_webp::first_inconsistent_frame` holds the check. `craft-image-codecs` uses it in place of its own copy.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
