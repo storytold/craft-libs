@@ -36,8 +36,8 @@ pub enum Recognized {
     Scribble(Rect),
 }
 
-fn bbox(pts: &[Point]) -> Rect {
-    pts.iter().fold(Rect::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN), |r, p| r.union_pt(*p))
+fn bbox(pts: impl Iterator<Item = Point>) -> Rect {
+    pts.fold(Rect::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN), |r, p| r.union_pt(p))
 }
 
 fn path_len(pts: &[Point]) -> f64 {
@@ -219,13 +219,12 @@ fn ellipse_rotation(pts: &[Point]) -> f64 {
 /// Dimensions in the fitted frame, but the centre stays in document coordinates.
 fn oriented_bounds(pts: &[Point], rotation: f64) -> Rect {
     if rotation == 0.0 {
-        return bbox(pts);
+        return bbox(pts.iter().copied());
     }
     let origin = pts.first().copied().unwrap_or(Point::ZERO);
     let rotate = Affine::rotate(rotation.to_radians());
     let inverse = Affine::rotate(-rotation.to_radians());
-    let local: Vec<Point> = pts.iter().map(|p| inverse * (*p - origin).to_point()).collect();
-    let b = bbox(&local);
+    let b = bbox(pts.iter().map(|p| inverse * (*p - origin).to_point()));
     Rect::from_center_size(origin + (rotate * b.center()).to_vec2(), (b.width(), b.height()))
 }
 
@@ -245,7 +244,7 @@ pub fn recognize(pts: &[Point]) -> Option<Recognized> {
     if pts.len() < 2 || pts.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
         return None;
     }
-    let b = bbox(pts);
+    let b = bbox(pts.iter().copied());
     let size = b.width().max(b.height());
     if size < 2.0 || !size.is_finite() {
         return None;
@@ -260,7 +259,7 @@ pub fn recognize(pts: &[Point]) -> Option<Recognized> {
     let (&first, &last) = (pts.first()?, pts.last()?);
     let chord = first.distance(last);
     // Scribble: several sharp reversals packed into a small area relative to the stroke length.
-    if reversals(pts, size * 0.08) >= 2 && len > 1.5 * size {
+    let corners = if reversals(pts, size * 0.08) >= 2 && len > 1.5 * size {
         // An equilateral triangle turns 120° at its vertices: drawing noise can make all
         // three turns just exceed the reversal threshold. Its closed, straight edges and
         // substantial area distinguish it from a deletion scribble.
@@ -269,7 +268,10 @@ pub fn recognize(pts: &[Point]) -> Option<Recognized> {
         if !triangle {
             return Some(Recognized::Scribble(b));
         }
-    }
+        Some(corners)
+    } else {
+        None
+    };
     // Line: every point near the chord.
     let max_dev = pts.iter().map(|p| dist_to_segment(*p, first, last)).fold(0.0, f64::max);
     if chord > 0.5 * size && max_dev < 0.08 * chord.max(1.0) && len < 1.3 * chord {
@@ -279,7 +281,7 @@ pub fn recognize(pts: &[Point]) -> Option<Recognized> {
     if chord > 0.25 * size {
         return None;
     }
-    let corners = closed_corners(pts, size * 0.12);
+    let corners = corners.unwrap_or_else(|| closed_corners(pts, size * 0.12));
     let fill = area(pts) / (b.width() * b.height()).max(1e-9);
     if !fill.is_finite() {
         return None;
