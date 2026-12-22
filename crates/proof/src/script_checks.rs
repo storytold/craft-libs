@@ -63,10 +63,10 @@ pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
 }
 
 /// Does the dictionary forbid `w` ([`forbidden`]) or the same spelling in other characters
-/// ([`Script::same_spelling`]), as typed or without its joiners? The other characters are found
-/// in `w` as typed and as the dictionary reads it ([`spellings_of`]).
+/// ([`Script::same_spelling`]), as typed or without its joiners? The other characters are those of
+/// the word as the dictionary reads it, after its `ICONV` and `IGNORE`.
 fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
-    let same = |x: &str| spellings_of(script.same_spelling, d, x).any(|s| forbidden(d, &s));
+    let same = |x: &str| (script.same_spelling)(&d.normalize(x)).iter().any(|s| d.is_forbidden(s));
     forbidden(d, w) || same(w) || (w.contains(crate::indic::is_joiner) && same(&w.replace(crate::indic::is_joiner, "")))
 }
 
@@ -75,24 +75,18 @@ fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
 /// ([`forbids_spelling`]), as one of the script's [`Script::variants`]? A word with a zero-width
 /// joiner or non-joiner (`પુસ્` U+200D `તક`) is tried as typed, then without its joiners, as a
 /// dictionary that ignores them (Hunspell's `IGNORE`) would: they choose how a conjunct is drawn,
-/// not how the word is spelled.
+/// not how the word is spelled. The dictionary is asked for the variants of the word as it reads
+/// it, after its `ICONV` and `IGNORE`; the user dictionary, which has neither, for those of the
+/// word as typed.
 fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
-    let listed = |w: &str| d.check(w) || crate::in_user_dictionary(&w.to_lowercase());
+    let in_user = |w: &str| crate::in_user_dictionary(&w.to_lowercase());
     let variants = variants && !forbids_spelling(script, d, w);
-    let spelled = |x: &str| listed(x) || (variants && spellings_of(script.variants, d, x).any(|v| listed(&v)));
+    let spelled = |x: &str| {
+        d.check(x)
+            || in_user(x)
+            || (variants && ((script.variants)(&d.normalize(x)).iter().any(|v| d.check_read(v)) || (script.variants)(x).iter().any(|v| in_user(v))))
+    };
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
-}
-
-/// `spellings` of `x` as typed, then of `x` as the dictionary reads it, when that is `x` without
-/// its `IGNORE` characters and nothing else: its letters are then next to each other as in the
-/// dictionary's entries. Typed, a spelling keeps what the user dictionary stores. When `ICONV`
-/// changes the word, only the typed spellings are tried, since the lookup converts them as the
-/// dictionary would.
-fn spellings_of(spellings: fn(&str) -> Vec<String>, d: &AffixDict, x: &str) -> impl Iterator<Item = String> {
-    let read = d.without_ignored(x);
-    let only_ignored = read != x && d.normalize(x) == read && d.normalize(&read) == read;
-    let read = if only_ignored { spellings(&read) } else { Vec::new() };
-    spellings(x).into_iter().chain(read)
 }
 
 /// A language's script, messages and choices for [`check`].

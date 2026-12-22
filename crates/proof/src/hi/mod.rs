@@ -183,16 +183,26 @@ mod tests {
         // reads as जग़रा, not as ज़रा.
         let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\nICONV 1\nICONV x ग\n", "1\nजरा\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "जx\u{093C}रा"));
+        // A conversion elsewhere in the word (y to र) does not hide a forbidden form.
+        let aff = "SET UTF-8\nFORBIDDENWORD F\nIGNORE x\nICONV 1\nICONV y र\n";
+        let d = AffixDict::from_hunspell(aff, "2\nक\u{093C}\u{0959}ग\u{093C}र\n\u{0958}ख\u{093C}ग\u{093C}र/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "कx\u{093C}ख\u{093C}ग\u{093C}y"));
         // A loan letter with two nuktas is a slip, not the spelling with or without one.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}रा\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ज\u{093C}\u{093C}रा"));
+        // Also when the dictionary reads the two next to each other only without its IGNORE x.
+        let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\n", "1\nज\u{093C}रा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}x\u{093C}रा"));
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nजरा\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "\u{095B}\u{093C}रा"));
-        // Above the mixed-forms cap, a forbidden mix keeps the word from the loan-nukta spellings.
-        let ddd = "\u{0921}\u{093C}".repeat(4);
-        let long = format!("2\nज{ddd}\n\u{095B}{ddd}/F\n");
-        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &long, &[]).unwrap();
-        assert!(!is_correct_with(&d, &format!("ज\u{093C}{ddd}")));
+        // ज़ and `n` ड़, listed without the first nukta: accepted, unless that mix of forms is
+        // forbidden. Above the cap not every mix is looked up, so no loanword spelling is tried.
+        for (n, forbidden, want) in [(3, false, true), (3, true, false), (4, true, false)] {
+            let rest = "\u{0921}\u{093C}".repeat(n);
+            let other = if forbidden { format!("\u{095B}{rest}/F") } else { "घर".to_string() };
+            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("2\nज{rest}\n{other}\n"), &[]).unwrap();
+            assert_eq!(is_correct_with(&d, &format!("ज\u{093C}{rest}")), want, "{n} {forbidden}");
+        }
         // A word with more nukta letters than are mixed in every way is still found all one way
         // or all the other.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}\n", &[]).unwrap();
