@@ -748,7 +748,7 @@ impl<'r> Builder<'r> {
         let before = self.para.as_ref().map_or(&[][..], |p| p.inlines.as_slice());
         // A marker comes before its item's text: right after text there is none.
         if self.marker.is_none() && !matches!(before.last(), Some(Inline::Text(..))) {
-            self.marker = Some(Marker { from: before.len(), picture: None });
+            self.marker = Some(Marker { from: before.len(), pictures: Vec::new() });
         }
     }
 
@@ -1220,9 +1220,6 @@ impl<'r> Builder<'r> {
             }
             "img" => {
                 let alt = attr(attrs, "alt").unwrap_or("").to_string();
-                if let Some(marker) = &mut self.marker {
-                    marker.picture = Some(alt.clone());
-                }
                 let dim = |key: &str| attr(attrs, key).and_then(|v| v.trim().trim_end_matches("px").trim().parse::<f32>().ok()).map(|p| p * 0.75);
                 let mut width = dim("width");
                 let mut height = dim("height");
@@ -1240,6 +1237,9 @@ impl<'r> Builder<'r> {
                 let image = attr(attrs, "src")
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
                     .and_then(|data| make_img(data, width, height, &alt));
+                if let Some(marker) = &mut self.marker {
+                    marker.pictures.push(if image.is_some() { String::new() } else { alt.clone() });
+                }
                 let fmt = self.fmt();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),

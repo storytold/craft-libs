@@ -65,9 +65,15 @@ fn a_written_out_bullet_becomes_the_items_own_among_other_paragraphs() {
 
 #[test]
 fn a_bullet_keeps_its_symbol() {
-    for (font, written, symbol) in
-        [("Symbol", "·", "•"), ("\"Courier New\"", "o", "○"), ("Wingdings", "§", "▪"), ("Wingdings", "ü", "✓"), ("Calibri", "–", "–")]
-    {
+    for (font, written, symbol) in [
+        ("Symbol", "·", "•"),
+        ("\"Courier New\"", "o", "○"),
+        ("Wingdings", "§", "▪"),
+        ("Wingdings", "ü", "✓"),
+        // Not one of the font's own codes, but the symbol itself.
+        ("Wingdings", "✓", "✓"),
+        ("Calibri", "–", "–"),
+    ] {
         assert_eq!(shown(&import(&item("l0 level1 lfo1", &marker(font, written), "x"))), [format!("{symbol} | x")], "{written} in {font}");
     }
     // A picture can't be a list's bullet here: the item gets the usual one, whether the picture is there or not.
@@ -164,8 +170,12 @@ fn a_marker_that_no_label_reads_like_stays_text() {
 fn what_becomes_no_label_stays_as_written() {
     let read = |marker: &str| parse(&format!("<p style='margin-left:.5in'>{marker}x</p>"));
     let picture = format!("Note: <img src='{DOT}' alt='dot'>");
+    // More than one bullet shows: two pictures, a picture beside the text it would give way to, two symbols.
+    let pictures = format!("<img src='{DOT}' alt='a'><img src='{DOT}' alt='b'>");
+    let alike = format!("<img src='{DOT}' alt='Note:'>Note:");
+    let symbols = "<span style='font-family:Wingdings'>§§</span>";
     let mut changed = Vec::new();
-    for written in ["Note:", "<b>Note:</b>", "Note:<br>", "&nbsp;<span>Note:</span>", picture.as_str()] {
+    for written in ["Note:", "<b>Note:</b>", "Note:<br>", "&nbsp;<span>Note:</span>", &picture, &pictures, &alike, "••", symbols] {
         for signed in [
             format!("<![if !supportLists]>{written}<![endif]>"),
             format!("<![if !supportLists]>{written}"),

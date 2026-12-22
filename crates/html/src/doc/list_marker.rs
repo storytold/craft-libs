@@ -50,14 +50,15 @@ pub(super) fn level_at(left: f32) -> u8 {
 pub(super) struct Marker {
     /// How many of the paragraph's inlines come before it.
     pub(super) from: usize,
-    /// The alternative text of a picture in it, which stands there when the picture can't be shown.
-    pub(super) picture: Option<String>,
+    /// What stands in its text for each picture in it: the alternative text of one that can't be
+    /// shown, nothing for one that is there.
+    pub(super) pictures: Vec<String>,
 }
 
 impl Marker {
-    /// The item on `level` that the marker, `written` in its paragraph, stands for: bulleted for a
-    /// symbol or a picture, else numbered. `None` when no list label reads as it does: it is blank,
-    /// has no number (`Note:`), or has one that a label can't show.
+    /// The item on `level` that the marker, `written` in its paragraph, stands for: bulleted for one
+    /// symbol or one picture, else numbered. `None` when no list label reads as it does: it is
+    /// blank, has more than that or no number (`••`, `Note:`), or has one that a label can't show.
     pub(super) fn item(&self, written: &[Inline], level: u8) -> Option<ListInfo> {
         let bulleted = |bullet| ListInfo { level, label: Some(Label::bulleted(bullet)), ..Default::default() };
         let texts = written.iter().filter_map(|inline| match inline {
@@ -68,17 +69,21 @@ impl Marker {
         // No-break spaces fill the room up to the item's text.
         let text = text.trim();
         // A label holds no picture: one by itself is the usual round bullet.
-        if let Some(alt) = &self.picture {
-            return (text.is_empty() || text == alt.trim()).then(|| bulleted(Some('•')));
+        if let [picture, more @ ..] = self.pictures.as_slice() {
+            return (more.is_empty() && text == picture.trim()).then(|| bulleted(Some('•')));
         }
-        let first = text.chars().next()?;
+        let mut chars = text.chars();
+        let (first, alone) = (chars.next()?, chars.next().is_none());
         // The font is that of the first character to show.
         let font = texts.clone().find(|(text, _)| !text.trim().is_empty()).and_then(|(_, fmt)| fmt.font.as_deref());
         let bullet = match font.filter(|font| is_symbol_font(font)) {
-            Some(font) => symbol_char(font, first),
+            Some(_) if !alone => return None,
+            // The font's own codes stand for other characters, or for none: then the usual bullet.
+            Some(font) if matches!(first, '\0'..='\u{ff}' | '\u{f000}'..='\u{f0ff}') => symbol_char(font, first),
+            Some(_) => Some(first),
             // A small letter o by itself is a hollow round bullet drawn with a letter.
             None if text == "o" => Some('○'),
-            None if !text.contains(char::is_alphanumeric) => Some(first),
+            None if alone && !first.is_alphanumeric() => Some(first),
             None => return numbered(text, level),
         };
         Some(bulleted(bullet))
