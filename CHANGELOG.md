@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml: a run's typefaces keep `panose`, `pitchFamily` and `charset`
+
+- Reading a run and writing it back used to keep only the typeface name of `a:latin`, `a:ea`, `a:cs` and `a:sym`.
+  `RunProps` has four new fields, `font_attrs`, `font_ea_attrs`, `font_cs_attrs` and `font_sym_attrs`, so code that
+  copies run properties field by field needs to copy them too.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

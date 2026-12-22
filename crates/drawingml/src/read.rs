@@ -9,6 +9,7 @@ use crate::text::{
     Action, Align, Anchor, AutoFit, BodyProps, Bullet, Caps, Hyperlink, LevelStyle, ListStyle, ParaProps, Paragraph, Run, RunKind, RunProps, Spacing,
     Strike, TabStop, TextBody, TextDir,
 };
+use crate::theme::TypefaceAttrs;
 use crate::{MediaId, Xfrm, emu_to_pt};
 
 use craft_xml::{El, Local, value};
@@ -567,6 +568,13 @@ fn typeface(e: &El) -> Option<String> {
     Some(t.chars().take(256).collect())
 }
 
+/// The font-matching attributes of a run's typeface element, if it has any.
+fn typeface_attrs(e: &El) -> Option<Box<TypefaceAttrs>> {
+    let at = |a: &str| e.attr_local(a).map(|v| v.chars().take(256).collect::<String>());
+    let attrs = TypefaceAttrs { typeface: typeface(e)?, panose: at("panose"), pitch_family: at("pitchFamily"), charset: at("charset") };
+    (!attrs.is_empty()).then(|| Box::new(attrs))
+}
+
 pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
     let mut p = RunProps {
         lang: r.attr_local("lang").map(String::from),
@@ -609,10 +617,10 @@ pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
             }
             "highlight" => p.highlight = color(e),
             "uFill" => p.underline_color = e.child(Local("solidFill")).and_then(color),
-            "latin" => p.font = typeface(e),
-            "ea" => p.font_ea = typeface(e),
-            "cs" => p.font_cs = typeface(e),
-            "sym" => p.font_sym = typeface(e),
+            "latin" => (p.font, p.font_attrs) = (typeface(e), typeface_attrs(e)),
+            "ea" => (p.font_ea, p.font_ea_attrs) = (typeface(e), typeface_attrs(e)),
+            "cs" => (p.font_cs, p.font_cs_attrs) = (typeface(e), typeface_attrs(e)),
+            "sym" => (p.font_sym, p.font_sym_attrs) = (typeface(e), typeface_attrs(e)),
             "hlinkClick" => p.link = hyperlink(src, e),
             "hlinkMouseOver" => p.hover = hyperlink(src, e),
             _ => {}

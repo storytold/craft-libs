@@ -6,6 +6,7 @@ use crate::style::{
 use crate::text::{
     Action, AutoFit, BodyProps, Bullet, Caps, Hyperlink, ListStyle, ParaProps, Paragraph, RunKind, RunProps, Spacing, Strike, TextBody,
 };
+use crate::theme::TypefaceAttrs;
 use crate::{Xfrm, pt_to_emu};
 
 use craft_xml::Writer;
@@ -671,9 +672,16 @@ pub fn ppr(w: &mut Writer, out: &mut dyn Sink, tag: &str, level: Option<u8>, p: 
     w.close();
 }
 
-fn typeface(w: &mut Writer, tag: &str, f: &Option<String>) {
+fn typeface(w: &mut Writer, tag: &str, f: &Option<String>, attrs: &Option<Box<TypefaceAttrs>>) {
     if let Some(f) = f {
-        w.tag(tag).attr("typeface", f).empty();
+        // Panose and the like describe one font: a changed typeface does not keep them.
+        let a = attrs.as_deref().filter(|a| a.typeface == *f);
+        w.tag(tag)
+            .attr("typeface", f)
+            .attr_opt("panose", a.and_then(|a| a.panose.as_deref()))
+            .attr_opt("pitchFamily", a.and_then(|a| a.pitch_family.as_deref()))
+            .attr_opt("charset", a.and_then(|a| a.charset.as_deref()))
+            .empty();
     }
 }
 
@@ -763,10 +771,10 @@ pub fn rpr(w: &mut Writer, out: &mut dyn Sink, tag: &str, r: &RunProps) {
         solid(w, c);
         w.close();
     }
-    typeface(w, "a:latin", &r.font);
-    typeface(w, "a:ea", &r.font_ea);
-    typeface(w, "a:cs", &r.font_cs);
-    typeface(w, "a:sym", &r.font_sym);
+    typeface(w, "a:latin", &r.font, &r.font_attrs);
+    typeface(w, "a:ea", &r.font_ea, &r.font_ea_attrs);
+    typeface(w, "a:cs", &r.font_cs, &r.font_cs_attrs);
+    typeface(w, "a:sym", &r.font_sym, &r.font_sym_attrs);
     if let Some(h) = &r.link {
         hyperlink(w, out, "a:hlinkClick", h);
     }
