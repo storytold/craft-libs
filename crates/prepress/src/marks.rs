@@ -16,7 +16,8 @@ use craft_pdf::write::backend::surface::Surface;
 
 use crate::ink::registration;
 
-/// The largest mark length or line width accepted, in points (two inches).
+/// The largest mark length accepted, in points (two inches). A line width is at most a third of
+/// the length.
 pub const MAX_MARK_SIZE: f64 = 144.0;
 
 /// The largest offset accepted, in points (ten inches).
@@ -137,7 +138,7 @@ pub enum MarksError {
     #[error("no printer's marks were asked for")]
     NoMarks,
     /// A size that is not finite, below its minimum, or above its limit ([`MAX_OFFSET`] for the
-    /// offset, [`MAX_MARK_SIZE`] for the length and the line width).
+    /// offset, [`MAX_MARK_SIZE`] for the length, a third of the length for the line width).
     #[error("printer's marks {what} {value} is out of range")]
     Size { what: &'static str, value: f64 },
     /// A trim or bleed box that is not finite or is inverted, or a sheet that would pass

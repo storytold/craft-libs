@@ -31,7 +31,8 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   DeviceCMYK. It tags nothing; in a tagged document, call it inside a page artifact. The text of
   the information line is the app's. `MarkOptions::style` picks the crop marks: one stroke per
   trim line, or the double corner marks and side centres of Japanese print jobs. The offset goes
-  up to `MAX_OFFSET` (720 pt), the mark length and line width up to `MAX_MARK_SIZE` (144 pt).
+  up to `MAX_OFFSET` (720 pt), the mark length up to `MAX_MARK_SIZE` (144 pt), and the line width
+  up to a third of the length.
 
 - `flatten` (feature `flatten`): the display list a transparency flattener reads and writes:
   fills, text runs, images and transparency groups in page space, with ink colors and overprint
