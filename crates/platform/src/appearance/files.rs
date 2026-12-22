@@ -5,7 +5,7 @@
 //! follow the user's own settings files, so those answer instead.
 
 use super::CaretBlink;
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
@@ -41,13 +41,28 @@ pub(crate) fn reduced_motion_from_files(config_home: &Path) -> Option<bool> {
     answer
 }
 
-/// The caret blink of GTK's settings files under `config_home`: `[Settings] gtk-cursor-blink` and
-/// `gtk-cursor-blink-time`, each from the newest version's file that has a readable one. `None` when they
-/// say nothing.
-pub(crate) fn caret_blink_from_files(config_home: &Path) -> Option<CaretBlink> {
-    let texts = GTK_FILES.map(|file| read_capped(&config_home.join(file)));
-    let values = |key: &'static str| texts.iter().flatten().filter_map(move |text| ini_value(text, "Settings", key));
-    super::caret::from_gtk(values("gtk-cursor-blink").find_map(gtk_switch), values("gtk-cursor-blink-time").find_map(|millis| millis.parse().ok()))
+/// The caret keys of each of [`GTK_FILES`] as last read: `[Settings] gtk-cursor-blink` and
+/// `gtk-cursor-blink-time`.
+#[derive(Default)]
+pub(crate) struct GtkCaretFiles([(Option<bool>, Option<i32>); GTK_FILES.len()]);
+
+impl GtkCaretFiles {
+    /// Reads the files under `config_home` again. A file that can't be read keeps the values it last had;
+    /// one that is absent, or is not a settings file ([`read_settings`]), has none.
+    /// Gives the caret blink, each key from the newest version's file that has a usable value; `None` when
+    /// the files say nothing.
+    pub(crate) fn reread(&mut self, config_home: &Path) -> Option<CaretBlink> {
+        for (file, values) in GTK_FILES.iter().zip(&mut self.0) {
+            match read_settings(&config_home.join(file)) {
+                Ok(text) => {
+                    let value = |key| text.as_deref().and_then(|text| ini_value(text, "Settings", key));
+                    *values = (value("gtk-cursor-blink").and_then(gtk_switch), value("gtk-cursor-blink-time").and_then(|millis| millis.parse().ok()));
+                }
+                Err(error) => log::debug!("caret blink settings {file}: {error}"),
+            }
+        }
+        super::caret::from_gtk(self.0.iter().find_map(|(blink, _)| *blink), self.0.iter().find_map(|(_, cycle)| *cycle))
+    }
 }
 
 /// KDE's `AnimationDurationFactor`, a factor on every animation's length, from the file or the
@@ -84,15 +99,27 @@ fn ini_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
     found
 }
 
-/// Reads UTF-8 text up to [`CAP`] bytes from a regular settings file.
+/// Reads UTF-8 text up to [`CAP`] bytes from a regular settings file; `None` when it can't be read or
+/// [`read_settings`] finds none.
 fn read_capped(path: &Path) -> Option<String> {
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32).open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+    read_settings(path).ok().flatten()
+}
+
+/// The text of the settings file at `path`. `Ok(None)` when there is none: nothing at the path, not a
+/// regular file, over [`CAP`] bytes or not UTF-8. An error when the system couldn't open or read it.
+fn read_settings(path: &Path) -> io::Result<Option<String>> {
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32).open(path) {
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+        // A socket is not a settings file either, but it fails to open.
+        Err(_) if path.metadata().is_ok_and(|found| !found.is_file()) => return Ok(None),
+        file => file?,
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
     }
-    let mut text = String::new();
-    file.take(CAP + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= CAP).then_some(text)
+    let mut bytes = Vec::new();
+    file.take(CAP + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= CAP).then_some(bytes).and_then(|bytes| String::from_utf8(bytes).ok()))
 }
 
 #[cfg(test)]

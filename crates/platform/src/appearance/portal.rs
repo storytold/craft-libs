@@ -2,7 +2,7 @@
 //! and watching for changes.
 
 use super::caret::from_gtk;
-use super::files::{caret_blink_from_files, kde_factor_reduces, reduced_motion_from_files};
+use super::files::{GtkCaretFiles, kde_factor_reduces, reduced_motion_from_files};
 use super::{Contrast, Shared, Theme};
 use futures_lite::{StreamExt, future::zip};
 use std::{
@@ -382,9 +382,16 @@ pub(super) async fn watch(shared: Arc<Shared>) {
 /// Publishes the caret blink of the settings files now and each time the app becomes active. The files are read on
 /// another thread, so a slow disk doesn't hold up the portal's changes.
 async fn follow_caret_files(shared: &Shared, config_home: &Path) {
+    let mut files = GtkCaretFiles::default();
     loop {
         let config_home = config_home.to_path_buf();
-        shared.publish_caret(blocking::unblock(move || caret_blink_from_files(&config_home)).await);
+        let blink;
+        (files, blink) = blocking::unblock(move || {
+            let blink = files.reread(&config_home);
+            (files, blink)
+        })
+        .await;
+        shared.publish_caret(blink);
         if shared.activated.1.recv().await.is_err() {
             return;
         }

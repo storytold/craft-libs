@@ -104,7 +104,8 @@ hides, or a steady caret where the user turned blinking off.
 - GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time`, through the portal with its change
   signal. For a key the portal has no value for, `gsettings`, at the start and on each `set_active(true)`.
 - Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` in the user's
-  `gtk-4.0/settings.ini` and `gtk-3.0/settings.ini`, at the start and on each `set_active(true)`.
+  `gtk-4.0/settings.ini` and `gtk-3.0/settings.ini`, at the start and on each `set_active(true)`. A file that
+  can't be read keeps the values it last had; a removed file or key clears them.
 
 `None` means no answer or a time no caret can blink at. craft-ui then uses `CaretBlink::DEFAULT`, 530 ms shown and
 530 ms hidden. `CaretBlink::from_millis` lists the limits. A change updates the cache even while the watcher is

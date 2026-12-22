@@ -2,7 +2,7 @@
 // Unwrapping and expecting on failure is fine in tests, unlike in shipped code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::{caret_blink_from_files, reduced_motion_from_files};
+use super::{GtkCaretFiles, reduced_motion_from_files};
 use crate::appearance::CaretBlink;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +83,11 @@ fn settings_files_answer_without_a_portal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The caret blink of a first read of the files.
+fn caret_blink_from_files(dir: &Path) -> Option<CaretBlink> {
+    GtkCaretFiles::default().reread(dir)
+}
+
 // GTK's two caret keys: each comes from the newest version's file that has a readable one, and silent
 // or unreadable files are no answer.
 #[test]
@@ -103,6 +108,43 @@ fn gtk_files_answer_the_caret_blink() {
     clear(&dir);
     write(&dir, "gtk-4.0/settings.ini", "[Other]\ngtk-cursor-blink=false\n");
     assert_eq!(caret_blink_from_files(&dir), None, "another section says nothing");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A file that can't be read keeps the values it last had, whatever the other file says, and a file that is
+// gone or no longer has the keys clears them. A link to itself fails to open for every user, root included.
+#[test]
+fn a_gtk_file_that_cannot_be_read_keeps_its_caret_values() {
+    let dir = temp_config("unreadable");
+    let newest = dir.join("gtk-4.0/settings.ini");
+    let break_newest = || {
+        std::fs::remove_file(&newest).unwrap();
+        std::os::unix::fs::symlink("settings.ini", &newest).unwrap();
+        assert!(super::read_settings(&newest).is_err(), "the read fails");
+    };
+    let slow = CaretBlink::from_millis(900, 900);
+    let mut files = GtkCaretFiles::default();
+
+    write(&dir, "gtk-4.0/settings.ini", "[Settings]\ngtk-cursor-blink=false\n");
+    assert_eq!(files.reread(&dir), Some(CaretBlink::STEADY));
+    break_newest();
+    assert_eq!(files.reread(&dir), Some(CaretBlink::STEADY), "the steady caret stays");
+    write(&dir, "gtk-3.0/settings.ini", "[Settings]\ngtk-cursor-blink-time=1800\n");
+    assert_eq!(files.reread(&dir), Some(CaretBlink::STEADY), "the older file does not replace it");
+    assert_eq!(caret_blink_from_files(&dir), slow, "a first read takes the file it can read");
+
+    std::fs::remove_file(&newest).unwrap();
+    assert_eq!(files.reread(&dir), slow, "a removed file says nothing");
+    write(&dir, "gtk-4.0/settings.ini", "[Settings]\ngtk-cursor-blink-time=1000\n");
+    assert_eq!(files.reread(&dir), CaretBlink::from_millis(500, 500));
+    write(&dir, "gtk-4.0/settings.ini", "[Settings]\n");
+    assert_eq!(files.reread(&dir), slow, "a removed key says nothing");
+    std::fs::remove_file(&newest).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(&newest).unwrap();
+    assert_eq!(super::read_settings(&newest).unwrap(), None, "a socket is not a settings file");
+    clear(&dir);
+    assert_eq!(files.reread(&dir), None);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
