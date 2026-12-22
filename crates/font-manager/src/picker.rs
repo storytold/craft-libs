@@ -23,7 +23,7 @@ use craft_host::Section;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
+    Pointer as _, Props as _, Remember as _, Role, SaveKey, Styled as _, WordSetCx as _, step_stop,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::fonts::FontRef;
@@ -995,6 +995,8 @@ struct Typing {
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
+    /// The fixed menu controls and a usable minimum list height measured on the last shown pass.
+    popup_floor: Option<egui::Vec2>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,
@@ -1240,6 +1242,10 @@ pub struct FontPicker<'a> {
     /// width.
     #[style_key]
     width_chars: Option<u16>,
+    /// Lets the user resize the dropdown at its free corners and remembers its size under a host-owned key.
+    /// Give related picker fields the same key to share their menu size, or distinct keys for independent sizes.
+    #[prop(name = "remember_popup_size", must_use)]
+    popup_size: Option<SaveKey>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1296,6 +1302,7 @@ impl<'a> FontPicker<'a> {
             host_picked: None,
             compact: false,
             width_chars: None,
+            popup_size: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1617,6 +1624,8 @@ pub struct FontPickerStyle {
     pub(crate) kept_line: f32,
     /// The gap between the menu's stacked rows: `space.gap.row`.
     pub(crate) row_gap: f32,
+    /// Padding surrounding a remembered dropdown's content.
+    pub(crate) popup_pad: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1705,6 +1714,7 @@ impl Component for FontPicker<'_> {
             star_column,
             kept_line: control.height,
             row_gap: cx.tokens.space.gap.row,
+            popup_pad: cx.tokens.space.pad.control,
         }
     }
 
