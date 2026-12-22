@@ -347,6 +347,37 @@ fn tabs_are_measured_from_the_indent_a_style_gives() {
 }
 
 #[test]
+fn a_style_without_a_parent_measures_its_tabs_from_the_default_styles_indent() {
+    // Every list has one stop, 72 pt from the indent. The default style's indent is 18 pt;
+    // Standard's 36 pt count only for the styles that are based on it.
+    let tab =
+        r#"<style:paragraph-properties><style:tab-stops><style:tab-stop style:position="72pt"/></style:tab-stops></style:paragraph-properties>"#;
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles>
+        <style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-left="18pt"/></style:default-style>
+        <style:style style:name="Standard" style:family="paragraph"><style:paragraph-properties fo:margin-left="36pt"/></style:style>
+        <style:style style:name="Free" style:family="paragraph">{tab}</style:style>
+        <style:style style:name="Based" style:family="paragraph" style:parent-style-name="Standard">{tab}</style:style>
+        </office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Free">{tab}</style:style><style:style style:name="P2" style:family="paragraph" style:parent-style-name="Based">{tab}</style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">a</text:p><text:p text:style-name="Free">b</text:p><text:p text:style-name="P2">c</text:p><text:p text:style-name="Based">d</text:p></office:text></office:body></office:document-content>"#
+    );
+    let settings = settings_xml(true);
+    let d = import(&crate::text::tests::zip_of(&[
+        ("content.xml", content.as_bytes()),
+        ("styles.xml", styles.as_bytes()),
+        ("settings.xml", settings.as_bytes()),
+    ]))
+    .unwrap();
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    for doc in [&d, &back] {
+        let from_margin: Vec<Vec<f32>> = resolved(doc).iter().map(|tabs| tabs.iter().map(|t| t.pos).collect()).collect();
+        assert_eq!(from_margin, [[90.0], [90.0], [108.0], [108.0]]);
+    }
+}
+
+#[test]
 fn tab_stops_and_other_paragraph_properties_together() {
     // The tab stops are a child of the paragraph properties; the background and contextual
     // spacing stay attributes of it.

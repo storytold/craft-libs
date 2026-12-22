@@ -315,9 +315,8 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             // margin.
             tabs: look.tabs.clone().map(|mut tabs| {
                 if tabs_from_indent {
-                    let indent = sp.left.or_else(|| doc.styles.para_style_props(&based_on).0.indent_left).unwrap_or(0.0);
                     for t in &mut tabs {
-                        t.pos = (t.pos + indent).clamp(-1584.0, 1584.0);
+                        t.pos = (t.pos + look.tab_origin).clamp(-1584.0, 1584.0);
                     }
                 }
                 replace_tabs(&stops_of(&doc.styles, Some(&based_on)), &mut tabs);

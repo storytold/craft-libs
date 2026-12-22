@@ -1728,12 +1728,21 @@ impl Styles {
             shading: s.para_shading.flatten(),
             contextual: s.contextual,
             rtl: s.rtl,
+            tab_origin: self.tab_origin(&self.chain(odt)),
             ..Default::default()
         };
         let name = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " "));
         let off = [s.fmt.bold, s.fmt.italic, s.fmt.underline, s.fmt.strike].map(|v| v == Some(false));
         let outline = s.outline.filter(|o| (1..=10).contains(o));
         Some(NamedStyle { name: name.chars().take(craft_flow::MAX_FONT_NAME).collect(), parent, look, off, outline })
+    }
+
+    /// Where LibreOffice measures the tab stops of a paragraph or style from, `chain` being its
+    /// style chain: the indent it ends up with, whichever style in the chain gives it, else the
+    /// default style's (ODF 1.3 §16.4; Standard's counts only for a style based on it).
+    fn tab_origin(&self, chain: &[(&str, &StyleInfo)]) -> f32 {
+        let left = chain.iter().find_map(|(_, s)| s.spacing.left).or(self.default_spacing.left);
+        left.filter(|v| v.is_finite()).unwrap_or(0.0)
     }
 
     pub(super) fn para(&self, name: &str) -> ParaLook {
@@ -1801,10 +1810,7 @@ impl Styles {
         // A page break after the paragraph: its own style's (automatic or common).
         let break_after = own().take(1).any(|(_, s)| s.break_after);
         let hyphenate = chain.iter().find_map(|(_, s)| s.hyphenate);
-        // Where LibreOffice measures the tab stops from: the indent the paragraph ends up with,
-        // whichever style in the chain gives it, else the document's.
-        let left = chain.iter().find_map(|(_, s)| s.spacing.left).or(self.doc_spacing().left);
-        let tab_origin = left.filter(|v| v.is_finite()).unwrap_or(0.0);
+        let tab_origin = self.tab_origin(&chain);
         ParaLook {
             kind,
             align,
