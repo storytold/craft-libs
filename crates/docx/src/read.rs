@@ -64,7 +64,8 @@ const MAX_HF_DEPTH: usize = 4;
 /// charts and diagrams; later ones are left empty.
 const MAX_GRAPHIC_WORK: usize = 2_000_000;
 /// Most bytes of targets copied for one file's links across paragraphs, a copy for each run (see
-/// `Reader::finish_field_links`), as for its drawings' links; later ones stay fields.
+/// `Reader::finish_field_links`), as for its drawings' links; later ones stay fields. The copies
+/// that the file's other links hold count too.
 const MAX_LINK_BYTES: usize = 64 << 20;
 /// Custom XML parts looked at for bibliography sources.
 const MAX_BIBLIOGRAPHY_PARTS: usize = 64;

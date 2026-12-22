@@ -469,14 +469,20 @@ mod tests {
             let runs = d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.runs);
             (runs.filter_map(|r| r.props.link.as_ref()).map(String::len).sum::<usize>(), d.field_ranges(craft_wordmodel::StoryRef::Body).len())
         };
+        let read = |file: &[u8]| {
+            let state = ChunkState { link_bytes: 15 * long.len(), ..ChunkState::new(None) };
+            super::super::read_opened_in(&Package::open(file).unwrap(), state).unwrap().0
+        };
         // The nested document's field takes the budget its container's needs.
         for (file, left) in [(both, (10 * long.len(), 1)), (around, (0, 2))] {
-            let state = ChunkState { link_bytes: 15 * long.len(), ..ChunkState::new(None) };
-            let (d, ..) = super::super::read_opened_in(&Package::open(&file).unwrap(), state).unwrap();
+            let d = read(&file);
             assert_eq!(links(&d), left);
-            // A save keeps the fields that found no room: read with room for them, they are links.
-            let again = crate::read(&crate::write(&d).unwrap()).unwrap();
-            assert_eq!(links(&again), (20 * long.len(), 0));
+            // A save keeps the fields that found no room and writes the link that was made as an
+            // ordinary one. Its copies still count, so the saved file has no more room for them.
+            let saved = crate::write(&d).unwrap();
+            assert_eq!(links(&read(&saved)), left, "read again");
+            // Read with room for them, they are links.
+            assert_eq!(links(&crate::read(&saved).unwrap()), (20 * long.len(), 0));
         }
     }
 }

@@ -282,6 +282,10 @@ impl Reader<'_> {
             self.doc.styles.mark_runs_as_word_draws_them(&mut para, None);
         }
         para.normalize();
+        // The targets these runs hold take from the budget for links across paragraphs: a save
+        // writes such links as ordinary ones, and would otherwise make room for more each time.
+        let held: usize = para.runs.iter().filter_map(|r| r.props.link.as_ref()).map(String::len).sum();
+        self.chunks.link_bytes = self.chunks.link_bytes.saturating_sub(held);
         para
     }
 
