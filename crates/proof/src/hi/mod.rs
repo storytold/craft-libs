@@ -42,7 +42,8 @@ pub fn has_dictionary() -> bool {
 /// Is `word` spelled correctly in Hindi? Numbers (ASCII or Devanagari digits), single letters,
 /// short words with digits and words in other scripts are accepted, and so is every word when no
 /// Hindi dictionary is installed. A nukta letter matches the dictionary however either spells it
-/// (`ज़`, U+095B, or `ज` and the nukta).
+/// (`ज़`, U+095B, or `ज` and the nukta), and a word with a vowel letter typed in parts (`अ` +
+/// `ा` for `आ`) is also looked up as it should be typed.
 pub fn is_correct(word: &str) -> bool {
     is_correct_with(&dictionary(), word)
 }
@@ -58,9 +59,21 @@ pub fn is_correct_with(d: &AffixDict, word: &str) -> bool {
     check(d, word, &crate::Options::default())
 }
 
-/// [`is_correct_with_options`] against a given dictionary.
+/// Is `word` accepted only as it should be typed: it has a vowel letter typed in parts, and the
+/// dictionary (and the user dictionary) does not accept it as typed? The grammar checks report
+/// such a word; spelling marks it when they do not run.
+pub(crate) fn typed_in_parts(word: &str, opts: &crate::Options) -> bool {
+    let d = dictionary();
+    !d.is_empty()
+        && crate::vowel_letters::compose(word, crate::vowel_letters::DEVANAGARI).is_some()
+        && !crate::script_checks::is_correct(&crate::devanagari::SCRIPT, &d, word, opts)
+}
+
+/// [`is_correct_with_options`] against a given dictionary. A word with a vowel letter typed in
+/// parts is also looked up as it should be typed ([`crate::script_checks::is_correct_in_parts`]),
+/// with its nukta letters spelled either way.
 fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
-    crate::script_checks::is_correct(&crate::devanagari::SCRIPT, d, word, opts)
+    crate::script_checks::is_correct_in_parts(&crate::devanagari::SCRIPT, crate::vowel_letters::DEVANAGARI, d, word, opts)
 }
 
 #[cfg(test)]
@@ -140,6 +153,69 @@ mod tests {
             assert!(crate::is_correct_in(w, crate::ProofLang::Hi), "{w:?}");
         }
         assert!(!crate::is_correct_in("ज\u{093C}मीनन", crate::ProofLang::Hi));
+        test_dict::install();
+    }
+
+    /// A vowel letter typed in parts (`अ` + `ा` for `आ`) gets one grammar issue with the word
+    /// typed right, and no spelling mark unless the word is wrong once fixed, also with a nukta
+    /// letter spelled the other way from the dictionary.
+    #[test]
+    fn vowel_letters_typed_in_parts_are_reported_once() {
+        crate::hold_dictionary_tests();
+        // आज़ाद listed with the precomposed ज़ (U+095B).
+        install_dictionary("SET UTF-8\n", "4\nआज\nओर\nघर\nआ\u{095B}ाद\n").unwrap();
+        let hi = |text: &str| crate::check_text(text, &[(0..text.len(), crate::ProofLang::Hi)]);
+        // आज़ाद typed in parts and with ज and the nukta.
+        for (text, word, fixed) in [("अाज घर", "अाज", "आज"), ("घर अोर", "अोर", "ओर"), ("अाज\u{093C}ाद घर", "अाज\u{093C}ाद", "आज\u{093C}ाद")]
+        {
+            let issues = hi(text);
+            assert_eq!(issues.len(), 1, "{text:?}: {issues:?}");
+            assert_eq!(issues[0].kind, crate::IssueKind::Grammar);
+            assert_eq!(&text[issues[0].start..issues[0].end], word);
+            assert_eq!(issues[0].suggestions, [fixed]);
+            assert_eq!(issues[0].message, "भागों में लिखा गया स्वर");
+        }
+        let issues = hi("अाजज");
+        assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Spelling), "{issues:?}");
+        assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Grammar && i.suggestions == ["आजज"]), "{issues:?}");
+        assert!(!is_correct("अाज\u{093C}ादद"));
+        // A word added to the user dictionary typed in parts is still spelled right, and so is a
+        // compound of it and a word right once its letter is fixed.
+        assert!(!is_correct("नयाअोशब्द"));
+        crate::add_word("नयाअोशब्द");
+        assert!(is_correct("नयाअोशब्द"));
+        assert!(is_correct("नयाअोशब्द-अाज"));
+        assert!(!is_correct("नयाअोशब्द-अाजज"));
+        // A part with a quote is looked up as typed, not trimmed.
+        assert!(!is_correct("अाज-'घर"));
+        crate::add_word("'आज");
+        assert!(is_correct("नयाअोशब्द-'अाज"));
+        // With a forbidden whole word, a compound typed in parts gets the answer the compound
+        // typed right gets, and a nukta part spelled the other way is not rescued part by part.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "5\nआज\nघर\n\u{095B}मीन\nआज-घर/F\nआज-ज\u{093C}मीन/F\n", &[]).unwrap();
+        for (typed, right) in [("अाज-घर", "आज-घर"), ("अाज-ज\u{093C}मीन", "आज-ज\u{093C}मीन")] {
+            assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
+        }
+        assert!(!is_correct_with(&d, "अाज-ज\u{093C}मीन"));
+        // A hyphenated word with no vowel letter typed in parts gets the plain check: with digits
+        // checked, a part with one is not taken for a single letter.
+        let digits = crate::Options { ignore_numbers: false, ..Default::default() };
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "2\nघर\nआज\n", &[]).unwrap();
+        assert!(!check(&d, "घर-क१", &digits));
+        // Nor is it when another part has its letter fixed; a part that is one letter once fixed is.
+        assert!(!check(&d, "अाज-क१", &digits));
+        assert!(check(&d, "अाज-घर", &digits));
+        assert!(check(&d, "घर-अा", &digits));
+        // With grammar checking off, nothing reports the parts, so spelling marks the word.
+        install_dictionary("SET UTF-8\n", "1\nआज\n").unwrap();
+        let text = "अाज";
+        let issues = crate::check_text_with(text, &[(0..text.len(), crate::ProofLang::Hi)], &crate::Options::default(), false, false);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Spelling);
+        assert!(crate::check_spelling_in("आज", crate::ProofLang::Hi).is_empty());
+        assert_eq!(crate::check_spelling_in(text, crate::ProofLang::Hi).len(), 1);
+        // A word the options accept (ignore words in UPPERCASE) stays unmarked.
+        assert!(crate::check_spelling_in("ABCअाज", crate::ProofLang::Hi).is_empty());
         test_dict::install();
     }
 
