@@ -269,21 +269,12 @@ impl MoreMenu {
         let words = Arc::clone(&self.words);
         let more = IconButton::new(IconId::new("more")).popup(PopupKind::Menu).label(words.task_bar_more.clone()).show(ui);
         let mut pick = None;
-        let mut rows = [
+        let rows = [
             (MenuPick::Hide, "eye_off", &words.task_bar_hide, false),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
             (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
         ];
         let leading = &self.leading_actions;
-        if !leading.is_empty() {
-            // Leading actions use Hide, Reset, Pin regardless of the default menu order.
-            rows.sort_unstable_by_key(|(row, ..)| match row {
-                MenuPick::Hide => 0,
-                MenuPick::Reset => 1,
-                MenuPick::Pin => 2,
-                MenuPick::Leading(_) => 3,
-            });
-        }
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
             for (index, label) in leading.iter().enumerate() {
