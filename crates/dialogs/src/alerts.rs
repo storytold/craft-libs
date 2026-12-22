@@ -140,8 +140,9 @@ pub(crate) fn x11_session(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> b
 }
 
 /// The message box `alert` shows as: the default button on OK (or Yes), the Cancel button on Cancel, and one other
-/// button as the extra one. `None` when a message box cannot carry it: no Cancel button beside other buttons, more
-/// than one of a kind, more than three buttons, or labels a box cannot tell apart.
+/// button as the extra one. `None` when a message box cannot carry it: no default button (Return in a box always gives
+/// one of its answers), no Cancel button beside other buttons, more than one of a kind, more than three buttons, or
+/// labels a box cannot tell apart.
 pub(crate) fn message_for(alert: &NativeAlert) -> Option<Message> {
     let labels: Vec<&str> = alert.buttons.iter().map(|button| button.label.as_str()).collect();
     let distinct = labels.iter().collect::<HashSet<_>>().len() == labels.len();
@@ -157,7 +158,7 @@ pub(crate) fn message_for(alert: &NativeAlert) -> Option<Message> {
         .map(|button| button.label.clone())
         .collect();
     let buttons = match (defaults.as_slice(), cancels.as_slice(), others.as_slice()) {
-        ([only], [], []) | ([], [], [only]) | ([], [only], []) => MessageButtons::OkCustom(only.clone()),
+        ([only], [], []) => MessageButtons::OkCustom(only.clone()),
         ([ok], [cancel], []) => MessageButtons::OkCancelCustom(ok.clone(), cancel.clone()),
         ([yes], [cancel], [no]) => MessageButtons::YesNoCancelCustom(yes.clone(), no.clone(), cancel.clone()),
         _ => return None,
@@ -264,5 +265,8 @@ pub(crate) mod tests {
         let no_default =
             NativeAlert::new("?", "", vec![AlertButton::new("Revert", AlertRole::Destructive), AlertButton::new("Cancel", AlertRole::Cancel)]);
         assert!(message_for(&no_default).is_none(), "Return in a box always answers, so a question that Enter must not answer has none");
+        let notice = |role| message_for(&NativeAlert::new("Restart to apply it.", "", vec![AlertButton::new("Restart", role)])).is_some();
+        let one_button = [AlertRole::Default, AlertRole::Cancel, AlertRole::Other].map(notice);
+        assert_eq!(one_button, [true, false, false], "nor has a notice whose one button Enter must not press");
     }
 }
