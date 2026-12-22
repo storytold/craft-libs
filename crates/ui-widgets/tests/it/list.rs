@@ -62,6 +62,36 @@ fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
 }
 
+/// A focused trailing part that the host disables before the next Enter takes no key press: Enter on it while enabled
+/// reports a press, and the same Enter once it is disabled reports none.
+#[trial]
+fn a_focused_part_disabled_before_enter_takes_no_key_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    thread_local!(static ENABLED: Cell<bool> = const { Cell::new(true) });
+    ENABLED.with(|enabled| enabled.set(true));
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), |key| {
+        let part = TrailingPart::new(0);
+        ListRow::new(NAMES[key])
+            .trailing_part(part, TrailingFace::disclosure(false), format!("Action {key}"))
+            .part_enabled(part, ENABLED.with(Cell::get))
+    });
+    let pressed = |seen: &Events| seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    let action = fixture.by_label("Action 0").expect("the action is exposed");
+    fixture.click(&row).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "Forward enters the action");
+    seen.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 1, "Enter presses the enabled action");
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "the action keeps the focus");
+    seen.borrow_mut().clear();
+    ENABLED.with(|enabled| enabled.set(false));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 0, "Enter presses no action disabled before it");
+}
+
 /// A wrapped label field and the leading column each contribute to the row's height.
 #[trial]
 fn a_leading_column_and_a_label_field_set_the_row_height() {
@@ -545,6 +575,43 @@ fn the_named_thumbnail_sizes_keep_their_row_heights() {
     }
 }
 
+/// The ink an inked thumbnail of a row gets, with `hue` aimed at a part of the row, or none.
+fn thumb_ink(hue: Option<craft_ui::list::HueTarget>) -> craft_ui::style::StyleColor {
+    use craft_ui::list::ThumbSize;
+    use craft_ui::style::DataColor;
+    use std::cell::Cell;
+    let seen = Rc::new(Cell::new(None));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Bookmarks").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            let row = ListRow::new(NAMES[*key]).thumb_inked(ThumbSize::Medium, move |_, _, ink| {
+                held.set(Some(ink));
+                true
+            });
+            match hue {
+                Some(target) => row.hue(DataColor::new(egui::Color32::from_rgb(0xd0, 0x30, 0x30)), target),
+                None => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    seen.get().unwrap_or_else(|| panic!("the inked thumbnail was painted"))
+}
+
+/// An inked thumbnail takes the ink of the row's own icon, so a data hue aimed at the icon inks a glyph painted in it
+/// too, and a hue aimed at the label leaves it alone.
+#[trial]
+fn an_inked_thumbnail_takes_the_hue_aimed_at_the_rows_icon() {
+    use craft_ui::list::HueTarget;
+    let plain = thumb_ink(None);
+    assert_ne!(thumb_ink(Some(HueTarget::Icon)), plain, "a hue aimed at the icon inks the thumbnail's glyph");
+    assert_eq!(thumb_ink(Some(HueTarget::Label)), plain, "a hue aimed at the label leaves the thumbnail's glyph in the row's ink");
+}
+
 /// The text the rename field of `row` opens with.
 fn opened_with(draft: fn(&usize) -> Option<String>, row: usize) -> Option<String> {
     let (mut fixture, seen) = rig(draft);
@@ -585,6 +652,30 @@ fn the_rename_field_accepts_a_name_longer_than_a_thousand_characters() {
         })
         .collect();
     assert_eq!(committed, [LONG], "the whole name was committed, none of it cut");
+}
+
+/// A screen reader's value set on a row's open rename editor (AccessKit `SetValue` with text) renames the row, as a
+/// typed name and Enter do: the value arrives as one step, which the rename takes as its commit.
+#[trial]
+fn an_accessibility_value_set_on_the_rename_editor_renames_the_row() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, TreeId};
+    const NAME: &str = "Renamed by a screen reader";
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let editor = fixture.tree().focused_key();
+    let set = ActionRequest {
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(editor.raw()),
+        data: Some(ActionData::Value(NAME.into())),
+    };
+    fixture.frame(vec![egui::Event::AccessKitActionRequest(set)]).settle();
+    let renamed = seen.borrow().iter().any(|event| {
+        matches!(event, CollectionEvent::Rename(EditEvent::Commit { before: Mixed::Same(before), after, .. })
+            if before.name == NAMES[0] && after.name == NAME)
+    });
+    assert!(renamed, "the value set renames the first row: {:?}", seen.borrow());
 }
 
 /// The shapes drawn wholly inside a small square around `at`: an icon's, not a row fill's.
@@ -701,6 +792,66 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
         seen.borrow().iter().filter_map(|event| if let CollectionEvent::CommandClick { key, .. } = event { Some(*key) } else { None }).collect();
     assert_eq!(commands, [0, 2], "a Cmd/Ctrl click on the label and one on the thumbnail are commands on their rows");
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "the selection is left alone");
+}
+
+/// A thumbnail that acts as a button (a layer's content, which opens its effect stack) takes keyboard focus as a
+/// button that reads out the expanded state its host gives; Enter there is its click, and the focus stays on it
+/// through the host's change; the menu key there asks for the row's menu and names the thumbnail, as a right-click on
+/// it does.
+#[trial]
+fn a_thumbnail_button_takes_the_focus_enter_and_the_menu_key() {
+    use craft_ui::contract::Role;
+    use craft_ui::list::{ThumbSize, ThumbTarget};
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let open = Rc::new(Cell::new(false));
+    let (held, shown) = (seen.clone(), open.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let expanded = shown.get();
+        let out = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            ListRow::new(NAMES[*key])
+                .thumb(ThumbSize::Medium, |_, _| {})
+                .thumb_name(ThumbTarget::First, "Content of {row}", None)
+                .thumb_button(ThumbTarget::First, Some(expanded && *key == 0))
+        });
+        for event in &out.events {
+            if let CollectionEvent::Item(0, RowEvent::ThumbClicked { target: ThumbTarget::First, .. }) = event {
+                shown.set(!shown.get());
+            }
+        }
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.settle();
+    let name = format!("Content of {}", NAMES[0]);
+    let thumb = fixture.by_label(&name).expect("the thumbnail is a named node");
+    {
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(thumb.node), Some(Role::BUTTON), "a thumbnail that is a button reads as one");
+        assert_eq!(tree.expanded_of(thumb.node), Some(false), "it reads out that what it opens is closed");
+    }
+    fixture.access(AccessActionKind::Focus, &thumb).settle();
+    assert_eq!(fixture.tree().focused_key(), thumb.node, "the thumbnail takes the focus");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(open.get(), "Enter on the focused thumbnail is its click");
+    let thumb = fixture.by_label(&name).expect("the thumbnail stays");
+    {
+        let tree = fixture.tree();
+        assert_eq!(tree.expanded_of(thumb.node), Some(true), "it reads out the state its host changed");
+        assert_eq!(tree.focused_key(), thumb.node, "the focus stays on the thumbnail");
+    }
+
+    seen.borrow_mut().clear();
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    let menu = seen.borrow().iter().find_map(|event| match event {
+        CollectionEvent::ContextMenu(request) => Some((request.key, request.part.and_then(ThumbTarget::of_part))),
+        _ => None,
+    });
+    assert_eq!(menu, Some((0, Some(ThumbTarget::First))), "the menu key on the focused thumbnail asks for its row's menu and names it");
 }
 
 /// A thumbnails-only row is its thumbnails: no label band, so it is narrower than a plain row, it paints no label, and
@@ -889,6 +1040,74 @@ fn a_part_drag_starts_only_with_the_primary_button() {
     assert!(started[2] > 0, "the primary drag starts it");
 }
 
+/// A list of the three rows with `primary_picks` set to `on`, and what it reported.
+fn picks_rig(on: bool) -> (Fixture, Events) {
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = List::new("Brushes").primary_picks(on).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    (fixture, seen)
+}
+
+/// The picks among `seen`.
+fn picks_in(seen: &Events) -> usize {
+    seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
+}
+
+/// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
+/// leaves the selection, and a middle press picks nothing. Without it, the secondary press picks the row it lands on.
+#[trial]
+fn a_primary_picks_list_picks_a_row_on_a_primary_press_only() {
+    use craft_ui::testing::pointer;
+    use egui::{Event, Pos2};
+    /// A press and release of `button` on the second row: the picks it made and whether it asked for the row's menu.
+    fn press(on: bool, button: fn(Pos2, bool) -> Event) -> (usize, bool) {
+        let (mut fixture, seen) = picks_rig(on);
+        let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
+        seen.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(at), button(at, true)]);
+        fixture.frame(vec![button(at, false)]).settle();
+        let menu = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(request) if request.key == 1));
+        (picks_in(&seen), menu)
+    }
+    let (picked, _) = press(false, pointer::secondary);
+    assert!(picked > 0, "without primary_picks a secondary press picks the row");
+    let (picked, menu) = press(true, pointer::secondary);
+    assert_eq!(picked, 0, "with primary_picks a secondary press picks no row");
+    assert!(menu, "the secondary press still asks for the row's menu");
+    let (picked, _) = press(true, pointer::middle);
+    assert_eq!(picked, 0, "with primary_picks a middle press picks no row");
+    let (mut fixture, seen) = picks_rig(true);
+    let row = fixture.by_label(NAMES[1]).expect("the row");
+    fixture.click(&row).settle();
+    assert!(picks_in(&seen) > 0, "a primary click picks the row");
+}
+
+/// Only a primary double click activates a row: a right double click on it does not.
+#[trial]
+fn a_secondary_double_click_does_not_activate_a_row() {
+    use craft_ui::testing::pointer;
+    let activated = |seen: &Events| seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
+    let (mut fixture, seen) = picks_rig(false);
+    let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
+    fixture.frame(vec![pointer::moved(at)]);
+    for _ in 0..2 {
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]);
+    }
+    fixture.settle();
+    assert!(!activated(&seen), "a right double click does not activate the row: {:?}", seen.borrow());
+    let (mut fixture, seen) = picks_rig(false);
+    let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
+    fixture.click_at(at).click_at(at).settle();
+    assert!(activated(&seen), "a primary double click activates it");
+}
+
 /// A click on the selected event deselects it, so the details under the log close.
 #[trial]
 fn a_click_on_the_selected_event_deselects_it() {
@@ -1032,6 +1251,32 @@ fn hosted_items_take_their_own_width_and_an_optional_one_drops_first() {
     assert!(field.right() <= row_rect.right() + 0.5, "the row's items stay inside it: {field:?} in {row_rect:?}");
 }
 
+/// A row with the short label least keeps its optional item at list widths where the same row with the standard least
+/// drops it for its name, and never the other way round; the name still shows beside the kept item.
+#[trial]
+fn a_short_label_least_keeps_an_optional_item_where_the_standard_least_drops_it() {
+    use craft_ui::buttons::Button;
+    use craft_ui::list::LabelLeast;
+    const BUTTONS: [&str; 3] = ["Apply 1", "Apply 2", "Apply 3"];
+    // The first row has the standard least, the second the short one.
+    let row = |key: usize| {
+        let row = ListRow::new(NAMES[key]).optional_field(Button::new(BUTTONS[key]), |_| {});
+        if key == 1 { row.label_least(LabelLeast::Short) } else { row }
+    };
+    let mut kept_by_short_only = false;
+    for width in (6..=40).rev().map(|step| step as f32 * 10.0) {
+        let (fixture, _) = rows_rig(Vec2::new(width, 200.0), row);
+        let (standard, short) = (fixture.by_label(BUTTONS[0]).map(|node| node.rect), fixture.by_label(BUTTONS[1]).map(|node| node.rect));
+        assert!(short.is_some() || standard.is_none(), "at {width}: the standard row keeps its item while the short one drops it");
+        if let (Some(button), None) = (short, standard) {
+            let name = fixture.by_label(NAMES[1]).expect("the short row shows").rect;
+            assert!(button.left() > name.left() + 0.5, "at {width}: the name keeps room before the kept item: {button:?} in {name:?}");
+            kept_by_short_only = true;
+        }
+    }
+    assert!(kept_by_short_only, "some list width keeps the item only in the row with the short least");
+}
+
 /// A tag badge in a row is a mark as tall as its label's line: shorter than a pill with the same label and than the
 /// row, inside the row (an effect's capability tags).
 #[trial]
@@ -1085,6 +1330,58 @@ impl craft_ui::contract::Component for Tall {
     fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
         cx.response.clone()
     }
+}
+
+/// A leaf whose least width is a third of its ideal one, to show an optional field narrowing before it drops.
+#[derive(craft_ui::contract::Component)]
+struct Narrows {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for Narrows {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::IMAGE;
+    const SHOWS_LABEL: bool = false;
+    type Style = super::label::kit::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: NarrowsStyleKey) -> super::label::kit::PlainStyle {
+        super::label::kit::PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        let width = if cx.proposal == craft_behavior::Proposal::Min { 40.0 } else { 120.0 };
+        Vec2::new(width, 16.0)
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// An optional field narrows toward its least width before it drops: across list widths, some width shows it
+/// narrower than its ideal width and not under its least, inside its row; a list too narrow for its least drops it.
+#[trial]
+fn an_optional_field_narrows_to_its_least_before_it_drops() {
+    let row = |key: usize| ListRow::new(NAMES[key]).optional_field(Narrows { common: craft_ui::contract::Common::new() }.label("Narrows"), |_| {});
+    let (wide, _) = rows_rig(Vec2::new(800.0, 200.0), row);
+    let ideal = wide.by_label("Narrows").expect("a wide list shows the optional field").rect.width();
+    let mut narrowed = false;
+    for width in (4..=40).rev().map(|step| step as f32 * 10.0) {
+        let (fixture, _) = rows_rig(Vec2::new(width, 200.0), row);
+        let Some(field) = fixture.by_label("Narrows").map(|field| field.rect) else { continue };
+        let row_rect = fixture.by_label(NAMES[0]).expect("the row shows").rect;
+        assert!(field.right() <= row_rect.right() + 0.5, "at {width}: the field stays inside its row: {field:?} in {row_rect:?}");
+        assert!(field.width() >= ideal / 3.0 - 0.5, "at {width}: the field keeps its least width: {field:?}");
+        narrowed |= field.width() < ideal - 0.5;
+    }
+    assert!(narrowed, "some list width shows the optional field narrowed from {ideal} rather than dropped or whole");
+    let (narrow, _) = rows_rig(Vec2::new(40.0, 200.0), row);
+    assert!(narrow.by_label("Narrows").is_none(), "a list too narrow for the field at its least drops it");
 }
 
 /// A hosted field, required or optional, takes its own height up to its row's, as a cell field does: in a row taller
@@ -1823,6 +2120,56 @@ impl craft_behavior::ItemSource<usize> for LockedFirst {
     fn toggle_enabled(&self, at: usize, _: &craft_behavior::ColumnKey) -> bool {
         at != 0
     }
+}
+
+/// The outlined Off face uses the same disabled ink as an ordinary closed toggle.
+#[trial]
+fn a_closed_off_toggle_draws_its_outline_in_disabled_ink() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::ToggleCell;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::testing::pointer;
+    use egui::{Color32, Rect, Shape};
+    use std::cell::Cell;
+
+    const EYE: ColumnKey = ColumnKey::new("outlined-eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let disabled = Rc::new(Cell::new(Color32::TRANSPARENT));
+    let ink = disabled.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, a] = Env::of(ui).tokens.tokens().color.text.disabled.0;
+        ink.set(Color32::from_rgba_unmultiplied(r, g, b, a));
+        let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let _ = List::new("Layers").columns(columns).show_items(ui, &LockedFirst, &mut |key, cx| {
+            ListRow::new(NAMES[*key]).cells(cx.cells()).toggle(ToggleCell::eye(EYE, false).outlined_off())
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let closed = fixture.by_label("Visibility Artboard 1").expect("closed visibility cell").rect;
+    let open = fixture.by_label("Visibility Artboard 2").expect("open visibility cell").rect;
+
+    let outline_ink = |fixture: &mut Fixture, cell: Rect| {
+        let outlines: Vec<_> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(outline) if cell.contains_rect(outline.rect) && outline.fill == Color32::TRANSPARENT && outline.stroke.width > 0.0 => {
+                    Some(outline.stroke.color)
+                }
+                _ => None,
+            })
+            .collect();
+        let [color] = outlines.as_slice() else {
+            panic!("expected one empty outline in {cell:?}, got {outlines:?}");
+        };
+        *color
+    };
+
+    assert_eq!(outline_ink(&mut fixture, closed), disabled.get());
+    assert_ne!(outline_ink(&mut fixture, open), disabled.get());
+    fixture.frame(vec![pointer::moved(closed.center())]).idle(2);
+    assert_eq!(outline_ink(&mut fixture, closed), disabled.get());
 }
 
 /// An Off box uses the same disabled ink as the glyph on a closed toggle.
@@ -2728,6 +3075,55 @@ fn a_secondary_click_on_a_trailing_part_opens_the_row_menu() {
     );
 }
 
+/// A right click on a component in a row that opens its own context menu (a swatch's) opens that menu and the row asks
+/// for none, while a right click elsewhere on a row still asks for the row's: the component's context opener makes it
+/// take the secondary press, as a part that senses `CONTEXT_CLICK` does.
+#[trial]
+fn a_right_click_on_a_component_with_its_own_menu_in_a_row_opens_that_menu_and_not_the_rows() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Show as _, ShowContainer as _};
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::testing::pointer;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let swatch = Rc::new(RefCell::new(None::<egui::Response>));
+        let shown = swatch.clone();
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| {
+            let row = ListRow::new(NAMES[*key]);
+            if *key != 1 {
+                return row;
+            }
+            let shown = shown.clone();
+            row.trailing_field(Button::new("Swatch"), move |out| *shown.borrow_mut() = Some(out.response))
+        });
+        held.borrow_mut().extend(out.events);
+        let swatch = swatch.borrow_mut().take();
+        if let Some(response) = swatch {
+            let _ = Menu::context("Swatch options", &response).show(ui, |ui, _| {
+                let _ = MenuItem::new("Invert").show(ui);
+            });
+        }
+    });
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    };
+    let menus = |seen: &Events| seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::ContextMenu(_))).count();
+    let label = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    right_click(&mut fixture, label);
+    assert!(menus(&seen) > 0, "a right click on a row asks for the row's menu: {:?}", seen.borrow());
+    seen.borrow_mut().clear();
+    let swatch = fixture.by_label("Swatch").expect("the second row hosts the swatch").center();
+    right_click(&mut fixture, swatch);
+    assert!(fixture.by_label("Invert").is_some(), "the swatch's own menu opens");
+    assert_eq!(menus(&seen), 0, "the row asks for no menu: {:?}", seen.borrow());
+}
+
 /// A status cell's tip is the cell's description, and its action is reached from the keyboard: into the list, onto
 /// the row's parts, and Enter reports the action with the cell's column.
 #[trial]
@@ -3043,6 +3439,43 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     fixture.settle();
     fixture.type_text("Özet").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
+}
+
+/// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
+/// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
+#[trial]
+fn a_rename_editor_can_select_the_name_without_its_extension() {
+    use egui::{Key, Modifiers};
+    const FILES: [&str; 3] = ["Area.js", "Notes", ".hidden"];
+    let renamed = |selects_name: bool, at: usize| -> Option<String> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(FILES[*key]));
+            let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(selects_name);
+            let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(FILES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        request_rename(fixture.ctx(), list_id(), &at);
+        fixture.settle();
+        fixture.type_text("Region").key(Key::Enter, Modifiers::NONE).settle();
+        let names: Vec<String> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.last().cloned()
+    };
+    assert_eq!(renamed(true, 0).as_deref(), Some("Region.js"), "the name is selected, its extension kept");
+    assert_eq!(renamed(true, 1).as_deref(), Some("Region"), "a name with no dot is selected whole");
+    assert_eq!(renamed(true, 2).as_deref(), Some("Region"), "a leading dot is part of the name");
+    assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
 }
 
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
@@ -3584,6 +4017,299 @@ fn an_accent_row_draws_its_label_in_the_accent_text_color() {
     assert_ne!(normal, accent, "a normal row's label is not");
 }
 
+/// The icon of the trailing parts the part trials show.
+fn part_icon() -> craft_ui::primitives::IconSpec<'static> {
+    craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("settings"))
+}
+
+/// A revealed toggle that is on shows, and is exposed as a toggle with its state, on a row neither hovered nor
+/// selected; an off one stays hidden there. A part the row disables takes no press, where an enabled one does.
+#[trial]
+fn a_revealed_trailing_toggle_stays_shown_while_on() {
+    use craft_ui::contract::Role;
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    const AUTO: [&str; 3] = ["Auto 1", "Auto 2", "Auto 3"];
+    const BAKES: [&str; 3] = ["Bake 1", "Bake 2", "Bake 3"];
+    let row = |key: usize| {
+        ListRow::new(NAMES[key])
+            .trailing_part_revealed(TrailingPart::new(0), TrailingFace::toggle(part_icon(), key == 0), AUTO[key])
+            .trailing_part(TrailingPart::new(1), TrailingFace::Icon(part_icon()), BAKES[key])
+            .part_enabled(TrailingPart::new(1), key != 0)
+    };
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), row);
+    let on = fixture.by_label(AUTO[0]).expect("the toggle that is on shows on a row neither hovered nor selected");
+    assert_eq!(fixture.tree().role_of(on.node), Some(Role::SWITCH), "the part reads as a toggle");
+    assert_eq!(fixture.tree().toggled_of(on.node), Some(Mixed::Same(true)), "the part carries its state");
+    assert!(fixture.by_label(AUTO[1]).is_none() && fixture.by_label(AUTO[2]).is_none(), "an off revealed toggle stays hidden");
+    let pressed = |seen: &Events, row: usize| {
+        seen.borrow()
+            .iter()
+            .any(|event| matches!(event, CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if *key == row && *part == TrailingPart::new(1)))
+    };
+    let disabled = fixture.by_label(BAKES[0]).expect("the disabled part shows").center();
+    let enabled = fixture.by_label(BAKES[1]).expect("the enabled part shows").center();
+    seen.borrow_mut().clear();
+    fixture.click_at(disabled).settle();
+    assert!(!pressed(&seen, 0), "a disabled part takes no press: {:?}", seen.borrow());
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(enabled).settle();
+    assert!(pressed(&seen, 1), "an enabled part reports its press: {:?}", seen.borrow());
+}
+
+/// A thumbnail's status badge is a node named by the status text and described by its tip, inside its row; a row
+/// without a thumbnail shows no badge.
+#[trial]
+fn a_thumbnail_status_is_named_and_described() {
+    use craft_theme::variant::Tone;
+    use craft_ui::list::{CellStatus, ThumbSize};
+    const STATUS: [&str; 3] = ["Out of date 1", "Out of date 2", "Out of date 3"];
+    const TIPS: [&str; 3] = ["Bake map 1 again", "Bake map 2 again", "Bake map 3 again"];
+    let row = |key: usize| {
+        let row = ListRow::new(NAMES[key]).thumb_status(CellStatus::new(Tone::Warn, STATUS[key]).tip(TIPS[key]));
+        if key == 2 { row } else { row.thumb(ThumbSize::Medium, |_, _| {}) }
+    };
+    let (fixture, _) = rows_rig(Vec2::new(320.0, 300.0), row);
+    let badge = fixture.by_label(STATUS[0]).expect("the badge has a node named by its status");
+    assert_eq!(fixture.tree().description_of(badge.node), Some(TIPS[0]), "the tip is the badge's description");
+    let row = fixture.by_label(NAMES[0]).expect("the row shows").rect;
+    assert!(row.expand(0.5).contains_rect(badge.rect), "the badge lies in its row: {:?} in {row:?}", badge.rect);
+    assert!(fixture.by_label(STATUS[2]).is_none(), "a row without a thumbnail shows no badge");
+}
+
+/// A click on a thumbnail reports the thumbnail's rect, inside its node's bounds and smaller than the row; a thumbnail
+/// the row names has a node with the name and description, and one it does not name has none.
+#[trial]
+fn a_thumbnail_click_reports_its_rect_and_only_a_named_thumbnail_has_a_node() {
+    use craft_ui::contract::Role;
+    use craft_ui::list::{ThumbSize, ThumbTarget};
+    let row = |key: usize| {
+        let row = ListRow::new(NAMES[key]).thumb(ThumbSize::Medium, |_, _| {});
+        if key == 0 { row.thumb_name(ThumbTarget::First, "Preview of {row}", Some("The baked map".into())) } else { row }
+    };
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 300.0), row);
+    let name = format!("Preview of {}", NAMES[0]);
+    let node = fixture.by_label(&name).expect("the named thumbnail has a node");
+    assert_eq!(fixture.tree().description_of(node.node), Some("The baked map"), "the description is the node's");
+    assert_eq!(fixture.by_role(Role::IMAGE).len(), 1, "a thumbnail the row does not name has no node");
+    seen.borrow_mut().clear();
+    fixture.click_at(node.rect.center()).settle();
+    let reported = seen
+        .borrow()
+        .iter()
+        .find_map(|event| match event {
+            CollectionEvent::Item(0, RowEvent::ThumbClicked { rect, .. }) => Some(*rect),
+            _ => None,
+        })
+        .expect("the click on the thumbnail is reported");
+    let row = fixture.by_label(NAMES[0]).expect("the row shows").rect;
+    assert!(node.rect.expand(0.5).contains_rect(reported), "the rect lies inside the thumbnail: {reported:?} in {:?}", node.rect);
+    assert!(reported.width() < row.width(), "the rect is the thumbnail's, not the row's: {reported:?} in {row:?}");
+}
+
+/// A trailing part is a stop the keys reach with the pointer nowhere near its row: into the list (which has no lead
+/// while nothing is selected), onto the first row, onto the row's part, and Space reports the part's press.
+#[trial]
+fn a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    const REMOVES: [&str; 3] = ["Remove 1", "Remove 2", "Remove 3"];
+    let row = |key: usize| ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), REMOVES[key]);
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), row);
+    let remove = fixture.by_label(REMOVES[0]).expect("the part has a node");
+    assert!(fixture.by_label(NAMES[0]).is_some(), "the first row has a node");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), remove.node, "the keys reach the part");
+    seen.borrow_mut().clear();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let pressed: Vec<usize> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if *part == TrailingPart::new(0) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pressed, [0], "Space reports the focused part's press once");
+}
+
+/// A console of `messages`, oldest first, whose selection the host keeps, and that selection.
+fn console(messages: Vec<String>) -> (Fixture, Rc<RefCell<craft_behavior::Selection<u64>>>) {
+    use craft_behavior::{Selection, SelectionModel as _};
+    use craft_ui::contract::{Bind, WordSetCx as _};
+    use craft_ui::list::{EventLevel, EventList, EventListLayout, EventLog, EventLogState, EventWords, LogEvent};
+    let selection = Rc::new(RefCell::new(Selection::default()));
+    let held = selection.clone();
+    let events: Vec<LogEvent> = messages
+        .into_iter()
+        .enumerate()
+        .map(|(at, message)| LogEvent::new(at as u64, EventLevel::Info, "Bake", message, 1_000 * at as u64))
+        .collect();
+    let mut fixture = Fixture::new(move |ui| {
+        let log = EventLog::new(&events, &EventLogState::default()).oldest_first();
+        let given = held.borrow().clone();
+        let list = EventList::new("Console").layout(EventListLayout::Console).selection(Bind::given(given));
+        let out = list.show_items(ui, &log, &mut |key, icx| events[*key as usize].console_row(&icx.words::<EventWords>(), icx.format()));
+        for event in &out.events {
+            if let CollectionEvent::Selection { change, .. } = event {
+                held.borrow_mut().apply(change.clone());
+            }
+        }
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    (fixture, selection)
+}
+
+/// Where the line `text` paints.
+fn line_rect(fixture: &Fixture, text: &str) -> egui::Rect {
+    fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text} paints")).rect
+}
+
+/// A console picks lines as a list does: Shift extends from the anchor and Ctrl toggles one line; Copy puts the
+/// picked messages on the clipboard as they are, in display order, one per line.
+#[trial]
+fn a_console_selects_lines_with_ctrl_and_shift_and_copies_them_as_lines() {
+    use egui::Modifiers;
+    const LINES: [&str; 3] = ["Bake started", "Normal map baked", "Bake finished"];
+    let (mut fixture, selection) = console(LINES.iter().map(|line| (*line).to_owned()).collect());
+    let at = |fixture: &Fixture, line: &str| line_rect(fixture, line).center();
+    let (first, second, third) = (at(&fixture, LINES[0]), at(&fixture, LINES[1]), at(&fixture, LINES[2]));
+    let picked =
+        |selection: &RefCell<craft_behavior::Selection<u64>>| (0..3_u64).filter(|key| selection.borrow().contains(key)).collect::<Vec<u64>>();
+    fixture.click_at(first).settle();
+    fixture.hold(Modifiers::SHIFT).click_at(third).settle();
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(picked(&selection), [0, 1, 2], "Shift extends the pick from the anchor");
+    fixture.hold(Modifiers::COMMAND).click_at(second).settle();
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(picked(&selection), [0, 2], "Ctrl takes one line out of the pick");
+    fixture.frame(vec![egui::Event::Copy]);
+    assert_eq!(fixture.copied().to_vec(), vec![format!("{}\n{}", LINES[0], LINES[2])], "the picked lines are copied in order, one per line");
+}
+
+/// A console line wider than the view stays one row, as tall as a short line's, keeps its width, and a sideways
+/// scroll moves it; a message with a line break is one row too, and Copy keeps its break as it is.
+#[trial]
+fn a_console_line_longer_than_the_view_stays_one_row_and_scrolls_sideways() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::moved;
+    let long = format!("Baked the normal map: {}", "texel ".repeat(60));
+    let broken = String::from("Bake failed:\r\nthe mesh has no UVs");
+    let (mut fixture, _) = console(vec![String::from("Ready"), long.clone(), broken.clone()]);
+    let list = fixture.by_label("Console").expect("the console").rect;
+    let mut rows = fixture.by_role(Role::LIST_ITEM);
+    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    assert_eq!(rows.len(), 3, "one row per message: {rows:?}");
+    assert!(rows.iter().all(|row| (row.rect.height() - rows[0].rect.height()).abs() < 0.5), "every message is one row: {rows:?}");
+    let before = line_rect(&fixture, &long);
+    assert!(before.width() > list.width(), "the long line keeps its width past the view: {before:?} in {list:?}");
+    let mut sideways = craft_ui::testing::pointer::wheel_lines(-3.0);
+    if let egui::Event::MouseWheel { modifiers, .. } = &mut sideways {
+        *modifiers = egui::Modifiers::SHIFT;
+    }
+    fixture.frame(vec![moved(list.center()), sideways]).settle();
+    let after = line_rect(&fixture, &long);
+    assert!(after.left() < before.left() - 1.0, "a sideways scroll moves the line: {after:?} from {before:?}");
+    fixture.click_at(egui::Pos2::new(list.center().x, rows[2].rect.center().y)).settle();
+    fixture.frame(vec![egui::Event::Copy]);
+    assert_eq!(fixture.copied().to_vec(), vec![broken], "the message is copied with its break as it is");
+}
+
+/// The text each text shape among `shapes` shows, glyph by glyph, nested lists included.
+fn shown_glyphs(shapes: &[egui::Shape], out: &mut Vec<String>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => shown_glyphs(inner, out),
+            egui::Shape::Text(text) => out.push(text.galley.rows.iter().flat_map(|row| row.row.glyphs.iter().map(|glyph| glyph.chr)).collect()),
+            _ => {}
+        }
+    }
+}
+
+/// A column whose cells are cut at their start shows the end of a text too long for its cell, not its start, and the
+/// cell's tip holds the whole text.
+#[trial]
+fn a_start_elided_column_keeps_the_end_of_its_text() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    use craft_ui::primitives::Wrap;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const PATH: ColumnKey = ColumnKey::new("path");
+    const HEAD: &str = "Volumes";
+    const FULL: &str = "Volumes/Projects/Archive/2026/Textures/Weathered metal/Exports/rust_basecolor.png";
+    const TAIL: &str = "basecolor.png";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(PATH, "Path", ColumnWidth::fill(1.0)).elide(Wrap::ElideStart),
+        ];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Maps")
+            .columns(columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("Base color").cells(icx.cells()).cell(PATH, FULL).cell_tip(PATH, FULL));
+    });
+    fixture.room(Vec2::new(360.0, 200.0)).settle();
+    let mut shown = Vec::new();
+    shown_glyphs(&fixture.frame_shapes(), &mut shown);
+    assert!(shown.iter().any(|text| text.ends_with(TAIL) && !text.contains(HEAD)), "the cell shows the end of its text: {shown:?}");
+    assert!(!shown.iter().any(|text| text.starts_with(HEAD)), "the cell does not keep the start of its text: {shown:?}");
+    let cell = fixture.by_label(FULL).expect("the cell has a node");
+    assert_eq!(fixture.tree().description_of(cell.node), Some(FULL), "the tip holds the whole text");
+}
+
+/// A cell holding a stack of two controls makes its row as tall as the stack, holds both controls one over the other,
+/// and the keys reach both from the row.
+#[trial]
+fn a_composite_cell_takes_its_controls_and_sets_the_row_height() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ColumnSpec, Show as _};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::table::Table;
+    use egui::{Key, Modifiers};
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const BAKE: ColumnKey = ColumnKey::new("bake");
+    const ROWS: [&str; 2] = ["Normal map", "Curvature"];
+    let mut fixture = Fixture::new(|ui| {
+        // The column's title differs from its buttons' names, so a name finds the button, not the column header.
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(BAKE, "Output", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Table::<usize>::new("Maps", columns).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(ROWS[*key]).cells(icx.cells());
+            if *key != 0 {
+                return row.cell(BAKE, "Baked");
+            }
+            row.cell_body(
+                BAKE,
+                Stack::new(),
+                |ui, _| {
+                    let _ = Button::new("Bake").show(ui);
+                    let _ = Button::new("Clear").show(ui);
+                },
+                |_| {},
+            )
+        });
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let (tall, plain) = (fixture.by_label(ROWS[0]).expect("the composite row").rect, fixture.by_label(ROWS[1]).expect("the plain row").rect);
+    let (bake, clear) = (fixture.by_label("Bake").expect("Bake shows"), fixture.by_label("Clear").expect("Clear shows"));
+    assert!(tall.height() > plain.height(), "the row is as tall as its stack: {tall:?} beside {plain:?}");
+    for button in [bake.rect, clear.rect] {
+        assert!(tall.expand(0.5).contains_rect(button), "the controls stay in their row: {button:?} in {tall:?}");
+    }
+    assert!(clear.rect.top() >= bake.rect.bottom() - 0.5, "the controls stand one over the other: {:?} {:?}", bake.rect, clear.rect);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let mut reached = vec![craft_ui::testing::access::focused_key(fixture.tree())];
+    for _ in 0..4 {
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        reached.push(craft_ui::testing::access::focused_key(fixture.tree()));
+    }
+    assert!(reached.contains(&bake.node) && reached.contains(&clear.node), "the keys reach both controls of the cell: {reached:?}");
+}
+
 /// A row whose label column holds a cell field keeps a `detail_after` detail on a second line under the field: the
 /// detail is drawn, and the row is as tall as the same row without `detail_after`.
 #[trial]
@@ -3616,6 +4342,121 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     let detail = detail.expect("the detail is drawn");
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
+
+/// A list of the three rows with grips that reorders, and every event it reported.
+fn grip_rig() -> (Fixture, Events) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Artboards").id(list_id()).reorder(craft_ui::contract::ReorderRule::new());
+        let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).grip());
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The grip's rect in the row named `name`.
+fn grip_of(fixture: &Fixture, name: &str) -> egui::Rect {
+    let row = fixture.by_label(name).unwrap_or_else(|| panic!("the row {name}"));
+    craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.node.into(), craft_behavior::PartKey::new("grip")).expect("the row's grip")
+}
+
+fn menus(events: &Events) -> Vec<usize> {
+    events.borrow().iter().filter_map(|event| if let CollectionEvent::ContextMenu(request) = event { Some(request.key) } else { None }).collect()
+}
+
+fn moves(events: &Events) -> Vec<usize> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => Some(after.key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the text `label` is drawn in `shapes`.
+fn text_rect(shapes: &[egui::Shape], label: &str) -> Option<egui::Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Vec(inner) => text_rect(inner, label),
+        egui::Shape::Text(shown) if shown.galley.text() == label => Some(shown.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// A trailing `fx` part that drags is no drag handle once disabled: a primary drag from it reports no `PartDrag`,
+/// while the same part enabled starts one.
+#[trial]
+fn a_disabled_trailing_part_starts_no_drag() {
+    use craft_ui::list::{RowDragSpot, TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    let drags = |disabled: bool| {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+                let part = TrailingPart::new(0);
+                let row = ListRow::new(NAMES[*key])
+                    .trailing_part(part, TrailingFace::Strong("fx".into()), "Effects")
+                    .part_drag(RowDragSpot::Trailing(part), 7_u32);
+                if disabled { row.part_enabled(part, false) } else { row }
+            });
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let from = text_rect(&fixture.frame_shapes(), "fx").expect("the part paints its text").center();
+        seen.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame(vec![pointer::press(from)]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(from + Vec2::new(0.0, 10.0 * step as f32))]);
+        }
+        fixture.frame(vec![pointer::release(from + Vec2::new(0.0, 40.0))]);
+        fixture.settle();
+        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::PartDrag(_)))).count()
+    };
+    assert!(drags(false) > 0, "the enabled part starts its drag");
+    assert_eq!(drags(true), 0, "the disabled part starts none");
+}
+
+/// A disabled `Strong` part paints its text in the disabled ink, as a disabled row's label, and its node is disabled;
+/// an enabled one keeps its ink and an enabled node.
+#[trial]
+fn a_disabled_strong_part_paints_the_disabled_ink_and_has_a_disabled_node() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let part = TrailingPart::new(0);
+    let scene = move |ui: &mut egui::Ui| {
+        let rows = [
+            ListRow::new("Alpha").trailing_part(part, TrailingFace::Strong("fx".into()), "Effects"),
+            ListRow::new("Beta").trailing_part(part, TrailingFace::Strong("fy".into()), "More effects").part_enabled(part, false),
+            ListRow::new("Gamma").enabled(false),
+        ];
+        for (at, row) in rows.into_iter().enumerate() {
+            ui.push_id(at, |ui| craft_ui::testing::show_as_only_item(ui, row));
+        }
+    };
+    let mut frames = craft_ui::testing::Frames::new();
+    frames.idle(4, scene);
+    let shapes = frames.frame_shapes(scene);
+    let (enabled, disabled, row) = (ink_of(&shapes, "fx"), ink_of(&shapes, "fy"), ink_of(&shapes, "Gamma"));
+    assert_eq!(disabled, row, "the disabled part's text takes the disabled ink");
+    assert_ne!(enabled, disabled, "the enabled part's text keeps its own ink");
+    let (fixture, _) = rows_rig(Vec2::new(300.0, 200.0), |key| {
+        let row = ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Strong("fx".into()), format!("Effects {key}"));
+        if key == 1 { row.part_enabled(TrailingPart::new(0), false) } else { row }
+    });
+    let node = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
+    assert!(fixture.tree().is_disabled_key(node("Effects 1")), "the disabled part's node is disabled");
+    assert!(!fixture.tree().is_disabled_key(node("Effects 0")), "an enabled part's node is enabled");
 }
 
 /// The shapes of `shapes`, nested lists opened, drawn wholly inside `rect`.
@@ -3677,6 +4518,30 @@ fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
             shape => vec![shape],
         })
         .collect()
+}
+
+/// A click on a row's grip asks for that row's menu and moves nothing; a drag from the grip moves the row, as a drag
+/// on the row does; and the menu key reaches the same menu from the keyboard.
+#[trial]
+fn a_rows_grip_opens_its_menu_on_a_click_and_moves_it_on_a_drag() {
+    let (mut fixture, events) = grip_rig();
+    let first = grip_of(&fixture, NAMES[0]);
+    let last = grip_of(&fixture, NAMES[2]);
+    assert!(first.max.y <= last.min.y, "each row has its own grip, in order");
+
+    fixture.click_at(first.center()).settle();
+    assert_eq!(menus(&events), [0], "a click on the grip asks for its row's menu");
+    assert!(moves(&events).is_empty(), "a click moves nothing");
+    events.borrow_mut().clear();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+
+    let below = egui::pos2(first.center().x, last.max.y);
+    fixture.drag_hold_at(first.center(), below - first.center()).release_at(below).settle();
+    assert!(moves(&events).contains(&0), "a drag from the grip moves its row: {:?}", events.borrow());
+    events.borrow_mut().clear();
+
+    fixture.key(egui::Key::F10, egui::Modifiers::SHIFT).settle();
+    assert!(!menus(&events).is_empty(), "Shift+F10 opens a row's menu from the keyboard");
 }
 
 /// A row's targeted thumbnail is framed by corner brackets unless the row asks for a ring: one line all round it, a
@@ -3923,4 +4788,151 @@ fn an_on_trailing_part_rests_in_full_ink_beside_a_faint_action() {
     let (lock, action) = (tints(lock), tints(action));
     assert!(!action.is_empty() && action.iter().all(|tint| *tint == faint), "the action rests in text.faint {faint:?}: {action:?}");
     assert!(!lock.is_empty() && lock.iter().all(|tint| *tint == normal), "the on lock rests in text.normal {normal:?}: {lock:?}");
+}
+
+/// A label too long for its row is cut in the middle under `elide_middle`, keeping its start and its end, and at its
+/// end otherwise; either way the shown text fits the row.
+#[trial]
+fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise() {
+    const NAME: &str = "Start of a layer name that runs on far past the width of its row to its final end";
+    let shown = |middle: bool| {
+        let held = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let list = held.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            // The default case leaves the option unset, so it checks `ListRow::new`'s own default.
+            let row = || if middle { ListRow::new(NAME).elide_middle(true) } else { ListRow::new(NAME) };
+            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| row());
+            list.set(out.response.rect);
+        });
+        fixture.room(Vec2::new(200.0, 100.0));
+        fixture.settle();
+        let text = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.job.text.starts_with("Start") => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the label paints");
+        (text.galley.job.text.clone(), text.visual_bounding_rect(), held.get())
+    };
+    let (middle, rect, list) = shown(true);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(middle.contains('\u{2026}'), "the cut shows an ellipsis: {middle:?}");
+    assert!(middle.starts_with("Start"), "the cut keeps the name's start: {middle:?}");
+    assert!(middle.ends_with("end"), "the cut keeps the name's end: {middle:?}");
+    assert!(middle.chars().count() < NAME.chars().count(), "the cut is shorter than the name: {middle:?}");
+    let (end, rect, list) = shown(false);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(end.starts_with("Start") && end.ends_with('\u{2026}'), "a row cuts its label at the end by default: {end:?}");
+}
+
+/// How many row heights wide the cells of `flowing_rows` are.
+const FLOW_ASPECT: f32 = 8.0;
+
+/// The rects of the 21 rows of a list whose rows flow into columns of cells `FLOW_ASPECT` rows wide, in `room`, and
+/// the rig.
+fn flowing_rows(room: Vec2) -> (Fixture, Vec<egui::Rect>) {
+    let (fixture, rects) = flowing_rows_of(room, None, &[]);
+    (fixture, rects.into_iter().map(|rect| rect.expect("every row has a node")).collect())
+}
+
+/// As `flowing_rows`, with the list capped at `max_rows` and the rows at `sections` section headings; a row the list
+/// does not build has no rect.
+fn flowing_rows_of(room: Vec2, max_rows: Option<u16>, sections: &'static [usize]) -> (Fixture, Vec<Option<egui::Rect>>) {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use std::borrow::Cow;
+    /// 21 flat rows, the ones at `sections` section headings at depth 0 with no children.
+    struct Rows(&'static [usize]);
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            21
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn is_section(&self, at: usize) -> bool {
+            self.0.contains(&at)
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Owned(format!("Preset {at}")))
+        }
+    }
+    impl ItemSource<usize> for Rows {}
+    let mut fixture = Fixture::new(move |ui| {
+        let list = List::new("Presets").flow_columns(FLOW_ASPECT);
+        let list = match max_rows {
+            Some(rows) => list.max_rows(rows),
+            None => list,
+        };
+        list.show_items(ui, &Rows(sections), &mut |key, _| ListRow::new(format!("Preset {key}")));
+    });
+    fixture.room(room).settle();
+    let rects = (0..21).map(|key| fixture.by_label(&format!("Preset {key}")).map(|node| node.rect)).collect();
+    (fixture, rects)
+}
+
+/// Narrower than two cells the rows stack across the width; wider, they keep the cell width and fill a column top to
+/// bottom before the next, and Right takes the keyboard focus to the same row of the next column.
+#[trial]
+fn rows_that_flow_into_columns_keep_the_cell_width_and_take_the_focus_across() {
+    use egui::{Key, Modifiers};
+    let (_, narrow) = flowing_rows(Vec2::new(300.0, 900.0));
+    assert!(
+        narrow[0].width() > FLOW_ASPECT * narrow[0].height() && narrow[1].top() > narrow[0].top(),
+        "one column across the width: {:?}",
+        narrow[0]
+    );
+
+    let (mut fixture, wide) = flowing_rows(Vec2::new(600.0, 200.0));
+    let (first, second) = (wide[0], wide[1]);
+    assert!(first.width() < 300.0 && second.left() == first.left() && second.top() > first.top(), "row 2 sits under row 1: {second:?}");
+    let next = (1..21).find(|&at| wide[at].top() == first.top()).expect("a second column");
+    assert!(wide[next].left() > first.right() && (1..next).all(|at| wide[at].left() == first.left()), "the first column fills first");
+
+    fixture.click(&fixture.by_label("Preset 0").expect("the first row")).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let focused = craft_ui::testing::access::focused_key(fixture.tree());
+    let target = fixture.by_label(&format!("Preset {next}")).expect("the row beside");
+    assert_eq!(focused, target.node, "Right moves the focus to the row beside in the next column");
+}
+
+/// A list capped at five rows flows into columns of five however tall its room, and a flat list with section headings
+/// keeps its rows stacked across the width.
+#[trial]
+fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
+    let (_, capped) = flowing_rows_of(Vec2::new(1000.0, 900.0), Some(5), &[]);
+    let first = capped[0].expect("the first row");
+    let next = (1..21).find(|&at| capped[at].is_some_and(|rect| rect.top() == first.top())).expect("a second column under the cap");
+    assert!(capped[next].is_some_and(|rect| rect.left() > first.right()), "the second column sits right of the first: {:?}", capped[next]);
+
+    let (_, sectioned) = flowing_rows_of(Vec2::new(600.0, 200.0), None, &[0, 11]);
+    let sectioned: Vec<egui::Rect> = sectioned.into_iter().flatten().collect();
+    assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
+    assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
+}
+
+/// A heading in a list with a row menu takes no menu button: hovered at the end where a row's button shows, it paints
+/// none and exposes none, as it declares none.
+#[trial]
+fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
+    const ROWS: [&str; 3] = ["Built-in", "Studio Light", "Studio Dark"];
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(ROWS[*key]));
+        let list = List::new("Themes").row_menu();
+        list.show_items(ui, &source, &mut |key, _| match key {
+            0 => ListRow::new(ROWS[0]).caption_head(),
+            _ => ListRow::new(ROWS[*key]),
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let heading = fixture.by_label(ROWS[0]).expect("the heading shows").rect;
+    let end = heading.right_center() - Vec2::new(12.0, 0.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
+    assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
+    assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
 }

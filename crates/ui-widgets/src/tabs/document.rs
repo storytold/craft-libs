@@ -11,6 +11,7 @@ use crate::contract::{
     ShowContainer as _, Sizing,
 };
 use crate::layout_components::Row;
+use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::Label;
 use craft_behavior::{EditEvent, SelectionChange, keyed};
@@ -26,6 +27,7 @@ pub struct DocumentTab<D> {
     pub id: D,
     /// The tab's text.
     pub label: Label,
+    leading_icon: Option<(IconSpec<'static>, String)>,
     /// Unsaved changes: the tab shows the modified mark.
     pub modified: bool,
     /// The modified mark after the whole label is set off from it by a space (`Title *`, not `Title*`); the mark after
@@ -72,6 +74,7 @@ impl<D> DocumentTab<D> {
         DocumentTab {
             id,
             label: label.into(),
+            leading_icon: None,
             modified: false,
             spaced_mark: false,
             name_len: None,
@@ -84,6 +87,13 @@ impl<D> DocumentTab<D> {
             key: None,
             list_key: None,
         }
+    }
+
+    /// Add a status icon before the title, with an accessible description on the tab.
+    #[must_use]
+    pub fn leading_icon(mut self, icon: IconSpec<'static>, description: impl Into<String>) -> Self {
+        self.leading_icon = Some((icon, description.into()));
+        self
     }
 
     /// Unsaved changes.
@@ -159,12 +169,13 @@ fn keeps_fixed<D: PartialEq>(tabs: &[DocumentTab<D>], moved: &[D], to: usize) ->
     if tabs.iter().any(|tab| !tab.movable && moved.contains(&tab.id)) {
         return false;
     }
-    let mut order: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.contains(id)).collect();
-    let at = to.min(order.len());
-    for (n, id) in moved.iter().enumerate() {
-        order.insert(at + n, id);
-    }
-    tabs.iter().enumerate().filter(|(_, tab)| !tab.movable).all(|(place, tab)| order.get(place) == Some(&&tab.id))
+    let remaining: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.contains(id)).collect();
+    let at = to.min(remaining.len());
+    let mut order = remaining[..at].iter().copied().chain(moved).chain(remaining[at..].iter().copied());
+    tabs.iter().all(|tab| {
+        let id = order.next();
+        tab.movable || id == Some(&tab.id)
+    })
 }
 
 /// What the tabs of a group did this pass, in the order they happened.
@@ -233,6 +244,8 @@ pub struct DocumentTabsOutput<D> {
     pub events: Vec<DocumentTabsEvent<D>>,
     /// The tab under the pointer this pass, also while another component holds the press: the Move tool's transfer reads it.
     pub hovered: Option<D>,
+    /// Screen position of a secondary release in the strip's empty area, outside tabs and controls. A later pointer move in the same input pass does not change it.
+    pub empty_context_release: Option<Pos2>,
 }
 
 type Area<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
@@ -263,6 +276,7 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     large: bool,
     takes_files: bool,
     wheel_selects: bool,
+    keeps_focus: bool,
     key: Option<std::sync::Arc<str>>,
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
@@ -283,6 +297,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             large: false,
             takes_files: false,
             wheel_selects: false,
+            keeps_focus: false,
             key: None,
             leading: None,
             trailing: None,
@@ -359,6 +374,14 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         self
     }
 
+    /// With `on`, a pointer press on a tab leaves key focus where it is, so the shown document's keys (an arrow nudge,
+    /// the tool keys) keep working after a click on its tab: passed to `TabStrip::keeps_focus`. The keyboard still
+    /// reaches the strip by Tab.
+    pub fn keeps_focus(mut self, on: bool) -> Self {
+        self.keeps_focus = on;
+        self
+    }
+
     /// The strip's automation key, which goes to the `TabStrip` the pattern builds; its overflow button is
     /// `<key>.more`, the overflow list's entries `<key>.list.<list key>` (`DocumentTab::list_key`), and a tab without
     /// a key of its own `<key>.<index>`.
@@ -380,6 +403,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             large,
             takes_files,
             wheel_selects,
+            keeps_focus,
             key: strip_key,
             sizing,
             closes,
@@ -400,6 +424,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             }
             if wheel_selects {
                 strip = strip.wheel_selects();
+            }
+            if keeps_focus {
+                strip = strip.keeps_focus();
             }
             if takes_files {
                 strip = strip.takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true));
@@ -437,6 +464,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                     return Tab::new(Label::default()).closable(false);
                 };
                 let mut tab = Tab::new(document.label.clone());
+                if let Some((icon, description)) = &document.leading_icon {
+                    tab = tab.status_icon(icon.clone(), description.clone());
+                }
                 tab = match closes {
                     TabCloses::Platform => tab.closable(document.closable),
                     // The tab's button shows on the shown tab only; the strip's `can_close` keeps the others closable.
@@ -467,11 +497,12 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                     tab = tab.close_label(close.clone());
                 }
                 if let Some(tooltip) = &document.tooltip {
-                    tab = tab.tooltip(tooltip.clone());
+                    tab = tab.document_tooltip(tooltip.clone());
                 }
                 tab
             })
         };
+        let mut trailing_rect = None;
         let shown = if leading.is_none() && trailing.is_none() {
             Ok(show_strip(ui, make_strip()))
         } else {
@@ -517,7 +548,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                         }
                     };
                     let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
-                    let drawn = ui.scope_builder(builder, |ui| area(ui)).response.rect.width();
+                    let rect = ui.scope_builder(builder, |ui| area(ui)).response.rect;
+                    trailing_rect = Some(rect);
+                    let drawn = rect.width();
                     if (drawn - held).abs() > 0.5 {
                         crate::runtime::memory::with_session(ui.ctx(), memory, |held: &mut f32| *held = drawn);
                         ui.ctx().request_repaint();
@@ -529,10 +562,18 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         };
         let shown = match shown {
             Ok(shown) => shown,
-            Err(response) => return DocumentTabsOutput { response, events: Vec::new(), hovered: None },
+            Err(response) => return DocumentTabsOutput { response, events: Vec::new(), hovered: None, empty_context_release: None },
         };
         let mut events = Vec::new();
         let response = shown.response.response.clone();
+        let empty_context_release = crate::contract::overlay::Opener::context_release_at(&response).filter(|&at| {
+            let to_layer = response.ctx.layer_transform_to_global(response.layer_id).unwrap_or_default().inverse();
+            let at = to_layer * at;
+            response.interact_rect.contains(at)
+                && shown.tab_rects.iter().all(|(_, rect)| !rect.contains(at))
+                && shown.overflow.is_none_or(|(rect, _)| !rect.contains(at))
+                && trailing_rect.is_none_or(|rect| !rect.contains(at))
+        });
         for event in shown.response.events {
             match event {
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
@@ -545,11 +586,8 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 CollectionEvent::DragStarted(key) => events.push(DocumentTabsEvent::DragStarted(key)),
                 CollectionEvent::Reorder(edit) => {
                     if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
-                        let remaining: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.keys.contains(id)).collect();
-                        events.push(DocumentTabsEvent::Reordered {
-                            documents: moved.keys.clone(),
-                            before: remaining.get(moved.to).map(|id| (*id).clone()),
-                        });
+                        let before = tabs.iter().filter(|tab| !moved.keys.contains(&tab.id)).nth(moved.to).map(|tab| tab.id.clone());
+                        events.push(DocumentTabsEvent::Reordered { documents: moved.keys.clone(), before });
                     }
                 }
                 CollectionEvent::Dropped { at: DropAt::Gap { key, insert, .. }, payload, .. } => {
@@ -572,6 +610,6 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         if shown.empty_double {
             events.push(DocumentTabsEvent::EmptyDoubleClick);
         }
-        DocumentTabsOutput { response, events, hovered: hovered.into_inner() }
+        DocumentTabsOutput { response, events, hovered: hovered.into_inner(), empty_context_release }
     }
 }

@@ -58,17 +58,23 @@ pub struct Divider {
     #[common]
     common: Common,
     axis: Axis,
+    rule: RuleKind,
 }
 
 impl Divider {
     /// A line across the width offered.
     pub fn horizontal() -> Self {
-        Divider { common: Common::new(), axis: Axis::Horizontal }
+        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider }
+    }
+
+    /// A horizontal menu separator whose paint meets the non-text contrast minimum.
+    pub(crate) fn horizontal_emphasized() -> Self {
+        Divider { rule: RuleKind::EmphasizedDivider, ..Self::horizontal() }
     }
 
     /// A line down the full height of its row.
     pub fn vertical() -> Self {
-        Divider { common: Common::new(), axis: Axis::Vertical }
+        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider }
     }
 }
 
@@ -121,7 +127,7 @@ impl Component for Divider {
             Axis::Horizontal => (rect.left_center(), rect.right_center()),
             Axis::Vertical => (rect.center_top(), rect.center_bottom()),
         };
-        ui.draw().rule(RuleKind::Divider, from, to);
+        ui.draw().rule(self.rule, from, to);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
