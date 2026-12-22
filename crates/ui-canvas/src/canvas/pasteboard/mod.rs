@@ -188,6 +188,11 @@ pub struct PasteboardStyle {
     /// A page name in the muted ink, and in the normal ink for the active artboard.
     name: StyleColor,
     name_active: StyleColor,
+    /// A page name on a pasteboard colour the canvas sets, where the inks above are too close to it.
+    name_white: StyleColor,
+    name_black: StyleColor,
+    /// The least contrast of a page name against the pasteboard.
+    name_contrast: f64,
     /// Between a page's top edge and its name.
     name_gap: f32,
 }
@@ -365,8 +370,19 @@ fn name_run<'n>(name: &'n str, color: StyleColor) -> TextRun<'n> {
     TextRun::new(name).role(TypeRole::Caption).color(color)
 }
 
-fn name_color(style: &PasteboardStyle, active: Option<bool>) -> StyleColor {
-    if active == Some(true) { style.name_active } else { style.name }
+/// The ink of a page name on the pasteboard: the style's, which reads on the theme's surround. On a colour the canvas
+/// sets (`fill`) it gives way to white or black where it does not read.
+fn name_color(style: &PasteboardStyle, active: Option<bool>, fill: Option<DataColor>) -> StyleColor {
+    let ink = if active == Some(true) { style.name_active } else { style.name };
+    let Some(fill) = fill else { return ink };
+    let contrast = |ink: StyleColor| craft_theme::contrast_ratio(Rgba(ink.egui().to_array()), Rgba(fill.0.to_array()));
+    if contrast(ink) >= style.name_contrast {
+        ink
+    } else if contrast(style.name_white) >= contrast(style.name_black) {
+        style.name_white
+    } else {
+        style.name_black
+    }
 }
 
 /// The page's top-left corner on screen: the origin of its checker and the anchor of its name, whatever the view's
@@ -423,6 +439,10 @@ impl Component for Pasteboard<'_> {
     fn style(cx: &StyleCx<'_>, _: PasteboardStyleKey) -> PasteboardStyle {
         let tokens = cx.tokens;
         let color = &tokens.color;
+        let (ground, least) = (color.surface.canvas, craft_theme::text_contrast_min(cx.contrast()));
+        // The active name goes all the way to white or black, so it stays stronger than the muted ones moved to the least.
+        let active_reads = craft_theme::contrast_ratio(color.text.normal, ground) >= least;
+        let name_active = if active_reads { color.text.normal } else { craft_theme::extreme_ink([ground]) };
         let cast = cx.surface(SurfaceKind::Floating).shadow;
         let (ink, offset) =
             cast.map_or((Color32::TRANSPARENT, Vec2::ZERO), |cast| (cast.color, Vec2::new(f32::from(cast.offset[0]), f32::from(cast.offset[1]))));
@@ -435,8 +455,11 @@ impl Component for Pasteboard<'_> {
             outline: cx.color(color.line.border),
             active_edge: cx.color(color.accent.indicator),
             edge: tokens.stroke.thin,
-            name: cx.color(color.text.muted),
-            name_active: cx.color(color.text.normal),
+            name: cx.color(craft_theme::ensure_contrast(color.text.muted, ground, least)),
+            name_active: cx.color(name_active),
+            name_white: cx.color(Rgba::WHITE),
+            name_black: cx.color(Rgba::BLACK),
+            name_contrast: least,
             name_gap: tokens.space.gap.inline,
         }
     }
@@ -456,7 +479,7 @@ impl Component for Pasteboard<'_> {
             .pages
             .iter()
             .map(|page| {
-                let run = name_run(page.name.as_ref()?, name_color(cx.style, page.active)).elide();
+                let run = name_run(page.name.as_ref()?, name_color(cx.style, page.active, space.pasteboard().fill())).elide();
                 let width = bounds(&space.view.quad(page.rect)).width();
                 (width >= cx.least(&run).width).then(|| cx.layout_at(&run, width).size())
             })
@@ -608,7 +631,7 @@ impl Component for Pasteboard<'_> {
                 let rect = name_rect(&view, page, style.name_gap, size);
                 // The field of an open rename stands in the name's place.
                 if rect.intersects(view.rect) && self.renaming_at != Some(at) {
-                    draw.text(rect, &name_run(name, name_color(style, page.active)).elide());
+                    draw.text(rect, &name_run(name, name_color(style, page.active, fill)).elide());
                 }
             }
         }

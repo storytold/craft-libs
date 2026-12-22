@@ -5,6 +5,7 @@
 
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, EditEvent, PixelSize};
+use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, text_contrast_min};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
@@ -436,6 +437,47 @@ fn touching_pages_paint_no_shadow_or_page_over_their_neighbor() {
                 .collect();
             assert!(!shadows.is_empty(), "the pages cast shadows");
             assert!(shadows.iter().all(|&at| at < first), "every shadow lies under both pages");
+        }
+    }
+}
+
+/// The ink `name` is painted in.
+fn ink_of(shapes: &[Shape], name: &str) -> Color32 {
+    let found = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.text() == name => Some(text.override_text_color.unwrap_or_else(|| {
+            text.galley.job.sections.first().map(|section| section.format.color).filter(|c| *c != Color32::PLACEHOLDER).unwrap_or(text.fallback_color)
+        })),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("{name} is painted"))
+}
+
+/// Page names are small text drawn straight on the pasteboard, so both of their inks keep the text minimum on whatever
+/// colour it has, the middle greys that neither of the theme's text inks reads on included.
+#[trial]
+fn page_names_read_on_every_pasteboard_colour() {
+    let greys = [0x40, 0x6c, 0x80, 0x93, 0xd6].map(|grey| PasteboardColor::Custom(DataColor::new(Color32::from_gray(grey))));
+    let presets = [PasteboardColor::Black, PasteboardColor::DarkGray, PasteboardColor::MediumGray, PasteboardColor::LightGray];
+    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)), Point::new(200.0, 150.0), 1.0);
+    for color in greys.into_iter().chain(presets) {
+        let ground = color.fill().expect("a set colour").0;
+        for mode in [Mode::Light, Mode::Dark] {
+            let mut fixture = Fixture::new(move |ui| {
+                let pages = [
+                    PageFrame::new(Rect::new(20.0, 40.0, 180.0, 280.0)).name("One").active(true),
+                    PageFrame::new(Rect::new(220.0, 40.0, 380.0, 280.0)).name("Two").active(false),
+                ];
+                Canvas::new("Document").view(view).pasteboard(color).show(ui, |ui, body| {
+                    let _ = Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect);
+                });
+            });
+            fixture.theme(mode, Contrast::Standard).room(vec2(400.0, 300.0)).settle();
+            let shapes = fixture.frame_shapes();
+            for name in ["One", "Two"] {
+                let ink = ink_of(&shapes, name);
+                let ratio = contrast_ratio(Rgba(ink.to_array()), Rgba(ground.to_array()));
+                assert!(ratio >= text_contrast_min(Contrast::Standard), "{mode:?}: {name} in {ink:?} on {ground:?} is {ratio:.2}:1");
+            }
         }
     }
 }
