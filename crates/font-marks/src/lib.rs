@@ -5,8 +5,8 @@
 //! names, colors and members, favorites, library folders and smart filters, and which installed
 //! fonts the members are.
 //!
-//! [`LibraryReader`] reads the data and notices when it changes. The data names faces by
-//! [`FaceId`]; a [`FaceIndex`] finds them among the fonts of a
+//! [`LibraryReader`] reads the data, and [`LibraryReader::refresh`] reads it again when the file has
+//! changed. The data names faces by [`FaceId`]; a [`FaceIndex`] finds them among the fonts of a
 //! [`Catalog`](craft_font_catalog::Catalog).
 //!
 //! ```no_run
@@ -18,7 +18,7 @@
 //! index.update(Catalog::global());
 //! for collection in &reader.library().data.collections {
 //!     let members = index.resolve(&collection.members);
-//!     println!("{}: {:?}, {} not installed", collection.name, members.families(), members.missing.len());
+//!     println!("{}: {:?}, {} not found", collection.name, members.families(), members.missing.len());
 //! }
 //! ```
 

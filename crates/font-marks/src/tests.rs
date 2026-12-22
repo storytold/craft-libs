@@ -558,6 +558,30 @@ fn a_missing_font_is_retried_when_the_scanned_file_returns() {
 }
 
 #[test]
+fn a_replaced_font_is_retried_when_the_scanned_file_returns() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("serif.ttf");
+    let away = dir.path().join("away.ttf");
+    let bytes = font("Mark Serif", "Regular", 0);
+    std::fs::write(&path, &bytes).unwrap();
+    let catalog = Catalog::of_files(vec![path.clone()]);
+    assert_eq!(catalog.faces().len(), 1);
+
+    std::fs::rename(&path, &away).unwrap();
+    std::fs::write(&path, font("Mark Serif", "Semibold", 0)).unwrap();
+    let mut index = FaceIndex::new();
+    let id = id_of(&bytes, "MarkSerif-Regular");
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_none());
+    assert!(!index.update(&catalog), "the replacement is not looked at again");
+
+    std::fs::rename(&away, &path).unwrap();
+    assert!(index.update(&catalog));
+    assert!(index.face(id).is_some());
+    assert!(!index.update(&catalog));
+}
+
+#[test]
 fn a_missing_font_is_retried_when_a_later_cataloged_version_returns() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("serif.ttf");
@@ -582,6 +606,7 @@ fn a_missing_font_is_retried_when_a_later_cataloged_version_returns() {
     std::fs::rename(&away, &path).unwrap();
     assert!(index.update(&catalog));
     assert!(index.face(id_of(&newer, "MarkSerif-Regular")).is_some());
+    assert!(!index.update(&catalog), "the older version alone does not rebuild the index");
 }
 
 #[test]

@@ -55,7 +55,8 @@ impl CatalogState {
 #[derive(Debug, Default)]
 pub struct FaceIndex {
     state: Option<CatalogState>,
-    /// Every face of a path that was unavailable, changed, or had an I/O error during the last update.
+    /// Every face of a path that was unavailable, changed, or had an I/O error during the last update,
+    /// and the faces whose path had another version of the file.
     retry_files: Vec<FaceInfo>,
     /// The ids successfully read for each file version, reused on later updates.
     files: HashMap<FileKey, HashMap<FaceKey, FaceId>>,
@@ -70,14 +71,14 @@ impl FaceIndex {
     }
 
     /// Brings the index up to date with `catalog`. Returns true when it looks at the catalog's faces.
-    /// An unchanged catalog is skipped unless a file that was unavailable, changed, or had an I/O error
-    /// can now be opened and still matches the version the catalog scanned.
+    /// An unchanged catalog is skipped unless a file that was unavailable, replaced, changed, or had an
+    /// I/O error can now be opened and matches the version the catalog scanned.
     ///
     /// The first call reads the table directory and `name` table of every font file, and waits for the
     /// catalog's first scan, so it belongs on a background thread. Later rebuilds reuse ids already
-    /// read for the same file version. Until the next catalog scan, a file saved
-    /// between the last scan and this call has no faces here. A save after this call shows up only
-    /// after the catalog scans again.
+    /// read for the same file version. A file saved between the last scan and this call has no faces
+    /// here until the catalog scans again or the scanned version is back. A save after this call shows
+    /// up only after the catalog scans again.
     pub fn update(&mut self, catalog: &Catalog) -> bool {
         // Finish the first scan and static font loading before recording the state.
         drop(catalog.faces());
@@ -111,11 +112,13 @@ impl FaceIndex {
             };
             let mut known = before.remove(&key).unwrap_or_default();
             let mut read = FileFaces::default();
+            let mut replaced = Vec::new();
             for &i in &indexes {
                 let face = &faces[i];
                 // The names and settings that go into the id are from the catalog's scan. A file saved
                 // again since then would mix two versions in it.
                 if !face.is_file_current() {
+                    replaced.push(i);
                     continue;
                 }
                 let which = FaceKey::of(face);
@@ -131,9 +134,10 @@ impl FaceIndex {
             } else {
                 self.files.insert(key, known);
             }
-            if changed || read.io_error {
-                self.retry_files.extend(indexes.into_iter().map(|i| faces[i].clone()));
-            }
+            // The catalog can have two versions of one path. Only the faces of the other version are tried
+            // again: the current ones would rebuild the index on every call.
+            let retry = if changed || read.io_error { indexes } else { replaced };
+            self.retry_files.extend(retry.into_iter().map(|i| faces[i].clone()));
         }
         self.faces.clear();
         for (face, id) in faces.into_iter().zip(ids) {
@@ -145,7 +149,7 @@ impl FaceIndex {
         true
     }
 
-    /// The face with this id; `None` when it isn't installed.
+    /// The face with this id; `None` when the index, as of its last update, doesn't have it.
     ///
     /// Of several copies it is the one the catalog lists. It can be a version of a face that the
     /// catalog lists from another file: [`FaceInfo::path`] is the version the library means.
@@ -159,7 +163,7 @@ impl FaceIndex {
     }
 
     /// The faces `members` names (a collection's, a tag's or the favorites), in their order, and those
-    /// that aren't installed.
+    /// it doesn't find ([`ResolvedMembers::missing`]).
     pub fn resolve(&self, members: &[FaceId]) -> ResolvedMembers {
         let mut resolved = ResolvedMembers::default();
         for &id in members {
@@ -256,7 +260,8 @@ pub struct ResolvedMembers {
     /// Those that are installed, in the user's order.
     pub installed: Vec<InstalledMember>,
     /// Those not found: the font was removed, was replaced by another version, is only in a library
-    /// folder that isn't one of the catalog's, or its file couldn't be read in the last update.
+    /// folder that isn't one of the catalog's, or its file couldn't be read or didn't match the
+    /// catalog's scan in the last update.
     pub missing: Vec<FaceId>,
 }
 

@@ -214,8 +214,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   and (`ui` feature) `FontsPanel`, the whole interface as one panel for the launcher's Fonts tab
   and the standalone app.
 - [`craft-font-marks`](crates/font-marks/README.md): the user's font library data, read only:
-  collections, tags, favorites and library folders, re-read when the file changes, and matched
-  by face identity to the installed fonts of `craft-font-catalog`.
+  collections, tags, favorites and library folders, re-read on `refresh` when the file has changed,
+  and matched by face identity to the installed fonts of `craft-font-catalog`.
 - [`craft-font-os-fontconfig`](crates/font-os-fontconfig/src/lib.rs): the fontconfig calls
   `craft-font-catalog` needs on Linux and FreeBSD to list the files of every installed font in one
   pass, behind a safe API.
