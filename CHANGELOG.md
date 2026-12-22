@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: the writers leave out an image that is not all there, and the readers skip a PNG's profile
+
+- `emf` and `wmf` sized an image's bitmap from its `width` and `height` alone, so an `Image` with a large size and
+  few pixels made a bitmap of that size. An image whose `rgba` is shorter than its size says, larger than 1 GiB, or
+  past 2 GiB for all the images of one file is now left out (`Wmf::oversized_images` is set for a WMF).
+- A BI_PNG bitmap or EMF+ image with an `iCCP` chunk is decoded without it: the size probe and the decode each
+  inflated the profile, up to the decoder's allocation limit, from a few bytes. Nothing used the profile.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
