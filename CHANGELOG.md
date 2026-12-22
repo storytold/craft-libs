@@ -25,6 +25,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
 
+### craft-layers: the Name filter keeps the spaces around its text
+
+- `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
+  Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
