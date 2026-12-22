@@ -3,7 +3,7 @@
 //! Colors composite in the spot inks first and the result converts, so blend modes and overprint
 //! give what they give without the conversion.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use craft_pdf::interpret::color::CmykConversion;
 use kurbo::{Affine, Rect, Shape as _};
@@ -239,20 +239,6 @@ pub(super) fn named_inks(paint: &Paint, out: &mut BTreeSet<InkId>) {
     }
 }
 
-/// Adds the inks the fill, text or image `shape` names.
-pub(super) fn inks_of(shape: &Item, out: &mut BTreeSet<InkId>) {
-    match shape {
-        Item::Fill(f) => named_inks(&f.paint, out),
-        Item::Text(t) => named_inks(&t.paint, out),
-        Item::Image(im) => {
-            if let ImageSpace::Inks(ids) = &im.space {
-                out.extend(ids);
-            }
-        }
-        Item::Group(_) => {}
-    }
-}
-
 /// The inks `paint` has a tint of.
 fn inks_with_ink(paint: &Paint) -> BTreeSet<InkId> {
     let colors: Vec<&InkColor> = match paint {
@@ -270,39 +256,34 @@ fn picture_inks(piece: &Piece) -> BTreeSet<InkId> {
     if all.iter().filter(|id| is_spot(**id)).count() > MAX_SPOT_INKS { all } else { piece.leaf.inks.clone() }
 }
 
-/// The inks `item`'s overprinting art replaces under it, each with the lowest tint it leaves.
-pub(super) fn replaced(item: &Item) -> BTreeMap<InkId, f32> {
-    fn add(out: &mut BTreeMap<InkId, f32>, id: InkId, tint: f32) {
-        out.entry(id).and_modify(|t| *t = t.min(tint)).or_insert(tint);
-    }
-    fn walk(item: &Item, out: &mut BTreeMap<InkId, f32>) {
-        let (paint, overprint) = match item {
-            Item::Fill(f) => (&f.paint, f.overprint),
-            Item::Text(t) => (&t.paint, t.overprint),
-            Item::Image(im) => {
-                if im.overprint.fill {
-                    match &im.space {
-                        ImageSpace::Inks(ids) => ids.iter().for_each(|id| add(out, *id, 0.0)),
-                        ImageSpace::Gray | ImageSpace::Rgb | ImageSpace::Cmyk => Process::ALL.iter().for_each(|p| add(out, InkId::process(*p), 0.0)),
-                    }
-                }
-                return;
-            }
-            Item::Group(g) => return g.children.iter().for_each(|c| walk(c, out)),
-        };
-        let colors: Vec<&InkColor> = match paint {
-            Paint::Solid(color) => vec![color],
-            Paint::Gradient { stops, .. } => stops.iter().map(|(_, c)| c).collect(),
-        };
-        for color in colors.into_iter().filter(|_| overprint.fill) {
-            let InkColor::Tints(tints) = color else { continue };
+/// Whether the fill, text or image `shape` overprints.
+pub(super) fn overprints(shape: &Item) -> bool {
+    let overprint = match shape {
+        Item::Fill(f) => f.overprint,
+        Item::Text(t) => t.overprint,
+        Item::Image(im) => im.overprint,
+        Item::Group(_) => return false,
+    };
+    overprint.fill || overprint.stroke
+}
+
+/// Whether overprinting `shape`, painted opaque with Normal blending, prints the right amounts over
+/// ink that converted, whatever that is: a solid color that names only process inks, each at 100%.
+/// They replace the ink under them either way, and no other plate changes.
+pub(super) fn prints_right(shape: &Item) -> bool {
+    let (paint, overprint) = match shape {
+        Item::Fill(f) => (&f.paint, f.overprint),
+        Item::Text(t) => (&t.paint, t.overprint),
+        Item::Image(_) | Item::Group(_) => return false,
+    };
+    match paint {
+        Paint::Solid(InkColor::None) => true,
+        Paint::Solid(color @ InkColor::Tints(tints)) => {
             let skips_zero = overprint.nonzero && color.as_cmyk().is_some();
-            tints.iter().filter(|(_, t)| !(skips_zero && *t <= 0.0)).for_each(|(id, t)| add(out, *id, *t));
+            tints.iter().filter(|(_, t)| !(skips_zero && *t <= 0.0)).all(|(id, t)| !is_spot(*id) && *t >= 1.0)
         }
+        Paint::Solid(InkColor::All(_)) | Paint::Gradient { .. } => false,
     }
-    let mut out = BTreeMap::new();
-    walk(item, &mut out);
-    out
 }
 
 /// An image of inks as DeviceCMYK, its spot inks through their alternates in `process`; tints on

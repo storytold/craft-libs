@@ -49,6 +49,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   - `outline_text`: text on a page where something was flattened becomes outlines;
   - `spot_overlaps` and `over_limit`: spot inks become process color where paints overlap, or where a
     color has more inks than the PDF version takes. The report gives the count and the ink names.
+    An overprinting object over such art can then print another amount of ink: `PageRegions::overprints`
+    lists them.
 - `FlattenDocumentReport::regions` lists each page's regions: rectangle, vector or picture, what made it
   a picture, and its resolution. `flatten::analyze_pages` returns the same report without making
   pictures.

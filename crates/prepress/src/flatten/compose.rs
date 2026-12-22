@@ -607,7 +607,7 @@ impl GroupNode {
 }
 
 /// A group that only clips: it composites nothing of its own.
-fn is_plain(item: &Item) -> bool {
+pub(super) fn is_plain(item: &Item) -> bool {
     matches!(item, Item::Group(g) if g.opacity >= 1.0 && g.blend == BlendMode::Normal && !g.isolated && !g.knockout && g.mask.is_none())
 }
 
