@@ -80,6 +80,35 @@ assert!(craft_idml::is_idml(&bytes));
 Parts are written with an element that has only element children one child per line, and any
 other element on one line, so story text is never changed by indentation.
 
+## Older versions
+
+`version::for_version` takes a package's parts, written for the current version, and gives them for
+an `ExportVersion` (16.0, 14.0, 12.0, 10.0, 8.0 or 6.0):
+
+```rust
+use craft_idml::version::{designmap_xml_for, for_version};
+use craft_idml::{ExportVersion, parse_part, part_xml};
+
+let story = parse_part(br#"<idPkg:Story DOMVersion="16.0"><Story Self="u1"><ParagraphStyleRange ParagraphBorderOn="true"><Content>Text</Content></ParagraphStyleRange></Story></idPkg:Story>"#)?;
+let (parts, report) = for_version(vec![("Stories/Story_u1.xml", story)], ExportVersion::V12_0);
+for (name, root) in &parts {
+    let _bytes = if *name == "designmap.xml" { designmap_xml_for(root, report.written) } else { part_xml(root) };
+}
+assert_eq!(report.written, ExportVersion::V12_0);
+assert_eq!(report.dropped[0].feature.label, "paragraph borders");
+# Ok::<(), craft_xml::Error>(())
+```
+
+- `DOMVersion` is set in every IDML part. Newer elements and properties are left out, and so is
+  every reference to an element left out.
+- Text is never left out: a newer element that holds text raises the version to the oldest that has
+  it (`report.written`, and `report.raised` for why).
+- `report.dropped` counts, for each feature, the elements that lost something, and how many of them
+  used it (`used`): writers state many properties with the value that turns the feature off.
+- Parts for the current version come back unchanged.
+- `version::features` is the table of introduction versions. It holds what the public InDesign help
+  dates; a name it lacks counts as 6.0 and is always written.
+
 ## The layout model
 
 ```rust

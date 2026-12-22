@@ -22,6 +22,7 @@
 //!   graphics placed in them, with path geometry) and stories (paragraph and character ranges,
 //!   text, tables, notes, anchored items). Styles, swatches and preferences are walked as
 //!   elements for now.
+//! - [`version`] makes the parts of a package for an older IDML version ([`ExportVersion`]).
 //!
 //! Implemented clean-room from the public IDML File Format Specification and from inspecting
 //! IDML packages exported from synthetic documents.
@@ -36,6 +37,7 @@ mod package;
 mod part;
 pub mod tagged;
 pub mod value;
+pub mod version;
 
 pub use craft_xml::{El, Local, Node};
 pub use package::{Document, Limits, Package, write_package};
@@ -43,6 +45,7 @@ pub use part::{
     CONTAINER_XML, Props, designmap_include, designmap_root, designmap_xml, designmap_xml_with_pi, parse_part, part_root, part_xml, prop, with_props,
     xml_limits,
 };
+pub use version::ExportVersion;
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).
 pub const MIMETYPE: &str = "application/vnd.adobe.indesign-idml-package";
