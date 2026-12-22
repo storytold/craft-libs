@@ -227,34 +227,46 @@ fn math_alphabet(name: &str) -> Option<(MScr, bool)> {
 const EXPORT_ALPHABETS: &[(&str, MScr, bool)] =
     &[("mathtt", MScr::Monospace, false), ("mathcal", MScr::Script, true), ("mathfrak", MScr::Fraktur, true), ("mathsf", MScr::SansSerif, true)];
 
-/// `s` in an alphabet's own characters. A run of digits after `^` or `_` is bracketed first: the
-/// parser reads a script's number only in ASCII digits, so `x^12` would become `𝐱^𝟏𝟐` and leave `𝟐`
-/// on the baseline.
+/// `s` in an alphabet's own characters. The parser reads a number only in ASCII digits, so a number
+/// that is a script or a script's base is bracketed first: `x^12` would become `𝐱^𝟏𝟐` and leave `𝟐` on
+/// the baseline, and `12^3` would raise only `𝟐`.
 fn set_in_alphabet(s: &str, scr: MScr, bold: bool) -> String {
+    let set = |c: char| if c.is_ascii_alphanumeric() { math_alnum(c, bold, false, scr) } else { c };
     let mut out = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '^' || c == '_' {
+    let chars: Vec<char> = s.chars().collect();
+    let mut rest = chars.as_slice();
+    while let Some((&c, tail)) = rest.split_first() {
+        let script = matches!(c, '^' | '_');
+        let len = if script { tail.iter().take_while(|d| d.is_ascii_digit()).count() } else { number_len(rest) };
+        if script {
             out.push(c);
-            let mut digits = String::new();
-            while let Some(d) = chars.next_if(char::is_ascii_digit) {
-                digits.push(d);
-            }
-            let grouped = digits.chars().nth(1).is_some();
-            if grouped {
-                out.push('(');
-            }
-            out.extend(digits.chars().map(|d| math_alnum(d, bold, false, scr)));
-            if grouped {
-                out.push(')');
-            }
-        } else if c.is_ascii_alphanumeric() {
-            out.push(math_alnum(c, bold, false, scr));
-        } else {
-            out.push(c);
+            rest = tail;
+        } else if len == 0 {
+            out.push(set(c));
+            rest = tail;
         }
+        let (number, after) = rest.split_at(len);
+        let brackets = match after.first() {
+            _ if len < 2 => None,
+            _ if script => Some(('(', ')')),
+            Some('^' | '_') => Some(('〖', '〗')),
+            _ => None,
+        };
+        out.extend(brackets.map(|(open, _)| open));
+        out.extend(number.iter().copied().map(set));
+        out.extend(brackets.map(|(_, close)| close));
+        rest = after;
     }
     out
+}
+
+/// The length of the number `c` starts with, by the linear parser's rule (`12`, `1.5`, `.5`, `1,000`).
+fn number_len(c: &[char]) -> usize {
+    let digit = |k: usize| c.get(k).is_some_and(char::is_ascii_digit);
+    if !digit(0) && !(c.first() == Some(&'.') && digit(1)) {
+        return 0;
+    }
+    (0..c.len()).find(|&k| !(digit(k) || matches!(c.get(k), Some('.' | ',')) && digit(k + 1))).unwrap_or(c.len())
 }
 
 /// The command and plain letter or digit of a math alphanumeric (`ℕ` is `\mathbb` and `N`), so
@@ -770,6 +782,16 @@ mod tests {
         let linear = latex_to_linear(r"\mathbf{x^{12}}");
         assert_eq!(linear, "𝐱^(𝟏𝟐)");
         assert_eq!(latex_to_linear(r"x^{\mathbf{12}}"), "x^(𝟏𝟐)");
+        // So does a number that is a script's base; a single digit or a number without a script stays bare.
+        for (tex, linear, base) in
+            [(r"\mathbf{12^3}", "〖𝟏𝟐〗^𝟑", 2), (r"\mathbf{a+1.5_{12}}", "𝐚+〖𝟏.𝟓〗_(𝟏𝟐)", 3), (r"\mathbf{2^3+12}", "𝟐^𝟑+𝟏𝟐", 1)]
+        {
+            assert_eq!(latex_to_linear(tex), linear, "{tex}");
+            let nodes = crate::math::parse_linear(linear);
+            let read =
+                nodes.iter().find_map(|n| if let crate::math::MNode::Script { base, .. } = n { Some(crate::math::to_linear(base)) } else { None });
+            assert_eq!(read.map(|b| b.chars().count()), Some(base), "{tex}: the whole base");
+        }
         // A Greek letter in an alphabet command stays the letter, and exports as its command.
         assert_eq!(linear_to_latex(&latex_to_linear(r"\mathbf{\alpha}")), r"\alpha");
         // Empty argument, and plain `\text` still keeps the letters as they are.
