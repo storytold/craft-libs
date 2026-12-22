@@ -15,7 +15,7 @@ use craft_ui::runtime::env::{Direction, WheelScope, with_env};
 use craft_ui::style::DataColor;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{LinkedFields, NumberField, TextField};
+use craft_ui::text::{LinkedFields, LinkedLayout, NumberField, TextField};
 use egui::{Color32, Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, Shape, TouchPhase, Ui, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -162,6 +162,29 @@ fn a_widget_that_keeps_its_axis_places_its_controls_from_the_left() {
     }
 }
 
+/// Linked fields stacked under a link in the gutter keep the whole line in the order of their axis: the link, the
+/// caption, then the field, each clear of the next.
+#[trial]
+fn linked_fields_that_keep_their_axis_keep_the_link_the_captions_and_the_fields_in_order() {
+    const CAPTIONS: [&str; 2] = ["Width", "H"];
+    fn gutter(ui: &mut Ui, kept: bool) {
+        let values = craft_behavior::Mixed::each([Some(4.0), Some(3.0)]);
+        let fields = LinkedFields::new("Size", Bind::given(values), Bind::given(true)).captions(CAPTIONS).layout(LinkedLayout::Gutter);
+        let place = Rect::from_min_size(PLACE.min, vec2(PLACE.width(), 80.0));
+        let _ = if kept { fields.ltr_axis() } else { fields }.show_at(ui, place);
+    }
+    let Views { plain, kept, mirrored } = views(gutter);
+    for (view, fixture, from_left) in [("left to right", plain, true), ("kept", kept, true), ("mirrored", mirrored, false)] {
+        let link = fixture.by_label("Maintain aspect ratio").expect("the link shows").rect;
+        for name in CAPTIONS {
+            let field = fixture.by_label(name).expect("the field is named by its caption").rect;
+            let caption = fixture.texts().iter().find(|run| run.text == name).expect("the caption is painted").rect;
+            let line = if from_left { [link, caption, field] } else { [field, caption, link] };
+            assert!(line[0].right() <= line[1].left() && line[1].right() <= line[2].left(), "{view}: the line of {name}, from the left: {line:?}");
+        }
+    }
+}
+
 /// The lead column's text stands at the start of its slot when the column holds a time, on the side of the row's axis.
 #[trial]
 fn a_row_that_keeps_its_axis_leads_with_its_time_at_the_left() {
@@ -182,14 +205,18 @@ const DETAIL: &str = "12 items";
 /// A title too long for a line of [`PLACE`]'s width.
 const LONG: &str = "Adjustment layers with their masks and their clipped fills";
 
-/// Asserts that `view` paints [`DETAIL`] on the label's line and clear of it: right of it when `right`, else left.
+/// The most room between a label and the detail beside it: the gap and what cutting the label at a character leaves.
+const NEAR: f32 = 24.0;
+
+/// Asserts that `view` paints [`DETAIL`] on the label's line, next to it and clear of it: right of it when `right`,
+/// else left.
 fn assert_beside(view: &str, fixture: &Fixture, right: bool) {
     let texts = fixture.texts();
     let detail = texts.iter().find(|run| run.text == DETAIL).expect("the detail is painted").rect;
     let label = texts.iter().find(|run| run.text != DETAIL).expect("the label is painted").rect;
     assert!(label.y_range().contains(detail.center().y), "{view}: {detail:?} is on the line of {label:?}");
-    let clear = if right { label.right() < detail.left() } else { detail.right() < label.left() };
-    assert!(clear, "{view}: {detail:?} stands clear of {label:?}, right of it: {right}");
+    let gap = if right { detail.left() - label.right() } else { label.left() - detail.right() };
+    assert!(gap > 0.0 && gap < NEAR, "{view}: {detail:?} stands {gap} from {label:?}, right of it: {right}");
 }
 
 /// A detail on the label's line stands clear of the label. A detail after the label (`detail_after`) follows it from the
