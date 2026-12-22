@@ -8,10 +8,12 @@ mod efopen;
 mod encryption;
 mod file_identifier;
 mod generations;
+mod linearized;
 mod oracle;
+mod passwords;
 mod proptests;
 mod serialize_format;
 mod shared_streams;
-#[path = "../../src/cos/testkit.rs"]
-mod testkit;
 mod writer;
+
+use crate::cos::testkit;

@@ -3,7 +3,7 @@
   "method": "Fixed-layout observations of original public Sony MakerNotes, compared with independently located gain arrays and raw-IFD attenuation copies.",
   "limitations": [
     "The native slot is retained only with its observed present discriminator; compact-camera absent slots contain unrelated bytes.",
-    "The eight adjacent groups remain opaque, including sentinel and uninitialized-looking words. They are not coordinates or spatial gain instructions.",
+    "The eight adjacent groups remain opaque, including sentinel and uninitialized-looking words. They are not coordinates or spatial gain instructions. On the ILCE-6500 the words at that offset vary by channel and by capture; they are not groups and are not recorded.",
     "No spatial mapping or remaining optical correction is inferred from record retention."
   ],
   "records": [
@@ -5147,7 +5147,6 @@
       "source_url": "https://raw.pixls.us/getfile.php/1990/nice/Sony - ILCE-6500 - 12bit 12bit compressed (3:2).ARW",
       "source_license": "CC0-1.0",
       "gain_offset": 440,
-      "parameters_offset": 708,
       "native_offset": 860,
       "expected": {
         "layout": {
@@ -5291,56 +5290,6 @@
             4666,
             4743,
             4832
-          ]
-        ],
-        "parameters": [
-          [
-            4212,
-            17416,
-            12472,
-            30060
-          ],
-          [
-            12712,
-            30060,
-            0,
-            0
-          ],
-          [
-            65535,
-            65535,
-            65535,
-            65535
-          ],
-          [
-            62968,
-            0,
-            62968,
-            62195
-          ],
-          [
-            62968,
-            0,
-            64012,
-            20069
-          ],
-          [
-            33575,
-            23682,
-            63596,
-            63488
-          ],
-          [
-            61938,
-            62208,
-            0,
-            62969
-          ],
-          [
-            62195,
-            62969,
-            0,
-            62969
           ]
         ],
         "native_flags": [
@@ -5394,7 +5343,6 @@
       "source_url": "https://raw.pixls.us/getfile.php/1989/nice/Sony - ILCE-6500 - 14bit 14bit compressed (3:2).ARW",
       "source_license": "CC0-1.0",
       "gain_offset": 440,
-      "parameters_offset": 708,
       "native_offset": 860,
       "expected": {
         "layout": {
@@ -5538,56 +5486,6 @@
             4666,
             4743,
             4832
-          ]
-        ],
-        "parameters": [
-          [
-            4212,
-            17416,
-            12472,
-            30060
-          ],
-          [
-            12712,
-            30060,
-            0,
-            0
-          ],
-          [
-            65535,
-            65535,
-            65535,
-            65535
-          ],
-          [
-            62968,
-            0,
-            62968,
-            62195
-          ],
-          [
-            62968,
-            0,
-            31244,
-            20072
-          ],
-          [
-            33575,
-            23682,
-            63596,
-            63488
-          ],
-          [
-            61938,
-            62208,
-            0,
-            62969
-          ],
-          [
-            62195,
-            62969,
-            0,
-            62969
           ]
         ],
         "native_flags": [

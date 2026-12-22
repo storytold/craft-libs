@@ -48,16 +48,21 @@ pub(crate) fn read(note: &Ifd) -> Option<SonyCaptureGainsQ12> {
     if gains_q12.iter().any(|g| g[0] != 4096 || g.iter().any(|&v| !(4096..=32768).contains(&v))) {
         return None;
     }
+    // Both later layouts mark an absent slot with a zero first descriptor byte; compact cameras leave unrelated
+    // bytes there, never an attenuation table.
     let native_present = match layout {
         SonyCaptureGainsQ12Layout::Legacy1992 => plain[840] == 1,
-        SonyCaptureGainsQ12Layout::Legacy2048 { .. } => plain[native + 32] == 1,
-        _ => true,
+        _ => plain[native + 32] == 1,
     };
+    let groups: [[u16; 4]; 8] = std::array::from_fn(|group| std::array::from_fn(|plane| word(params + group * 8 + plane * 2)));
+    // Every measured body repeats one value across the four channels in at least seven of the eight groups but the
+    // ILCE-6500, whose revision-0x91 record holds other, capture-dependent words at this offset: not parameters.
+    let parameters = (groups.iter().filter(|g| g.iter().all(|&v| v == g[0])).count() >= 7).then_some(groups);
     Some(SonyCaptureGainsQ12 {
         layout,
         source_bits: None,
         gains_q12,
-        parameters: std::array::from_fn(|group| std::array::from_fn(|plane| word(params + group * 8 + plane * 2))),
+        parameters,
         // On the measured 2048-byte layouts, marker 0 means that these bytes are not
         // an attenuation table. Preserve the gains without manufacturing a native copy.
         native_shading: native_present.then(|| std::array::from_fn(|i| word(native + 2 * i) as i16)),
@@ -92,7 +97,7 @@ pub(crate) fn read_early_rx1(note: &Ifd, model: &str, setting: SonyCameraSetting
         layout: SonyCaptureGainsQ12Layout::LegacySingle { bytes: encoded.len() as u16 },
         source_bits: None,
         gains_q12: [gains; 4],
-        parameters: [[0; 4]; 8],
+        parameters: None,
         native_shading: None,
         native_flags: [plain[1], plain[2], plain[11]],
     })
@@ -136,7 +141,7 @@ pub(crate) fn read_slt_nominal(note: &Ifd, model: &str, setting: SonyCameraSetti
         layout: SonyCaptureGainsQ12Layout::LegacySingle { bytes },
         source_bits: None,
         gains_q12: [gain; 4],
-        parameters: [[0; 4]; 8],
+        parameters: None,
         native_shading: Some(std::array::from_fn(|i| word(84 + 2 * i) as i16)),
         native_flags: [plain[3], plain[9], plain[11]],
     })
@@ -181,7 +186,7 @@ fn read_single_sequence(encoded: &[u8]) -> Option<SonyCaptureGainsQ12> {
         layout: SonyCaptureGainsQ12Layout::LegacySingle { bytes: encoded.len() as u16 },
         source_bits: None,
         gains_q12: [gain; 4],
-        parameters: [[0; 4]; 8],
+        parameters: None,
         native_shading: (lens_descriptor || slt_descriptor).then(|| std::array::from_fn(|i| word(84 + 2 * i) as i16)),
         native_flags: [plain[3], plain[9], plain[11]],
     })
@@ -291,7 +296,7 @@ mod tests {
             }
         }
         for i in 0..32 {
-            bytes[708 + i * 2..710 + i * 2].copy_from_slice(&(100 + i as u16).to_le_bytes());
+            bytes[708 + i * 2..710 + i * 2].copy_from_slice(&(100 + i as u16 / 4).to_le_bytes());
         }
         for i in 0..16 {
             bytes[860 + i * 2..862 + i * 2].copy_from_slice(&(i as i16 * 400 - 1).to_le_bytes());
@@ -367,7 +372,7 @@ mod tests {
         let capture = read(&note(&bytes)).unwrap();
         assert_eq!(capture.layout, SonyCaptureGainsQ12Layout::Legacy1992);
         assert_eq!(capture.gains_q12, read(&note(&plain())).unwrap().gains_q12);
-        assert_eq!(capture.parameters, RX10_PARAMETERS);
+        assert_eq!(capture.parameters, Some(RX10_PARAMETERS));
         assert!(capture.native_shading.is_none());
         bytes[720] ^= 1;
         assert!(read(&note(&bytes)).is_none());
@@ -477,11 +482,19 @@ mod tests {
                 assert_eq!(got.gains_q12[plane][knot], 4096 + (plane as u16 + 1) * knot as u16 * 12);
             }
         }
-        assert_eq!(got.parameters[0][0], u16::MAX);
-        assert_eq!(got.parameters[7], [128, 129, 130, 131]);
+        // one group that differs between channels is kept, as on the RX100 III and A9
+        let parameters = got.parameters.expect("seven groups repeat across the channels");
+        assert_eq!(parameters[0], [u16::MAX, 100, 100, 100]);
+        assert_eq!(parameters[7], [107; 4]);
         assert_eq!(got.native_shading, Some(std::array::from_fn(|i| i as i16 * 400 - 1)));
         assert_eq!(got.native_flags, [1, 9, 1]);
         assert_eq!(serde_json::from_str::<SonyCaptureGainsQ12>(&serde_json::to_string(&got).unwrap()).unwrap(), got);
+        // two such groups are other data (the ILCE-6500 has seven): no parameters, everything else kept
+        b[716..718].copy_from_slice(&7u16.to_le_bytes());
+        let other = read(&note(&b)).unwrap();
+        assert_eq!(other.parameters, None);
+        assert_eq!((other.gains_q12, other.native_shading), (got.gains_q12, got.native_shading));
+        assert!(!serde_json::to_value(&other).unwrap().as_object().unwrap().contains_key("parameters"));
     }
 
     #[test]

@@ -1,0 +1,203 @@
+# API map of the "theme-store, print, host UI" family: old path to new path and setter renames.
+# Filled in by the family track; the codemods and the app scan read it.
+
+family = "theme-store, print, host UI"
+new_module = "craft_ui::patterns::preferences::appearance"
+
+# One entry per public type: `old` is the path an app calls today, `new` the path after migration.
+# `status` is "pending", "same" (path unchanged), "moved", "replaced" (use `note`) or "removed".
+
+[[type]]
+name = "AppearancePage"
+old = "craft_theme_store::ui::AppearancePage"
+new = ""
+status = "removed"
+note = "Replaced by `AppearanceGroup`."
+
+[[type]]
+name = "AppearanceGroup"
+old = ""
+new = "craft_ui::patterns::preferences::appearance::AppearanceGroup"
+status = "replaced"
+note = "The shared Appearance group: `AppearanceGroup::new(&SuiteView, Bind<AppearanceDraft>)` with no props; `show(ui) -> AppearanceGroupOutput`. Rows: Apply to, Mode, a theme list (Built-in and Installed, `ThemeThumbnail` per row), Import Theme…, Size, UI Font Size, Contrast, Motion."
+
+[[type]]
+name = "AppearancePageResponse"
+old = "craft_theme_store::ui::AppearancePageResponse"
+new = ""
+status = "removed"
+note = "Replaced by `AppearanceGroupOutput { response, changed, action }`."
+
+[[type]]
+name = "AppearanceGroupOutput"
+old = ""
+new = "craft_ui::patterns::preferences::appearance::AppearanceGroupOutput"
+status = "replaced"
+note = "The group's response, whether the draft changed, and the `AppearanceAction` (Import, Remove, Favorite) the host runs."
+
+[[type]]
+name = "AppearanceLabels"
+old = "craft_theme_store::ui::AppearanceLabels"
+new = ""
+status = "removed"
+note = "Replaced by `AppearanceWords`. The word ids move from `appearance.*` to `appearancePage.*`; the texts are unchanged."
+
+[[type]]
+name = "AppearanceWords"
+old = ""
+new = "craft_ui::patterns::preferences::appearance::AppearanceWords"
+status = "replaced"
+note = "The words of the Appearance group (`appearancePage.*`), read with `Env::of(ui).words::<AppearanceWords>()`."
+
+[[type]]
+name = "ThemeChip"
+old = "craft_theme_store::ui::ThemeChip"
+new = ""
+status = "removed"
+note = "Replaced by the rows of the Appearance group's theme list, each with a `ThemeThumbnail`."
+
+[[type]]
+name = "ThemeChipResponse"
+old = "craft_theme_store::ui::ThemeChipResponse"
+new = ""
+status = "removed"
+note = "Removed with `ThemeChip`."
+
+
+
+[[type]]
+name = "Printer"
+old = "craft_print::ui::Printer"
+new = "craft_print::ui::Printer"
+status = "same"
+note = "`#[non_exhaustive]`: `Printer::new(name)`, `label(..)`, `is_default(..)` and `own_dialog(note)`, for a printer whose driver shows its own dialog: the panel disables its job controls and shows the note."
+
+[[type]]
+name = "Duplex"
+old = "craft_print::ui::Duplex"
+new = "craft_print::ui::Duplex"
+status = "same"
+note = "`#[non_exhaustive]`."
+
+[[type]]
+name = "Settings"
+old = "craft_print::ui::Settings"
+new = "craft_print::ui::Settings"
+status = "same"
+note = "`#[non_exhaustive]`: start from `Settings::default()` and set the fields. `printer: String` is `destination: Destination` (`Printer(name)` or `File`, Save as PDF); `collate: bool` is new."
+
+[[type]]
+name = "Destination"
+old = ""
+new = "craft_print::ui::Destination"
+status = "replaced"
+note = "Where a job goes: `Printer(name)` or `File` (Save as PDF). `File` is ready while no job runs and `poll` keeps it."
+
+[[type]]
+name = "Discover"
+old = "craft_print::ui::Discover"
+new = "craft_print::ui::Discover"
+status = "same"
+
+[[type]]
+name = "Submission"
+old = "craft_print::ui::Submission"
+new = "craft_print::ui::Submission"
+status = "same"
+
+[[type]]
+name = "Submit"
+old = "craft_print::ui::Submit"
+new = "craft_print::ui::Submit"
+status = "same"
+
+[[type]]
+name = "Feedback"
+old = "craft_print::ui::Feedback"
+new = "craft_print::ui::Feedback"
+status = "same"
+note = "`#[non_exhaustive]`."
+
+[[type]]
+name = "State"
+old = "craft_print::ui::State"
+new = "craft_print::ui::State"
+status = "same"
+note = "`#[non_exhaustive]`. `show(ui, id, discover, labels)` is `run(ui, discover) -> PrintPanelOutput`; `poll`, `refresh`, `begin`, `ready`, `busy` and `discovering` are unchanged."
+
+[[type]]
+name = "PrintLabels"
+old = "craft_print::ui::PrintLabels"
+new = ""
+status = "removed"
+note = "The panel reads `PrintWords`."
+
+[[type]]
+name = "Labels"
+old = "craft_print::ui::Labels"
+new = ""
+status = "removed"
+note = "The deprecated alias of `PrintLabels` goes with it."
+
+[[type]]
+name = "PrintTexts"
+old = "craft_print::ui::PrintTexts"
+new = ""
+status = "removed"
+note = "Replaced by `PrintWords`. The word ids move from `print.*` to `printPanel.*`; `printPanel.title` is new."
+
+[[type]]
+name = "PrintWords"
+old = ""
+new = "craft_print::ui::PrintWords"
+status = "replaced"
+note = "The words of the print panel (`printPanel.*`)."
+
+[[type]]
+name = "PrintPanel"
+old = ""
+new = "craft_print::ui::PrintPanel"
+status = "replaced"
+note = "A pattern on `FieldGroup`: `PrintPanel::new(Bind<Settings>, &[Printer])` with `discovering(bool)`, `busy(bool)`, `driver(DriverControls)`, `destinations(Destinations)`, `duplex_by_layout(bool)`, `page(Option<Vec2>)` and `page_error(Option<String>)`; `State::run` shows it. The list edits `Settings::destination`; Copies, Collate and Grayscale share a row. The 32 to 230 width clamp is gone: the panel sizes from its content."
+
+[[type]]
+name = "DriverControls"
+old = ""
+new = "craft_print::ui::DriverControls"
+status = "replaced"
+note = "`#[non_exhaustive]`, replaces the panel's `driver: bool`: `None`, `Properties` (Properties… after Refresh) or `Page` (Print Settings…, Portrait/Landscape and the page line)."
+
+[[type]]
+name = "Destinations"
+old = ""
+new = "craft_print::ui::Destinations"
+status = "replaced"
+note = "`#[non_exhaustive]`: `Printers`, or `PrintersAndFile` with Save as PDF after the printers."
+
+[[type]]
+name = "PrintPanelOutput"
+old = ""
+new = "craft_print::ui::PrintPanelOutput"
+status = "replaced"
+note = "`#[non_exhaustive]` `{ response, refresh, printer_chosen, settings_clicked, turned }`; `refresh` is the Refresh button pressed this pass, `printer_chosen: Option<Destination>` the destination picked this pass."
+
+# One entry per renamed, removed or reshaped setter or constructor.
+
+[[setter]]
+type = "AppearancePage"
+old = "AppearancePage::new(id_salt, client, draft: &mut SelectionChange)"
+new = "AppearanceGroup::new(&SuiteView, draft: Bind<AppearanceDraft>)"
+note = "The draft is a bind holding the target, Use the Same as All Apps and the change; the host commits it."
+
+[[setter]]
+type = "AppearancePage"
+old = "show(..) read ui.ctx().system_theme()"
+new = ""
+note = "The group reads the OS's mode from the runtime (`system_appearance`)."
+
+# Calls the codemods rewrite.
+
+[[call]]
+old = "craft_host::Host::of(ui)"
+new = "cx.env.host()"
+note = "`EnvView::host()` gives the host as an Option; `BodyCx::env` and `Cx::env` hold the view."
