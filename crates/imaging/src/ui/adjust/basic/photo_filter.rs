@@ -198,7 +198,8 @@ pub struct PhotoFilterOutput {
     /// The edit of the value, as every editor reports it.
     pub edit: EditResponse<PhotoFilter>,
     /// The user clicked the Color swatch: open the colour picker with this request (key `"photoFilter.color"`, title
-    /// "Filter Color") and write the answer into the value's `color`.
+    /// "Filter Color" in the dialog, "Photo Filter Color" in the Properties panel) and write the answer into the value's
+    /// `color`.
     pub pick_color: Option<ColorRequest>,
 }
 
@@ -232,6 +233,10 @@ impl std::ops::Deref for PhotoFilterOutput {
 ///   one is a `Set` of its colour.
 /// - The swatch asks for a colour through [`PhotoFilterOutput::pick_color`].
 /// - Density 0..100 %, default 25 on a reset; Preserve Luminosity a `Set`.
+/// - In the Properties panel the captions read "Filter:", "Color:" and "Density:", the preset select reaches the
+///   row's end, Density writes its "%" after the field, and the swatch is named "Photo Filter Color". The dialog keeps
+///   "Filter", "Color", "Density", a content-wide select and "Filter Color". A preset pick's edit is labelled "Filter"
+///   and a Density edit "Density" in both.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 pub struct PhotoFilterEditor<'a> {
@@ -257,35 +262,42 @@ impl<'a> PhotoFilterEditor<'a> {
         let PhotoFilterEditor { label, mut value, context } = self;
         let words = words(ui);
         let mut out = None;
+        let panel = !context.is_dialog();
+        let (filter_word, color_word, density_word, swatch_word) = if panel {
+            (&words.photo_filter_filter, &words.photo_filter_color, &words.photo_filter_density, &words.photo_filter_swatch)
+        } else {
+            (&words.filter, &words.color, &words.density, &words.filter_color)
+        };
+        // The select fills the rest of its row in the panel, and is as wide as its longest preset in the dialog.
+        let select_sizing = if panel { Sizing::FillWidth } else { Sizing::Content };
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             let preset = PhotoFilterPreset::of(now.color);
             let use_color = cx.memory::<FilterMemory>().use_color.unwrap_or(preset.is_none());
             let mut preset_edit = None;
             let mut pick_color = None;
-            let group = RadioGroup::new(words.filter.clone(), Bind::given(use_color)).show(ui, |ui, _| {
+            let group = RadioGroup::new(filter_word.clone(), Bind::given(use_color)).show(ui, |ui, _| {
                 let mut entries: Vec<Entry<Option<PhotoFilterPreset>>> = Vec::new();
                 if preset.is_none() {
                     entries.push(Entry::new(None, words.custom.clone()));
                 }
                 entries.extend(PhotoFilterPreset::ALL.into_iter().map(|each| Entry::new(Some(each), each.label(&words))));
-                Field::new(words.filter.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt("filter").show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        Radio::new(false).label(words.filter.clone()).show(ui);
+                Field::new(filter_word.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt("filter").show(ui, |ui, _| {
+                    Row::new().sizing(select_sizing).show(ui, |ui, _| {
+                        Radio::new(false).label(filter_word.clone()).show(ui);
                         preset_edit = Some(
-                            Select::new(words.filter.clone(), Bind::given(preset), &entries)
+                            Select::new(filter_word.clone(), Bind::given(preset), &entries)
                                 .enabled(!use_color)
-                                .sizing(Sizing::Content)
+                                .sizing(select_sizing)
                                 .id_salt("preset")
                                 .show(ui),
                         );
                     });
                 });
-                Field::new(words.color.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt("color").show(ui, |ui, _| {
+                Field::new(color_word.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).id_salt("color").show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
-                        Radio::new(true).label(words.color.clone()).show(ui);
-                        let swatch =
-                            Swatch::new(words.filter_color.clone(), now.color).picker(COLOR_KEY).enabled(use_color).id_salt("swatch").show(ui);
+                        Radio::new(true).label(color_word.clone()).show(ui);
+                        let swatch = Swatch::new(swatch_word.clone(), now.color).picker(COLOR_KEY).enabled(use_color).id_salt("swatch").show(ui);
                         pick_color = swatch.pick_color;
                     });
                 });
@@ -295,7 +307,9 @@ impl<'a> PhotoFilterEditor<'a> {
             if let Some(&entry) = preset_edit.as_ref().and_then(|picked| picked.value()).filter(|&&entry| entry != preset) {
                 run.set(cx, &words.filter, PhotoFilter { color: entry.map_or(now.color, PhotoFilterPreset::color), ..now });
             }
-            let density = AdjustField::new("density", words.density.clone(), 0.0..=100.0, DENSITY_DEFAULT).unit_kind(UnitKind::Percent);
+            let density = AdjustField::new("density", density_word.clone(), 0.0..=100.0, DENSITY_DEFAULT).unit_kind(UnitKind::Percent);
+            // The panel's caption has a colon and its edit keeps the shared name, as the preset pick's does.
+            let density = if panel { density.unit_beside(words.percent_sign.clone()).edit_label(words.density.clone()) } else { density };
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
             let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
             run.push(cx, preserve, |now, on| PhotoFilter { preserve_luminosity: *on, ..*now });
