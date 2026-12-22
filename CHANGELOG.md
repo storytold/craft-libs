@@ -26,8 +26,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-contract: a focus request that wins over a dialog's initial focus
 
-- `runtime::focus::request_on_open` moves the focus as `request` does. In the pass a scope opens in, the scope then keeps it
-  there instead of moving it to its initial stop, when one of the scope's stops has it.
+- `runtime::focus::request_on_open` moves the focus as `request` does. In the pass a scope opens in, the scope then leaves
+  it there instead of moving it to its initial stop, when the target is one of the scope's stops.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

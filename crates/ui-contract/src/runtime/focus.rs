@@ -20,7 +20,7 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::inspect;
 use crate::style::log_once;
 use craft_behavior::{DocKey, OwnerClass, PartRef};
-use egui::{Context, Id, IdSet, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, ViewportId};
 use smallvec::SmallVec;
 use std::fmt;
 use std::sync::Arc;
@@ -338,8 +338,9 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
-    /// The scopes whose initial focus gives way in the running pass to a focus on one of their stops (`request_on_open`).
-    pub(super) settled: IdSet,
+    /// The stop asked for last in the running pass from the body of a scope, by scope (`request_on_open`): the scope's
+    /// initial focus gives way once that stop is one of its own.
+    pub(super) settled: IdMap<StopKey>,
     /// The last key or pointer press was a key, an app command's included.
     pub(super) keyed: bool,
     /// The focused stop shows its ring.
@@ -1351,14 +1352,17 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
 
 /// [`request`] from the body of a scope that may open in this pass (a dialog that opens on the row a refusal is about):
 /// a scope open around the call that opens in this pass leaves the focus there instead of moving it to its initial stop.
-/// It does so only when the focus is on a stop registered in the scope by its end; after a request for a target that
-/// registers none, or one outside the scope, the initial focus applies. In a scope that opened before, and outside a pass,
-/// it is `request`.
+/// It does so only when `target` is a stop registered in the scope by its end and the focus is on one of the scope's
+/// stops, `target` or one a scope inside opened on since. After a request for a target that registers none, one outside the
+/// scope, or a document key no component has, the initial focus applies. In a scope that opened before, and outside a
+/// pass, it is `request`.
 pub fn request_on_open(ctx: &Context, target: FocusTarget) -> bool {
     let requested = request(ctx, target);
     if requested && crate::runtime::frame::in_pass(ctx) {
         with(ctx, |state| {
-            let open: Vec<Id> = state.open.iter().map(|(scope, _)| *scope).collect();
+            // A document key no component has moved nothing.
+            let Some((asked, _)) = state.landing(target) else { return };
+            let open: Vec<(Id, StopKey)> = state.open.iter().map(|(scope, _)| (*scope, asked)).collect();
             state.settled.extend(open);
         });
     }

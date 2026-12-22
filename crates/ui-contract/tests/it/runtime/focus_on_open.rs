@@ -1,8 +1,8 @@
 //! `request_on_open`: where a scope opens when its body asks for the focus in the pass it opens in.
 
-use craft_behavior::Input;
+use craft_behavior::{DocKey, Input};
 use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, KeyUse, request_on_open};
-use craft_ui::testing::focus::{Stop, egui_focused, named_id, pop_scope, push_scope, register_stop, widget};
+use craft_ui::testing::focus::{Stop, egui_focused, named_id, pop_scope, push_scope, register_doc, register_stop, widget};
 use craft_ui::testing::{Frames, trial};
 use egui::{Id, Ui};
 use std::cell::Cell;
@@ -116,6 +116,45 @@ fn only_the_scopes_around_a_request_give_way_to_it() {
             }
         });
         assert_eq!(second, Some(named_id("two first")), "the second dialog opens on its own first stop, later: {later}");
+    }
+}
+
+/// A target that is no stop of the scope leaves it its initial focus also when a scope inside took the focus, before the
+/// request or after it: that focus is not what the body asked for. A document key is a target like any other once a
+/// component has it.
+#[trial]
+fn a_target_that_is_no_stop_of_the_scope_leaves_its_initial_focus_to_it() {
+    const NOWHERE: DocKey = DocKey::new("focus-on-open.nowhere");
+    const SECOND: DocKey = DocKey::new("focus-on-open.second");
+    let opened = |target: FocusTarget, inner_first: bool| {
+        opened_on(move |ui, opening| {
+            let request = |ui: &Ui| {
+                if opening {
+                    request_on_open(ui.ctx(), target);
+                }
+            };
+            control(ui, "outside");
+            dialog(ui, "outer", |ui| {
+                control(ui, "first");
+                control(ui, "second");
+                register_doc(ui.ctx(), SECOND, named_id("second"));
+                if !inner_first {
+                    request(ui);
+                }
+                dialog(ui, "inner", |ui| control(ui, "inner first"));
+                if inner_first {
+                    request(ui);
+                }
+            });
+        })
+    };
+    for inner_first in [false, true] {
+        for target in [FocusTarget::Doc(NOWHERE), FocusTarget::Id(named_id("missing")), FocusTarget::Id(named_id("outside"))] {
+            assert_eq!(opened(target, inner_first), Some(named_id("first")), "{target:?}, inner scope first: {inner_first}");
+        }
+    }
+    for target in [FocusTarget::Doc(SECOND), FocusTarget::Id(named_id("second"))] {
+        assert_eq!(opened(target, true), Some(named_id("second")), "{target:?}");
     }
 }
 
