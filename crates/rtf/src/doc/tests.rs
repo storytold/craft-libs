@@ -3466,4 +3466,28 @@ fn contextual_spacing_a_style_gives_is_saved() {
     let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
     assert!(line("item").contains("\\contextualspace"), "{rtf}");
     assert!(!line("other").contains("\\contextualspace"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.contextual_spacing, Some(true));
+    assert_eq!(paras[1].props.contextual_spacing, None);
+    let rtf2 = export(&back);
+    assert!(rtf2.lines().find(|l| l.contains("item")).unwrap_or_default().contains("\\contextualspace"), "{rtf2}");
+}
+
+#[test]
+fn zero_at_least_line_spacing_round_trips_on_normal_paragraph() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut zero = Paragraph::with_text("zero", CharProps::default());
+    zero.props.line_spacing = Some(LineSpacing::AtLeast(0.0));
+    let absent = Paragraph::with_text("absent", CharProps::default());
+    d.body = vec![para_block(zero), para_block(absent)];
+
+    let rtf = export(&d);
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
+    assert_ne!(paras[1].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
 }

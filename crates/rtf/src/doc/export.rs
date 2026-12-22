@@ -159,7 +159,7 @@ impl Marker<'_> {
     }
 
     /// The flow of a story (a note's or comment's text); tables are flattened to their paragraphs.
-    fn story(&mut self, bl: &Blocks, note: u32, depth: usize, cell: Option<(&craft_wordmodel::Table, usize, usize)>, out: &mut Vec<FBlock>) {
+    fn story(&mut self, bl: &Blocks, note: u32, depth: usize, cell: Option<(&craft_wordmodel::Table, usize, usize, usize)>, out: &mut Vec<FBlock>) {
         for b in bl.iter().take(MAX_NOTE_BLOCKS) {
             match &**b {
                 Block::Para(p) => {
@@ -170,7 +170,7 @@ impl Marker<'_> {
                     let opts = model::FlowOpts { spacing: true, ..Default::default() };
                     let paragraphs = cell.map_or_else(
                         || model::flow_paras_with(self.doc, &q, opts),
-                        |(table, row, cell)| model::flow_paras_in_table_cell(self.doc, &q, opts, table, row, cell),
+                        |(table, row, cell, ncols)| model::flow_paras_in_table_cell(self.doc, &q, opts, table, row, cell, ncols),
                     );
                     out.extend(paragraphs.into_iter().map(|mut fp| {
                         if widow_off {
@@ -180,9 +180,10 @@ impl Marker<'_> {
                     }));
                 }
                 Block::Table(t) if depth < 4 => {
+                    let ncols = model::table_ncols(t);
                     for (ri, r) in t.rows.iter().enumerate() {
                         for (ci, c) in r.cells.iter().enumerate() {
-                            self.story(&c.blocks, note, depth + 1, Some((t, ri, ci)), out);
+                            self.story(&c.blocks, note, depth + 1, Some((t, ri, ci, ncols)), out);
                         }
                     }
                 }

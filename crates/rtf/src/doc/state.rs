@@ -238,6 +238,8 @@ pub(super) struct St {
     /// Widow control for this paragraph: `\widctlpar` on, `\nowidctlpar` off, none set
     /// follows the document-level `\widowctrl` (`w:widowControl`).
     pub(super) widctlpar: Option<bool>,
+    /// `\contextualspace` (`Some(true)` on, `Some(false)` off).
+    pub(super) contextualspace: Option<bool>,
     /// The document-level `\widowctrl`, which `\pard` leaves alone like the other defaults.
     pub(super) widow_doc: bool,
     pub(super) field: Option<usize>,
@@ -284,6 +286,7 @@ impl Default for St {
             outline: None,
             pagebb: false,
             widctlpar: None,
+            contextualspace: None,
             widow_doc: false,
             field: None,
             in_shpgrp: false,

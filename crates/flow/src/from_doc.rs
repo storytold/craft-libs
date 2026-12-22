@@ -743,17 +743,29 @@ pub fn flow_paras_with(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Par
     flow_paras_in(doc, p, opts, TableCtx::default(), &mut DrawingLinks::default())
 }
 
-/// [`flow_paras_with`] with the table-style context of one cell.
-pub fn flow_paras_in_table_cell(doc: &Document, p: &Paragraph, opts: FlowOpts, table: &Table, row: usize, cell: usize) -> Vec<Para> {
-    let style = table.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
-    let table_para = style.as_ref().map(|s| s.para.clone());
-    let ncols = table
+/// Column count of `table`, across its rows and `grid`.
+pub fn table_ncols(table: &Table) -> usize {
+    table
         .rows
         .iter()
         .map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after())
         .max()
         .unwrap_or(0)
-        .max(table.grid.len());
+        .max(table.grid.len())
+}
+
+/// [`flow_paras_with`] with the table-style context of one cell, given `ncols` from [`table_ncols`].
+pub fn flow_paras_in_table_cell(
+    doc: &Document,
+    p: &Paragraph,
+    opts: FlowOpts,
+    table: &Table,
+    row: usize,
+    cell: usize,
+    ncols: usize,
+) -> Vec<Para> {
+    let style = table.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
+    let table_para = style.as_ref().map(|s| s.para.clone());
     let cell_chr = opts.spacing.then(|| cell_table_chr(table, style.as_ref(), (row, cell), ncols)).flatten();
     let ctx = TableCtx { para: table_para.as_ref(), chr: cell_chr.as_ref() };
     flow_paras_in(doc, p, opts, ctx, &mut DrawingLinks::default())
@@ -1326,13 +1338,7 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, tab
             Block::Table(t) => {
                 let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
                 let table_para = style.as_ref().map(|s| s.para.clone());
-                let ncols = t
-                    .rows
-                    .iter()
-                    .map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after())
-                    .max()
-                    .unwrap_or(0)
-                    .max(t.grid.len());
+                let ncols = table_ncols(t);
                 for (ri, r) in t.rows.iter().enumerate() {
                     for (ci, c) in r.cells.iter().enumerate() {
                         let cell_chr = tracked.spacing.then(|| cell_table_chr(t, style.as_ref(), (ri, ci), ncols)).flatten();
@@ -1501,8 +1507,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
     let table_para = style.as_ref().map(|s| s.para.clone());
     let bake = tracked.paras || tracked.cell_paragraph_margins;
-    let ncols =
-        t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
+    let ncols = table_ncols(t);
     for (ri, r) in t.rows.iter().enumerate() {
         // The look's header row is an option of the table's style (`w:tblLook/@w:firstRow`): with
         // no table style there is nothing to apply, so the first row stays an ordinary row, as in
