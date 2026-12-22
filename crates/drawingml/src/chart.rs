@@ -797,13 +797,20 @@ impl Chart {
     /// total, a total point stands on zero and sets it.
     pub fn waterfall_bars(&self) -> Vec<(f64, f64)> {
         let Some(s) = self.series.first() else { return vec![] };
+        // A file may list as many totals as points, so each point must not search them all.
+        let mut is_total = vec![false; s.values.len()];
+        for &i in &self.subtotals {
+            if let Some(total) = is_total.get_mut(i) {
+                *total = true;
+            }
+        }
         let mut run = 0.0;
         s.values
             .iter()
-            .enumerate()
-            .map(|(i, v)| {
+            .zip(is_total)
+            .map(|(v, is_total)| {
                 let v = v.unwrap_or(0.0);
-                if self.subtotals.contains(&i) {
+                if is_total {
                     run = v;
                     (0.0, v)
                 } else {
@@ -1064,6 +1071,13 @@ pub fn nice_scale(lo: f64, hi: f64) -> (f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waterfall_total_restarts_the_running_total_wherever_the_file_lists_it() {
+        let series = Series { values: vec![Some(5.0), Some(-2.0), Some(10.0), None, Some(4.0)], ..Series::default() };
+        let chart = Chart { kind: ChartType::Waterfall, series: vec![series], subtotals: vec![2, 99, 0, 2], ..Chart::default() };
+        assert_eq!(chart.waterfall_bars(), [(0.0, 5.0), (5.0, 3.0), (0.0, 10.0), (10.0, 10.0), (10.0, 14.0)]);
+    }
 
     #[test]
     fn tiny_data_keeps_its_own_scale() {
