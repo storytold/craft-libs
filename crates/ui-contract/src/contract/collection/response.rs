@@ -33,7 +33,9 @@ pub struct CollectionResponse<K, E> {
     /// the one before is reported in the next pass, and not at all when it is released in that pass too with another
     /// press after it.
     pub pressed: Option<(K, PressStart)>,
-    /// The press whose release picked a row this pass; `None` for a pick by a key, the wheel or a press as it goes down.
+    /// The press whose release picked its row this pass: a plain press on a row picks it when it ends as a click, so a
+    /// drag can carry the row. `None` for every other pick: by a key, by the wheel, by a press as it goes down, and by a
+    /// release that narrows a multiple selection to its row or clicks a section or a row's thumbnail.
     pub picked_by: Option<PressStart>,
     /// While a drag is over the collection, the drop its release would make; `None` when the collection would take
     /// none. An app previews it (a layer move on the canvas); the drop itself comes as its event.
