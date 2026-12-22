@@ -307,9 +307,10 @@ struct SmoothingOpen(bool);
 /// Mode, Opacity and the pressure-for-opacity toggle, Flow and the build-up toggle (not the Pencil), Smoothing and its
 /// options, the Angle (closed and empty for the Block eraser), the Pencil's rule and Auto Erase, Erase to History for
 /// the Eraser, a rule and the pressure-for-size toggle. Opacity and Flow hold 1 to 100 %, Smoothing 0 to 100 %, Angle
-/// whole degrees from -180 to 180. The Mixer Brush shows its load, combinations and mix values instead: its Load and Flow fields keep 1
-/// to 100 %, its Mix field closes and shows empty while Wet is 0, and its five controls carry tooltips; after Flow it
-/// has the build-up toggle, Smoothing and its options and the Angle, and the pressure-for-size toggle at its end.
+/// whole degrees from -180 to 180. The Mixer Brush shows its load, combinations and mix values instead: its Load and
+/// Flow fields keep 1 to 100 %, its Mix field closes and shows empty while Wet is 0, and its five controls carry
+/// tooltips; after Flow it has the build-up toggle, Smoothing and its options and the Angle, and the pressure-for-size
+/// toggle at its end.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 #[pattern(probe(PaintBar<'static, u32>))]
@@ -453,10 +454,6 @@ impl<'a, M: Value> PaintBar<'a, M> {
             bar_steps,
         } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
-        let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
-        // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
-        let sized = eraser != EraserMode::Block;
-        let soft = eraser == EraserMode::Brush;
         let mut pass = Pass {
             values,
             edits: EditEvents::new(),
@@ -513,6 +510,11 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
+            // Read after the Mode list, so the pass that picks a mode already shows its fields.
+            let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
+            // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
+            let sized = eraser != EraserMode::Block;
+            let soft = eraser == EraserMode::Brush;
             let brush = tool == PaintTool::Brush;
             let mut opacity = Percents::from_one(sized, brush).whole_typing(whole_percent_typing);
             opacity.leading_plus_absolute = opacity_leading_plus_absolute;
