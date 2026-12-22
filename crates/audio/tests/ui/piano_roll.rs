@@ -61,6 +61,7 @@ struct Setup {
     ghosts_pickable: bool,
     time_selection: Option<TimeRange>,
     channel: Option<egui::Color32>,
+    groups: Vec<(craft_ui::style::DataColor, String)>,
     levels: bool,
     prefer_selected_stem: bool,
     /// The gutter's keys, when the roll shows one.
@@ -180,6 +181,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                     let mut roll = |ui: &mut egui::Ui| {
                         let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
                             .automation_key("roll")
+                            .color_groups(&setup.groups)
                             .fit_keyboard(setup.fit_keyboard)
                             .uniform_cells(setup.uniform_cells)
                             .ghosts(&setup.ghosts[..])
@@ -349,6 +351,54 @@ fn a_note_keeps_its_channel_and_velocity_when_the_lane_edits_another_value() {
     assert!(low > high && same == loud, "only the lane follows the edited level");
     assert!(quiet != loud && stem == same_stem, "velocity shades the note alone");
     assert!(other != loud && other_stem != stem, "the note and stem both follow the channel");
+}
+
+/// A selected note keeps its group's colour. The other notes in the same roll use their own
+/// groups, or the channel, and the same group follows each note into the level lane and access tree.
+#[trial]
+fn named_note_groups_follow_the_note_into_the_lane_and_its_access_name() {
+    use egui::{Color32, Shape};
+    let notes = [0, 1, 2, u8::MAX, 1]
+        .into_iter()
+        .enumerate()
+        .map(|(i, group)| {
+            PianoNote::new(i as u64, beats(i as i64 + 1), BEAT, 60).level(0.5).velocity(if i == 4 { 0.25 } else { 1.0 }).color_group(group)
+        })
+        .collect();
+    let groups = vec![(Color32::GREEN.into(), "Brass".to_owned()), (Color32::BLUE.into(), "Strings".to_owned())];
+    let mut roll = Roll::new(Setup { channel: Some(Color32::RED), notes, groups, levels: true, top: 66.0, ..Setup::default() });
+    roll.host.borrow_mut().selection = vec![1];
+    roll.fixture.idle(2);
+    let lane = roll.part(PartKey::new("lane"));
+    let shapes = roll.fixture.frame_shapes();
+    let tree = roll.fixture.tree();
+    let marks = |i| {
+        let note = roll.note(i);
+        let face = shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                Shape::Rect(r) if r.rect.contains(note.center()) && r.fill.a() > 0 => Some(r.fill),
+                _ => None,
+            })
+            .expect("a filled note");
+        let stem = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Circle(c) if lane.contains(c.center) && (c.center.x - note.left()).abs() < 1.0 => Some(c.fill),
+                _ => None,
+            })
+            .expect("the stem at the note's start");
+        let node = tree.find_key(&format!("roll.note{i}")).into_iter().next().expect("a note in view");
+        (face, stem, tree.name_of(node).unwrap().to_owned())
+    };
+    let normal = marks(0);
+    assert_eq!(marks(3), normal, "an unknown group falls back to the channel");
+    assert_eq!(marks(1), (Color32::GREEN, Color32::GREEN, format!("{}, Brass", normal.2)));
+    assert_eq!(marks(2), (Color32::BLUE, Color32::BLUE, format!("{}, Strings", normal.2)));
+    let quiet = marks(4);
+    assert_ne!(quiet.0, Color32::GREEN, "the note still follows its velocity");
+    assert_eq!(quiet.1, Color32::GREEN, "the stem keeps its group");
 }
 
 /// C major has the same pitches as the white keys. Even here the scale must read on both the grid

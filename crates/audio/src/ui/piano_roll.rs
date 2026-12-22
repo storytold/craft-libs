@@ -132,12 +132,14 @@ pub struct PianoNote {
     pub velocity: Option<f32>,
     /// Whether the note is muted.
     pub muted: bool,
+    /// The note's group in [the roll's palette](PianoRoll::color_groups), counting from one. Zero keeps the channel colour.
+    pub color_group: u8,
 }
 
 impl PianoNote {
     /// A note `id` of `len` at `start` on `key`, at the full level and not muted.
     pub fn new(id: u64, start: Tick, len: Tick, key: u8) -> Self {
-        Self { id, start, len, key, level: 1.0, velocity: None, muted: false }
+        Self { id, start, len, key, level: 1.0, velocity: None, muted: false, color_group: 0 }
     }
 
     /// Sets the note's lane value, 0 to 1.
@@ -156,6 +158,18 @@ impl PianoNote {
     pub fn muted(mut self, muted: bool) -> Self {
         self.muted = muted;
         self
+    }
+
+    /// Give this note a named colour from [the roll's palette](PianoRoll::color_groups).
+    /// Zero or a group absent from the palette keeps the channel colour and ordinary access name.
+    pub fn color_group(mut self, group: u8) -> Self {
+        self.color_group = group;
+        self
+    }
+
+    /// The same entry supplies the note's paint and its spoken group.
+    fn group<'a>(&self, palette: &'a [(DataColor, String)]) -> Option<&'a (DataColor, String)> {
+        palette.get(usize::from(self.color_group.checked_sub(1)?))
     }
 
     /// The time the note covers.
@@ -553,6 +567,11 @@ pub struct PianoRoll<'a> {
     /// The channel colour for notes, resize previews and lane stems. Defaults to the theme accent.
     #[prop(into)]
     note_color: Option<DataColor>,
+    /// Groups 1 and up override the channel colour on notes, resize previews and lane stems.
+    /// Each entry pairs a swatch with the host's spoken group name, appended to the note's access name.
+    /// Background ghosts keep their own look.
+    #[prop]
+    color_groups: &'a [(DataColor, String)],
     /// Whether a note's fill runs from dim to full with its velocity, or its level if velocity is absent.
     #[prop]
     shade_by_level: bool,
@@ -618,6 +637,7 @@ impl<'a> PianoRoll<'a> {
             cursor: None,
             cursor_anchor: None,
             note_color: None,
+            color_groups: &[],
             shade_by_level: false,
             keys: None,
             ruler: None,
@@ -1287,7 +1307,15 @@ impl<'a> PianoRoll<'a> {
         }
     }
 
-    fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, layout: &Layout, scope: &StyleCx<'_>, channel: Option<StyleColor>) {
+    fn paint_grid(
+        &self,
+        draw: &Draw<'_>,
+        cx: &Cx<'_, Self>,
+        axis: &TimeAxis,
+        layout: &Layout,
+        scope: &StyleCx<'_>,
+        ink_for: &impl Fn(&PianoNote) -> Option<StyleColor>,
+    ) {
         let grid = layout.grid;
         let rows = layout.rows;
         let square = CornerRadius::ZERO;
@@ -1346,7 +1374,7 @@ impl<'a> PianoRoll<'a> {
                 draw.faded(style.ghost_opacity, |draw| draw.fill(&PaintShape::Rect(body, square), style.ghost));
             }
         }
-        self.paint_notes(draw, axis, layout, style, scope, channel);
+        self.paint_notes(draw, axis, layout, style, scope, ink_for);
         if let Some((origin, now)) = self.band {
             let band = PaintShape::Rect(Rect::from_two_pos(origin, now).intersect(grid), square);
             draw.faded(Opacity::TINT, |draw| draw.fill(&band, style.marquee));
@@ -1383,7 +1411,7 @@ impl<'a> PianoRoll<'a> {
         layout: &Layout,
         style: &PianoRollStyle,
         scope: &StyleCx<'_>,
-        channel: Option<StyleColor>,
+        ink_for: &impl Fn(&PianoNote) -> Option<StyleColor>,
     ) {
         let square = CornerRadius::ZERO;
         for note in self.notes {
@@ -1398,7 +1426,7 @@ impl<'a> PianoRoll<'a> {
             };
             // A channel can be any colour. Composite the shaded face before choosing its text ink,
             // so the same velocity reads alike over pitch bands and time selections.
-            let fill = channel.map(|color| scope.color(over(Rgba::from(color.egui()).faded(share), style.row.egui().into())));
+            let fill = ink_for(note).map(|color| scope.color(over(Rgba::from(color.egui()).faded(share), style.row.egui().into())));
             if let Some(fill) = fill {
                 draw.fill(&shape, fill);
             } else {
@@ -1425,13 +1453,21 @@ impl<'a> PianoRoll<'a> {
                 let resized = PianoNote { len: (note.len + *dlen).max(*least), ..note.clone() };
                 let Some(rect) = layout.shown(&resized, axis) else { continue };
                 let shape = PaintShape::Rect(rect, square);
-                draw.faded(Opacity::TINT, |draw| draw.fill(&shape, channel.unwrap_or(style.note)));
+                draw.faded(Opacity::TINT, |draw| draw.fill(&shape, ink_for(note).unwrap_or(style.note)));
                 draw.stroke(&shape, row_edge(draw, self.fit_keyboard, rect, StrokeWidth::Medium), style.selected);
             }
         }
     }
 
-    fn paint_lane(&self, draw: &Draw<'_>, axis: &TimeAxis, lane: Rect, levels: &NoteLevels, style: &PianoRollStyle, ink: StyleColor) {
+    fn paint_lane(
+        &self,
+        draw: &Draw<'_>,
+        axis: &TimeAxis,
+        lane: Rect,
+        levels: &NoteLevels,
+        style: &PianoRollStyle,
+        ink_for: &impl Fn(&PianoNote) -> Option<StyleColor>,
+    ) {
         draw.fill(&PaintShape::Rect(lane, CornerRadius::ZERO), style.sunken);
         draw.stroke(&PaintShape::Path(vec![lane.left_top(), lane.right_top()]), StrokeWidth::Hairline, style.divider);
         let y_of = |level: f32| lane.bottom() - lane.height() * level.clamp(0.0, 1.0);
@@ -1446,6 +1482,7 @@ impl<'a> PianoRoll<'a> {
                 continue;
             }
             let head = pos2(x, y_of(note.level));
+            let ink = ink_for(note).unwrap_or(style.note);
             let stem = |draw: &Draw<'_>| {
                 draw.stroke(&PaintShape::Path(vec![pos2(x, rest), head]), StrokeWidth::Medium, ink);
                 draw.fill(&PaintShape::Circle(head, style.stem_radius), ink);
@@ -1844,9 +1881,11 @@ impl Component for PianoRoll<'_> {
             ui.with_style(cx.resolved.variant, |scope| {
                 // Lift a quiet channel colour against the pitch rows once for the whole roll.
                 let channel = self.note_color.map(|color| scope.ink_of(color, cx.style.row.egui().into()));
-                self.paint_grid(&draw, cx, axis, &layout, scope, channel);
+                // A named swatch stays true to the palette. The label's ink is chosen on the final shaded face.
+                let ink_for = |note: &PianoNote| note.group(self.color_groups).map(|(color, _)| scope.color(color.0.into())).or(channel);
+                self.paint_grid(&draw, cx, axis, &layout, scope, &ink_for);
                 if let (Some(lane), Some(levels)) = (layout.lane, self.levels.as_ref()) {
-                    self.paint_lane(&draw, axis, lane, levels, cx.style, channel.unwrap_or(cx.style.note));
+                    self.paint_lane(&draw, axis, lane, levels, cx.style, &ink_for);
                 }
             });
         }
@@ -1906,7 +1945,14 @@ impl Component for PianoRoll<'_> {
                 continue;
             }
             let node = access.node(NOTE.at(index as u64), Role::BUTTON);
-            node.name = Name::Text(self.spoken(note.key, note.start, note.len));
+            let mut name = self.spoken(note.key, note.start, note.len);
+            if let Some((_, group)) = note.group(self.color_groups)
+                && !group.is_empty()
+            {
+                name.push_str(", ");
+                name.push_str(group);
+            }
+            node.name = Name::Text(name);
             node.selected = Some(self.selection.contains(&note.id));
             node.automation_key(&format!("note{index}"));
         }
