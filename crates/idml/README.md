@@ -106,8 +106,9 @@ assert_eq!(report.dropped[0].feature.label, "paragraph borders");
 - `report.dropped` counts, for each feature, the elements that lost something, and how many of them
   used it (`used`): writers state many properties with the value that turns the feature off.
 - Parts for the current version come back unchanged.
-- `version::features` is the table of introduction versions. It holds what the public InDesign help
-  dates; a name it lacks counts as 6.0 and is always written.
+- `version::features` is the table of introduction versions. It holds what a published document
+  dates (each entry's comment in `src/version.rs` names it); a name it lacks counts as 6.0 and is
+  always written.
 
 ## The layout model
 

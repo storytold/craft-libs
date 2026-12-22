@@ -4,7 +4,7 @@
 //! them for an [`ExportVersion`]: every part says that version, what the version doesn't have is
 //! left out, and no reference points at something left out. [`features`] is the table it goes by.
 //!
-//! The table holds what can be dated from public documentation. A name it lacks counts as part of
+//! The table holds what a published document dates. A name it lacks counts as part of
 //! the oldest version, so it is always written.
 
 use std::collections::{BTreeSet, HashSet};
@@ -68,8 +68,8 @@ pub struct Feature {
     /// [`ExportVersion::V16_0`]: only the current version is written with it.
     pub since: ExportVersion,
     names: &'static [Name],
-    /// The property, and its value, that say an element holding the names doesn't use the feature.
-    off: Option<(&'static str, &'static str)>,
+    /// Properties and the values that turn the feature off ([`Feature::is_off`]).
+    off: &'static [(&'static str, &'static str)],
 }
 
 /// A property here is an attribute or a child of `<Properties>`, as in [`Props`]; its owner is the
@@ -95,6 +95,13 @@ impl Feature {
         })
     }
 
+    /// Does `el` say it doesn't use the feature? It states at least one property of `off`, and
+    /// every one it states has the value that turns the feature off.
+    fn is_off(&self, el: &El) -> bool {
+        let mut stated = self.off.iter().filter_map(|(key, off)| el.value(key).map(|v| v == *off)).peekable();
+        stated.peek().is_some() && stated.all(|off| off)
+    }
+
     fn may_be_on(&self, owner: &str) -> bool {
         self.names.iter().any(|n| match n {
             Name::Element(_) => false,
@@ -103,25 +110,96 @@ impl Feature {
     }
 }
 
-// Each entry's comment names its source in the public InDesign help: the November 2019 edition of
-// the PDF manual, or the release notes. A release between two listed versions gives the next one.
-// Date a new entry the same way; leave out a name no source dates.
+// Each entry's comment names its source: the public InDesign help (unless it says otherwise, the
+// November 2019 edition of the PDF manual), other documents of the vendor, or the "InDesign New
+// Features Guide" by James Wamser, a third-party compilation of the vendor's new-features
+// documents, which also gives the releases their version numbers. An entry that rests on that
+// compilation alone says "guide only". A release between two listed versions gives the next one.
+//
+// Date a new entry the same way; leave out a name no source dates. These are left out, so they are
+// written for 6.0 too:
+// - `KeepRuleAboveInFrame`, a row's `MaximumHeight` and `ClipContentToTextCell`: they exist by 7.0,
+//   and no source says whether they are older.
+// - A page's `GeometricBounds` and `ItemTransform`: pages of different sizes came with 7.0, but a
+//   page without its bounds is not safe to write.
 static FEATURES: &[Feature] = &[
+    // CS5 "What's New" and the CS5 user manual: 7.0, for this and the next.
+    Feature {
+        label: "paragraphs that span or split columns",
+        since: ExportVersion::V8_0,
+        names: &[
+            Name::Property(None, "SpanColumnType"),
+            Name::Property(None, "SpanSplitColumnCount"),
+            Name::Property(None, "SpanColumnMinSpaceBefore"),
+            Name::Property(None, "SpanColumnMinSpaceAfter"),
+            Name::Property(None, "SplitColumnInsideGutter"),
+            Name::Property(None, "SplitColumnOutsideGutter"),
+        ],
+        off: &[("SpanColumnType", "SingleColumn")],
+    },
+    Feature {
+        label: "options for each corner",
+        since: ExportVersion::V8_0,
+        names: &[
+            Name::Property(None, "TopLeftCornerOption"),
+            Name::Property(None, "TopLeftCornerRadius"),
+            Name::Property(None, "TopRightCornerOption"),
+            Name::Property(None, "TopRightCornerRadius"),
+            Name::Property(None, "BottomLeftCornerOption"),
+            Name::Property(None, "BottomLeftCornerRadius"),
+            Name::Property(None, "BottomRightCornerOption"),
+            Name::Property(None, "BottomRightCornerRadius"),
+        ],
+        off: &[
+            ("TopLeftCornerOption", "None"),
+            ("TopRightCornerOption", "None"),
+            ("BottomLeftCornerOption", "None"),
+            ("BottomRightCornerOption", "None"),
+        ],
+    },
+    // Guide only, 7.0, for this and the next.
+    Feature {
+        label: "balanced columns",
+        since: ExportVersion::V8_0,
+        names: &[Name::Property(Some("TextFramePreference"), "VerticalBalanceColumns")],
+        off: &[("VerticalBalanceColumns", "false")],
+    },
+    Feature {
+        label: "keep with previous",
+        since: ExportVersion::V8_0,
+        names: &[Name::Property(None, "KeepWithPrevious")],
+        off: &[("KeepWithPrevious", "false")],
+    },
+    // Dated 7.0. A change with text in it raises the version instead of being left out.
+    Feature {
+        label: "tracked changes",
+        since: ExportVersion::V8_0,
+        names: &[Name::Element("Change"), Name::Property(Some("Story"), "TrackChanges")],
+        off: &[("TrackChanges", "false")],
+    },
+    // The CS5 user manual: 7.5, for this and the next.
+    Feature { label: "object export options", since: ExportVersion::V8_0, names: &[Name::Element("ObjectExportOption")], off: &[] },
+    Feature {
+        label: "EPUB splits at a paragraph style",
+        since: ExportVersion::V8_0,
+        names: &[Name::Property(Some("ParagraphStyle"), "SplitDocument")],
+        off: &[("SplitDocument", "false")],
+    },
     // "Map styles to export tags": CS5.5 and later.
-    Feature { label: "export tags of styles", since: ExportVersion::V8_0, names: &[Name::Element("StyleExportTagMap")], off: None },
+    Feature { label: "export tags of styles", since: ExportVersion::V8_0, names: &[Name::Element("StyleExportTagMap")], off: &[] },
     // "New Document options": CS6 and later.
     Feature {
         label: "primary text frame",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("DocumentPreference"), "CreatePrimaryTextFrame")],
-        off: Some(("CreatePrimaryTextFrame", "false")),
+        off: &[("CreatePrimaryTextFrame", "false")],
     },
     // "Text Frame fitting options": CS6 and later, for both this and the next.
     Feature {
         label: "flexible column width",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("TextFramePreference"), "UseFlexibleColumnWidth")],
-        off: Some(("UseFlexibleColumnWidth", "false")),
+        off: &[("UseFlexibleColumnWidth", "false")],
     },
     Feature {
         label: "text frame auto-sizing",
@@ -134,26 +212,46 @@ static FEATURES: &[Feature] = &[
             Name::Property(Some("TextFramePreference"), "MinimumWidthForAutoSizing"),
             Name::Property(Some("TextFramePreference"), "UseNoLineBreaksForAutoSizing"),
         ],
-        off: Some(("AutoSizingType", "Off")),
+        off: &[("AutoSizingType", "Off")],
     },
     // "Liquid layouts and Alternate layouts": CS6 and later, for this and the next two.
     Feature {
         label: "liquid page rules",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("Page"), "LayoutRule")],
-        off: Some(("LayoutRule", "Off")),
+        off: &[("LayoutRule", "Off")],
     },
     Feature {
         label: "liquid guides",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("Guide"), "GuideType")],
-        off: Some(("GuideType", "Ruler")),
+        off: &[("GuideType", "Ruler")],
     },
     Feature {
         label: "alternate layouts",
         since: ExportVersion::V8_0,
         names: &[Name::Property(Some("Section"), "AlternateLayout"), Name::Property(Some("Section"), "AlternateLayoutLength")],
-        off: None,
+        off: &[],
+    },
+    // Guide only, 10.0. The root group lists every swatch, so it says nothing of groups in use.
+    Feature {
+        label: "colour groups",
+        since: ExportVersion::V10_0,
+        names: &[Name::Element("ColorGroup"), Name::Element("ColorGroupSwatch")],
+        off: &[("IsRootColorGroup", "true")],
+    },
+    // The CC 2015 manual: 11.0, for this and the next.
+    Feature {
+        label: "paragraph shading",
+        since: ExportVersion::V12_0,
+        names: &[Name::Family(None, "ParagraphShading")],
+        off: &[("ParagraphShadingOn", "false")],
+    },
+    Feature {
+        label: "clipping in graphic cells",
+        since: ExportVersion::V12_0,
+        names: &[Name::Property(None, "ClipContentToGraphicCell")],
+        off: &[("ClipContentToGraphicCell", "false")],
     },
     // "Make all footnotes span across columns": on in new documents of CC 2017, off in documents
     // of earlier versions.
@@ -161,44 +259,51 @@ static FEATURES: &[Feature] = &[
         label: "footnotes that span columns",
         since: ExportVersion::V12_0,
         names: &[Name::Property(Some("FootnoteOption"), "EnableStraddling")],
-        off: Some(("EnableStraddling", "false")),
+        off: &[("EnableStraddling", "false")],
     },
-    // "What's New in InDesign": new in the October 2017 release (the one before version 14.0), for
-    // this and the next.
-    Feature { label: "endnotes", since: ExportVersion::V14_0, names: &[Name::Element("EndnoteRange")], off: None },
+    // "What's New in InDesign" (and, for this one, the October 2017 release announcement): new in
+    // the October 2017 release, 13.0, for this and the next.
+    Feature { label: "endnotes", since: ExportVersion::V14_0, names: &[Name::Element("EndnoteRange")], off: &[] },
     Feature {
         label: "paragraph borders",
         since: ExportVersion::V14_0,
         names: &[Name::Family(None, "ParagraphBorder")],
-        off: Some(("ParagraphBorderOn", "false")),
+        off: &[("ParagraphBorderOn", "false")],
     },
     // "What's New in InDesign": new in the March 2018 release.
     Feature {
         label: "merged paragraph borders and shading",
         since: ExportVersion::V14_0,
         names: &[Name::Property(None, "MergeConsecutiveParaBorders")],
-        off: Some(("MergeConsecutiveParaBorders", "false")),
+        off: &[("MergeConsecutiveParaBorders", "false")],
+    },
+    // Guide only, 14.0.
+    Feature {
+        label: "spacing between paragraphs of one style",
+        since: ExportVersion::V14_0,
+        names: &[Name::Property(None, "SameParaStyleSpacing")],
+        off: &[("SameParaStyleSpacing", "Nothing")],
     },
     // "What's new in InDesign": the November 2019 release (15.0), for this and the next.
-    Feature { label: "SVG graphics", since: ExportVersion::V16_0, names: &[Name::Element("SVG")], off: None },
+    Feature { label: "SVG graphics", since: ExportVersion::V16_0, names: &[Name::Element("SVG")], off: &[] },
     Feature {
         label: "column rules",
         since: ExportVersion::V16_0,
         names: &[Name::Family(Some("TextFramePreference"), "ColumnRule")],
-        off: Some(("ColumnRuleOverride", "false")),
+        off: &[("ColumnRuleOverride", "false")],
     },
     // Release notes, version 21.5: header columns and captions in the table setup.
     Feature {
         label: "table header columns",
         since: ExportVersion::V16_0,
         names: &[Name::Property(Some("Table"), "NumHeaderColumns"), Name::Property(Some("Table"), "HeaderColumnsPosition")],
-        off: None,
+        off: &[],
     },
     Feature {
         label: "table captions",
         since: ExportVersion::V16_0,
         names: &[Name::Property(Some("Table"), "CaptionParagraphCount"), Name::Property(Some("Table"), "CaptionPosition")],
-        off: None,
+        off: &[],
     },
 ];
 
@@ -355,9 +460,11 @@ fn drop_newer(root: &mut El, dropped: &mut [Dropped], gone: &mut HashSet<String>
             for e in with_descendants(child) {
                 gone.extend(e.attr("Self").map(str::to_string));
                 if let Some(d) = dropped.iter_mut().find(|d| d.feature.has_element(e.local())) {
+                    // What is in an element of the feature is off with it.
+                    let off = if d.feature.has_element(child.local()) { d.feature.is_off(child) } else { d.feature.is_off(e) };
                     d.names.insert(e.local().to_string());
                     d.count += 1;
-                    d.used += 1;
+                    d.used += usize::from(!off);
                 }
             }
             false
@@ -375,7 +482,7 @@ fn drop_properties(el: &mut El, dropped: &mut Dropped) {
     if !feature.may_be_on(el.local()) {
         return;
     }
-    let off = feature.off.is_some_and(|(key, off)| el.value(key).as_deref() == Some(off));
+    let off = feature.is_off(el);
     let El { name, attrs, children } = el;
     let owner = name.rsplit_once(':').map_or(name.as_str(), |(_, local)| local);
     let mut names = Vec::new();

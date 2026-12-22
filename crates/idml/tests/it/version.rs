@@ -93,3 +93,38 @@ fn an_element_that_holds_text_raises_the_version() {
     assert!(older[1].1.find(Local("SVG")).is_none(), "what 14.0 lacks still goes");
     assert!(older[1].1.find(Local("Page")).unwrap().has_attr("LayoutRule"), "what 14.0 has stays");
 }
+
+#[test]
+fn a_tracked_change_keeps_its_text_by_raising_the_version() {
+    let story = r#"<idPkg:Story DOMVersion="16.0"><Story Self="u1" TrackChanges="false"><ParagraphStyleRange><CharacterStyleRange><Change Self="uc1" ChangeType="InsertedText"><Content>new</Content></Change><Change Self="uc2" ChangeType="DeletedText"><Content>old</Content></Change></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#;
+    let (older, report) = for_version(parts(&[story]), ExportVersion::V6_0);
+    assert_eq!(report.written, ExportVersion::V8_0);
+    assert_eq!(report.raised.iter().map(|r| r.count).collect::<Vec<_>>(), [2]);
+    assert_eq!(text(&older[0].1), "new|old");
+}
+
+#[test]
+fn corners_are_in_use_when_any_of_them_has_a_shape() {
+    let spread = r#"<idPkg:Spread DOMVersion="16.0"><Spread Self="us">
+        <Rectangle Self="ur1" TopLeftCornerOption="None" TopRightCornerOption="None" BottomLeftCornerOption="None" BottomRightCornerOption="None" TopLeftCornerRadius="12" />
+        <Rectangle Self="ur2" TopLeftCornerOption="None" TopRightCornerOption="None" BottomLeftCornerOption="None" BottomRightCornerOption="RoundedCorner" BottomRightCornerRadius="12" />
+    </Spread></idPkg:Spread>"#;
+    let (older, report) = for_version(parts(&[spread]), ExportVersion::V6_0);
+    assert!(!older[0].1.to_xml().contains("Corner"), "{}", older[0].1.to_xml());
+    assert_eq!(report.dropped.iter().map(|d| (d.count, d.used)).collect::<Vec<_>>(), [(2, 1)]);
+}
+
+#[test]
+fn colour_groups_go_with_their_members_and_the_references_to_both() {
+    let graphic = r#"<idPkg:Graphic DOMVersion="16.0">
+        <Color Self="Color/Red" SwatchColorGroupReference="um1" />
+        <ColorGroup Self="ColorGroup/[Root Color Group]" IsRootColorGroup="true"><ColorGroupSwatch Self="um0" SwatchItemRef="Color/Red" /></ColorGroup>
+        <ColorGroup Self="ColorGroup/Warm tones" IsRootColorGroup="false"><ColorGroupSwatch Self="um1" SwatchItemRef="Color/Red" /></ColorGroup>
+        <Other Items="ColorGroup/Warm tones Color/Red" />
+    </idPkg:Graphic>"#;
+    let (older, report) = for_version(parts(&[graphic]), ExportVersion::V8_0);
+    let older = &older[0].1;
+    assert_eq!(older.elements().map(El::to_xml).collect::<Vec<_>>(), [r#"<Color Self="Color/Red"/>"#, r#"<Other Items="Color/Red"/>"#]);
+    assert_eq!(report.dropped.iter().map(|d| (d.count, d.used)).collect::<Vec<_>>(), [(4, 2)], "the root group is always there");
+    assert_eq!(report.references, 2);
+}
