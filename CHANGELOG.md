@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml: number formats that start or end with the decimal point
+
+- `.00` shows its decimals: 0.325 in the format `.000` is `.325`. The value was rounded to a whole number. A format that ends with the point, `0.`, shows the point.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

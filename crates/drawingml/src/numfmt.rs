@@ -385,9 +385,7 @@ pub fn format_dated(code: &str, v: f64, lang: Option<&str>, date_1904: bool) -> 
         return if negative { "#".repeat(8) } else { date_text(&dt, v, date_1904, dec) };
     }
     let toks = tokens(sec);
-    let first = toks.iter().position(|t| matches!(t, Tok::Digit(_)));
-    let last = toks.iter().rposition(|t| matches!(t, Tok::Digit(_)));
-    let (Some(first), Some(last)) = (first, last) else {
+    let Some((first, last)) = number_span(&toks) else {
         // No digits: just the section's text ("-" for zero, a label).
         let s: String = toks
             .iter()
@@ -411,6 +409,21 @@ pub fn format_dated(code: &str, v: f64, lang: Option<&str>, date_1904: bool) -> 
     let out = out.trim().replace(PAD, " ");
     // A negative number that rounds to zero shows no minus sign.
     if minus && !zero && !out.is_empty() { format!("-{out}") } else { out }
+}
+
+/// The first and last token of the number in `toks`: its digits, and a decimal point right before
+/// or after them (`.00`, `0.`).
+fn number_span(toks: &[Tok]) -> Option<(usize, usize)> {
+    let first = toks.iter().position(|t| matches!(t, Tok::Digit(_)))?;
+    let last = toks.iter().rposition(|t| matches!(t, Tok::Digit(_)))?;
+    let point = |i: usize| toks.get(i) == Some(&Tok::Dot);
+    let has_point = toks.iter().take(last).skip(first).any(|t| *t == Tok::Dot);
+    Some(match first.checked_sub(1) {
+        _ if has_point => (first, last),
+        Some(before) if point(before) => (before, last),
+        _ if point(last + 1) => (first, last + 1),
+        _ => (first, last),
+    })
 }
 
 /// The text of the literal and percent tokens in `ts`.
@@ -438,8 +451,7 @@ fn sci(toks: &[Tok], v: f64, sep: char, dec: char) -> Option<String> {
         _ => return None,
     };
     let mant = toks.get(..e)?;
-    let mfirst = mant.iter().position(|t| matches!(t, Tok::Digit(_)))?;
-    let mlast = mant.iter().rposition(|t| matches!(t, Tok::Digit(_)))?;
+    let (mfirst, mlast) = number_span(mant)?;
     let exp_toks = toks.get(e + 2..)?;
     let exp_len = exp_toks.iter().take_while(|t| matches!(t, Tok::Digit(_))).count();
     if exp_len == 0 {
@@ -1416,6 +1428,26 @@ mod tests {
             assert_eq!(format(code, value, None), expected, "{code}, {value}");
         }
         assert_eq!(format("##0.0E+00", 999.94, Some("de-DE")), "999,9E+00");
+    }
+
+    #[test]
+    fn a_point_at_either_end_of_the_digits_belongs_to_the_number() {
+        for (code, v, want) in [
+            // No whole digit asked for: a value below one starts with the point.
+            (".000", 0.325, ".325"),
+            (".00", 932.664, "932.66"),
+            ("$.00", 0.5, "$.50"),
+            (".0%", 0.0025, ".3%"),
+            ("0.", 12.0, "12."),
+            ("#,##0.", 1234.5, "1,235."),
+            (".00E+00", 12_345.0, "1.23E+04"),
+            // Text after the point's digits is not a second point.
+            ("0.0\".\"", 1.25, "1.3."),
+        ] {
+            assert_eq!(format(code, v, None), want, "{code} {v}");
+        }
+        assert_eq!(format(".00", 0.5, Some("de")), ",50");
+        assert_eq!(format(".00", -0.5, None), "-.50");
     }
 
     #[test]
