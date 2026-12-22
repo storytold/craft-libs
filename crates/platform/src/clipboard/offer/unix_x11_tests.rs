@@ -1241,8 +1241,20 @@ fn native_marked_read_uses_one_owner_offer() {
     assert_eq!(read(4), Err(ClipboardError::TooLarge { limit: 4 }));
     offer(b"new unmarked".to_vec(), false);
     assert_eq!(read(1024), Ok(None), "a prior owner's marker does not apply to the replacement");
-    offer(vec![42; 256 * 1024], true);
-    assert_eq!(read(512 * 1024), Ok(None), "incremental data uses the ordinary fallback");
+    let names: Vec<_> = (0..160).map(|index| format!("application/x-craft-test-{index}")).collect();
+    let mut formats: Vec<_> = names.iter().map(|name| (name.as_str(), Vec::new())).collect();
+    formats.extend([(CRAFT_OBJECTS.mime, b"marker".to_vec()), (PNG, b"marked after the probe cap".to_vec())]);
+    super::x11_write::NativeOffer::publish(formats).unwrap();
+    assert_eq!(read(1024), Ok(Some(b"marked after the probe cap".to_vec())));
+
+    let large = vec![42; 256 * 1024];
+    offer(large.clone(), true);
+    for _ in 0..16 {
+        assert_eq!(read(512 * 1024), Ok(None), "incremental data uses the ordinary fallback");
+    }
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut reader = Reopen::new(&LOGGED);
+    assert_eq!(super::x11::read(&mut reader, PNG, 512 * 1024, Duration::from_secs(2)), Ok(Some(large)));
 }
 
 /// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between

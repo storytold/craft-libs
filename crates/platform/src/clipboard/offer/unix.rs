@@ -1127,6 +1127,9 @@ mod x11 {
     pub(super) const PIECES_WAIT: Duration = Duration::from_secs(30);
     /// Most targets looked at: a longer list is cut short, not refused.
     const MAX_TARGETS: u32 = super::MAX_TYPES as u32;
+    // Separate bound for the same-offer marker check: a marker may follow the
+    // ordinary probing cap. A missing marker in a truncated reply is inconclusive.
+    const MARKED_TARGETS: u32 = 4096;
 
     fn atom<C: Connection>(conn: &C, name: &[u8]) -> Option<Atom> {
         conn.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom)
@@ -1784,7 +1787,7 @@ mod x11 {
             return Ok(None);
         }
         let get = |property, units| reader.conn.get_property(false, reader.window, property, AtomEnum::ANY, 0, units).ok()?.reply().ok();
-        let Some(list) = get(list_property, MAX_TARGETS) else { return Ok(None) };
+        let Some(list) = get(list_property, MARKED_TARGETS) else { return Ok(None) };
         if list.type_ != u32::from(AtomEnum::ATOM) || !list.value32().is_some_and(|mut types| types.any(|kind| kind == marker)) {
             return Ok(None);
         }
