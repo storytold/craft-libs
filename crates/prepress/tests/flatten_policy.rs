@@ -128,6 +128,16 @@ impl Painted {
         }
     }
 
+    /// `cell` with this paint on it, an opaque one that overprints and converts by itself: the inks
+    /// it names are replaced, the others stay.
+    fn converted_over(&self, cell: &[f32]) -> Vec<f32> {
+        let mut own = vec![0.0; cell.len()];
+        self.over(&mut own);
+        let names = |i: usize| self.tints.iter().any(|(id, _)| id.index() == i);
+        let own = converted(&own);
+        (0..cell.len()).map(|i| if own[i] > 0.0 || names(i) { own[i] } else { cell[i] }).collect()
+    }
+
     fn draw(&self, s: &mut Surface<'_>, inks: &InkSet, cms: &CmsConversion) {
         let [x0, y0, x1, y1] = self.cells.map(|v| v as f64 * CELL);
         let r = Rect::new(x0, y0, x1, y1);
@@ -271,16 +281,24 @@ fn check(seed: u64, settings: FlattenSettings, version: PdfVersion, spots: usize
         let prints = |cell: &[f32]| read.iter().zip(cell).all(|(got, want)| (got - want * 255.0).abs() <= 4.0);
 
         // The cell in spot inks, and as it is when the paints up to one of those from the last
-        // transparent one on were converted and the others painted over them.
+        // transparent one on were converted, or one of the overprinting ones by itself, and the
+        // others painted over them.
         let mut plain = vec![0.0; inks.len()];
         let last = paints.iter().rposition(|p| p.transparent());
         let mut alternatives: Vec<Vec<f32>> = Vec::new();
         for (i, p) in paints.iter().enumerate() {
+            let on_top = last.is_none_or(|l| i >= l);
+            let alone: Vec<Vec<f32>> = if on_top && p.overprint && p.tints.len() > max {
+                alternatives.iter().chain([&plain]).map(|c| p.converted_over(c)).collect()
+            } else {
+                Vec::new()
+            };
             p.over(&mut plain);
             alternatives.iter_mut().for_each(|c| p.over(c));
-            if last.is_none_or(|l| i >= l) {
+            if on_top {
                 alternatives.push(converted(&plain));
             }
+            alternatives.extend(alone);
         }
         let hidden = paints.iter().rposition(|p| !p.transparent() && !p.overprint).unwrap_or(0);
         let shown = &paints[hidden..];
@@ -570,6 +588,35 @@ fn an_item_past_the_ink_limit_converts_outside_the_flattened_art_too() {
             let got = films.tint(id, x, 10).unwrap_or(0);
             assert!((f32::from(got) - want * 255.0).abs() <= 4.0, "{id:?} at {x}: {got}, expected {}", want * 255.0);
         }
+    }
+}
+
+#[test]
+fn a_converted_item_that_overprints_replaces_the_inks_it_names_and_no_others() {
+    let inks = inks(6);
+    // The process inks and four spots are named with no ink. Spot 2 gives magenta and yellow. Spot 5 is
+    // not named.
+    let named: Vec<(usize, f32)> = (0..9).map(|i| (i, if i == 6 { 0.5 } else { 0.0 })).collect();
+    let under = [(0, 1.0), (4, 1.0), (9, 1.0)];
+    let mut paints = Vec::new();
+    for (kind, x) in [(Kind::Flat, 1), (Kind::Stroke(false), 5)] {
+        paints.push(paint(Kind::Flat, [x, 1, x + 3, 4], &under, 1.0, &inks));
+        paints.push(Painted { overprint: true, ..paint(kind, [x, 2, x + 3, 3], &named, 1.0, &inks) });
+    }
+    let source = pdf(100.0, &inks, &[paints]);
+    let settings = FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() };
+    let (out, report) =
+        flatten_pages(&source, &FlattenPagesOptions { settings, version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() }, &mut |_, _| {})
+            .unwrap();
+    assert_eq!(report.regions[0].1.spots.items, 2);
+    let films = plates(&out, 0, 36.0, &Options::default()).unwrap();
+    let read =
+        |x: u32| -> Vec<u8> { inks.iter().map(|(_, ink)| films.inks.lookup(ink.name()).and_then(|id| films.tint(id, x, 12)).unwrap_or(0)).collect() };
+    for x in [12, 32] {
+        let found = read(x);
+        assert!(found[1] > 90 && found[2] > 15, "Spot 2 as process color at {x}: {found:?}");
+        assert!([0, 3, 4, 5, 6, 7, 8].iter().all(|i| found[*i] == 0), "the inks named at {x}: {found:?}");
+        assert_eq!(found[9], 255, "the ink not named at {x}: {found:?}");
     }
 }
 
