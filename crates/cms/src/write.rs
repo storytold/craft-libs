@@ -7,7 +7,6 @@ use crate::math;
 use crate::pipeline::Stage;
 use crate::profile::{LutKind, Pcs, Profile};
 use md5::{Digest, Md5};
-use std::borrow::Cow;
 
 fn s15(v: f64) -> [u8; 4] {
     ((v * 65536.0).round() as i32).to_be_bytes()
@@ -114,32 +113,9 @@ fn lut_parts(stages: &[Stage]) -> Option<LutParts<'_>> {
     }
 }
 
-/// `clut` as a file can hold it: a dimension of one point has that point twice.
-fn two_points(clut: &Clut) -> Cow<'_, Clut> {
-    if clut.grid.iter().all(|n| *n > 1) {
-        return Cow::Borrowed(clut);
-    }
-    // A table too large to hold twice stays as it is.
-    let grid: Vec<usize> = clut.grid.iter().map(|n| (*n).max(2)).collect();
-    if Clut::check_dims(&grid, clut.outputs).is_err() {
-        return Cow::Borrowed(clut);
-    }
-    let mut data = clut.data.clone();
-    // The last dimension varies fastest: `block` values lie between two of its points.
-    let mut block = clut.outputs;
-    for (n, was) in grid.iter().zip(&clut.grid).rev() {
-        if *was == 1 {
-            data = data.chunks(block).flat_map(|values| [values, values].concat()).collect();
-        }
-        block *= *n;
-    }
-    Clut::new(grid, clut.outputs, data).map_or(Cow::Borrowed(clut), Cow::Owned)
-}
-
 /// `None` unless the stages are `[matrix?] curves, clut, curves` with a uniform grid.
 fn encode_mft(stages: &[Stage], wide: bool) -> Option<Vec<u8>> {
     let (mat, a, clut, b) = lut_parts(stages)?;
-    let clut = two_points(clut);
     let g = *clut.grid.first()?;
     if !clut.grid.iter().all(|x| *x == g) {
         return None;
@@ -252,7 +228,6 @@ fn encode_ab(stages: &[Stage], a2b: bool, inputs: usize, outputs: usize) -> Opti
         curves(&mut o, m_curves?);
     }
     if let Some(c) = clut {
-        let c = two_points(c);
         offs[3] = o.len() as u32;
         let mut g = [0u8; 16];
         for (k, n) in c.grid.iter().enumerate() {

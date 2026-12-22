@@ -413,8 +413,10 @@ fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
             parts.push(0..32);
             if om != 0 {
                 parts.push(om..om + 48);
-            } else if omc != 0 {
-                parts.push(omc..omc + 1);
+            } else if omc != 0 && table.is_some() {
+                // Damaged ones still start somewhere.
+                let end = parse_curves_at(d, omc, connection).map_or(omc.saturating_add(1), |(_, end)| end);
+                parts.push(omc..end);
             }
             // Bytes that are also a curve or the matrix are not the table's samples.
             if table.is_some_and(|table| parts.iter().any(|part| part.start < table.end && table.start < part.end)) {
@@ -675,6 +677,15 @@ mod tests {
         let mut d = four_channel_lut(false, 2);
         d[20..24].copy_from_slice(&be(208));
         assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        // Such curves that start before the table, at 128, and run on into it.
+        let mut d = four_channel_lut(false, 2);
+        d[20..24].copy_from_slice(&be(128));
+        assert!(parse_lut(&d, true).is_ok(), "the four curves end where the table starts");
+        d[164 + 11] = 2;
+        assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
+        // An offset past the end of any file is no overlap, and doesn't overflow.
+        d[20..24].copy_from_slice(&[0xff; 4]);
+        assert!(parse_lut(&d, true).is_ok());
         // A table that starts in the header: the type's `B` is 66 points, and byte 18 the precision.
         let mut d = b"mAB \0\0\0\0\x01\x03\0\0".to_vec();
         d.extend([220, 256, 304, 2, 340].map(be).concat());
@@ -685,43 +696,26 @@ mod tests {
         assert!(matches!(parse_lut(&d, false), Err(CmsError::Invalid(why)) if why.contains("overlaps")));
     }
 
-    /// #10801: one point along a channel would leave the channel out. A table made in code may
-    /// have one, and is written with that point twice.
+    /// #10801: one point along each channel, where ICC asks for two, gives every color the same.
     #[test]
-    fn a_table_with_one_point_along_a_channel_is_written_with_two() {
-        let curves = |n| Stage::Curves(vec![Curve::Identity; n]);
-        let data = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0].map(|v| [v, 1.0 - v, 0.5]).concat();
-        let lut = |kind, grid: Vec<usize>, data: &[f32]| Lut {
-            kind,
-            inputs: 3,
-            outputs: 3,
-            stages: vec![curves(3), Stage::Clut(Clut::new(grid, 3, data.to_vec()).unwrap()), curves(3)],
-        };
-        let luts = [lut(LutKind::Ab, vec![2, 1, 3], &data), lut(LutKind::Lut16, vec![1; 3], &data[..3]), lut(LutKind::Lut8, vec![1; 3], &data[..3])];
-        for made in luts {
-            let kind = made.kind;
-            let mut p = crate::Builtin::Srgb.profile().clone();
-            p.a2b[0] = Some(made.clone());
-            let read = Profile::parse(&p.with_encoded_bytes().to_bytes()).unwrap().a2b[0].clone().unwrap();
-            let table = |lut: &Lut| lut.stages.iter().find_map(|s| if let Stage::Clut(c) = s { Some(c.clone()) } else { None }).unwrap();
-            assert_eq!(table(&read).grid(), if kind == LutKind::Ab { [2, 2, 3] } else { [2; 3] }, "{kind:?}");
-            for at in [[0.0, 0.0, 0.0], [1.0, 0.3, 0.5], [0.25, 1.0, 1.0]] {
-                let ([mut a, mut b], tolerance) = ([[0.0f32; 3]; 2], if kind == LutKind::Lut8 { 3e-3 } else { 1e-4 });
-                table(&made).eval(&at, &mut a).unwrap();
-                table(&read).eval(&at, &mut b).unwrap();
-                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < tolerance), "{kind:?} at {at:?}: {a:?}, {b:?}");
+    fn a_lut8_or_lut16_table_with_one_point_a_channel_is_refused() {
+        let lut = |wide: bool, points: u8| {
+            let mut d = if wide { b"mft2\0\0\0\0\x03\x03".to_vec() } else { b"mft1\0\0\0\0\x03\x03".to_vec() };
+            d.extend([points, 0]);
+            d.extend([0; 36]);
+            let samples = 3 * usize::from(points).pow(3);
+            let (tables, size) = if wide { (2 * 3 * 2, 2) } else { (2 * 3 * 256, 1) };
+            if wide {
+                d.extend([0, 2, 0, 2]);
             }
+            d.resize(d.len() + (tables + samples) * size, 0);
+            parse_lut(&d, true)
+        };
+        for wide in [false, true] {
+            reset_budgets();
+            assert!(lut(wide, 2).is_ok(), "the control parses");
+            assert!(matches!(lut(wide, 1), Err(CmsError::Invalid(_))));
         }
-        // The doubled table would pass the limit: it isn't built.
-        let grid = [vec![255, 255], vec![1; 13]].concat();
-        let large = Clut::new(grid, 3, vec![0.0; 255 * 255 * 3]).unwrap();
-        let mut p = crate::Builtin::Srgb.profile().clone();
-        p.a2b[0] = Some(Lut { kind: LutKind::Ab, inputs: 15, outputs: 3, stages: vec![curves(15), Stage::Clut(large), curves(3)] });
-        assert!(p.with_encoded_bytes().to_bytes().len() < 1 << 20);
-        // Such a file from elsewhere is refused.
-        let mut d = b"mft1\0\0\0\0\x03\x03\x01\0".to_vec();
-        d.extend([0; 36 + 256 * 3 + 3 + 256 * 3]);
-        assert!(matches!(parse_lut(&d, true), Err(CmsError::Invalid(_))));
     }
 
     /// #10801: a gamma of 0 or less has no value for black, which came out infinite.
