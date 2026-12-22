@@ -1158,6 +1158,11 @@ pub struct ClipLane<'a> {
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
     sweep_handles: bool,
+    /// Keep the body press in its original lane when the host previews a move on another track.
+    /// A track row also reports the move while only the pointer's height changes, so its host can
+    /// resolve a new destination without waiting for a horizontal edit or a release.
+    #[prop]
+    pub(super) live_moves: bool,
     /// Choose clips whose ordinary Draw or Selection edge drags change speed instead of trimming.
     /// The lane keeps its body tool, gain and fade handles and value lines. The choice is latched
     /// on press, and the final position on release is included in the stretch.
@@ -1324,6 +1329,7 @@ impl<'a> ClipLane<'a> {
             backdrop_cursor: None,
             no_modifier_trims: false,
             sweep_handles: false,
+            live_moves: false,
             stretch_edges: None,
             snap: None,
             locked: false,
@@ -1548,6 +1554,19 @@ impl<'a> ClipLane<'a> {
             }
         }
         let trims = self.tool.trims(&look.zones);
+        // A live preview can move the body out of this lane altogether. Keep its original
+        // pointer capture, without a second visible or accessible copy at the source.
+        if self.live_moves
+            && !self.locked
+            && cx.gesture_running()
+            && let Some(Pressed { grab: Grab::Body(id), .. }) = cx.press_slot::<Pressed>()
+            && geometry.info(id).and_then(|clip| geometry.body(clip)).is_none()
+        {
+            cx.part(CLIP.at(id.0), lane)
+                .sense(Sense::DRAG)
+                .priority(BACKDROP_PRIORITY)
+                .pointer_only("the active body drag belongs to the original lane until release");
+        }
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };

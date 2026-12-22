@@ -1916,9 +1916,22 @@ impl Component for TrackRow<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> TrackOut {
+    fn finish(self, mut cx: Cx<'_, Self>) -> TrackOut {
         let mut event = self.event;
         event.clip = cx.edit_response().events;
+        if self.lane.live_moves && event.pointer.is_some() {
+            // The ordinary edit stream deduplicates equal values. A track row's Move
+            // contains only the time offset: the pointer can cross rows at constant time.
+            if let Some(id) = event.clip.iter().find_map(EditEvent::id) {
+                *cx.press_slot::<BodyMove>() = Some(BodyMove(Some(id)));
+            } else if event.clip.is_empty()
+                && cx.gesture().is_some()
+                && let Some(BodyMove(Some(id))) = *cx.press_slot::<BodyMove>()
+                && let Some(edit @ ClipEdit::Move { .. }) = cx.value()
+            {
+                event.clip = EditEvent::update(id, edit.clone()).into();
+            }
+        }
         let event = (!event.is_idle()).then_some(event);
         TrackOut { response: cx.response.clone(), event }
     }
@@ -2280,6 +2293,10 @@ fn height_turn(wheel: &Wheel, turn: &mut Option<GestureId>, ctx: &egui::Context)
 /// The `GestureId` of the Alt wheel turn running over a row, held from its first share to its end.
 #[derive(Clone, Copy, Debug, Default)]
 struct HeightTurn(Option<GestureId>);
+
+/// A live clip move keeps its original undo gesture when only its destination row changes.
+#[derive(Clone, Copy, Debug, Default)]
+struct BodyMove(Option<GestureId>);
 
 /// What a track row returns.
 #[non_exhaustive]
