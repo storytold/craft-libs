@@ -998,6 +998,22 @@ pub fn two_sided(printer: &str) -> Option<bool> {
     }
 }
 
+/// Whether `printer` takes a PDF as it is: on CUPS, whether the queue lists `application/pdf` among the document formats
+/// it supports, which it also does when the scheduler converts the PDF for the device. `None` when that can't be known:
+/// the scheduler or the queue does not answer, refuses, or lists no formats, no queue has that name, and on other
+/// systems, which do not say. It asks the scheduler, so call it off the UI thread.
+pub fn printer_accepts_pdf(printer: &str) -> Option<bool> {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        cups::queue::accepts_pdf(printer)
+    }
+    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
 /// Whether `printer`'s driver renders XPS itself: on Windows, `Some(true)` for v4 drivers and v3
 /// drivers with an XPS rendering filter, `Some(false)` for GDI drivers, which the XPS print API
 /// reaches through Windows' XPS-to-GDI conversion. A page with transparency can come out wrong or

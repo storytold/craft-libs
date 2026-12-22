@@ -42,7 +42,12 @@ fn remote_media_with(program: &Path, server: &Server, destination: &Destination)
 }
 
 #[cfg(unix)]
-pub(super) fn query(program: &Path, server: &Server, destination: &Destination, attributes: &str) -> Option<(Vec<u8>, std::process::ExitStatus)> {
+pub(in crate::cups) fn query(
+    program: &Path,
+    server: &Server,
+    destination: &Destination,
+    attributes: &str,
+) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     use std::io::Write as _;
 
     let mut request = tempfile::NamedTempFile::new().ok()?;

@@ -41,6 +41,8 @@ captured output.
   roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
   can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
   from this catalog requires the `lp` transport.
+- **PDF on a CUPS queue:** `printer_accepts_pdf` says whether the queue lists `application/pdf` among the formats it
+  takes, asked of the scheduler `lpstat -H` names. It is `None` when the queue gives no list, and on other systems.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed

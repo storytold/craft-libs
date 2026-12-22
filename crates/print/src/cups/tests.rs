@@ -198,6 +198,32 @@ fn printer_media_comes_from_one_driverless_queue() {
     assert!(catalog.custom_media(card.width, card.height).is_some());
 }
 
+/// A queue says whether it takes a PDF only when it lists the formats it takes: a refusal, a reply without the list and a
+/// reply cut short leave it unknown, never "no".
+#[trial]
+fn a_queue_accepts_pdf_only_when_it_lists_the_format() {
+    let ask = |status: u16, formats: &[&str], cut: usize| {
+        let mut printer = group(GROUP_PRINTER);
+        printer.extend(printer_name("Office"));
+        for (at, format) in formats.iter().enumerate() {
+            printer.extend(attr(0x49, if at == 0 { "document-format-supported" } else { "" }, format.as_bytes()));
+        }
+        printer.extend(attr(0x41, "printer-make-and-model", b"application/pdf"));
+        let reply = ipp_reply(status, &[&printer]);
+        let fake = FakeCups::on_tcp(vec![http_reply(&reply[..reply.len() - cut])]).unwrap();
+        let answer = ipp::queue::accepts_pdf_at(&fake.server, &Destination { name: "Office".into(), is_class: false });
+        let request = fake.request().unwrap();
+        fake.stop();
+        assert!(has(ipp_body(&request).unwrap(), &attr(TAG_KEYWORD, "requested-attributes", b"document-format-supported")));
+        answer
+    };
+    assert_eq!(ask(0, &["application/octet-stream", "Application/PDF;version=1.7"], 0), Some(true));
+    assert_eq!(ask(0, &["application/octet-stream", "image/pwg-raster"], 0), Some(false));
+    assert_eq!(ask(0, &[], 0), None, "another attribute's text is not a format");
+    assert_eq!(ask(0x0406, &["application/pdf"], 0), None, "no queue has the name");
+    assert_eq!(ask(0, &["image/pwg-raster"], 4), None, "a reply cut short says nothing");
+}
+
 #[trial]
 fn driverless_rolls_keep_the_width_and_length_limits_for_each_roll() {
     let mut printer = group(GROUP_PRINTER);

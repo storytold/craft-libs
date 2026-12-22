@@ -22,6 +22,8 @@ pub(crate) mod media;
 #[cfg(any(test, unix))]
 pub(crate) mod options;
 #[cfg(unix)]
+pub(crate) mod queue;
+#[cfg(unix)]
 pub use media::imageable::paper_margins;
 #[cfg(unix)]
 pub use media::media_catalog;
