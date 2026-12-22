@@ -35,7 +35,7 @@ fn recovery_does_not_accept_missing_compression_or_incomplete_layers() {
 #[test]
 fn recovery_never_suppresses_a_merged_stream_limit_error() {
     let mut original = testgen::small(Version::Psd, Compression::Zip);
-    original.image_data.data = compression::zip_compress(&vec![0; (1 << 20) + 4096]);
+    original.image_data.data = compression::zip_compress(&vec![0; (1 << 20) + 4096]).unwrap();
     let bytes = original.to_bytes().unwrap();
     for want in [false, true] {
         assert!(matches!(PsdFile::from_bytes_and_merged_recovering(&bytes, |_| want, |_| true), Err(PsdError::LimitExceeded(_))));
