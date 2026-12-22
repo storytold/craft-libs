@@ -1212,7 +1212,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             let out = heading_tab(panel).show(ui);
             title_double_pressed.set(title_double_pressed.get() || out.double_pressed);
             if crate::contract::clicked(&out.response) {
-                sent.push(TabEvent::Picked(panel.key));
+                sent.push(TabEvent::Picked { key: panel.key, press: None });
             }
             for text in heading_document().into_iter().chain(heading_count()) {
                 text.show(ui);
@@ -1288,7 +1288,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         };
                         let mut titles = |ui: &mut Ui| {
                             if show(ui, panel, 0) {
-                                sent.push(TabEvent::Picked(panel.key));
+                                sent.push(TabEvent::Picked { key: panel.key, press: None });
                             }
                             if let Some(document) = document {
                                 let text = Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint);
@@ -1300,7 +1300,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             }
                             for (at, other) in others() {
                                 if show(ui, other, at + 1) {
-                                    sent.push(TabEvent::Picked(other.key));
+                                    sent.push(TabEvent::Picked { key: other.key, press: None });
                                 }
                             }
                         };

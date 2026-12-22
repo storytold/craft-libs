@@ -13,8 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
   a click on a tab that slid under the pointer after a close only shows it. A double click with Shift, Cmd/Ctrl or Alt
   does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
-- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs and Enter on a tab
-  never minimize, so keys keep the paths they had, such as the group menu's Minimize row
+- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
+  titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such as the group menu's Minimize row
   (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
   `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
 - craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
