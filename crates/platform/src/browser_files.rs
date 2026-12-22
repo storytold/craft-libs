@@ -59,6 +59,7 @@ pub struct BrowserFiles {
     wake: Wake,
     limits: PickLimits,
     page_save: Option<IntentSave>,
+    page_pick: Option<Arc<PagePickFn>>,
 }
 
 /// An embedding page's save ([`BrowserFiles::page_saves`]): given the file name, the bytes and whether the user asked
@@ -74,6 +75,146 @@ type IntentSave = Arc<IntentSaveFn>;
 /// An embedding page's save that is told why the file is written ([`BrowserFiles::page_saves_for`]): the file name,
 /// the bytes and the [`WriteIntent`]. `None` when no page hosts the app, else the page's answer.
 pub type IntentSaveFn = dyn Fn(&str, &[u8], WriteIntent) -> Option<Result<(), String>> + Send + Sync;
+
+/// An embedding page's pick ([`BrowserFiles::page_picks`]): given an open pick, `Ok(())` when the page took it and
+/// will answer through [`PagePick::answer`], or the pick back (`Err`) when no page takes picks, so the browser's
+/// own picker opens.
+pub type PagePickFn = dyn Fn(PagePick) -> Result<(), PagePick> + Send + Sync;
+
+/// An open pick offered to the embedding page, which chooses the files from its own storage. The page answers once,
+/// through [`PagePick::answer`]; a pick whose answer is dropped unanswered is cancelled, so it never stays open.
+pub struct PagePick(Box<Offer>);
+
+/// What a [`PagePick`] holds; boxed, so a pick handed back is small.
+struct Offer {
+    request: PickRequest,
+    answer: PageAnswer,
+}
+
+impl PagePick {
+    /// The request as the app made it: its purpose (`"document"`, `"image"`), title and file types.
+    pub fn request(&self) -> &PickRequest {
+        &self.0.request
+    }
+
+    /// Whether the app takes more than one file.
+    pub fn many(&self) -> bool {
+        self.0.answer.many
+    }
+
+    /// The file types the app takes, as the browser's `accept` names them: `.docx`, lowercase, each once, in the
+    /// order of the request's filters. Empty when the app takes any file.
+    pub fn accept(&self) -> Vec<String> {
+        let mut accept: Vec<String> = Vec::new();
+        for ext in self.0.request.filters.iter().flat_map(|filter| filter.extensions.iter()) {
+            let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+            if ext.is_empty() || ext == "*" {
+                return Vec::new();
+            }
+            let ext = format!(".{ext}");
+            if !accept.contains(&ext) {
+                accept.push(ext);
+            }
+        }
+        accept
+    }
+
+    /// The most bytes one file may have: the read limit the app asked with, when it gave one, else the service's
+    /// limit on bytes held. A page copies no more than this from a file it answers with.
+    pub fn max_file_bytes(&self) -> usize {
+        self.0.answer.max_file_bytes()
+    }
+
+    /// The answer to give once the page has chosen.
+    pub fn answer(self) -> PageAnswer {
+        self.0.answer
+    }
+}
+
+/// How the embedding page answers a [`PagePick`]. Each method answers the pick once; dropping the answer unanswered
+/// cancels it.
+pub struct PageAnswer {
+    state: Arc<Mutex<State>>,
+    wake: Wake,
+    id: PickId,
+    limits: PickLimits,
+    many: bool,
+    max_read: Option<usize>,
+    open: bool,
+}
+
+impl PageAnswer {
+    /// The files the page chose: names and contents. None is a cancel. More files than the pick takes (more than one
+    /// for an Open, more than the service's file limit), a file over [`PagePick::max_file_bytes`], or more bytes than
+    /// the service holds for picks not yet taken, fail the pick: the app gets none of them.
+    pub fn files(mut self, files: Vec<(String, Vec<u8>)>) {
+        let picked = self.judge(files);
+        self.give(picked);
+    }
+
+    /// The page opened the document itself (it sends the app an `open` of its own), or the user closed its chooser:
+    /// either way the pick took no file.
+    pub fn cancelled(mut self) {
+        self.give(Picked::Cancelled);
+    }
+
+    /// The page could not give the files; `error` says why.
+    pub fn failed(mut self, error: String) {
+        self.give(Picked::Failed(error));
+    }
+
+    /// The most files this answer may give: the service's file limit, and one for an Open of one.
+    fn most_files(&self) -> usize {
+        if self.many { self.limits.files } else { self.limits.files.min(1) }
+    }
+
+    /// What the answer still has room for: the most files, and the bytes the service can hold beside the picks
+    /// answered and not yet taken. A page checks the files it would give against these before it copies them.
+    pub fn room(&self) -> (usize, usize) {
+        (self.most_files(), self.limits.pending_bytes.saturating_sub(lock(&self.state).held_bytes()))
+    }
+
+    fn max_file_bytes(&self) -> usize {
+        self.max_read.unwrap_or(self.limits.pending_bytes).min(self.limits.pending_bytes)
+    }
+
+    fn judge(&self, files: Vec<(String, Vec<u8>)>) -> Picked {
+        if files.is_empty() {
+            return Picked::Cancelled;
+        }
+        let most = self.most_files();
+        if files.len() > most {
+            return Picked::Failed(format!("the page gave {} files for a pick that takes {most}", files.len()));
+        }
+        let max = self.max_file_bytes();
+        if let Some((name, _)) = files.iter().find(|(_, bytes)| bytes.len() > max) {
+            return Picked::Failed(format!("{name} is larger than the {max} bytes a picked file may have"));
+        }
+        let total = files.iter().map(|(_, bytes)| bytes.len()).fold(0, usize::saturating_add);
+        if total.saturating_add(lock(&self.state).held_bytes()) > self.limits.pending_bytes {
+            return Picked::Failed("the picked files are more than the app holds at once; take fewer".into());
+        }
+        Picked::Contents(files)
+    }
+
+    fn give(&mut self, picked: Picked) {
+        if std::mem::replace(&mut self.open, false) {
+            finish(&self.state, &self.wake, self.id, picked);
+        }
+    }
+
+    /// Gives the pick back unanswered: the browser's picker answers it instead.
+    fn withdraw(mut self) {
+        self.open = false;
+        lock(&self.state).running.retain(|(r, _)| *r != self.id);
+    }
+}
+
+impl Drop for PageAnswer {
+    fn drop(&mut self) {
+        self.give(Picked::Cancelled);
+    }
+}
 
 /// Tickets of one service, shared with the tasks that answer them.
 #[derive(Default)]
@@ -155,7 +296,7 @@ fn finish(state: &Mutex<State>, wake: &Wake, id: PickId, picked: Picked) {
 impl BrowserFiles {
     /// A service whose late answers call `wake`.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self { state: Arc::new(Mutex::new(State::default())), wake: Wake::new(wake), limits: PickLimits::DEFAULT, page_save: None }
+        Self { state: Arc::new(Mutex::new(State::default())), wake: Wake::new(wake), limits: PickLimits::DEFAULT, page_save: None, page_pick: None }
     }
 
     /// The service whose [`Files::save`] and [`Files::write`] go first to the page embedding the app,
@@ -177,6 +318,14 @@ impl BrowserFiles {
     /// [`WriteIntent::Save`] otherwise.
     pub fn page_saves_for(self, save: impl Fn(&str, &[u8], WriteIntent) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
         Self { page_save: Some(Arc::new(save)), ..self }
+    }
+
+    /// A service that offers each Open pick to the embedding page first ([`PagePickFn`]): a page that keeps the
+    /// user's files in its own storage chooses from there, and the browser's picker opens only when no page takes
+    /// the pick. A pick by reference ([`PickRequest::by_reference`]) always goes to the browser's picker, which
+    /// hands over files unread.
+    pub fn page_picks(self, pick: impl Fn(PagePick) -> Result<(), PagePick> + Send + Sync + 'static) -> Self {
+        Self { page_pick: Some(Arc::new(pick)), ..self }
     }
 
     /// The service with `limits` in place of [`PickLimits::DEFAULT`].
@@ -373,6 +522,22 @@ impl BrowserFiles {
             PickKind::Folder => return self.answer_now(Picked::Unavailable("the browser picks no folders".into())),
             PickKind::Save => return self.answer_now(Picked::Unavailable("the browser saves through Files::save".into())),
         };
+        if let Some(page) = self.page_pick.as_deref().filter(|_| !request.by_reference) {
+            let id = self.start(request.clone());
+            let answer = PageAnswer {
+                state: Arc::clone(&self.state),
+                wake: self.wake.clone(),
+                id,
+                limits: self.limits,
+                many,
+                max_read: max_read_bytes,
+                open: true,
+            };
+            match page(PagePick(Box::new(Offer { request: request.clone(), answer }))) {
+                Ok(()) => return id,
+                Err(declined) => declined.0.answer.withdraw(),
+            }
+        }
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(title) = &request.title {
             dialog = dialog.set_title(title.as_str());
