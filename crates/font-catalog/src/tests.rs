@@ -435,6 +435,27 @@ fn the_stores_face_wins_over_its_copy_in_the_os_folder() {
 }
 
 #[test]
+fn the_build_the_stores_manifest_lists_wins_over_one_left_beside_it() {
+    let root = temp("store-builds");
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&store.join("own-app-made").join(name), &bytes);
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    // Whichever sorts first, and also when only the manifest changed since the last scan.
+    for listed in ["Made-2.ttf", "Made-1.ttf", "Made-2.ttf"] {
+        let manifest = format!(r#"{{"version":1,"families":[{{"dir":"own-app-made","files":[{{"name":"{listed}"}}]}}]}}"#);
+        write(&store.join("manifest.json"), manifest);
+        cat.rescan();
+        let styles = cat.styles("Made Sans");
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].path, Some(store.join("own-app-made").join(listed)));
+        assert_eq!(cat.versions(&styles[0]).len(), 2);
+    }
+}
+
+#[test]
 fn installed_and_removed_fonts_are_seen_without_a_restart() {
     let root = temp("rescan");
     let cat = system(&root);

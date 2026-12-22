@@ -13,6 +13,7 @@ use write_fonts::tables::os2::Os2;
 use write_fonts::tables::post::Post;
 use write_fonts::types::{GlyphId, NameId, Tag};
 
+use super::super::os_fonts::stand_in;
 use super::*;
 use crate::{Caller, OsFontFolder, OsFontLayout};
 
@@ -113,6 +114,15 @@ impl Fixture {
 
     fn os_fonts(root: &Path) -> OsFontFolder {
         OsFontFolder::at(root.join("os-fonts"), OsFontLayout::Folders)
+    }
+
+    /// A store whose copies are registered and loaded as on Windows, in [`stand_in`].
+    fn like_windows() -> Self {
+        let mut f = Self::new();
+        f.store = FontStore::new(f.store.dir.clone(), Caller::User)
+            .with_catalog(f.catalog.clone())
+            .with_os_fonts(OsFontFolder::like_windows(f.root.join("os-fonts")));
+        f
     }
 
     /// An agent's store on the same folders.
@@ -566,12 +576,231 @@ fn a_blocked_copy_leaves_the_new_build_pending() {
     let blocked = copies[0].with_file_name(&files[0].entry.name);
     std::fs::write(&blocked, b"occupied").unwrap();
 
-    let new = f.install(&[&newer]);
+    let updated = f.store.install_own_family(APP, &[&newer]);
+    assert!(matches!(updated, Err(OwnInstallError::Copies(Error::Conflict(_)))), "{updated:?}");
+    let new = f.store.installed_family(SOURCE, "My Sans").unwrap();
+    assert_eq!(new.files[0].name, files[0].entry.name);
     f.assert_holds(&new, &[]);
     assert_eq!(f.store.available_files(SOURCE, "My Sans"), copies);
     assert_eq!(std::fs::read(&copies[0]).unwrap(), old);
     assert_eq!(std::fs::read(blocked).unwrap(), b"occupied");
     assert_eq!(f.store.pending_files(SOURCE, "My Sans"), names(&new));
+}
+
+/// The bytes of the files at `paths`.
+fn contents(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    paths.iter().map(|p| std::fs::read(p).unwrap()).collect()
+}
+
+/// `paths` as [`stand_in::fonts`] gives them, all registered and all loaded.
+fn registered(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut paths = paths.to_vec();
+    paths.sort();
+    (paths.clone(), paths)
+}
+
+#[test]
+fn a_refused_registration_keeps_the_earlier_copies_registered() {
+    // The first new copy is refused, then the second with the first in place.
+    for loads in [0, 1] {
+        let f = Fixture::like_windows();
+        let build = |width| [font("My Sans", "Bold", width), font("My Sans", "Regular", width)];
+        let (old, new) = (build(500), build(600));
+        f.install(&old.each_ref().map(|b| &b[..]));
+        let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+        assert_eq!(stand_in::fonts(), registered(&copies));
+        let old = contents(&copies);
+        let folder = copies[0].parent().unwrap();
+        let before = entries(folder);
+
+        stand_in::refuse_after(loads);
+        let updated = f.store.install_own_family(APP, &new.each_ref().map(|b| &b[..]));
+        assert!(matches!(updated, Err(OwnInstallError::Copies(Error::Io { .. }))), "{updated:?}");
+        assert!(!stand_in::still_refusing());
+        assert_eq!(contents(&copies), old);
+        assert_eq!(stand_in::fonts(), registered(&copies));
+        assert_eq!(f.store.available_files(SOURCE, "My Sans"), copies);
+        assert_eq!(entries(folder), before);
+        let family = f.store.installed_family(SOURCE, "My Sans").unwrap();
+        f.assert_holds(&family, &[]);
+        assert_eq!(f.store.pending_files(SOURCE, "My Sans"), names(&family));
+
+        // The same build again brings the copies up to date.
+        f.install(&new.each_ref().map(|b| &b[..]));
+        let updated = f.store.available_files(SOURCE, "My Sans");
+        assert_eq!(contents(&updated), new);
+        assert!(!copies.iter().any(|c| updated.contains(c) || c.exists()));
+        assert_eq!(stand_in::fonts(), registered(&updated));
+        assert_eq!(f.store.pending_files(SOURCE, "My Sans"), [""; 0]);
+        f.store.remove_family(SOURCE, "My Sans").unwrap();
+        assert_eq!(stand_in::fonts(), registered(&[]));
+    }
+}
+
+#[test]
+fn a_refused_first_registration_leaves_no_copy() {
+    let f = Fixture::like_windows();
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    stand_in::refuse_after(0);
+    assert!(matches!(f.store.make_available(SOURCE, "My Sans"), Err(Error::Io { .. })));
+    assert_eq!(stand_in::fonts(), registered(&[]));
+    assert!(!f.store.is_available(SOURCE, "My Sans"));
+    assert_eq!(entries(&f.root.join("os-fonts")), [""; 0]);
+}
+
+#[test]
+fn a_refused_registration_puts_back_a_copy_replaced_in_place() {
+    let f = Fixture::like_windows();
+    // An index family keeps its file names from build to build.
+    let (path, old) = f.add_indexed("google/fonts", "Taken Sans");
+    let copies = f.store.make_available("google/fonts", "Taken Sans").unwrap();
+    // The new build's full name, and so its registry value, is another.
+    let newer = font_named(&[(1, "Taken Sans"), (2, "Regular"), (4, "Taken Sans Two"), (6, "TakenSans-Regular")], 600);
+    std::fs::write(path, &newer).unwrap();
+    let mut manifest = f.store.read_manifest();
+    manifest.families[0].files[0].sha256 = sha256_hex(&newer);
+    f.store.write_manifest(&manifest).unwrap();
+
+    stand_in::refuse_after(0);
+    assert!(matches!(f.store.make_available("google/fonts", "Taken Sans"), Err(Error::Io { .. })));
+    assert_eq!(contents(&copies), [old]);
+    assert_eq!(stand_in::fonts(), registered(&copies));
+    assert_eq!(stand_in::names(), ["Taken Sans Regular (TrueType)"]);
+    assert_eq!(entries(copies[0].parent().unwrap()), ["Indexed.ttf"]);
+    assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), ["Indexed.ttf"]);
+
+    assert_eq!(f.store.make_available("google/fonts", "Taken Sans").unwrap(), copies);
+    assert_eq!(contents(&copies), [newer]);
+    assert_eq!(stand_in::fonts(), registered(&copies));
+    assert_eq!(stand_in::names(), ["Taken Sans Two (TrueType)"]);
+    assert_eq!(entries(copies[0].parent().unwrap()), ["Indexed.ttf"]);
+    assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), [""; 0]);
+}
+
+#[test]
+fn an_update_that_stopped_puts_the_replaced_copy_back() {
+    let f = Fixture::new();
+    f.add_indexed("google/fonts", "Taken Sans");
+    let copies = f.store.make_available("google/fonts", "Taken Sans").unwrap();
+    let old = contents(&copies);
+    // As a crash leaves it: the new copy in place and the earlier one beside it.
+    let newer = font("Taken Sans", "Regular", 600);
+    let aside = copies[0].with_file_name(".craft-Indexed.ttf.removing");
+    std::fs::rename(&copies[0], &aside).unwrap();
+    std::fs::write(&copies[0], &newer).unwrap();
+    let ledger = f.store.dir.join("os-fonts.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    let file = &mut json["families"][0]["files"][0];
+    file["replacing"] = file["sha256"].take();
+    file["sha256"] = sha256_hex(&newer).into();
+    file["state"] = "adding".into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), ["Indexed.ttf"]);
+
+    // Any change settles the ledger.
+    f.install(&[&font("My Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "My Sans").unwrap();
+    assert_eq!(contents(&copies), old);
+    assert!(!aside.exists());
+    assert_eq!(f.store.pending_files("google/fonts", "Taken Sans"), [""; 0]);
+
+    // Another program's file with that name stays.
+    std::fs::write(&aside, b"other").unwrap();
+    f.store.withdraw(SOURCE, "My Sans").unwrap();
+    assert_eq!(std::fs::read(&aside).unwrap(), b"other");
+}
+
+#[test]
+fn a_copy_that_was_never_registered_stays_pending() {
+    let f = Fixture::like_windows();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    let (indexed, _) = f.add_indexed("google/fonts", "Taken Sans");
+    let ledger = f.store.dir.join("os-fonts.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    json["families"][0]["files"][0]["state"] = "adding".into();
+    std::fs::write(&ledger, serde_json::to_vec(&json).unwrap()).unwrap();
+    // Another thread has no font values: a crash came between the copy and its registration.
+    std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            f.store.make_available("google/fonts", "Taken Sans").unwrap();
+            assert!(indexed.is_file() && copies[0].is_file());
+            assert_eq!(f.store.pending_files(SOURCE, "My Sans"), names(&family));
+            assert_eq!(f.store.make_available(SOURCE, "My Sans").unwrap(), copies);
+            assert_eq!(f.store.pending_files(SOURCE, "My Sans"), [""; 0]);
+            assert!(stand_in::fonts().1.contains(&copies[0]));
+        });
+        run.join().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_withdrawal_the_ledger_cant_record_keeps_the_copies() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::like_windows();
+    let family = f.install(&[&font("My Sans", "Regular", 500), &font("My Sans", "Bold", 600)]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    // The ledger is a link into a folder that can be made read-only: it reads, but a write fails.
+    let (ledger, elsewhere) = (f.store.dir.join("os-fonts.json"), f.root.join("elsewhere"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::rename(&ledger, elsewhere.join("os-fonts.json")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("os-fonts.json"), &ledger).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if std::fs::write(elsewhere.join("probe"), b"").is_ok() {
+        set_mode(0o755);
+        return; // Modes don't hold root back.
+    }
+    let withdrawn = f.store.withdraw(SOURCE, "My Sans");
+    let removed = f.store.remove_family(SOURCE, "My Sans");
+    set_mode(0o755);
+    assert!(matches!(withdrawn, Err(Error::Io { .. })) && matches!(removed, Err(Error::Io { .. })));
+    f.assert_holds(&family, &[]);
+    assert!(copies.iter().all(|c| c.is_file()));
+    assert_eq!(stand_in::fonts(), registered(&copies));
+    assert_eq!(f.store.available_files(SOURCE, "My Sans"), copies);
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!copies.iter().any(|c| c.exists()));
+    assert_eq!(stand_in::fonts(), registered(&[]));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_build_that_cant_be_read_stops_a_removal() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let old_bytes = font("My Sans", "Regular", 500);
+    let old = f.install(&[&old_bytes]);
+    let newer = font("My Sans", "Regular", 600);
+    let new = f.install(&[&newer]);
+    let left = f.folder(&new).join(&old.files[0].name);
+    std::fs::write(&left, old_bytes).unwrap();
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&left).is_ok() {
+        return; // Modes don't hold root back.
+    }
+    assert!(matches!(f.store.remove_family(SOURCE, "My Sans"), Err(Error::Io { .. })));
+    // An update leaves it for later.
+    assert_eq!(f.install(&[&newer]), new);
+    f.assert_holds(&new, &[&old.files[0].name]);
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert!(!f.folder(&new).exists());
+}
+
+#[test]
+fn an_earlier_build_in_use_gives_way_to_the_installed_one() {
+    let f = Fixture::new();
+    // Each build is the installed one once, so one of the two sorts after the other.
+    for (first, second) in [(500, 600), (600, 500)] {
+        let old = f.install(&[&font("My Sans", "Regular", first)]);
+        let new = f.store.install_own_with(APP, &[&font("My Sans", "Regular", second)], &in_use).unwrap();
+        f.assert_holds(&new, &[&old.files[0].name]);
+        let face = f.catalog.by_postscript_name("MySans-Regular").unwrap();
+        assert_eq!(face.path, Some(f.folder(&new).join(&new.files[0].name)));
+        f.store.remove_family(SOURCE, "My Sans").unwrap();
+    }
 }
 
 #[test]

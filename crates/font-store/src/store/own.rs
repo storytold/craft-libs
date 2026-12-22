@@ -11,7 +11,8 @@
 //!
 //! A crash between the steps, or a file another program keeps Windows from moving, leaves a file
 //! the manifest doesn't list. The family's next install or removal takes it out: its name holds
-//! the start of its own sha256, which tells it from a file someone else put in the folder.
+//! the start of its own sha256, which tells it from a file someone else put in the folder. Until
+//! then the font catalog prefers the build the manifest lists.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -112,6 +113,11 @@ pub enum OwnInstallError {
     /// Reading or writing the store failed; the build installed before stays.
     #[error(transparent)]
     Store(#[from] Error),
+    /// The store has the new build, but the family's copies in the OS user font folder couldn't be
+    /// updated: the earlier copies stay, and [`FontStore::pending_files`] lists the new files.
+    /// Installing the build again, or [`FontStore::make_available`], tries again.
+    #[error("the family is installed, but its copies for other programs weren't updated: {0}")]
+    Copies(#[source] Error),
 }
 
 /// The source ID of the families `app` makes: `own:<app>`, for [`FontStore::installed_family`],
@@ -197,8 +203,9 @@ pub(super) fn same_face(a: &str, b: &str) -> bool {
 }
 
 /// Whether the file at `path` is one [`FontStore::install_own_family`] wrote and nothing changed
-/// since: its name holds the start of its own sha256.
-fn is_own_file(path: &Path) -> bool {
+/// since: its name holds the start of its own sha256. An error when its name has a hash and it
+/// can't be read.
+fn is_own_file(path: &Path) -> std::io::Result<bool> {
     let hash = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -206,23 +213,30 @@ fn is_own_file(path: &Path) -> bool {
         .and_then(|n| n.rsplit_once('-'))
         .map(|(_, hash)| hash)
         .filter(|h| h.len() == NAME_HASH && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    hash.is_some_and(|hash| regular_file_sha256(path).is_some_and(|sha| sha.starts_with(hash)))
+    let Some(hash) = hash else { return Ok(false) };
+    Ok(regular_file_sha256(path)?.is_some_and(|sha| sha.starts_with(hash)))
 }
 
-/// The sha256 of the regular file at `path`; `None` for a link, a file larger than an install
-/// allows, or one that can't be read.
-fn regular_file_sha256(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+/// The sha256 of the regular file at `path`; `None` for a link, or a file larger than an install
+/// allows.
+fn regular_file_sha256(path: &Path) -> std::io::Result<Option<String>> {
+    let meta = std::fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return None;
+        return Ok(None);
     }
-    std::fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
+    std::fs::read(path).map(|bytes| Some(sha256_hex(&bytes)))
 }
 
-/// The names of the files in `folder` that aren't in `keep` and are of builds before it: the ones
-/// `before` lists, and the ones an update left there ([`is_own_file`]). None in a folder that isn't
-/// there.
-pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OsString>> {
+/// A file [`old_files`] found.
+pub(super) struct OldFile {
+    pub(super) name: OsString,
+    /// Why the file couldn't be read, so that nothing tells whether it is the store's.
+    pub(super) checked: std::io::Result<()>,
+}
+
+/// The files in `folder` that aren't in `keep` and are of builds before it: the ones `before`
+/// lists, and the ones an update left there ([`is_own_file`]). None in a folder that isn't there.
+pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[InstalledFile]) -> std::io::Result<Vec<OldFile>> {
     // Where names that differ in case are one file, the listed file can show either.
     let same_file = |a: &OsString, b: &str| file_id(&folder.join(a)).is_some_and(|id| Some(id) == file_id(&folder.join(b)));
     let is = |name: &OsString, f: &InstalledFile| name == f.name.as_str() || (name.eq_ignore_ascii_case(&f.name) && same_file(name, &f.name));
@@ -232,7 +246,14 @@ pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[Install
         entries => entries?,
     };
     let files = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.file_name());
-    Ok(files.filter(|n| !listed(keep, n) && (listed(before, n) || is_own_file(&folder.join(n)))).collect())
+    let old = files.filter(|n| !listed(keep, n)).filter_map(|name| {
+        let own = if listed(before, &name) { Ok(true) } else { is_own_file(&folder.join(&name)) };
+        match own {
+            Ok(own) => own.then_some(OldFile { name, checked: Ok(()) }),
+            Err(e) => Some(OldFile { name, checked: Err(e) }),
+        }
+    });
+    Ok(old.collect())
 }
 
 impl FontStore {
@@ -254,8 +275,8 @@ impl FontStore {
     ///
     /// No network is involved. The user's update also replaces copies in the OS user font folder.
     /// If those copies can't be updated, or an agent installs the build, the store keeps the new
-    /// build, the earlier copies stay, and [`FontStore::pending_files`] lists the new files.
-    /// This call blocks, so call it off the UI thread.
+    /// build, the earlier copies stay, and [`FontStore::pending_files`] lists the new files. The
+    /// first gives [`OwnInstallError::Copies`]. This call blocks, so call it off the UI thread.
     pub fn install_own_family(&self, app: &str, files: &[&[u8]]) -> Result<InstalledFamily, OwnInstallError> {
         self.install_own_with(app, files, &|from, to| std::fs::rename(from, to))
     }
@@ -284,7 +305,7 @@ impl FontStore {
                 ..InstalledFamily::empty()
             };
             let wanted: Vec<&OwnFile<'_>> =
-                files.iter().filter(|f| regular_file_sha256(&folder.join(&f.entry.name)).as_ref() != Some(&f.entry.sha256)).collect();
+                files.iter().filter(|f| regular_file_sha256(&folder.join(&f.entry.name)).ok().flatten().as_ref() != Some(&f.entry.sha256)).collect();
             // A listed file that changed is repaired; any other file there, or a folder, isn't the
             // store's.
             let listed = |name: &str| before.as_ref().is_some_and(|b| b.files.iter().any(|f| f.name == name));
@@ -316,14 +337,14 @@ impl FontStore {
             if !old.is_empty()
                 && let Ok(stage) = Stage::new(&self.dir)
             {
-                for name in &old {
+                for OldFile { name, .. } in old.iter().filter(|f| f.checked.is_ok()) {
                     let _ = rename(&folder.join(name), &staged_out(&stage, name));
                 }
             }
             entry
         };
         self.rescan();
-        self.reshare(&source, &family);
+        self.reshare(&source, &family).map_err(OwnInstallError::Copies)?;
         Ok(entry)
     }
 }

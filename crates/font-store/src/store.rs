@@ -470,7 +470,7 @@ impl FontStore {
         let wanted: Vec<&FontFile> = files.iter().copied().filter(|f| !have(f) || !folder.join(f.file_name()).is_file()).collect();
         let license_missing = family.license_file_name().is_some_and(|name| !folder.join(name).is_file());
         if wanted.is_empty() && !license_missing {
-            self.reshare(&family.source, &family.family);
+            let _ = self.reshare(&family.source, &family.family);
             return installed.ok_or_else(|| Error::NotInstalled(family.family.clone()));
         }
         self.require_network()?;
@@ -526,7 +526,8 @@ impl FontStore {
         drop(stage);
         self.rescan();
         if result.is_ok() {
-            self.reshare(&family.source, &family.family);
+            // Copies that can't be brought up to date show in `pending_files`.
+            let _ = self.reshare(&family.source, &family.family);
         }
         result
     }
@@ -765,8 +766,13 @@ impl FontStore {
         if own::is_own_source(source) {
             // Earlier builds of an app's styles go too, whose files have other names.
             let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
-            let old = own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))?;
-            moving.extend(old.iter().filter(|n| n.to_str().is_some_and(earlier)).map(|n| taking(n)));
+            for old in own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))? {
+                if old.name.to_str().is_some_and(earlier) {
+                    // One that can't be read, and so not checked, would stay behind.
+                    old.checked.map_err(io(format!("removing {}", folder.join(&old.name).display())))?;
+                    moving.push(taking(&old.name));
+                }
+            }
         }
         if last {
             // The licence goes with the last style. Files the store didn't install stay, and

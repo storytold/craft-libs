@@ -5,11 +5,15 @@
 //! is in place. Copies go to a dot-file (`.craft-<name>.part`, which neither fontconfig nor macOS
 //! reads) and are renamed into place. The next call that changes the ledger settles every
 //! `adding` entry: the temporary file goes; a file that has the new sha256 (or, for a
-//! replacement, the old one) stays listed as `active`; any other is dropped from the ledger and
-//! left alone. A copy being deleted is first renamed to `.craft-<name>.removing` and checked
-//! there, so a file changed at the last moment goes back; one a crash leaves there goes back at
-//! the next change. A withdrawal deletes files first and rewrites the ledger after, so a crash in
-//! between leaves entries whose files are gone, which the next withdrawal drops.
+//! replacement, the old one) stays listed, as `active` where the OS has it registered or needs no
+//! registration; any other is dropped from the ledger and left alone. A copy being deleted or
+//! replaced is first kept as `.craft-<name>.removing` and checked there, so a file changed at the
+//! last moment goes back; one a crash leaves there goes back at the next change.
+//!
+//! An update deletes nothing before every new copy is in place, registered and listed as `active`:
+//! when a step before that fails, the new copies go and the earlier ones are what they were. A
+//! withdrawal moves the copies aside, saves them as `adding`, deletes them, then takes them out of
+//! the ledger. A failure, or a crash, puts back the ones not deleted yet.
 //!
 //! On Windows each copy is also a per-user font value in the registry, which the ledger names
 //! (listed before the copy is made, like the copy), loaded into the running session with
@@ -31,10 +35,15 @@ use std::time::SystemTime;
 use craft_font_catalog::{Catalog, FaceInfo, FontEnv, Os, Source, read_faces};
 use serde::{Deserialize, Serialize};
 
-use super::{Caller, Error, FontStore, InstalledFamily, io};
+use super::{Caller, Error, FontStore, InstalledFamily, InstalledFile, io};
 use crate::Conflict;
 use crate::source::{safe_dir, safe_file_name};
 use crate::verify::VerifyError;
+
+mod registry;
+use registry::Registry;
+#[cfg(test)]
+pub(super) use registry::stand_in;
 
 const LEDGER: &str = "os-fonts.json";
 const LEDGER_VERSION: u32 = 1;
@@ -57,7 +66,7 @@ pub struct OsFontFolder {
     layout: OsFontLayout,
     fc_cache: bool,
     /// Windows: each copy is a per-user font value in the registry and loaded into the session.
-    registry: bool,
+    registry: Option<Registry>,
 }
 
 impl OsFontFolder {
@@ -77,7 +86,7 @@ impl OsFontFolder {
     /// - Haiku and the web: not offered.
     pub fn for_env(env: &FontEnv) -> Result<Self, String> {
         let folder = Self::for_env_with(env, &|k| std::env::var_os(k).filter(|v| !v.is_empty()))?;
-        if folder.registry {
+        if folder.registry.is_some() {
             craft_font_os_windows::check_supported()?;
         }
         Ok(folder)
@@ -92,7 +101,7 @@ impl OsFontFolder {
                     return Err("a sandboxed app (such as the Mac App Store build) can't add fonts to ~/Library/Fonts".into());
                 }
                 let home = env.home.as_ref().ok_or(NO_HOME)?;
-                Ok(Self { dir: home.join("Library/Fonts"), layout: OsFontLayout::Flat, fc_cache: false, registry: false })
+                Ok(Self { dir: home.join("Library/Fonts"), layout: OsFontLayout::Flat, fc_cache: false, registry: None })
             }
             Os::Unix => {
                 if var("SNAP").is_some() {
@@ -109,7 +118,7 @@ impl OsFontFolder {
                 } else {
                     (env.xdg_data_home.clone().filter(absolute).or(local_share).ok_or(NO_HOME)?, true)
                 };
-                Ok(Self { dir: data.join("fonts/Craft"), layout: OsFontLayout::Folders, fc_cache, registry: false })
+                Ok(Self { dir: data.join("fonts/Craft"), layout: OsFontLayout::Folders, fc_cache, registry: None })
             }
             Os::Windows => {
                 let local = env
@@ -119,7 +128,7 @@ impl OsFontFolder {
                     .filter(|p| p.is_absolute())
                     .ok_or("there is no local app data folder")?;
                 let dir = local.join("Microsoft").join("Windows").join("Fonts").join("Craft");
-                Ok(Self { dir, layout: OsFontLayout::Folders, fc_cache: false, registry: true })
+                Ok(Self { dir, layout: OsFontLayout::Folders, fc_cache: false, registry: Some(Registry::Windows) })
             }
             Os::Haiku | Os::None => Err("this system has no user font folder the store can add to".into()),
         }
@@ -128,7 +137,14 @@ impl OsFontFolder {
     /// A folder of `layout` at `dir`, with no font cache refresh: tests, and setups the platform
     /// rules don't cover.
     pub fn at(dir: impl Into<PathBuf>, layout: OsFontLayout) -> Self {
-        Self { dir: dir.into(), layout, fc_cache: false, registry: false }
+        Self { dir: dir.into(), layout, fc_cache: false, registry: None }
+    }
+
+    /// [`OsFontFolder::at`] laid out as on Windows, with the current test's font values and loaded
+    /// fonts ([`stand_in`]).
+    #[cfg(test)]
+    pub(crate) fn like_windows(dir: impl Into<PathBuf>) -> Self {
+        Self { registry: Some(Registry::StandIn), ..Self::at(dir, OsFontLayout::Folders) }
     }
 
     /// The folder.
@@ -177,9 +193,7 @@ impl OsFontFolder {
     /// The registry value name of the store file `file` with these faces, on Windows:
     /// `<full names joined by " & "> (TrueType)`, or `(OpenType)` for CFF outlines.
     fn registry_name(&self, path: &Path, file: &str, faces: &[FaceInfo]) -> Option<String> {
-        if !self.registry {
-            return None;
-        }
+        self.registry?;
         let mut names: Vec<&str> = faces.iter().filter_map(|f| f.full_name.as_deref()).collect();
         names.dedup();
         let stem = Path::new(file).file_stem().map_or(file.into(), |s| s.to_string_lossy());
@@ -195,7 +209,7 @@ impl OsFontFolder {
         planned
             .iter()
             .filter_map(|p| {
-                let held = craft_font_os_windows::registered(p.registry.as_deref()?)?;
+                let held = self.registry?.registered(p.registry.as_deref()?)?;
                 (!is_ours(&held, &p.path, earlier)).then_some(Conflict { postscript: None, path: held })
             })
             .collect()
@@ -203,37 +217,60 @@ impl OsFontFolder {
 
     /// Lists a copy in the registry and loads it into the session, where the OS needs that.
     fn register(&self, f: &LedgerFile) -> Result<(), Error> {
-        match &f.registry {
-            Some(name) => craft_font_os_windows::register(name, &f.path).map_err(io(format!("registering {} with Windows", f.path.display()))),
+        match self.registry.zip(f.registry.as_deref()) {
+            Some((registry, name)) => registry.register(name, &f.path).map_err(io(format!("registering {} with Windows", f.path.display()))),
             None => Ok(()),
         }
     }
 
-    /// Whether the copy's registry value names the copy: an update gives the value to the new build.
+    /// The file the copy's registry value names: another one once an update gave the value to a
+    /// new build.
+    fn registered(&self, f: &LedgerFile) -> Option<PathBuf> {
+        self.registry?.registered(f.registry.as_deref()?)
+    }
+
+    /// Whether the copy's registry value names the copy.
     fn lists(&self, f: &LedgerFile) -> bool {
-        f.registry.as_deref().and_then(craft_font_os_windows::registered).is_some_and(|held| same_path(&held, &f.path))
+        self.registered(f).is_some_and(|held| same_path(&held, &f.path))
+    }
+
+    /// Registers and loads the copies again that were `listed` before a change that failed, except
+    /// one another program changed or whose value it took.
+    fn list_again<'a>(&self, listed: impl IntoIterator<Item = &'a LedgerFile>) {
+        for f in listed {
+            // A value whose file is gone is one the failed change left.
+            let free = self.registered(f).is_none_or(|held| same_path(&held, &f.path) || !held.exists());
+            if free
+                && file_sha256(&f.path).as_ref() == Some(&f.sha256)
+                && let Err(e) = self.register(f)
+            {
+                log::warn!("{} is in place, but isn't loaded: {e}", f.path.display());
+            }
+        }
     }
 
     /// Undoes [`OsFontFolder::register`] for a copy about to be deleted.
     fn unregister(&self, f: &LedgerFile) -> Result<(), Error> {
-        match &f.registry {
-            Some(name) => craft_font_os_windows::unregister(name, &f.path).map_err(io(format!("unregistering {} from Windows", f.path.display()))),
+        match self.registry.zip(f.registry.as_deref()) {
+            Some((registry, name)) => registry.unregister(name, &f.path).map_err(io(format!("unregistering {} from Windows", f.path.display()))),
             None => Ok(()),
         }
     }
 
     /// Unloads the file at `path` from the session before it is replaced, where the OS locks it.
     fn unload(&self, path: &Path) {
-        if self.registry && path.exists() {
-            craft_font_os_windows::unload(path);
+        if let Some(registry) = self.registry
+            && path.exists()
+        {
+            registry.unload(path);
         }
     }
 
     /// Tells fontconfig, or the windows of a Windows session, off the calling thread. It isn't
     /// needed for correctness: fontconfig notices changed folders by their mtime.
     fn refresh(&self) {
-        if self.registry {
-            let _ = std::thread::Builder::new().name("font-change".into()).spawn(craft_font_os_windows::broadcast_font_change);
+        if let Some(registry) = self.registry {
+            registry.announce();
         }
         if !self.fc_cache {
             return;
@@ -353,7 +390,7 @@ impl LedgerFamily {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Ledger {
     version: u32,
     families: Vec<LedgerFamily>,
@@ -379,23 +416,58 @@ impl Ledger {
                     return std::fs::metadata(&f.path).is_ok();
                 }
                 if f.state == State::Active {
+                    if owned {
+                        drop_replaced(f);
+                    }
                     return true;
                 }
                 if !owned {
                     return false;
                 }
                 let _ = std::fs::remove_file(aside(&f.path, "part"));
+                // An update that stopped: the copy it replaced goes back.
+                let replaced = aside(&f.path, "removing");
+                if f.replacing.is_some() && file_sha256(&replaced) == f.replacing {
+                    let _ = std::fs::rename(&replaced, &f.path);
+                }
                 match file_sha256(&f.path) {
                     Some(sha) if sha == f.sha256 => {}
                     Some(sha) if f.replacing.as_ref() == Some(&sha) => f.sha256 = sha,
                     _ => return false,
                 }
-                f.state = State::Active;
-                f.replacing = None;
+                // One the OS doesn't list yet waits for the next make-available, which registers it.
+                if folder.registry.is_none() || f.registry.is_none() || folder.lists(f) {
+                    f.state = State::Active;
+                }
+                drop_replaced(f);
                 true
             });
         }
         self.families.retain(|f| !f.files.is_empty());
+    }
+
+    /// The ledger after an update of `family` that failed: as before it, with the new copies
+    /// `left` in place, which couldn't be deleted.
+    fn with_left(mut self, family: &InstalledFamily, left: Vec<LedgerFile>) -> Self {
+        if left.is_empty() {
+            return self;
+        }
+        match self.families.iter_mut().find(|f| f.is(&family.source, &family.family)) {
+            Some(entry) => {
+                entry.files.retain(|f| !left.iter().any(|l| l.path == f.path));
+                entry.files.extend(left);
+            }
+            None => {
+                self.families.push(LedgerFamily {
+                    family: family.family.clone(),
+                    source: family.source.clone(),
+                    dir: family.dir.clone(),
+                    files: left,
+                });
+                self.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
+            }
+        }
+        self
     }
 }
 
@@ -417,6 +489,15 @@ fn restore_removing(path: &Path) {
     let removing = aside(path, "removing");
     if std::fs::symlink_metadata(path).is_err() && removing.is_file() {
         let _ = std::fs::rename(&removing, path);
+    }
+}
+
+/// Deletes the earlier copy an update kept aside, once the listed copy is in place.
+fn drop_replaced(f: &mut LedgerFile) {
+    let Some(replaced_sha) = f.replacing.take() else { return };
+    let replaced = aside(&f.path, "removing");
+    if file_sha256(&replaced) == Some(replaced_sha) && file_sha256(&f.path).as_ref() == Some(&f.sha256) {
+        let _ = std::fs::remove_file(replaced);
     }
 }
 
@@ -525,18 +606,17 @@ impl FontStore {
 
     /// The store files of an available family that have no copy in the OS folder yet, by their
     /// names in its folder: styles installed since (an agent's install doesn't copy them), or
-    /// files whose copy is older than the store's, or whose copy or identical system file is gone
-    /// (the user deleted it, say). Empty for a family that isn't available.
+    /// files whose copy is older than the store's, whose copy didn't get as far as being
+    /// registered, or whose copy or identical system file is gone (the user deleted it, say). Empty
+    /// for a family that isn't available.
     pub fn pending_files(&self, source: &str, name: &str) -> Vec<String> {
         let Some(ledger) = self.cached_ledger() else { return Vec::new() };
         let Some(listed) = ledger.family(source, name) else { return Vec::new() };
         let Some(family) = self.installed_family(source, name) else { return Vec::new() };
-        family
-            .files
-            .iter()
-            .filter(|f| !listed.files.iter().any(|x| x.store_file == f.name && x.sha256 == f.sha256 && std::fs::metadata(&x.path).is_ok()))
-            .map(|f| f.name.clone())
-            .collect()
+        let copied = |f: &InstalledFile, x: &LedgerFile| {
+            x.state == State::Active && x.store_file == f.name && x.sha256 == f.sha256 && std::fs::metadata(&x.path).is_ok()
+        };
+        family.files.iter().filter(|f| !listed.files.iter().any(|x| copied(f, x))).map(|f| f.name.clone()).collect()
     }
 
     /// Makes the installed family available to all apps, from the user's own action: copies its
@@ -548,7 +628,9 @@ impl FontStore {
     /// a file the store didn't add sits where a copy would go. A system file identical to the
     /// store's is no conflict: it isn't copied, and the ledger notes it. [`Error::NotAllowed`]
     /// for an agent, [`Error::Unsupported`] where [`FontStore::available_to_all_supported`] is
-    /// false, [`Error::Ledger`] when the ledger can't be used.
+    /// false, [`Error::Ledger`] when the ledger can't be used. When a copy can't be made or
+    /// registered, the copies made before the call stay as they were, and for a family that has
+    /// some the new files are in [`FontStore::pending_files`].
     ///
     /// It blocks (hashing, copying, a catalog rescan): call it off the UI thread. Running apps see
     /// the fonts at once or after a restart, depending on the app.
@@ -578,12 +660,13 @@ impl FontStore {
     }
 
     /// After the user's install: copies new styles of an available family and brings its copies
-    /// up to date. A failure leaves the earlier copies listed and the new files in
+    /// up to date. A failure leaves the earlier copies in place and the new files in
     /// [`FontStore::pending_files`], as an agent's install does.
-    pub(super) fn reshare(&self, source: &str, name: &str) {
+    pub(super) fn reshare(&self, source: &str, name: &str) -> Result<(), Error> {
         if self.caller == Caller::User && self.is_available(source, name) {
-            let _ = self.share(source, name);
+            self.share(source, name)?;
         }
+        Ok(())
     }
 
     /// The names in the store of the family's files the ledger lists.
@@ -622,10 +705,11 @@ impl FontStore {
 
     fn share(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()))?;
-        let (copies, registered) = {
+        let copies = {
             let _lock = self.lock()?;
             let mut ledger = self.read_ledger()?;
             ledger.settle(folder);
+            let before = ledger.clone();
             let family = self.installed_family(source, name).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
             let planned = self.plan(folder, &family)?;
             let earlier: Vec<LedgerFile> = ledger.family(source, name).map(|f| f.files.clone()).unwrap_or_default();
@@ -705,6 +789,11 @@ impl FontStore {
                 conflicts.dedup();
                 return Err(Error::Conflict(conflicts));
             }
+            let new: Vec<LedgerFile> = files.iter().filter(|f| f.mechanism == Mechanism::Copy).cloned().collect();
+            // What is registered now: the earlier copies, and ones the ledger lost.
+            let lost = new.iter().filter(|n| !earlier.iter().any(|e| e.path == n.path));
+            let listed: Vec<LedgerFile> =
+                earlier.iter().filter(|e| e.mechanism == Mechanism::Copy).chain(lost).filter(|f| folder.lists(f)).cloned().collect();
             // Copies of files the store no longer has stay listed until they are deleted below.
             let stale: Vec<LedgerFile> =
                 earlier.into_iter().filter(|e| e.mechanism == Mechanism::Copy && !files.iter().any(|f| f.path == e.path)).collect();
@@ -715,30 +804,51 @@ impl FontStore {
             ledger.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
             self.write_ledger(&ledger)?;
 
-            if let Err(e) = to_copy.into_iter().try_for_each(|(p, found)| copy_in(folder, p, found.as_deref())) {
-                ledger.settle(folder);
-                let _ = self.write_ledger(&ledger);
+            let mut made: Vec<&LedgerFile> = Vec::new();
+            let copied = to_copy.into_iter().try_for_each(|(p, found)| {
+                copy_in(folder, p, found.as_deref())?;
+                made.extend(new.iter().find(|f| f.path == p.path));
+                Ok(())
+            });
+            // The earlier copies stay until every new one is registered and the ledger is saved.
+            // A new build in the same file whose name changed gets another value.
+            let mut renamed = listed.iter().filter(|l| new.iter().any(|f| f.path == l.path && f.registry != l.registry));
+            let registered =
+                copied.and_then(|()| renamed.try_for_each(|l| folder.unregister(l))).and_then(|()| new.iter().try_for_each(|f| folder.register(f)));
+            let done = registered.and_then(|()| {
+                // `replacing` stays, to tell the earlier copy kept aside if deleting it fails.
+                for f in ledger.families.iter_mut().filter(|f| f.is(source, name)).flat_map(|f| &mut f.files) {
+                    f.state = State::Active;
+                }
+                self.write_ledger(&ledger)
+            });
+            if let Err(e) = done {
+                let left = take_back(folder, &new, &made, &listed);
+                let _ = self.write_ledger(&before.with_left(&family, left));
                 return Err(e);
             }
-            let registered = register_all(folder, &ledger, source, name, &stale);
-            if let Some(entry) = ledger.families.iter_mut().find(|f| f.is(source, name)) {
-                for f in &mut entry.files {
-                    f.state = State::Active;
-                    f.replacing = None;
-                }
-                let dir = entry.dir.clone();
-                // A stale copy leaves the ledger once deleted, or once changed and so not ours.
-                entry.files.retain(|f| !stale.iter().any(|s| s.path == f.path) || remove_if_unchanged(folder, &dir, f).is_err());
+            for f in &made {
+                let _ = std::fs::remove_file(aside(&f.path, "removing"));
             }
-            ledger.families.retain(|f| !f.files.is_empty());
-            self.write_ledger(&ledger)?;
-            prune_dirs(folder, stale.iter().map(|s| s.path.as_path()));
-            let copies = ledger.family(source, name).map(|f| f.copies().map(|x| x.path.clone()).collect()).unwrap_or_default();
-            (copies, registered)
+            if !stale.is_empty() {
+                if let Some(entry) = ledger.families.iter_mut().find(|f| f.is(source, name)) {
+                    let dir = entry.dir.clone();
+                    // A stale copy leaves the ledger once deleted, or once changed and so not ours.
+                    entry.files.retain(|f| !stale.iter().any(|s| s.path == f.path) || remove_if_unchanged(folder, &dir, f).is_err());
+                }
+                ledger.families.retain(|f| !f.files.is_empty());
+                // The new copies are in place. When this isn't saved, the ledger also lists copies
+                // that are gone, and the next change drops them.
+                if let Err(e) = self.write_ledger(&ledger) {
+                    log::warn!("{e}");
+                }
+                prune_dirs(folder, stale.iter().map(|s| s.path.as_path()));
+            }
+            ledger.family(source, name).map(|f| f.copies().map(|x| x.path.clone()).collect()).unwrap_or_default()
         };
         folder.refresh();
         self.rescan();
-        registered.map(|()| copies)
+        Ok(copies)
     }
 
     /// The family's files, checked against the manifest, with their PostScript names: the
@@ -810,21 +920,43 @@ impl FontStore {
     fn unshare_locked(&self, folder: &OsFontFolder, source: &str, name: &str, only: Option<&[String]>) -> Result<Vec<PathBuf>, Error> {
         let mut ledger = self.read_ledger()?;
         ledger.settle(folder);
-        let mut kept = Vec::new();
-        let mut removed = Vec::new();
+        let before = ledger.clone();
+        let mut taken = Withdrawal::default();
+        let going = |f: &LedgerFile| only.is_none_or(|o| o.contains(&f.store_file));
         if let Some(entry) = ledger.families.iter_mut().find(|f| f.is(source, name)) {
-            let going = |f: &LedgerFile| only.is_none_or(|o| o.contains(&f.store_file));
-            let copies: Vec<LedgerFile> = entry.files.iter().filter(|f| going(f) && f.mechanism == Mechanism::Copy).cloned().collect();
-            let gone = withdraw_copies(folder, &entry.dir, &copies)?;
-            for (f, gone) in copies.into_iter().zip(gone) {
-                if gone { &mut removed } else { &mut kept }.push(f.path);
+            taken = Withdrawal::take(folder, &entry.dir, entry.copies().filter(|f| going(f)).cloned().collect())?;
+            for f in entry.files.iter_mut().filter(|f| f.mechanism == Mechanism::Copy && going(f)) {
+                f.state = State::Adding;
             }
-            entry.files.retain(|f| !going(f));
+        }
+        // Nothing is deleted before the ledger could be saved. As `adding` entries, the copies a
+        // crash leaves aside go back at the next change, and the deleted ones leave the ledger.
+        if let Err(e) = self.write_ledger(&ledger) {
+            taken.put_back(folder);
+            return Err(e);
+        }
+        if let Err(e) = taken.gone.iter().try_for_each(delete_aside) {
+            taken.put_back(folder);
+            let mut ledger = before;
+            let absent = |path: &Path| std::fs::symlink_metadata(path).is_err();
+            let deleted = |f: &LedgerFile| taken.gone.iter().any(|g| g.path == f.path) && absent(&f.path) && absent(&aside(&f.path, "removing"));
+            for f in ledger.families.iter_mut().filter(|f| f.is(source, name)) {
+                f.files.retain(|f| !deleted(f));
+            }
+            ledger.families.retain(|f| !f.files.is_empty());
+            let _ = self.write_ledger(&ledger);
+            return Err(e);
+        }
+        for f in ledger.families.iter_mut().filter(|f| f.is(source, name)) {
+            f.files.retain(|f| !going(f));
         }
         ledger.families.retain(|f| !f.files.is_empty());
-        self.write_ledger(&ledger)?;
-        prune_dirs(folder, removed.iter().map(PathBuf::as_path));
-        Ok(kept)
+        // The copies are gone. When this isn't saved, the next change drops their entries.
+        if let Err(e) = self.write_ledger(&ledger) {
+            log::warn!("{e}");
+        }
+        prune_dirs(folder, taken.gone.iter().map(|f| f.path.as_path()));
+        Ok(taken.kept.into_iter().map(|f| f.path).collect())
     }
 
     /// The ledger; empty when there is none. One that can't be read, can't be parsed (an unknown
@@ -923,12 +1055,26 @@ fn publish(part: &Path, p: &Planned, found: Option<&str>) -> Result<(), Error> {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && absent() => {}
             Err(_) => return Err(conflict()),
         }
-    } else if found.is_none() || file_sha256(&p.path).as_deref() != found {
-        return Err(conflict());
+    } else {
+        // The earlier copy stays beside the new one until the update is through.
+        let replaced = aside(&p.path, "removing");
+        let _ = std::fs::remove_file(&replaced);
+        std::fs::hard_link(&p.path, &replaced)
+            .or_else(|_| std::fs::copy(&p.path, &replaced).map(|_| ()))
+            .map_err(io(format!("replacing {}", p.path.display())))?;
+        if found.is_none() || file_sha256(&replaced).as_deref() != found {
+            let _ = std::fs::remove_file(&replaced);
+            return Err(conflict());
+        }
     }
     // Over the earlier copy, or without hard links, a file another app writes between the check
     // above and this rename is replaced: std has no rename that refuses to replace.
-    std::fs::rename(part, &p.path).map_err(io(format!("copying {} to {}", p.store_file, p.path.display())))
+    std::fs::rename(part, &p.path).map_err(|e| {
+        if found.is_some() {
+            let _ = std::fs::remove_file(aside(&p.path, "removing"));
+        }
+        io(format!("copying {} to {}", p.store_file, p.path.display()))(e)
+    })
 }
 
 /// Deletes a listed copy of the family in store folder `dir` when it is the store's and
@@ -972,47 +1118,84 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
     }
 }
 
-/// Deletes the family's `copies`, each as [`remove_if_unchanged`] does, and returns for each
-/// whether it is gone. They go together: while one is in use and can't be moved, all of them stay,
-/// listed and loaded as they were, but for one another program changed or whose value it took.
-fn withdraw_copies(folder: &OsFontFolder, dir: &str, copies: &[LedgerFile]) -> Result<Vec<bool>, Error> {
-    let listed: Vec<bool> = copies.iter().map(|f| folder.owns(dir, f) && folder.lists(f)).collect();
-    // One that can't be read can't be checked, or loaded again, so none is unloaded.
-    for (f, _) in copies.iter().zip(&listed).filter(|(_, listed)| **listed) {
-        if let Err(e) = File::open(&f.path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(io(format!("removing {}", f.path.display()))(e));
-        }
-    }
-    let mut gone = Vec::with_capacity(copies.len());
-    let taken = copies.iter().try_for_each(|f| {
-        gone.push(take_aside(folder, dir, f)?);
-        Ok(())
-    });
-    let deleted = taken.and_then(|()| copies.iter().zip(&gone).filter(|(_, gone)| **gone).try_for_each(|(f, _)| delete_aside(f)));
-    let Err(e) = deleted else { return Ok(gone) };
-    for (f, listed) in copies.iter().zip(listed) {
-        if folder.owns(dir, f) {
-            restore_removing(&f.path);
-        }
-        let free = || f.registry.as_deref().is_some_and(|name| craft_font_os_windows::registered(name).is_none());
-        if listed
-            && file_sha256(&f.path).as_ref() == Some(&f.sha256)
-            && free()
-            && let Err(e) = folder.register(f)
-        {
-            log::warn!("{} is still in use, but isn't loaded: {e}", f.path.display());
-        }
-    }
-    Err(e)
+/// Copies moved aside by [`take_aside`], for [`delete_aside`] or to go back.
+#[derive(Default)]
+struct Withdrawal {
+    /// Out of their places, or gone before.
+    gone: Vec<LedgerFile>,
+    /// Left in place: changed, or not the store's.
+    kept: Vec<LedgerFile>,
+    /// All that are the store's, and those of them that were registered.
+    owned: Vec<LedgerFile>,
+    listed: Vec<LedgerFile>,
 }
 
-/// Registers the family's copies, except the `stale` ones about to go, where the OS needs that.
-/// Registering again is harmless: it updates the value, and withdrawal unloads every load.
-fn register_all(folder: &OsFontFolder, ledger: &Ledger, source: &str, name: &str, stale: &[LedgerFile]) -> Result<(), Error> {
-    let Some(family) = ledger.family(source, name) else { return Ok(()) };
-    family.copies().filter(|f| !stale.iter().any(|s| s.path == f.path)).try_for_each(|f| folder.register(f))
+impl Withdrawal {
+    /// Moves the family's `copies` aside. They go together: while one is in use and can't be
+    /// moved, all of them stay, listed and loaded as they were, but for one another program
+    /// changed or whose value it took.
+    fn take(folder: &OsFontFolder, dir: &str, copies: Vec<LedgerFile>) -> Result<Self, Error> {
+        let owned: Vec<LedgerFile> = copies.iter().filter(|f| folder.owns(dir, f)).cloned().collect();
+        let listed: Vec<LedgerFile> = owned.iter().filter(|f| folder.lists(f)).cloned().collect();
+        // One that can't be read can't be checked, or loaded again, so none is unloaded.
+        for f in &listed {
+            if let Err(e) = File::open(&f.path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(io(format!("removing {}", f.path.display()))(e));
+            }
+        }
+        let mut taken = Self { gone: Vec::new(), kept: Vec::new(), owned, listed };
+        for f in copies {
+            match take_aside(folder, dir, &f) {
+                Ok(true) => taken.gone.push(f),
+                Ok(false) => taken.kept.push(f),
+                Err(e) => {
+                    taken.put_back(folder);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Puts back the copies not deleted yet, registered and loaded as they were.
+    fn put_back(&self, folder: &OsFontFolder) {
+        for f in &self.owned {
+            restore_removing(&f.path);
+        }
+        folder.list_again(&self.listed);
+    }
+}
+
+/// Undoes an update of a family to the copies `new` that failed after it made the copies `made`:
+/// the earlier copies are in their places, and those `listed` before are registered and loaded.
+/// Returns the new copies that couldn't be taken out, to be listed as `adding`.
+fn take_back(folder: &OsFontFolder, new: &[LedgerFile], made: &[&LedgerFile], listed: &[LedgerFile]) -> Vec<LedgerFile> {
+    for f in new.iter().filter(|f| !listed.iter().any(|l| l.path == f.path && l.registry == f.registry)) {
+        let _ = folder.unregister(f);
+    }
+    let mut left = Vec::new();
+    for f in made {
+        folder.unload(&f.path);
+        let replaced = aside(&f.path, "removing");
+        let there = std::fs::symlink_metadata(&f.path).is_ok();
+        let undone = match file_sha256(&f.path) {
+            // A copy another program changed since isn't the store's anymore.
+            Some(sha) if sha != f.sha256 => std::fs::remove_file(&replaced).is_ok() || !replaced.exists(),
+            // It can't be checked, so the earlier copy stays aside for the next change.
+            None if there => false,
+            _ if f.replacing.is_some() && file_sha256(&replaced) == f.replacing => std::fs::rename(&replaced, &f.path).is_ok(),
+            // An earlier copy that was gone before the update has nothing to put back.
+            _ => !there || std::fs::remove_file(&f.path).is_ok(),
+        };
+        if !undone {
+            left.push(LedgerFile { state: State::Adding, ..(*f).clone() });
+        }
+    }
+    folder.list_again(listed);
+    prune_dirs(folder, new.iter().map(|f| f.path.as_path()));
+    left
 }
 
 /// Removes the folders `removed` files leave empty, up to the OS folder itself.

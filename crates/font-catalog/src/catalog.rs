@@ -23,6 +23,8 @@ const MAX_ENTRIES: usize = 200_000;
 const MAX_SCAN_READ: u64 = 256 << 20;
 /// The largest font file loaded.
 const MAX_LOAD: u64 = 512 << 20;
+/// The most bytes read of the font store's manifest; a larger one, cut off, doesn't parse and lists nothing.
+const MAX_STORE_MANIFEST: u64 = 16 << 20;
 /// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
 /// folders and the font store come first.
 const MAX_STAMPED_FILES: usize = 8192;
@@ -182,12 +184,13 @@ struct Index {
 impl Index {
     /// Added faces first: a document's or the app's own face wins over an installed face of the
     /// same family and style. Among scanned duplicates the font store's face wins, so a store
-    /// font copied into the OS font folder stays the store's wherever the folders sort, then a
-    /// face the platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
+    /// font copied into the OS font folder stays the store's wherever the folders sort, then a file
+    /// the store's manifest lists wins over an earlier build left beside it, then a face the
+    /// platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
     fn build(added: &[Face], scanned: &[Face]) -> Self {
         let all: Vec<&Face> = added.iter().chain(scanned).collect();
         // How a scanned face ranks among its versions: lower wins.
-        let rank = |f: &Face| (f.info.source != Source::Store, f.info.hidden);
+        let rank = |f: &Face| (f.info.source != Source::Store, f.unlisted, f.info.hidden);
         // The positions in `all` of each face's versions, the listed one first.
         let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
         for (i, f) in all.iter().enumerate() {
@@ -1647,6 +1650,8 @@ impl Catalog {
                 store_dirs.extend(walk.dirs.iter().skip(first).cloned());
             }
         }
+        // After the store's folders were stamped: writing the manifest later changes the store's folder.
+        let listed = font_store_dir(&self.env).and_then(|dir| store_manifest_files(&dir));
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
@@ -1665,7 +1670,7 @@ impl Catalog {
 
         let mut files = HashMap::new();
         let mut read = false;
-        // A cached file whose faces became hidden or listed.
+        // A cached file whose faces became hidden or listed, by the platform or the store's manifest.
         let mut relisted = false;
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
@@ -1677,6 +1682,7 @@ impl Catalog {
                 continue;
             }
             let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
+            let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
             let stamp = FileStamp::of(&meta);
             let (len, mtime) = (stamp.len, stamp.modified);
             let cached = state.files.remove(&path).filter(|c| {
@@ -1685,7 +1691,7 @@ impl Catalog {
             read |= cached.is_none();
             let mut faces = match cached {
                 Some(c) => {
-                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
+                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
                     c.faces
                 }
                 None if walk.explicitly_named_files.contains(&key) || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
@@ -1698,6 +1704,7 @@ impl Catalog {
             for f in &mut faces {
                 f.info.source = source;
                 f.info.hidden = hidden;
+                f.unlisted = unlisted;
             }
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
@@ -1727,6 +1734,26 @@ impl Catalog {
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);
     }
+}
+
+/// The font files that `manifest.json` in the font store `dir` lists; `None` when there is none to read.
+fn store_manifest_files(dir: &Path) -> Option<HashSet<PathBuf>> {
+    use std::io::Read as _;
+    let file = scan::open_nonblocking(&dir.join("manifest.json")).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_MANIFEST).read_to_end(&mut bytes).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let mut files = HashSet::new();
+    for family in manifest.get("families")?.as_array()? {
+        let folder = dir.join(family.get("dir")?.as_str()?);
+        for file in family.get("files")?.as_array()? {
+            files.insert(folder.join(file.get("name")?.as_str()?));
+        }
+    }
+    Some(files)
 }
 
 /// Stops a [`Catalog::watch`] when dropped.

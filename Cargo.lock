@@ -2966,6 +2966,7 @@ dependencies = [
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
+ "serde_json",
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "unicode-bidi",

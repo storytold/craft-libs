@@ -19,6 +19,8 @@ system = ["dep:fontique", "dep:craft-font-os-windows", "dep:craft-font-os-fontco
 encoding_rs = { workspace = true }
 harfrust = "0.13"
 kurbo = { workspace = true }
+# The font store's manifest, which tells an installed build from one left behind.
+serde_json = { workspace = true }
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 unicode-bidi = "0.3.18"
