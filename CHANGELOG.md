@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: capitals in block and layer names in `paths::import`
+
+- An insert finds its block, and an entity its layer, when the names differ only in capitals (`door-90` and `DOOR-90`). The block was left out, and an entity on a hidden layer was imported.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

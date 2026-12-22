@@ -39,8 +39,8 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
     let drawing = crate::model::Document::read(&tags);
     let unit_to_mm = units_to_mm(drawing.header.insunits(), drawing.header.measurement());
     let layer_visibility: std::collections::HashMap<_, _> =
-        drawing.layers().into_iter().map(|layer| (layer.name, layer.on && !layer.frozen)).collect();
-    let blocks: std::collections::HashMap<&str, &crate::model::Block<'_>> = drawing.blocks.iter().map(|b| (b.name, b)).collect();
+        drawing.layers().into_iter().map(|layer| (name_key(&layer.name), layer.on && !layer.frozen)).collect();
+    let blocks: std::collections::HashMap<_, _> = drawing.blocks.iter().map(|b| (name_key(b.name), b)).collect();
     let mut state = State { paths: Vec::new(), unsupported: 0, elements: 0, layers: &layer_visibility, blocks: &blocks };
     let mut warnings = Vec::new();
     for record in &drawing.entities {
@@ -70,17 +70,22 @@ struct State<'s, 'a> {
     unsupported: usize,
     elements: usize,
     layers: &'s std::collections::HashMap<String, bool>,
-    blocks: &'s std::collections::HashMap<&'a str, &'s crate::model::Block<'a>>,
+    blocks: &'s std::collections::HashMap<String, &'s crate::model::Block<'a>>,
+}
+
+/// A block or layer name as a lookup key: DXF names are the same in capitals and small letters.
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 /// Convert one entity record through `transform`, expanding block inserts.
 fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, transform: kurbo::Affine, depth: usize) -> Result<(), Error> {
     let entity = crate::model::Entity::read(record);
-    if !entity.common.visible || state.layers.get(&entity.common.layer) == Some(&false) {
+    if !entity.common.visible || state.layers.get(&name_key(&entity.common.layer)) == Some(&false) {
         return Ok(());
     }
     if let crate::model::EntityKind::Insert(insert) = &entity.kind {
-        let Some(block) = state.blocks.get(insert.block.trim()).copied() else {
+        let Some(block) = state.blocks.get(&name_key(&insert.block)).copied() else {
             state.unsupported = state.unsupported.saturating_add(1);
             return Ok(());
         };
@@ -1012,6 +1017,22 @@ mod insert_tests {
         let got = import(&array).unwrap();
         assert_eq!(got.paths.len(), 6);
         assert!(ends(&got).contains(&(60.0, 7.0, 70.0, 7.0)), "{:?}", ends(&got));
+    }
+
+    #[test]
+    fn names_match_in_capitals_and_small_letters() {
+        let insert = |layer: &'static str| vec![("0", "INSERT"), ("8", layer), ("2", "tür-90"), ("10", "0"), ("20", "0"), ("30", "0")];
+        let blocks = block("TÜR-90", "0", "0", "10");
+        let got = import(&dxf(&blocks, &insert("0"))).unwrap();
+        assert_eq!(ends(&got), vec![(0.0, 0.0, 10.0, 0.0)]);
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+
+        // A layer that is off (a negative colour) hides what names it, whatever the capitals.
+        let table = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\nHidden\n70\n0\n62\n-7\n0\nENDTAB\n0\nENDSEC\n";
+        for layer in ["Hidden", "HIDDEN"] {
+            let hidden = [table.as_bytes(), &dxf(&blocks, &insert(layer))].concat();
+            assert!(import(&hidden).unwrap().paths.is_empty(), "{layer}");
+        }
     }
 
     #[test]
