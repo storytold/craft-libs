@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   height of the content used to stay under them. The wheel, the thumbs, the scroll actions of assistive technology,
   `BodyCx::reveal_widget` and `Scroll::anchored_end` all end there. Its content no longer paints under bars with their
   own lanes or takes their presses.
-- A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them.
+- A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them
+  when the body is tall enough for whole strips and the bar.
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.

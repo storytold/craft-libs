@@ -295,26 +295,6 @@ fn lanes_of(scroll: Scroll, bar: f32) -> Vec2 {
     Vec2::new(if scroll.has_strips() { 0.0 } else { lane }, lane)
 }
 
-/// Along which axes (horizontal, vertical) content of `extent` overflows a view of `view`. Content that fits the whole
-/// view overflows it all the same where the bar of the other axis takes its lane from it.
-fn overflows(scroll: Scroll, extent: Vec2, view: Vec2, bar: f32) -> (bool, bool) {
-    let over = |on: bool, extent: f32, view: f32| on && f64::from(extent) > f64::from(view) + 0.5;
-    let wide = |view: f32| over(scroll.horizontal_on(), extent.x, view);
-    let tall = |view: f32| over(scroll.vertical_on(), extent.y, view);
-    let lanes = lanes_of(scroll, bar);
-    let (x, y) = (wide(view.x), tall(view.y));
-    (x || (y && wide((view.x - lanes.x).max(0.0))), y || (x && tall((view.y - lanes.y).max(0.0))))
-}
-
-/// The room the scroll bars of `scroll` take from a view of `view` over content of `extent`: `bar` across the view
-/// for each axis whose content overflows it (`overflows`). Scroll strips replace only the vertical bar, and overlay
-/// bars take no lane on either axis.
-pub(super) fn overflow_inset(scroll: Scroll, extent: Vec2, view: Vec2, bar: f32) -> Vec2 {
-    let (x, y) = overflows(scroll, extent, view, bar);
-    let lanes = lanes_of(scroll, bar);
-    Vec2::new(if y { lanes.x } else { 0.0 }, if x { lanes.y } else { 0.0 })
-}
-
 /// How thick a scroll strip and a scroll bar are.
 #[derive(Clone, Copy)]
 pub(super) struct Thickness {
@@ -322,14 +302,38 @@ pub(super) struct Thickness {
     pub(super) bar: f32,
 }
 
+/// Along which axes (horizontal, vertical) content of `extent` overflows a view of `view` and an indicator shows it.
+/// Content that fits the whole view overflows it all the same where the bar of the other axis takes its lane from it. A
+/// view too short for whole strips, as much content between them and the horizontal bar shows the strips alone.
+fn indicated(scroll: Scroll, extent: Vec2, view: Vec2, thick: Thickness) -> (bool, bool) {
+    let over = |on: bool, extent: f32, view: f32| on && f64::from(extent) > f64::from(view) + 0.5;
+    let wide = |view: f32| over(scroll.horizontal_on(), extent.x, view);
+    let tall = |view: f32| over(scroll.vertical_on(), extent.y, view);
+    let lanes = lanes_of(scroll, thick.bar);
+    let (x, y) = (wide(view.x), tall(view.y));
+    if y && scroll.has_strips() && view.y < thick.strip * 3.0 + lanes.y {
+        return (false, true);
+    }
+    (x || (y && wide((view.x - lanes.x).max(0.0))), y || (x && tall((view.y - lanes.y).max(0.0))))
+}
+
+/// The room the scroll bars of `scroll` take from a view of `view` over content of `extent`: a bar's thickness across
+/// the view for each bar that shows (`indicated`). Scroll strips replace only the vertical bar, and overlay bars take no
+/// lane on either axis.
+pub(super) fn overflow_inset(scroll: Scroll, extent: Vec2, view: Vec2, thick: Thickness) -> Vec2 {
+    let (x, y) = indicated(scroll, extent, view, thick);
+    let lanes = lanes_of(scroll, thick.bar);
+    Vec2::new(if y { lanes.x } else { 0.0 }, if x { lanes.y } else { 0.0 })
+}
+
 /// The scroll strips of a region with `ScrollIndicator::Strips` over the body rect `at`, whose content of `extent`
 /// overflows it along y: the strip above the view and the strip below it, each at most a third of the height they
 /// share with the view. The horizontal bar keeps its lane below them. `None` while the content fits, and for a region
 /// with a bar.
 pub(super) fn strips_of(scroll: Scroll, extent: Vec2, at: Rect, thick: Thickness) -> Option<(Rect, Rect)> {
-    let over = scroll.has_strips() && overflows(scroll, extent, at.size(), thick.bar).1;
+    let over = scroll.has_strips() && indicated(scroll, extent, at.size(), thick).1;
     over.then(|| {
-        let bottom = (at.max.y - overflow_inset(scroll, extent, at.size(), thick.bar).y).max(at.min.y);
+        let bottom = (at.max.y - overflow_inset(scroll, extent, at.size(), thick).y).max(at.min.y);
         let height = thick.strip.min((bottom - at.min.y) / 3.0).max(0.0);
         let strip = |top: f32| Rect::from_min_max(Pos2::new(at.min.x, top), Pos2::new(at.max.x, top + height));
         (strip(at.min.y), strip(bottom - height))
@@ -349,7 +353,7 @@ pub(super) fn view_within(scroll: Scroll, extent: Vec2, at: Rect, thick: Thickne
 /// the end of the range, so every bound of the offset reads it.
 pub(super) fn seen_within(scroll: Scroll, extent: Vec2, at: Rect, thick: Thickness, frame_rtl: bool) -> Rect {
     let shows = view_within(scroll, extent, at, thick);
-    let inset = overflow_inset(scroll, extent, at.size(), thick.bar);
+    let inset = overflow_inset(scroll, extent, at.size(), thick);
     // The strips already set the visible bottom edge used for whole-row clipping and reveal.
     let bottom = if shows == at { (shows.max.y - inset.y).max(shows.min.y) } else { shows.max.y };
     let (left, right) =
@@ -589,7 +593,7 @@ impl<'b> BodyHooks<'b> {
         let thickness = self.bar;
         let (ex, ey) = self.last_extent;
         let extent = Vec2::new(ex, ey);
-        let (wide, tall) = overflows(scroll, extent, view.size(), thickness);
+        let (wide, tall) = indicated(scroll, extent, view.size(), self.thickness());
         let seen = self.seen_view(scroll, view).size();
         // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it, and a vertical
         // bar keeps clear of the end edge within that padding.
@@ -612,7 +616,7 @@ impl<'b> BodyHooks<'b> {
         if wide {
             let outer = view.max.y + past.y;
             // It leaves the corner to a vertical bar that shows in a lane of its own at the end edge.
-            let corner = overflow_inset(scroll, extent, view.size(), thickness).x.min(view.width().max(0.0));
+            let corner = overflow_inset(scroll, extent, view.size(), self.thickness()).x.min(view.width().max(0.0));
             let (left, right) = if rtl { (view.min.x + corner, view.max.x) } else { (view.min.x, view.max.x - corner) };
             let track = Rect::from_min_max(Pos2::new(left, (outer - thickness).max(view.min.y)), Pos2::new(right, outer));
             let content = f64::from(ex).max(f64::from(seen.x));

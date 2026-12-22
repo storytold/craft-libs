@@ -313,6 +313,22 @@ fn a_body_with_strips_keeps_its_horizontal_bar_below_them() {
     }
 }
 
+/// A body too short for its strips and the horizontal bar shows the strips alone, and content short enough to need no
+/// strips keeps the bar.
+#[trial]
+fn a_body_too_short_for_strips_and_a_bar_shows_the_strips_alone() {
+    let setup = Setup::new(Scroll::both().strips());
+    let body = Body::new(setup);
+    let strip = body.part(STRIP_FORWARD).expect("the strip shows").height();
+    for (height, bar) in [(strip * 3.0, false), (strip * 3.0 + body.bar(BAR_X).height() + SAME, true)] {
+        let body = Body::in_view(setup, vec2(VIEW.x, height));
+        assert!((body.part(STRIP_FORWARD).expect("the strip shows").height() - strip).abs() <= SAME, "{height} high: the strips are whole");
+        assert_eq!(body.part(BAR_X).is_some(), bar, "{height} high: the bar shows: {bar}");
+    }
+    let low = Body::in_view(Setup { children: [vec2(LARGE.x, strip), SMALL * 0.1], ..setup }, vec2(VIEW.x, strip * 3.0));
+    assert!(low.part(STRIP_FORWARD).is_none() && low.part(BAR_X).is_some(), "content that needs no strips keeps the bar");
+}
+
 /// The wheel, over the label too, brings the last of the content to the bars' edges.
 #[trial]
 fn the_wheel_brings_the_end_of_the_content_out_of_the_bars_lanes() {

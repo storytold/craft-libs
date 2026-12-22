@@ -2406,7 +2406,7 @@ impl BodyHooks<'_> {
         let off = self.offset;
         let big = crate::contract::MAX_EXTENT;
         let last = Vec2::new(self.last_extent.0, self.last_extent.1);
-        let inset = overflow_inset(scroll, last, at.size(), self.bar);
+        let inset = overflow_inset(scroll, last, at.size(), self.thickness());
         let shows = view_within(scroll, last, at, self.thickness());
         let whole_rows = shows != at;
         let seen = self.seen_view(scroll, at);
@@ -2496,13 +2496,13 @@ impl BodyHooks<'_> {
         // Content laid out beside the vertical bar's lane that overflows by less than a view may fit at the full width.
         // Each measuring sweep sets both, so the last of the sweeps that settle a label column decides them.
         if !run.real {
-            let leaves = (overflow_inset(scroll, extent, at.size(), self.bar), view_within(scroll, extent, at, self.thickness()));
+            let leaves = (overflow_inset(scroll, extent, at.size(), self.thickness()), view_within(scroll, extent, at, self.thickness()));
             let shown = laid_for.1.height();
             self.view_moves = (leaves != laid_for).then_some((extent.x, extent.y));
             self.lane_overflows = (leaves == laid_for && laid_for.0.x > 0.0 && extent.y - shown < shown).then_some((extent.x, extent.y));
         }
         // Along an axis it scrolls the body took what the view shows; along the other it took its content.
-        *bars = overflow_inset(scroll, extent, at.size(), self.bar);
+        *bars = overflow_inset(scroll, extent, at.size(), self.thickness());
         // Strips take their height from the view: a body that overflows takes all of its room.
         let strips = strips_of(scroll, extent, at, self.thickness()).map_or(0.0, |(back, forward)| back.height() + forward.height());
         let took = extent + *bars + Vec2::new(0.0, strips);
