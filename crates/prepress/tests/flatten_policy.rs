@@ -615,16 +615,19 @@ fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops()
     let color = |t: f32| InkColor::Tints(spots.iter().take(9).map(|id| (*id, t)).collect());
     let geometry =
         GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
-    // All the spots are under a gradient of nine, with magenta at 50% over it.
-    let mut items: Vec<Item> = (0..36).map(|i| fill(all(), solid(&inks, 4 + i, 1.0), false)).collect();
-    items.push(fill(all(), Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.9))], geometry }, false));
-    items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), false)]));
-    let (out, _) = listed(&drawn(&inks, &[items]), limited(), PdfVersion::Pdf14);
+    // A gradient of nine spots with magenta at 50% over it, and with all the spots under it. The
+    // first page's picture is separated and converts pixel by pixel.
+    let pages = [0, 36].map(|under| {
+        let mut items: Vec<Item> = (0..under).map(|i| fill(all(), solid(&inks, 4 + i, 1.0), false)).collect();
+        items.push(fill(all(), Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.9))], geometry: geometry.clone() }, false));
+        items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), false)]));
+        items
+    });
+    let (out, _) = listed(&drawn(&inks, &pages), limited(), PdfVersion::Pdf14);
     for x in [14, 18, 24, 32, 46, 68] {
-        let [got] = values(&out, 0, &inks, [(x, 50)]);
-        let tint = (f64::from(x) + 1.0 - 10.0) / 80.0 * 0.9;
-        let want = (1.0 - (1.0 - tint).powi(9)) / 2.0 * 255.0;
-        assert!((f64::from(got[0]) - want).abs() <= 6.0, "at {x}: {got:?}, expected {want}");
+        let [[separated], [painted]] = [0, 1].map(|page| values(&out, page, &inks, [(x, 50)]));
+        assert!(separated[0].abs_diff(painted[0]) <= 3, "at {x}: {painted:?}, expected {separated:?}");
+        assert!(separated[0] > 20 && separated[4..].iter().all(|v| *v == 0), "at {x}: {separated:?}");
     }
 }
 
