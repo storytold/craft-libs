@@ -130,8 +130,9 @@ fn fit_first(ctx: &Context) -> bool {
 
 /// An opt-in window system that lists the root window's distinct monitors through winit, again once
 /// [`RELIST_AFTER`](craft_window::system::RELIST_AFTER) has passed, so a display that is added, removed, moved or
-/// rescaled reaches placement. On Windows each monitor carries the work area the taskbar leaves free. See
-/// [`ListingWindows`](craft_window::system::ListingWindows) for macOS.
+/// rescaled reaches placement. On Windows each monitor carries the work area the taskbar leaves free. On macOS, with
+/// the `appkit` feature and a main-thread listing, each carries the work area the menu bar and the Dock leave free; see
+/// [`ListingWindows`](craft_window::system::ListingWindows) for displays of different scales.
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
     use craft_window::system::ListingWindows;
