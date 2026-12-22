@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: solid handle ends in the Path Options' colour
+
+- With Solid or Large handles, `BezierOverlay` draws a direction handle's dot in the colour picked in Path Options, as it
+  draws the path's outline. The dot stayed in the theme's line colour. A path with a colour of its own keeps it.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

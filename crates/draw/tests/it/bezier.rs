@@ -909,6 +909,30 @@ fn solid_and_hollow_handle_ends_look_different() {
     assert_ne!(painted_as(HandleStyle::Solid), painted_as(HandleStyle::Hollow));
 }
 
+// A solid handle end is a dot in the colour its path's outline is drawn in: the Path Options' colour, unless the path has
+// a colour of its own.
+#[trial]
+fn a_solid_handle_end_takes_the_path_options_colour() {
+    let picked = [20, 210, 40];
+    let dot_is_picked = |color: Option<[u8; 3]>, own: Option<craft_theme::Srgba>| {
+        let mut h = harness(vec![path_a().colored(own)]);
+        h.update(|st| {
+            st.options.handles = HandleStyle::Solid;
+            st.options.color = color;
+            st.selection = sel(1, &[(0, 2)]);
+        });
+        let end = h.screen(p(290.0, 100.0));
+        let ink = egui::Color32::from_rgb(picked[0], picked[1], picked[2]);
+        h.fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == ink && vertex.pos.distance(end) < 6.0),
+            _ => false,
+        })
+    };
+    assert!(dot_is_picked(Some(picked), None), "the dot takes the picked colour");
+    assert!(!dot_is_picked(None, None), "without one it takes the theme's");
+    assert!(!dot_is_picked(Some(picked), Some(craft_theme::Srgba::rgb(0.9, 0.43, 0.08))), "a path's own colour comes first");
+}
+
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
 #[trial]
 fn one_anchor_shows_handles_only_while_one_anchor_is_selected_over_all_paths() {

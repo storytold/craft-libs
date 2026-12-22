@@ -161,6 +161,8 @@ pub(super) struct MarkLooks {
     pub(super) control: HandleLook,
     /// The style's line color, for a path without a color of its own.
     pub(super) line: StyleColor,
+    /// The Path Options' color, in which a path without a color of its own draws its outline and its solid handle ends.
+    pub(super) option_color: Option<Srgba>,
     /// The ring around every anchor and handle end.
     pub(super) halo: Halo,
     /// Anchors draw as circles (the Curvature tool's look).
@@ -193,7 +195,7 @@ pub(super) fn paint_marks(marks: &[Mark], mut draw: impl Paint, looks: &MarkLook
     }
     for mark in marks.iter().filter(|mark| mark.handle) {
         if looks.solid_ends {
-            paint_dot(&mut draw, &looks.control, looks.halo, mark.at, mark.fill, mark.color);
+            paint_dot(&mut draw, &looks.control, looks.halo, mark.at, mark.fill, mark.color.or(looks.option_color));
         } else {
             paint_handle(&mut draw, &looks.control, looks.halo, true, mark.at, mark.fill, mark.color);
         }

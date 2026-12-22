@@ -2010,6 +2010,7 @@ impl Component for BezierOverlay<'_> {
             anchor: anchor_look.clone(),
             control: control_look.clone(),
             line: style.line,
+            option_color,
             halo: Halo::of(style),
             circles,
             solid_ends: !hollow,
