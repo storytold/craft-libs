@@ -3007,6 +3007,7 @@ version = "0.1.0"
 name = "craft-font-info"
 version = "0.1.0"
 dependencies = [
+ "icu_locale_core",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
 ]
