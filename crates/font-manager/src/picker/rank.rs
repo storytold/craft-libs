@@ -1323,4 +1323,3 @@ pub fn table_reads(catalog: &Catalog, face: &FaceInfo) -> (Option<*const u8>, Op
     let _ = read_shape(catalog, face, &mut |bytes| shape_from = Some(bytes.as_ptr()));
     (scripts_from, shape_from, scripts)
 }
-
