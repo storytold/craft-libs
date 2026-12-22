@@ -1374,7 +1374,8 @@ fn fit_in_chunks<T: Sync, R: Send>(items: &[T], chunk: usize, fit: impl Fn(&T) -
 }
 
 /// Apply `f` to each item and return the results in input order.
-/// Native callers can use available cores. Calls inside a worker and web calls run serially.
+/// Calls from this mapper's own workers and web calls run serially. Other native threads,
+/// including workers of other pools, can use available cores.
 pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     parallel_map_at_most(usize::MAX, items, f)
 }
