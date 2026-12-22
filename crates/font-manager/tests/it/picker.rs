@@ -2843,7 +2843,8 @@ fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
     for kind in [FontPickerKind::Library, FontPickerKind::Plain] {
         for resizable in [false, true] {
             let catalog = catalog_of(&[INTER_REGULAR]);
-            let served: Vec<_> = (0..30).map(|i| format!("Zulu Fixture {i:02}")).collect();
+            // Use names short enough to paint in the narrow Library row even beside its availability badge.
+            let served: Vec<_> = (0..30).map(|i| format!("Zulu {i:02}")).collect();
             let mut settings = FontPickerSettings::default();
             let mut filters = FontFilters::default();
             let selected = Rc::new(RefCell::new(Seen { family: "Inter".to_owned(), ..Seen::default() }));
@@ -2873,7 +2874,7 @@ fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
                 fx.key(Key::ArrowDown, Modifiers::NONE).settle();
             }
             let active = selected.borrow().preview.clone().expect("the keyboard previews a family beyond the first rows");
-            assert!(active.starts_with("Zulu Fixture "), "the keyboard reached the served rows: {active}");
+            assert!(active.starts_with("Zulu "), "the keyboard reached the served rows: {active}");
             // Read both the painted shapes and accessibility bounds from the same frame.
             let shapes = fx.frame_clipped_shapes();
             let row = fx.by_label(&active).expect("the active row is accessible").rect;
