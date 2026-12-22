@@ -178,6 +178,7 @@ fn chart_within(root: &El, budget: usize) -> Option<Chart> {
         })
         .collect();
     let primary_val = primary_value_axis(pa, &val_map);
+    let mut categories_from = None;
     for g in pa.elements() {
         let name = g.local();
         if !name.ends_with("Chart") {
@@ -194,7 +195,7 @@ fn chart_within(root: &El, budget: usize) -> Option<Chart> {
         let mut sers = g.children(Local("ser"));
         for s in sers.by_ref().take(MAX_GROUP_SERIES) {
             let needs_categories = c.categories.is_empty();
-            let ser = read_series(s, g, (kind, secondary, group_labels), &mut c.categories, &mut budget);
+            let ser = read_series(s, g, (kind, secondary, group_labels), &mut c.categories, &mut categories_from, &mut budget);
             if needs_categories && !c.categories.is_empty() {
                 c.category_format = category_format(pa, g, s);
             }
@@ -383,8 +384,15 @@ fn read_error_bars(s: &El, kind: ChartType, budget: &mut Budget) -> Option<Error
 }
 
 /// One `c:ser` of group `g`. `group` is (chart type, on the secondary axis, the group's data-label
-/// setting); the first series with categories sets `categories`.
-fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categories: &mut Vec<String>, budget: &mut Budget) -> Series {
+/// setting); the first series with categories sets `categories`, and `categories_from` to the element they came from.
+fn read_series<'a>(
+    s: &'a El,
+    g: &El,
+    group: (ChartType, bool, Option<bool>),
+    categories: &mut Vec<String>,
+    categories_from: &mut Option<&'a El>,
+    budget: &mut Budget,
+) -> Series {
     let (kind, secondary, group_labels) = group;
     let mut ser = Series {
         name: s.child(Local("tx")).map(|t| strings(t, budget)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
@@ -418,13 +426,18 @@ fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categorie
             ser.point_fills.push((i as usize, f));
         }
     }
-    if let Some(cat) = s.child(Local("cat")).or_else(|| s.child(Local("xVal"))) {
+    let own_x = matches!(kind, ChartType::Scatter | ChartType::Bubble);
+    // Every series repeats the chart's categories, which are kept once: the same cache again adds nothing, so it is
+    // neither decoded nor charged. A scatter chart's series each keep their own.
+    let cat = s.child(Local("cat")).or_else(|| s.child(Local("xVal")));
+    if let Some(cat) = cat.filter(|cat| own_x || *categories_from != Some(*cat)) {
         let cats = strings(cat, budget);
-        if matches!(kind, ChartType::Scatter | ChartType::Bubble) {
+        if own_x {
             ser.x_values = cats.iter().map(|v| v.trim().parse::<f64>().ok()).collect();
         }
-        if categories.is_empty() {
+        if categories.is_empty() && !cats.is_empty() {
             *categories = cats;
+            *categories_from = Some(cat);
         }
     }
     if let Some(v) = s.child(Local("val")).or_else(|| s.child(Local("yVal"))) {
@@ -822,6 +835,30 @@ mod tests {
         // A small chart is untouched by the default budget.
         let c = chart_from(&doc).unwrap();
         assert!(c.series.iter().all(|s| s.values.len() == 100_000));
+    }
+
+    /// A chart of several series repeats its categories in each one. The reader keeps them once and charges them once,
+    /// so a chart that holds no more than the limit is read whole and stays editable. Categories that differ are charged.
+    #[test]
+    fn categories_every_series_repeats_are_charged_once() {
+        let (rows, count) = (50, 10);
+        let mut c = Chart::sample(ChartType::Line);
+        c.categories = (0..rows).map(|row| format!("Row {row}")).collect();
+        let values: Vec<_> = (0..rows).map(|row| Some(f64::from(row))).collect();
+        c.series = (0..count).map(|n| crate::chart::Series { name: format!("S{n}"), values: values.clone(), ..Default::default() }).collect();
+        let xml = String::from_utf8(crate::chart::write::chart_xml(&c).0).unwrap();
+        // One slot for each category, value and series name.
+        let held = c.categories.len() + c.series.len() * (values.len() + 1);
+        let read = |xml: &str, budget: usize| chart_within(&crate::xmlx::parse(xml.as_bytes()).unwrap(), budget).unwrap();
+        let back = read(&xml, held);
+        assert!(!back.verbatim, "the chart fits the budget");
+        assert_eq!(back.categories, c.categories);
+        assert!(back.series.len() == c.series.len() && back.series.iter().all(|s| s.values == values), "no series is cut");
+        assert!(read(&xml, held - 1).verbatim, "one slot less cuts the chart");
+        // The last series names one row differently.
+        let at = xml.rfind("Row 7<").unwrap();
+        let other = format!("{}Own 7<{}", &xml[..at], &xml[at + 6..]);
+        assert!(read(&other, held).verbatim, "a cache that differs is charged");
     }
 
     #[test]

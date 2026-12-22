@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml: The categories a chart's series share count once against its size limit
+
+- A chart whose series repeat the same categories is read whole and stays editable while what it holds fits the 1,000,000-slot limit. Each repeat was charged, so a chart of 10 series over 50,000 rows lost the end of its last series on reopen and later edits to it were not saved.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
