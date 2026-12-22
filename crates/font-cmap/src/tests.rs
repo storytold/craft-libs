@@ -104,6 +104,18 @@ fn mac_roman_is_not_used_beside_an_unread_unicode_table() -> Result<(), ReadErro
     Ok(())
 }
 
+/// Shapers skip a format 2 table and draw with the Mac Roman one.
+#[test]
+fn mac_roman_is_used_beside_a_unicode_table_that_shapers_skip() -> Result<(), ReadError> {
+    let mut format2 = [2u16, 526, 0].map(u16::to_be_bytes).concat();
+    format2.resize(526, 0);
+    let bytes = cmap_font(&[([1, 0], &format0(&[(b'A', 9)])), ([3, 1], &format2)]);
+    let map = CharacterMap::new(&FontRef::new(&bytes)?);
+    assert_eq!(map.map('A'), Some(GlyphId::new(9)));
+    assert_eq!(listed(&map), [('A', 9)]);
+    Ok(())
+}
+
 #[test]
 fn fonts_without_a_readable_table_map_nothing() -> Result<(), ReadError> {
     let codes = format0(&[(b'A', 1)]);

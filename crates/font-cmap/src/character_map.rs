@@ -65,8 +65,8 @@ impl<'a> CharacterMap<'a> {
 }
 
 /// The font's Mac Roman table, when that is the table a shaper picks. A font can also have a
-/// Unicode table in a format [`Charmap`] does not read. Shapers use that one, so the Mac Roman
-/// table is left alone.
+/// Unicode table that [`Charmap`] does not read. In format 0, 6 or 10, shapers use that table, so
+/// the Mac Roman table is left alone. In format 2 or 8, shapers skip it and use Mac Roman.
 fn mac_roman_subtable<'a>(font: &FontRef<'a>) -> Option<CmapSubtable<'a>> {
     let (_, record, table) = font.cmap().ok()?.best_subtable()?;
     record.is_mac_roman().then_some(table)
