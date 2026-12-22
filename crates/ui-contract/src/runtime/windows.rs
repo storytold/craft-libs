@@ -41,7 +41,7 @@ pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_poin
 #[doc(hidden)]
 pub use native::route_root;
 pub use native::{WindowAction, act, double_click_action};
-use placement::{Restore, follow_restore, record_placement};
+use placement::{Restore, follow_restore, record_placement, wake_restore};
 pub(crate) use shell::base_shell;
 #[doc(hidden)]
 pub use shell::os_of;
@@ -619,6 +619,7 @@ pub(crate) fn end(ctx: &Context) {
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     let restoring = follow_restore(ctx);
+    wake_restore(ctx);
     // The root window's placement is the app's `main` entry; it waits while the window's restore runs.
     if !restoring && shared(ctx, |shared| shared.store.is_some()) {
         record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));

@@ -3,7 +3,7 @@
 
 use super::host::{monitors, scale_of};
 use super::{Geometry, Record, WindowAction, act, shared};
-use crate::runtime::egui::{pass, viewports};
+use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::{Placement, monitor_of};
 use craft_host::target::{Backend, Os, ShellInfo};
@@ -155,4 +155,17 @@ fn maximize(ctx: &Context, size: [f32; 2], asked: &mut Option<f64>) -> bool {
     let resized =
         settled_zoom(ctx).zip(facts.inner).is_some_and(|(zoom, inner)| (inner.size() * zoom - Vec2::from(size)).abs().max_elem() > SHORT_LEAST);
     resized || now - at > MAXIMIZE_WAIT
+}
+
+/// Asks for the frame in which the X11 restore takes an unanswered maximize as refused ([`MAXIMIZE_WAIT`]): an idle app
+/// draws none of its own. Every pass of the wait asks, as eframe drops a request once a later pass has run, one of the
+/// same frame included.
+pub(super) fn wake_restore(ctx: &Context) {
+    let asked = shared(ctx, |shared| match shared.restore {
+        Some(Restore::Maximize { asked, .. }) => asked,
+        _ => None,
+    });
+    if let Some(at) = asked {
+        repaint::request_after(ctx, ViewportId::ROOT, at + MAXIMIZE_WAIT - pass::now(ctx));
+    }
 }

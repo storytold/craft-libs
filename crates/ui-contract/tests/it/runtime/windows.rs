@@ -22,7 +22,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, wheel};
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
 use craft_window::policy::{Decision, Desktop, DesktopKind, Frame, MacInset, Runtime, TitleBarPref};
@@ -391,6 +391,38 @@ fn an_unanswered_restore_maximize_on_x11_ends_after_two_seconds() {
     }
     let kept = main_entry(&store).expect("the placement after the wait");
     assert_eq!((kept.position_px, kept.maximized), (Some([400, 250]), false), "recorded where the window is");
+}
+
+/// An idle app draws a frame only when one was asked for. An unanswered maximize ends the X11 restore there too, and the
+/// window is recorded as it is, whether a frame runs one pass or two: the trial drops a request once a later pass has
+/// run, as eframe does.
+#[trial]
+fn an_unanswered_restore_maximize_on_x11_ends_in_an_idle_app() {
+    for passes in [1, 2] {
+        let (windows, store, saved) = restored_x11_window();
+        let asked: Arc<Mutex<Vec<egui::RequestRepaintInfo>>> = Arc::default();
+        let requests = asked.clone();
+        windows.ctx.set_request_repaint_callback(move |request| requests.lock().unwrap().push(request));
+        // The window stays at its saved normal size.
+        let mut frames = Frames::over(windows.ctx.clone());
+        frames.screen(saved.normal.size.into());
+        frames.pixels_per_point(1.0);
+        let mut next = Some(std::time::Duration::ZERO);
+        // More frames than the restore takes, and far fewer than an app kept awake through the wait would draw.
+        for _ in 0..20 {
+            let Some(wait) = next else { break };
+            frames.advance(wait.as_secs_f64());
+            frames.frame(vec![], |ui| {
+                if ui.ctx().current_pass_index() + 1 < passes {
+                    ui.ctx().request_discard("another pass of the frame");
+                }
+            });
+            let ran = windows.ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+            next = asked.lock().unwrap().drain(..).filter(|request| request.current_cumulative_pass_nr + 1 >= ran).map(|request| request.delay).min();
+        }
+        let maximized = main_entry(&store).map(|kept| kept.maximized);
+        assert_eq!((maximized, next), (Some(false), None), "{passes} passes a frame: recorded as it is, then idle again");
+    }
 }
 
 /// The user's "Use system title bar" setting changes the open main window at once: `set_root_frame` sends the window
