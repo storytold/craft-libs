@@ -12,7 +12,7 @@ use craft_imaging::ui::liquify::{
 };
 use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::contract::Bind;
-use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, dialog_id};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::memory::{SaveKey, saved_value};
@@ -643,4 +643,47 @@ fn a_stroke_from_automation_keeps_the_brush_ranges_and_refuses_what_the_canvas_c
         assert!(workspace.set_json_field(&ctx, &*source, "stroke", stroke(tool, 50.0, points)).is_err(), "{tool} with {} points", points.len());
     }
     assert_eq!(workspace.session().steps().len(), steps, "a refused stroke records nothing");
+}
+
+/// A refused stroke in a batch rejects the whole batch before running any earlier action, leaving the session,
+/// history, queued events, settings and preview unchanged.
+#[trial]
+fn a_refused_stroke_in_a_batch_leaves_no_earlier_stroke_or_event_behind() {
+    let (mut fixture, app) = open();
+    app.borrow_mut().events.clear();
+    let ctx = fixture.ctx().clone();
+    let id = dialog_id(LiquifyWorkspace::KEY);
+    let valid = serde_json::json!({
+        "tool": "bloat", "size": 50.0, "density": 50.0, "pressure": 80.0, "rate": 60.0,
+        "points": [[10.0, 10.0, 1.0], [60.0, 10.0, 1.0]],
+    });
+    let short_lasso = serde_json::json!({
+        "tool": "lassoMask", "size": 50.0, "density": 50.0, "pressure": 100.0, "rate": 80.0,
+        "points": [[10.0, 10.0, 1.0], [60.0, 10.0, 1.0]], "amount": 1.0,
+    });
+    let refused_batch = [
+        ("size".to_owned(), serde_json::json!(200.0)),
+        ("preview".to_owned(), serde_json::json!(false)),
+        ("stroke".to_owned(), valid.clone()),
+        ("stroke".to_owned(), short_lasso),
+    ];
+    assert!(app.borrow_mut().host.set_json_fields(&ctx, id, &refused_batch).is_err(), "a two-point lasso refuses the batch");
+    fixture.frame(Vec::new());
+    {
+        let app = app.borrow();
+        let workspace = app.hosted().workspace();
+        assert!(workspace.session().is_empty(), "the earlier stroke was not recorded");
+        assert!(workspace.preview(), "preview stayed unchanged");
+        assert_eq!(workspace.settings().brush.size, LiquifyBrush::default().size, "settings stayed unchanged");
+        assert!(app.events.is_empty(), "no Commit or Preview event leaked to the app: {:?}", app.events);
+    }
+
+    let valid_batch = [("size".to_owned(), serde_json::json!(200.0)), ("stroke".to_owned(), valid)];
+    assert_eq!(app.borrow_mut().host.set_json_fields(&ctx, id, &valid_batch), Ok(()));
+    fixture.frame(Vec::new());
+    let app = app.borrow();
+    let workspace = app.hosted().workspace();
+    assert_eq!(workspace.session().steps().len(), 1, "retrying a valid batch records the stroke once");
+    assert_eq!(workspace.settings().brush.size, 200.0);
+    assert!(matches!(app.events.as_slice(), [LiquifyEvent::Stroke(StrokeEvent::Commit(_)), LiquifyEvent::SettingsChanged(_)]), "{:?}", app.events);
 }

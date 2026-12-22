@@ -685,6 +685,27 @@ impl LiquifyWorkspace {
         &self.edit.session
     }
 
+    /// Applies one already-validated automation entry to the workspace.
+    fn apply_json_action(&mut self, ctx: &Context, action: FieldAction<'_>) {
+        match action {
+            FieldAction::Step(step) => self.perform(step),
+            FieldAction::RestoreAll => self.restore_all(),
+            FieldAction::Undo => self.undo(),
+            FieldAction::Redo => self.redo(),
+            FieldAction::Preview(on) => self.set_preview(on),
+            FieldAction::Setting(field, value) => {
+                let before = self.edit.settings.clone();
+                if set_serde_field(&mut self.edit.settings, field, value).is_ok() {
+                    // A number out of range is clamped as a loaded record is; a tool switch cancels the old tool's gesture.
+                    let mut settings = self.edit.settings.clone().clamped(&before);
+                    let tool = std::mem::replace(&mut settings.tool, before.tool);
+                    self.edit.settings = settings;
+                    self.edit.pick(Some(ctx), &mut self.view, tool);
+                }
+            }
+        }
+    }
+
     /// The current settings.
     pub fn settings(&self) -> &LiquifySettings {
         &self.edit.settings
@@ -796,6 +817,53 @@ impl Edit {
 /// The name the history gives its steps.
 const HISTORY_NAME: &str = "Liquify";
 
+/// One validated entry of [`LiquifyWorkspace::set_json_field`] or [`LiquifyWorkspace::set_json_fields`].
+enum FieldAction<'a> {
+    Step(LiquifyStep),
+    RestoreAll,
+    Undo,
+    Redo,
+    Preview(bool),
+    Setting(&'a str, serde_json::Value),
+}
+
+/// Validates one automation field against `settings` (updating `settings` for any later dotted key in the same
+/// batch) without mutating the workspace or the canvas host.
+fn parse_json_field<'a>(settings: &mut LiquifySettings, field: &'a str, value: serde_json::Value) -> Result<FieldAction<'a>, String> {
+    let rejects = |value: &serde_json::Value| FieldRefusal::Rejects(value).message(field);
+    match field {
+        "stroke" => {
+            let stroke = serde_json::from_value::<LiquifyStroke>(value.clone()).ok().and_then(LiquifyStroke::bounded);
+            let stroke = stroke.ok_or_else(|| rejects(&value))?;
+            Ok(FieldAction::Step(LiquifyStep::Stroke(stroke)))
+        }
+        "reconstruct" => {
+            let amount = value.as_f64().filter(|amount| amount.is_finite()).ok_or_else(|| rejects(&value))?;
+            Ok(FieldAction::Step(LiquifyStep::Global(LiquifyGlobal::reconstruct(amount.clamp(0.0, 100.0)))))
+        }
+        "maskAll" | "maskNone" | "invertMask" | "restoreAll" | "undo" | "redo" => {
+            if value != serde_json::Value::Bool(true) {
+                return Err(rejects(&value));
+            }
+            Ok(match field {
+                "maskAll" => FieldAction::Step(LiquifyStep::Global(LiquifyGlobal::MaskAll)),
+                "maskNone" => FieldAction::Step(LiquifyStep::Global(LiquifyGlobal::MaskNone)),
+                "invertMask" => FieldAction::Step(LiquifyStep::Global(LiquifyGlobal::InvertAll)),
+                "restoreAll" => FieldAction::RestoreAll,
+                "undo" => FieldAction::Undo,
+                _ => FieldAction::Redo,
+            })
+        }
+        "preview" => Ok(FieldAction::Preview(value.as_bool().ok_or_else(|| rejects(&value))?)),
+        _ => {
+            let before = settings.clone();
+            set_serde_field(settings, field, value.clone())?;
+            *settings = settings.clone().clamped(&before);
+            Ok(FieldAction::Setting(field, value))
+        }
+    }
+}
+
 /// The workspace on the app's dialog host. OK answers at once, or, when the app holds it, waits for the app to apply
 /// the steps (a failed apply keeps the workspace open). The key `filter.liquify` is the command the workspace answers for.
 impl FullWindowWorkspace for LiquifyWorkspace {
@@ -820,40 +888,19 @@ impl FullWindowWorkspace for LiquifyWorkspace {
     /// the brush's ranges; one the canvas could not make is refused), `reconstruct` (the amount), `maskAll`, `maskNone`, `invertMask`, `restoreAll`, `undo`, `redo` (each `true`). An action runs the way the
     /// canvas and the panel run it; its events come out of the next pass.
     fn set_json_field(&mut self, ctx: &Context, _source: &Self::Source, field: &str, value: serde_json::Value) -> Result<(), String> {
-        let rejects = |value: &serde_json::Value| FieldRefusal::Rejects(value).message(field);
-        match field {
-            "stroke" => {
-                let stroke = serde_json::from_value::<LiquifyStroke>(value.clone()).ok().and_then(LiquifyStroke::bounded);
-                let stroke = stroke.ok_or_else(|| rejects(&value))?;
-                self.perform(LiquifyStep::Stroke(stroke));
-            }
-            "reconstruct" => {
-                let amount = value.as_f64().filter(|amount| amount.is_finite()).ok_or_else(|| rejects(&value))?;
-                self.perform(LiquifyStep::Global(LiquifyGlobal::reconstruct(amount.clamp(0.0, 100.0))));
-            }
-            "maskAll" | "maskNone" | "invertMask" | "restoreAll" | "undo" | "redo" => {
-                if value != serde_json::Value::Bool(true) {
-                    return Err(rejects(&value));
-                }
-                match field {
-                    "maskAll" => self.perform(LiquifyStep::Global(LiquifyGlobal::MaskAll)),
-                    "maskNone" => self.perform(LiquifyStep::Global(LiquifyGlobal::MaskNone)),
-                    "invertMask" => self.perform(LiquifyStep::Global(LiquifyGlobal::InvertAll)),
-                    "restoreAll" => self.restore_all(),
-                    "undo" => self.undo(),
-                    _ => self.redo(),
-                }
-            }
-            "preview" => self.set_preview(value.as_bool().ok_or_else(|| rejects(&value))?),
-            _ => {
-                let before = self.edit.settings.clone();
-                set_serde_field(&mut self.edit.settings, field, value)?;
-                // A number out of range is clamped as a loaded record is; a tool switch cancels the old tool's gesture.
-                let mut settings = self.edit.settings.clone().clamped(&before);
-                let tool = std::mem::replace(&mut settings.tool, before.tool);
-                self.edit.settings = settings;
-                self.edit.pick(Some(ctx), &mut self.view, tool);
-            }
+        let mut settings = self.edit.settings.clone();
+        let action = parse_json_field(&mut settings, field, value)?;
+        self.apply_json_action(ctx, action);
+        Ok(())
+    }
+
+    /// Validates every entry before running any of them, so a refused stroke or field leaves the session, history,
+    /// queued events, settings and preview unchanged.
+    fn set_json_fields(&mut self, ctx: &Context, _source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let mut settings = self.edit.settings.clone();
+        let actions: Vec<_> = fields.iter().map(|(field, value)| parse_json_field(&mut settings, field, value.clone())).collect::<Result<_, _>>()?;
+        for action in actions {
+            self.apply_json_action(ctx, action);
         }
         Ok(())
     }
