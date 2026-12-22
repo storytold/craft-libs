@@ -1,12 +1,15 @@
 //! [`PatternFillDialog`].
 
 use super::editor::ANGLE_RANGE;
-use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternSwatch, PatternWords};
+use std::sync::Arc;
+
+use super::{PatternColors, PatternFillEditor, PatternFillOptions, PatternPickerFn, PatternSwatch, PatternWords};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CanvasGesture, Sampler as _, ShowContainer as _};
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::runtime::env::Env;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -24,6 +27,8 @@ pub struct PatternFillDialog {
     initial: PatternFillOptions,
     current: PatternFillOptions,
     swatches: Vec<PatternSwatch>,
+    patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
     changed: bool,
     canvas: Option<egui::Id>,
     /// Whether the dialog is open: bound to the form's open state, so the host's dialog closes with it.
@@ -38,10 +43,28 @@ impl PatternFillDialog {
             initial: options.clone(),
             current: options,
             swatches,
+            patterns: None,
+            pattern_picker: None,
             changed: false,
             canvas: None,
             open: true,
         }
+    }
+
+    /// [`PatternFillEditor::patterns`]: the host's library rows, folders and patterns, in place of the flat swatches.
+    /// The `pattern` field still takes only one of the swatches.
+    #[must_use]
+    pub fn patterns(mut self, patterns: PresetSource<'static, String>) -> Self {
+        self.patterns = Some(patterns);
+        self
+    }
+
+    /// [`PatternFillEditor::pattern_picker`]: the host's settings for the pattern picker, kept while the dialog is
+    /// open.
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
     }
 
     /// The canvas whose primary drag moves the pattern while Link with Layer is on: the body passes
@@ -138,7 +161,7 @@ impl StackDialog for PatternFillDialog {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<PatternFillOptions>> {
         let words = Env::of(ui).words::<PatternWords>();
-        let PatternFillDialog { current, swatches, changed, canvas, open, .. } = self;
+        let PatternFillDialog { current, swatches, patterns, pattern_picker, changed, canvas, open, .. } = self;
         let before = current.clone();
         let form = FormDialog::new(words.title.clone(), Bind::bound(&mut *current)).opened(Bind::bound(open));
         let shown = form.show(ui, |ui, _, value| {
@@ -149,7 +172,14 @@ impl StackDialog for PatternFillDialog {
                 if let (Some(canvas), true) = (*canvas, link) {
                     cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                 }
-                PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches).show(ui);
+                let mut editor = PatternFillEditor::new(words.pattern.clone(), Bind::bound(&mut *value), swatches);
+                if let Some(patterns) = patterns.as_ref() {
+                    editor = editor.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    editor = editor.pattern_picker(adjust);
+                }
+                editor.show(ui);
             });
             true
         });
