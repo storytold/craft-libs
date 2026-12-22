@@ -1,0 +1,222 @@
+//! Matching the faces the library data names to the fonts of a [`Catalog`].
+
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::Arc;
+
+use craft_font_catalog::{Catalog, FaceInfo, open_font_file, read_suitcase_fonts};
+
+use crate::{FaceId, FileKey, Sfnt, Stamp};
+
+/// What tells the faces of one file apart: the face's index, its named instance and its
+/// PostScript name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FaceKey {
+    index: u32,
+    variations: Vec<([u8; 4], u32)>,
+    postscript: Option<String>,
+}
+
+impl FaceKey {
+    fn of(face: &FaceInfo) -> Self {
+        Self {
+            index: face.index,
+            variations: face.variations.iter().map(|(tag, value)| (*tag, value.to_bits())).collect(),
+            postscript: face.postscript_name.clone(),
+        }
+    }
+}
+
+/// What was read of one font file, by face index: the named instances of a face share it.
+#[derive(Default)]
+struct FileFaces {
+    read: HashMap<u32, Option<Sfnt>>,
+}
+
+/// The catalog state an index was made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CatalogState {
+    id: u64,
+    generation: u64,
+    scans: u64,
+}
+
+impl CatalogState {
+    fn of(catalog: &Catalog) -> Self {
+        Self { id: catalog.id(), generation: catalog.generation(), scans: catalog.completed_scans() }
+    }
+}
+
+/// The faces of a [`Catalog`] by [`FaceId`], for finding the faces that collections, tags and
+/// favorites name.
+#[derive(Debug, Default)]
+pub struct FaceIndex {
+    state: Option<CatalogState>,
+    /// The ids of each file's faces. A face that couldn't be read has none, and the next update tries it again.
+    files: HashMap<FileKey, HashMap<FaceKey, FaceId>>,
+    faces: HashMap<FaceId, Arc<FaceInfo>>,
+    reads: u64,
+}
+
+impl FaceIndex {
+    /// An index without faces, until [`FaceIndex::update`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Brings the index up to date with `catalog`; true when it looked at the catalog's faces again.
+    /// While the catalog is unchanged this reads nothing.
+    ///
+    /// The first call reads the table directory and `name` table of every font file, and waits for the
+    /// catalog's first scan, so it belongs on a background thread. Later calls read only the files that
+    /// changed or couldn't be read on a previous call. Until the next catalog scan, a file saved
+    /// between the last scan and this call has no faces here. A save after this call shows up only
+    /// after the catalog scans again.
+    pub fn update(&mut self, catalog: &Catalog) -> bool {
+        // Finish the first scan and static font loading before recording the state.
+        drop(catalog.faces());
+        // Taken before the faces: a change in between shows in the next call.
+        let state = CatalogState::of(catalog);
+        if self.state == Some(state) {
+            return false;
+        }
+        let faces = catalog.faces_with_versions();
+        let mut ids: Vec<Option<FaceId>> = vec![None; faces.len()];
+        // File by file, so what is read of one is dropped before the next.
+        let mut by_path: HashMap<&Path, Vec<usize>> = HashMap::new();
+        for (i, face) in faces.iter().enumerate() {
+            match &face.path {
+                Some(path) => by_path.entry(path).or_default().push(i),
+                // Added as bytes: a bundled font, or one of a document.
+                None => {
+                    let sfnt = catalog.face_data(face).ok().and_then(|data| Sfnt::read(&mut Cursor::new(data.bytes()), data.index()));
+                    ids[i] = sfnt.map(|sfnt| sfnt.face_id(&face.variations, face.postscript_name.as_deref()));
+                }
+            }
+        }
+        let mut before = std::mem::take(&mut self.files);
+        for (path, indexes) in by_path {
+            let Some(key) = FileKey::at(path) else { continue };
+            let mut known = before.remove(&key).unwrap_or_default();
+            let mut read = FileFaces::default();
+            for &i in &indexes {
+                let face = &faces[i];
+                // The names and settings that go into the id are from the catalog's scan. A file saved
+                // again since then would mix two versions in it.
+                if !face.is_file_current() {
+                    continue;
+                }
+                let which = FaceKey::of(face);
+                ids[i] = known.get(&which).copied().or_else(|| read.id(face, &key, &mut self.reads));
+                known.extend(ids[i].map(|id| (which, id)));
+            }
+            // If the file changed or disappeared during the update, it has no faces here until
+            // the catalog's next scan.
+            if FileKey::at(path).as_ref() == Some(&key) {
+                self.files.insert(key, known);
+            } else {
+                for i in indexes {
+                    ids[i] = None;
+                }
+            }
+        }
+        self.faces.clear();
+        for (face, id) in faces.into_iter().zip(ids) {
+            if let Some(id) = id {
+                self.faces.entry(id).or_insert_with(|| Arc::new(face));
+            }
+        }
+        self.state = Some(state);
+        true
+    }
+
+    /// The face with this id; `None` when it isn't installed.
+    ///
+    /// Of several copies it is the one the catalog lists. It can be a version of a face that the
+    /// catalog lists from another file: [`FaceInfo::path`] is the version the library means.
+    pub fn face(&self, id: FaceId) -> Option<&Arc<FaceInfo>> {
+        self.faces.get(&id)
+    }
+
+    /// Every face with its id, in no order.
+    pub fn faces(&self) -> impl Iterator<Item = (FaceId, &Arc<FaceInfo>)> {
+        self.faces.iter().map(|(id, face)| (*id, face))
+    }
+
+    /// The faces `members` names (a collection's, a tag's or the favorites), in their order, and those
+    /// that aren't installed.
+    pub fn resolve(&self, members: &[FaceId]) -> ResolvedMembers {
+        let mut resolved = ResolvedMembers::default();
+        for &id in members {
+            match self.face(id) {
+                Some(face) => resolved.installed.push(InstalledMember { id, face: Arc::clone(face) }),
+                None => resolved.missing.push(id),
+            }
+        }
+        resolved
+    }
+
+    /// How many times this index has opened a font file (once per face of a collection, once for a
+    /// suitcase), for a test or a log that shows known files aren't read again.
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+}
+
+impl FileFaces {
+    /// The id of `face`, a face of the file `key` names.
+    fn id(&mut self, face: &FaceInfo, key: &FileKey, reads: &mut u64) -> Option<FaceId> {
+        if !self.read.contains_key(&face.index) {
+            *reads += 1;
+            // An empty file the catalog has faces of is a Mac suitcase: its fonts are in the
+            // resource fork, read once for all of them, and each is identified by all its bytes.
+            if key.stamp.len == 0 {
+                self.read.extend((0..).zip(read_suitcase_fonts(&key.path).iter().map(|font| Sfnt::of_bytes(font))));
+            } else {
+                let sfnt = open_font_file(&key.path).ok().and_then(|mut file| {
+                    // The path may have pointed to a different file when opened.
+                    if Stamp::of(&file.metadata().ok()?) != key.stamp {
+                        return None;
+                    }
+                    Sfnt::read(&mut file, face.index)
+                });
+                self.read.insert(face.index, sfnt);
+            }
+            if !face.is_file_current() {
+                self.read.clear();
+            }
+            self.read.entry(face.index).or_default();
+        }
+        Some(self.read.get(&face.index)?.as_ref()?.face_id(&face.variations, face.postscript_name.as_deref()))
+    }
+}
+
+/// An installed face of a collection, tag or the favorites.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct InstalledMember {
+    /// The id the library data has it under.
+    pub id: FaceId,
+    /// The installed face.
+    pub face: Arc<FaceInfo>,
+}
+
+/// The members of a collection, tag or the favorites, matched to the installed fonts.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ResolvedMembers {
+    /// Those that are installed, in the user's order.
+    pub installed: Vec<InstalledMember>,
+    /// Those that aren't: the font was removed, was replaced by another version, or is only in a
+    /// library folder that isn't one of the catalog's.
+    pub missing: Vec<FaceId>,
+}
+
+impl ResolvedMembers {
+    /// The families of the installed members, each once, in the order of their first member.
+    pub fn families(&self) -> Vec<&str> {
+        let mut seen = HashSet::new();
+        self.installed.iter().map(|m| m.face.family.as_str()).filter(|family| seen.insert(*family)).collect()
+    }
+}

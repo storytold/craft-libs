@@ -621,7 +621,7 @@ impl FileStamp {
         std::fs::metadata(path).ok().map(|m| Self::of(&m))
     }
 
-    fn hash(&self) -> u64 {
+    pub(crate) fn hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         Hash::hash(self, &mut h);
         h.finish()
@@ -811,6 +811,20 @@ pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
         stamp.record_parse(path, &mut faces);
     }
     faces.into_iter().map(|face| face.info).collect()
+}
+
+/// Opens the font file at `path` for reading only the parts a caller needs. On systems with a known
+/// nonblocking flag, opening a named pipe does not wait. The opened file must be a regular file.
+pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = scan::open_nonblocking(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) }
+}
+
+/// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
+/// place in the list. [`Catalog::load`] reads the whole fork for each face. Empty when the file isn't a suitcase, and
+/// off macOS. A fork past the 256 MiB read cap gives the fonts of that prefix.
+pub fn read_suitcase_fonts(path: &Path) -> Vec<Vec<u8>> {
+    if crate::suitcase::is_suitcase(path) { crate::suitcase::read_fonts(path) } else { Vec::new() }
 }
 
 impl Catalog {
@@ -1277,6 +1291,14 @@ impl Catalog {
     /// Every face, added faces first.
     pub fn faces(&self) -> Arc<[FaceInfo]> {
         Arc::clone(&self.snapshot().infos)
+    }
+
+    /// Every cataloged face from one snapshot, including versions omitted from [`Catalog::faces`].
+    /// The listed faces come first in their usual order, followed by their other versions.
+    pub fn faces_with_versions(&self) -> Vec<FaceInfo> {
+        let index = self.snapshot();
+        let others = (0..index.infos.len()).filter_map(|i| index.versions.get(&i)).flatten();
+        index.infos.iter().chain(others).cloned().collect()
     }
 
     /// The family `name` names: its own name ignoring ASCII case, or any other of its names

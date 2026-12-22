@@ -917,6 +917,49 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
+/// A FIFO without a writer holds up a plain open for as long as the test runs.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "haiku"
+))]
+#[test]
+fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
+    let root = temp("open-font-file");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    assert!(open_font_file(&file).is_ok());
+    assert!(open_font_file(&root).is_err());
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    assert!(open_font_file(&file).is_err());
+}
+
+#[test]
+fn a_face_knows_when_its_file_was_saved_again() {
+    let file = temp("file-current").join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::of_files(vec![file.clone()]);
+    let face = cat.styles("Draft Sans")[0].clone();
+    assert!(face.is_file_current());
+    write(&file, font(&spec("Draft Sans", "Extra Bold", 800)));
+    assert!(!face.is_file_current());
+    cat.rescan();
+    assert!(cat.styles("Draft Sans")[0].is_file_current());
+    std::fs::remove_file(&file).unwrap();
+    assert!(!face.is_file_current(), "a file that is gone is not current");
+
+    let added = cat.add_bytes(font(&spec("Bytes Sans", "Regular", 400)), Source::Document, &Limits::default()).unwrap();
+    assert!(added[0].is_file_current(), "a face with no file can't fall behind one");
+}
+
 /// Loading a face whose file was saved again but can't be read now uses the bytes still held, as for a removed file.
 #[cfg(unix)]
 #[test]
@@ -1552,6 +1595,24 @@ fn every_file_of_a_face_is_one_of_its_versions() {
     cat.rescan();
     assert_eq!(cat.versions(&bold).len(), 1);
     assert!(cat.versions(other).is_empty());
+}
+
+#[test]
+fn faces_with_versions_lists_each_face_once_with_listed_faces_first() {
+    let root = temp("faces-with-versions");
+    let paths = ["a.ttf", "b.ttf", "c.ttf"].map(|name| root.join(name));
+    let regular = font(&spec("Test Sans", "Regular", 400));
+    write(&paths[0], regular.clone());
+    write(&paths[1], regular);
+    write(&paths[2], font(&spec("Test Sans", "Bold", 700)));
+    let cat = Catalog::of_files(paths.to_vec());
+
+    let listed = cat.faces();
+    assert_eq!(listed.len(), 2);
+    let all = cat.faces_with_versions();
+    assert!(all.starts_with(&listed));
+    assert_eq!(all.len(), paths.len());
+    assert_eq!(all.iter().map(|face| face.path.as_ref().unwrap()).collect::<HashSet<_>>(), paths.iter().collect());
 }
 
 #[test]
