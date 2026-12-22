@@ -395,6 +395,62 @@ fn a_default_namespace_layout_and_master_keep_their_extensions_in_the_presentati
     }
 }
 
+/// A layout's and a master's transition and header and footer settings, which the model doesn't have, are written back
+/// where the schema wants them, with the extensions after them, and a second save changes nothing.
+#[test]
+fn a_layout_and_a_master_keep_their_transition_and_header_footer_settings() {
+    let p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let plain = r#"<p:transition spd="slow" advClick="0"><p:push dir="u"/></p:transition>"#.to_owned();
+    let newer = format!(
+        r#"<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice xmlns:p14="{p14}" Requires="p14"><p:transition p14:dur="1200"><p14:ripple/></p:transition></mc:Choice><mc:Fallback><p:transition><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"#
+    );
+    let settings = r#"<p:hf hdr="0" dt="0""#;
+    let exts = r#"<p:extLst><p:ext uri="{11111111-2222-3333-4444-555555555555}"/><p:ext uri="{66666666-2222-3333-4444-555555555555}"/></p:extLst>"#;
+    let pptx = craft_pptx::export(&deck(), &Plain).unwrap();
+    for (name, before, root) in [
+        ("ppt/slideLayouts/slideLayout1.xml", "</p:clrMapOvr>", "</p:sldLayout>"),
+        ("ppt/slideMasters/slideMaster1.xml", "</p:sldLayoutIdLst>", "</p:sldMaster>"),
+    ] {
+        for transition in [&plain, &newer] {
+            let doc = common::rewrite(
+                &pptx,
+                |n, data| {
+                    if n != name {
+                        return Some(data.to_vec());
+                    }
+                    let xml = String::from_utf8(data.to_vec()).unwrap();
+                    assert!(xml.contains(before) && !xml.contains("extLst"), "{xml}");
+                    Some(xml.replace(before, &format!("{before}{transition}{settings}/>")).replace(root, &format!("{exts}{root}")).into_bytes())
+                },
+                &[],
+            );
+            let save = |bytes: &[u8]| craft_pptx::export(&craft_pptx::import(bytes, &Plain).unwrap(), &Plain).unwrap();
+            let saved = save(&doc);
+            let xml = part(&saved, name);
+            let children: Vec<String> = craft_xml::Options::default()
+                .strict()
+                .parse(xml.as_bytes())
+                .unwrap()
+                .elements()
+                .map(|e| e.local().to_owned())
+                .filter(|n| !matches!(n.as_str(), "cSld" | "clrMap" | "clrMapOvr" | "sldLayoutIdLst" | "txStyles"))
+                .collect();
+            let wrapped = if transition == &plain { "transition" } else { "AlternateContent" };
+            assert_eq!(children, [wrapped, "hf", "extLst"], "{name}: {xml}");
+            assert!(xml.contains(settings) && xml.matches("<p:ext ").count() == 2, "{name}: {xml}");
+            assert!(xml.find("<p:txStyles").is_none_or(|styles| xml.find("<p:hf").is_some_and(|hf| hf < styles)), "{name}: {xml}");
+            if transition == &plain {
+                assert!(xml.contains(r#"<p:transition spd="slow" advClick="0""#) && xml.contains(r#"<p:push dir="u"/>"#), "{name}: {xml}");
+            } else {
+                assert_eq!(namespaces_of(&xml, "ripple"), [p14], "{name}: {xml}");
+                assert_eq!(namespaces_of(&xml, "fade"), [NS_P], "older readers get a plain transition: {name}: {xml}");
+            }
+            assert_eq!(part(&save(&saved), name), xml, "a second save changes nothing");
+        }
+    }
+}
+
 #[test]
 fn templates_and_shows_differ_in_the_main_content_type() {
     let p = deck();

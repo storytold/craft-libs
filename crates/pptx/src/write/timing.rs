@@ -1,13 +1,15 @@
 //! Transitions and the animation timing tree.
 
+use std::collections::{BTreeSet, HashMap};
+
 use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
 use crate::{Shape, ShapeId, ShapeKind};
 
 use super::shapes::IdMap;
 use super::{Exp, Out};
 use craft_drawingml::write as dml;
-use craft_drawingml::xmlx::{A, TagExt};
-use craft_xml::Writer;
+use craft_drawingml::xmlx::{self, A, TagExt};
+use craft_xml::{El, Writer};
 
 use super::{NS_MC, NS_P14};
 
@@ -111,6 +113,67 @@ pub fn transition(w: &mut Writer, x: &mut Exp, o: &mut Out, t: &Transition) {
         }
     }
     snd(w);
+    w.close();
+    w.close();
+    w.close();
+}
+
+/// The prefixes `el` and what is under it use in names, and what they declare.
+fn prefixes<'e>(el: &'e El, used: &mut BTreeSet<&'e str>, declared: &mut HashMap<&'e str, &'e str>) {
+    used.extend(el.name.split_once(':').map(|(prefix, _)| prefix));
+    for (name, value) in &el.attrs {
+        match name.split_once(':') {
+            Some(("xmlns", prefix)) => {
+                declared.entry(prefix).or_insert(value);
+            }
+            Some((prefix, _)) if prefix != "xml" => {
+                used.insert(prefix);
+            }
+            _ => {}
+        }
+    }
+    for child in el.elements() {
+        prefixes(child, used, declared);
+    }
+}
+
+/// A transition kept as it was read. One that uses names newer than the 2006 schema is written as PowerPoint does, as a
+/// choice of `mc:AlternateContent` with a plain transition for readers that don't know them.
+pub fn kept_transition(w: &mut Writer, t: &El) {
+    let (mut used, mut declared) = (BTreeSet::new(), HashMap::new());
+    prefixes(t, &mut used, &mut declared);
+    let mut newer = Vec::new();
+    for prefix in used {
+        match declared.get(prefix) {
+            Some(&(super::NS_A | super::NS_P | super::NS_R)) => {}
+            Some(uri) => newer.push((prefix, *uri)),
+            None if matches!(prefix, "a" | "p" | "r") => {}
+            // Without its namespace the element can't be written.
+            None => return,
+        }
+    }
+    if newer.is_empty() {
+        w.raw(&t.to_xml());
+        return;
+    }
+    w.tag("mc:AlternateContent").attr("xmlns:mc", NS_MC).open();
+    let requires: Vec<&str> = newer.iter().map(|(prefix, _)| *prefix).collect();
+    let choice = newer.iter().fold(w.tag("mc:Choice"), |tag, (prefix, uri)| tag.attr(&format!("xmlns:{prefix}"), uri));
+    choice.attr("Requires", requires.join(" ")).open();
+    w.raw(&t.to_xml());
+    w.close();
+    w.open("mc:Fallback", &[]);
+    let plain = |name: &str| t.attr_local(name);
+    w.tag("p:transition").attr_opt("spd", plain("spd")).attr_opt("advClick", plain("advClick")).attr_opt("advTm", plain("advTm")).open();
+    if let Some(effect) = t.elements().find(|e| !matches!(e.local(), "sndAc" | "extLst")) {
+        let mut used = BTreeSet::new();
+        prefixes(effect, &mut used, &mut HashMap::new());
+        if newer.iter().any(|(prefix, _)| used.contains(prefix)) {
+            w.empty("p:fade", &[]);
+        } else {
+            w.raw(&xmlx::keep_xml(effect, &xmlx::ns_decls(t)));
+        }
+    }
     w.close();
     w.close();
     w.close();
