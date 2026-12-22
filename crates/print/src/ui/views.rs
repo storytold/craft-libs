@@ -165,12 +165,13 @@ pub(super) fn spoken(label: &str, value: &str) -> String {
     }
 }
 
-/// A cell of the Text view.
+/// A cell of the rows the Text and Paper views list.
 fn cell(text: &str) -> TextRun<'_> {
     TextRun::new(text).wrap(Wrap::Wrap)
 }
 
-/// The two columns of the Text view: the labels as wide as the widest, up to half the room, the values in the rest.
+/// The two columns of the rows the Text view lists in the drawing's place and the Paper view under it: the labels as wide
+/// as the widest, up to half the room, the values in the rest.
 pub(super) struct DetailRows {
     label: f32,
     value: f32,
