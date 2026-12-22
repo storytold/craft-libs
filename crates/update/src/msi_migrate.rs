@@ -1,5 +1,6 @@
-//! TEMPORARY: the MSI self-update step. Remove this module two releases after the app packages
-//! become per-machine only (craft-libs#422, step 4).
+//! The MSI self-update step. Per-user copies keep updating through here until an explicit
+//! migration (craft-libs#422, step 4) moves them; per-machine-only packages alone do not make
+//! this route obsolete, since nothing migrates the copies that remain.
 //!
 //! A self-update keeps the copy's install context: a per-user copy updates for its account, in
 //! the folder it has, and a per-machine copy updates for everyone. [`plan`] never moves a copy
