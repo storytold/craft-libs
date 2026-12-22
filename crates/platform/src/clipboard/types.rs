@@ -256,7 +256,7 @@ impl Flavor {
         Self::new(TEXT, text.as_bytes().to_vec())
     }
 
-    /// The image of an [`RGBA8`] flavor's bytes; `None` when they are not a whole image (pf.C-P3, S-L190).
+    /// The image of an [`RGBA8`] flavor's bytes, or `None` without a complete header.
     pub fn rgba8_image(&self) -> Option<ClipboardImage> {
         super::convert::rgba8_image(&self.data)
     }
@@ -356,8 +356,7 @@ impl ClipboardImage {
     /// `import_os_clipboard`'s filter).
     // pc: crates/ui-egui/src/app/clipboard.rs:60 image.filter
     pub fn is_whole(&self) -> bool {
-        let bytes = u64::from(self.width) * u64::from(self.height) * 4;
-        bytes != 0 && self.rgba.len() as u64 == bytes
+        super::convert::whole_pixels(self.width, self.height, self.rgba.len())
     }
 }
 

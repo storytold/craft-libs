@@ -8,10 +8,26 @@ use super::types::ClipboardLimits;
 
 /// The bitmap in an [`RGBA8`](super::types::RGBA8) flavor's bytes; `None` without the two-word header.
 pub(crate) fn rgba8_image(data: &[u8]) -> Option<ClipboardImage> {
+    let (width, height, rgba) = rgba8_parts(data)?;
+    Some(ClipboardImage { width, height, rgba: rgba.to_vec() })
+}
+
+fn rgba8_parts(data: &[u8]) -> Option<(u32, u32, &[u8])> {
     let (header, rgba) = data.split_first_chunk::<8>()?;
     let width = u32::from_le_bytes(header[..4].try_into().ok()?);
     let height = u32::from_le_bytes(header[4..].try_into().ok()?);
-    Some(ClipboardImage { width, height, rgba: rgba.to_vec() })
+    Some((width, height, rgba))
+}
+
+/// Whether the header describes the entire payload.
+#[cfg(feature = "drag-out")]
+pub(crate) fn rgba8_is_whole(data: &[u8]) -> bool {
+    rgba8_parts(data).is_some_and(|(width, height, rgba)| whole_pixels(width, height, rgba.len()))
+}
+
+pub(super) fn whole_pixels(width: u32, height: u32, len: usize) -> bool {
+    let pixels = u64::from(width) * u64::from(height);
+    pixels.checked_mul(4).is_some_and(|bytes| bytes != 0 && len as u64 == bytes)
 }
 
 /// The most bytes read of one list of copied files: for each of the default limit's files, a

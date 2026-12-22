@@ -43,11 +43,15 @@ mod reopen;
 mod types;
 
 pub use backend::*;
+#[cfg(feature = "drag-out")]
+pub(crate) use convert::rgba8_is_whole;
 pub use event::*;
 pub use facade::*;
 pub use memory::MemoryClipboard;
 #[cfg(all(feature = "clipboard-system", windows))]
 pub use offer::ClipboardSession;
+#[cfg(all(feature = "drag-out-system", target_os = "macos"))]
+pub(crate) use offer::PasteboardDrag;
 pub use probe::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reopen::*;

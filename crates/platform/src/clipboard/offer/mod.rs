@@ -36,6 +36,10 @@
 //!
 //! `formats` lists a registered format's native name and its MIME type.
 
+#[cfg(all(feature = "drag-out-system", any(target_os = "macos", test)))]
+mod drag;
+#[cfg(all(test, feature = "drag-out-system"))]
+mod drag_tests;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", test))]
@@ -49,6 +53,8 @@ mod win_formats;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(feature = "drag-out-system", target_os = "macos"))]
+pub(crate) use self::drag::PasteboardDrag;
 #[cfg(target_os = "macos")]
 use self::macos as platform;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -185,10 +191,10 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn new(flavors: &'a [Flavor], decode: Option<&Decode>) -> Self {
+    fn new(flavors: impl IntoIterator<Item = &'a Flavor> + Clone, decode: Option<&Decode>) -> Self {
         // A flavour with no bytes is not offered (a clipboard can't hold an empty block); empty text is, as the copy of
         // nothing.
-        let offered = || flavors.iter().enumerate().filter(|(_, flavor)| !flavor.data.is_empty() || flavor.mime == TEXT);
+        let offered = || flavors.clone().into_iter().enumerate().filter(|(_, flavor)| !flavor.data.is_empty() || flavor.mime == TEXT);
         let mut parts: Vec<Part<'a>> = Vec::new();
         for (index, flavor) in offered() {
             let mime = &*flavor.mime;
@@ -229,7 +235,7 @@ impl<'a> Plan<'a> {
     }
 
     /// The copied files and the index of their flavour.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", all(test, feature = "drag-out-system")))]
     fn files(&self) -> Option<(usize, &[PathBuf])> {
         self.parts.iter().find_map(|part| match &part.content {
             Content::Files(paths) => Some((part.index, paths.as_slice())),

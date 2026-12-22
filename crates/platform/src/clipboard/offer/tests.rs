@@ -20,17 +20,17 @@ fn parts<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str)> {
 }
 
 /// A 2×1 bitmap with one half-transparent pixel.
-fn pixels() -> ClipboardImage {
+pub(super) fn pixels() -> ClipboardImage {
     ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128] }
 }
 
 /// The PNG of [`pixels`].
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     crate::clipboard::dib::png(&pixels()).expect("PNG")
 }
 
 /// A directory holding an empty file of each of `names`, and the files' paths as a plan holds them.
-fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+pub(super) fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let dir = crate::temp::TempDir::new("craft-clipboard-files").unwrap();
     let paths: Vec<_> = names.iter().map(|name| dir.path().join(name)).collect();
     for path in &paths {
@@ -42,7 +42,7 @@ fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, V
 }
 
 /// The app's decoder for [`png`].
-fn decode(png: &[u8]) -> Option<ClipboardImage> {
+pub(super) fn decode(png: &[u8]) -> Option<ClipboardImage> {
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.into_rgba8();
     Some(ClipboardImage { width: image.width(), height: image.height(), rgba: image.into_raw() })
 }
@@ -1255,7 +1255,7 @@ fn a_write_reports_its_first_flavour_written() {
 }
 
 /// An app's format with names of its own on macOS and Windows, registered by the tests that use it.
-static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
+pub(super) static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
     crate::clipboard::types::ClipFormat { mime: "application/x-test-fragment", macos: "com.example.test-fragment", windows: "Test Fragment" };
 /// An app type nobody registers.
 const PRIVATE: &str = "application/x-test-private";
