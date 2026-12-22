@@ -103,11 +103,12 @@ pub(crate) fn nukta_forms(w: &str) -> Vec<String> {
 /// way of writing those with and without the nukta (`ज़मीन` for `जमीन` and the other way round),
 /// each also in those other characters. A word with a loan letter that has two nuktas, or with
 /// more than [`MAX_MIXED_NUKTA_LETTERS`] nukta letters (whose forbidden mixes [`nukta_forms`]
-/// does not all reach), has only the other characters.
+/// does not all reach), has only the other characters; a spelling that would have more than those
+/// is left out.
 pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
     let mut out: Vec<String> = nukta_forms(w);
-    let nukta_letters = w.chars().filter(|&c| c == NUKTA || NUKTA_LETTERS.iter().any(|&(_, p)| p == c)).count();
-    if nukta_letters > MAX_MIXED_NUKTA_LETTERS || doubled_loan_nukta(w) {
+    let nukta_letters = |w: &str| w.chars().filter(|&c| c == NUKTA || NUKTA_LETTERS.iter().any(|&(_, p)| p == c)).count();
+    if nukta_letters(w) > MAX_MIXED_NUKTA_LETTERS || doubled_loan_nukta(w) {
         return out;
     }
     let plain: Vec<char> = without_loan_nukta(w).as_deref().unwrap_or(w).chars().collect();
@@ -126,6 +127,9 @@ pub(crate) fn nukta_spellings(w: &str) -> Vec<String> {
                 }
                 i += 1;
             }
+        }
+        if nukta_letters(&s) > MAX_MIXED_NUKTA_LETTERS {
+            continue;
         }
         for s in nukta_forms(&s).into_iter().chain([s]) {
             if s != w && !out.contains(&s) {

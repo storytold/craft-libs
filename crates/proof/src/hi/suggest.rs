@@ -43,10 +43,10 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
         }
     };
     if let Some(plain) = plain {
-        // The plain spelling itself comes first when the dictionary offers it, as shown (`OCONV`,
-        // as the shared search's results are).
+        // The plain spelling itself comes first when the dictionary offers it, as the dictionary
+        // reads it and then as shown (`OCONV`, as the shared search's results are).
         if d.can_suggest_cased(&plain, &plain) {
-            add(&mut out, d.output(&plain).into_owned());
+            add(&mut out, d.output(&d.normalize(&plain)).into_owned());
         }
         for s in crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT) {
             add(&mut out, s);
@@ -110,6 +110,9 @@ mod tests {
             let s = suggest_in(&d, "ज\u{093C}रा", max);
             assert!(s.len() <= max && !s.contains(&"ज\u{093C}रा".into()), "{max}: {s:?}");
         }
+        // Shown as the dictionary reads it (ICONV), then as it shows its words (OCONV).
+        let d = AffixDict::from_hunspell("SET UTF-8\nICONV 1\nICONV x र\nOCONV 1\nOCONV x क\n", "1\nजरा\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ज\u{093C}xा", 1), ["जरा"]);
         // A vowel letter typed in parts is fixed before the nukta is taken off: अाज़ाद is आजाद.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nआजाद\n", &[]).unwrap();
         assert_eq!(suggest_in(&d, "अाज\u{093C}ाद", 1), ["आजाद"]);

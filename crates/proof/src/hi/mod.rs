@@ -229,6 +229,10 @@ mod tests {
             let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("2\nज{rest}\n{other}\n"), &[]).unwrap();
             assert_eq!(is_correct_with(&d, &format!("ज\u{093C}{rest}")), want, "{n} {forbidden}");
         }
+        // Nor one that would take the word above the cap: ज and four ड़ do not match ज़ and four ड़.
+        let rest = "\u{0921}\u{093C}".repeat(4);
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("2\nज\u{093C}{rest}\n\u{095B}{rest}/F\n"), &[]).unwrap();
+        assert!(!is_correct_with(&d, &format!("ज{rest}")));
         // A word with more nukta letters than are mixed in every way is still found all one way
         // or all the other.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}\n", &[]).unwrap();
