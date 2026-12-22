@@ -1167,7 +1167,11 @@ pub(crate) fn settled(
         (Some((_, _, _, _, _, Moved { shift, with_clip })), _) => (shift.offset, shift.clip, *with_clip),
         (None, Some(place)) => {
             let offset = place.room.min - settled.place.room.min;
-            (offset, place.clip, place.clip == settled.place.clip.translate(offset))
+            let with_clip = place.clip.is_positive()
+                && settled.place.clip.is_positive()
+                && offset.is_finite()
+                && place.clip == settled.place.clip.translate(offset);
+            (offset, place.clip, with_clip)
         }
         (None, None) => (Vec2::ZERO, settled.place.clip, true),
     };
