@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Vanishing Point says why the app refused OK
+
+- When an app that holds the OK of Vanishing Point refuses it (`HostedWorkspace::answer_ok(Err(reason))`), the workspace shows the reason in its side column and announces it, until the next OK. Before, OK only became available again with no word on why nothing was applied.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

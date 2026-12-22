@@ -401,6 +401,28 @@ fn a_held_ok_click_files_the_command_for_the_app() {
     assert!(matches!(closed, Some(DialogResult::Ok(command)) if command.planes.len() == 1), "the accepted OK closes it with the command");
 }
 
+// The app gives a held OK back with its reason: the workspace stays open and shows the reason to everyone, a screen
+// reader too, until the user tries again.
+#[trial]
+fn a_refused_ok_says_why_until_the_next_ok() {
+    const REASON: &str = "The layer is locked.";
+    let (mut fixture, app) = open_hosted(VanishingTool::CreatePlane, VanishingPointSession::default(), Vec::new(), LIMITS, true);
+    draw_plane(&mut fixture);
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).idle(4);
+    if let Some(hosted) = app.borrow_mut().host.get_mut::<Hosted>() {
+        hosted.answer_ok(Err(REASON.into()));
+    }
+    fixture.idle(4);
+    assert!(app.borrow().closed.is_none(), "a refused OK keeps the workspace open");
+    assert!(fixture.by_label(REASON).is_some(), "the reason shows");
+    assert_eq!(fixture.by_role(Role::ALERT).len(), 1, "and is announced as an alert");
+
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).idle(4);
+    assert!(fixture.by_label(REASON).is_none(), "a new OK drops the old reason");
+}
+
 /// The first four corners of the planes the command trial writes: a drawn plane, and a plane torn off its bottom edge.
 fn drawn_and_torn() -> serde_json::Value {
     serde_json::json!([
