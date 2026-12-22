@@ -31,7 +31,7 @@ pub struct ValueSteps {
     pub value: f64,
     /// The smallest value.
     pub min: f64,
-    /// The largest value.
+    /// The largest value. Where `min` is above it, a step gives `max`.
     pub max: f64,
     /// One arrow press.
     pub small: f64,
@@ -59,6 +59,11 @@ impl ValueSteps {
     pub const fn notch(mut self, notch: f64) -> Self {
         self.notch = notch;
         self
+    }
+
+    /// `value` between `min` and `max`; `max` where the two cross.
+    fn within(&self, value: f64) -> f64 {
+        if self.min <= self.max { value.clamp(self.min, self.max) } else { self.max }
     }
 }
 
@@ -94,7 +99,7 @@ pub fn step_value(steps: &ValueSteps, axes: ValueAxes, mv: NavMove, mods: MoveMo
         NavMove::End => return StepResult::Set(steps.max),
         _ => return StepResult::Ignored,
     };
-    StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
+    StepResult::Set(steps.within(steps.value + delta))
 }
 
 /// The value `step` reaches from `from`, stepped again while a step still moves it and `same` says the value is the
@@ -143,7 +148,7 @@ pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bo
         return StepResult::Ignored;
     };
     let delta = steps.notch * turn.scale * turn.count * f64::from(turn.direction);
-    StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
+    StepResult::Set(steps.within(steps.value + delta))
 }
 
 /// The notches a wheel share turns a single-value control by, as [`wheel_step_by`] reads them.

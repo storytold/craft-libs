@@ -478,7 +478,8 @@ impl<const N: usize> RowRules<'_, N> {
     }
 
     /// Where thumb `i` may go among the thumbs it is ordered with, which are at `values`. In a wrapping row the
-    /// bounds are measured the short way round from the thumb's own value, and open where it has no neighbour.
+    /// bounds are measured the short way round from the thumb's own value, and open where it has no neighbour. Where
+    /// the thumbs leave no room for the order (a locked one too near the range's end), both bounds are the upper one.
     fn order_bounds(&self, values: &[f64; N], i: usize) -> (f64, f64) {
         self.order_bounds_besides(values, i, None)
     }
@@ -492,7 +493,7 @@ impl<const N: usize> RowRules<'_, N> {
         let open = if self.wrap.is_some() { (f64::NEG_INFINITY, f64::INFINITY) } else { (scale.min, scale.max) };
         if self.push && self.wrap.is_none() {
             let (lowest, highest) = self.push_room(values, i);
-            return (lowest[i], highest[i]);
+            return (lowest[i].min(highest[i]), highest[i]);
         }
         let Order::Between { below, above, gap } = self.thumbs[i].order else { return open };
         let side = |j: Option<usize>, gap: f64, end: f64| {

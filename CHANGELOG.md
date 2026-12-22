@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-widgets: a thumb with no room beyond a locked one no longer crashes
+
+- A row of pushing thumbs with a gap could ask for a thumb between bounds that cross, when a locked thumb sits closer to the end of the range than the gap. An arrow key or a set value then panicked. The thumb now stops at the end of the range. (#9740)
+- `step_value` and `wheel_step_by` give `max` for a `ValueSteps` whose `min` is above its `max`, instead of panicking.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
