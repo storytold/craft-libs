@@ -1071,8 +1071,8 @@ fn a_note_reference_inside_a_note_is_left_out_of_the_saved_file() {
 
 /// A comment may cite a note, so a save writes the notes a comment cites, with their numbers: one that
 /// another note cites too, where the reference is left out, and one that nothing else cites (#4394).
-/// Notes were collected only as their references were written, and the comments are written after the
-/// notes: `comments.xml` cited footnotes the file didn't have.
+/// Notes are collected as their references are written, and all of them were written before the
+/// comments: `comments.xml` cited footnotes the file didn't have.
 #[test]
 fn a_note_that_a_comment_cites_is_saved() {
     let citing = |text: &str, ids: &[u32]| {

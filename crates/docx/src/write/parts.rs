@@ -138,10 +138,19 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         wr.glossary(&mut entries, &mut overrides, &mut rels);
     }
 
-    collect_comment_notes(doc, &mut wr);
-    write_notes(doc, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
-
-    write_comments(doc, &comment_paras, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
+    // The notes cited so far, the comments, then the notes that only comments cite. What stories
+    // share (a text box's text, the drawing ids that connectors refer to) goes in the first one
+    // written, so a comment takes nothing from a note that the body cites, and a note that only a
+    // comment cites takes nothing from the comment.
+    let mut notes = [None, None];
+    write_notes(doc, &ns_refs, &mut wr, &mut notes, &mut rels);
+    let (mut comments, mut comment_overrides) = (Vec::new(), Vec::new());
+    write_comments(doc, &comment_paras, &ns_refs, &mut wr, &mut comments, &mut comment_overrides, &mut rels);
+    write_notes(doc, &ns_refs, &mut wr, &mut notes, &mut rels);
+    // In the package, the notes stay before the comments.
+    push_notes(notes, &mut entries, &mut overrides);
+    entries.extend(comments);
+    overrides.extend(comment_overrides);
 
     rels.add(rt::STYLES, "styles.xml", false);
     push_part(&mut entries, &mut overrides, "word/styles.xml", styles_xml(&mut wr), &format!("{CT_WML}styles+xml"), PartRels::default());
@@ -354,56 +363,35 @@ fn write_document_body(doc: &Document, wr: &mut Writer<'_>, rels: &mut PartRels,
     w.into_bytes()
 }
 
-/// Collect the notes that the comments cite, in tables and text boxes too: the notes are written
-/// before the comments. The other way round, a comment would take what it shares with a note: the
-/// text of a text box, the drawing ids that connectors refer to.
-fn collect_comment_notes(doc: &Document, wr: &mut Writer<'_>) {
-    let mut stories: Vec<u32> = doc.comments.values().rev().map(|c| c.part).collect();
-    // The notes that a box already written cites were collected then.
-    let mut seen = wr.written_boxes.clone();
-    while let Some(id) = stories.pop() {
-        for b in doc.parts.get(&id).into_iter().flat_map(|p| &p.blocks) {
-            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
-                for o in &p.objects {
-                    if let craft_wordmodel::InlineObject::NoteRef { kind, id, custom } = o {
-                        let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
-                        wr.note_id(*id, foot);
-                        if custom.is_empty() {
-                            wr.numbered_notes.insert((foot, *id));
-                        }
-                    }
-                    stories.extend(o.text_boxes().into_iter().filter(|id| seen.insert(*id)));
-                }
-            });
-        }
-    }
-}
+/// The footnotes or endnotes part while it is written: its markup, its relationships and how many
+/// notes it has.
+type NotesPart = Option<(W, PartRels, usize)>;
 
-fn write_notes(
-    doc: &Document,
-    ns_refs: &[(&str, &str)],
-    wr: &mut Writer<'_>,
-    entries: &mut Vec<(String, Vec<u8>)>,
-    overrides: &mut Vec<(String, String)>,
-    rels: &mut PartRels,
-) {
+/// Write the notes cited so far that `parts` (the footnotes, the endnotes) don't have yet.
+fn write_notes(doc: &Document, ns_refs: &[(&str, &str)], wr: &mut Writer<'_>, parts: &mut [NotesPart; 2], rels: &mut PartRels) {
     wr.in_notes = true;
-    for foot in [true, false] {
+    for (foot, part) in [true, false].into_iter().zip(parts) {
         let seps = if foot { &doc.footnote_separators } else { &doc.endnote_separators };
         if !notes_part(doc, wr, foot) {
             continue;
         }
         let (root, tag, file) = if foot { ("w:footnotes", "w:footnote", "footnotes.xml") } else { ("w:endnotes", "w:endnote", "endnotes.xml") };
-        let mut prels = PartRels::default();
-        let mut w = W::new();
-        w.open(root, ns_refs);
+        let new = part.is_none();
+        let (mut w, mut prels, mut k) = part.take().unwrap_or_else(|| (W::new(), PartRels::default(), 0));
+        if new {
+            rels.add(if foot { rt::FOOTNOTES } else { rt::ENDNOTES }, file, false);
+            w.open(root, ns_refs);
+        }
         // The separators and continuation notice: the document's own, else the defaults (no
         // notice). Word numbers them -1, 0 and 1.
         for (id, kind, own) in [
             ("-1", "separator", &seps.separator),
             ("0", "continuationSeparator", &seps.continuation_separator),
             ("1", "continuationNotice", &seps.continuation_notice),
-        ] {
+        ]
+        .into_iter()
+        .filter(|_| new)
+        {
             match own {
                 Some(blocks) => {
                     w.open(tag, &[("w:type", kind), ("w:id", id)]);
@@ -430,7 +418,6 @@ fn write_notes(
             }
         }
         let base = note_id_base(doc, foot);
-        let mut k = 0;
         while let Some(pid) = (if foot { &wr.footnotes } else { &wr.endnotes }).get(k).copied() {
             let nid = (k + base).to_string();
             k += 1;
@@ -439,19 +426,18 @@ fn write_notes(
             wr.note_blocks(&mut w, &blocks, &mut prels, foot, pid);
             w.close(tag);
         }
-        w.close(root);
-        let kind = if foot { rt::FOOTNOTES } else { rt::ENDNOTES };
-        rels.add(kind, file, false);
-        push_part(
-            entries,
-            overrides,
-            &format!("word/{file}"),
-            w.into_bytes(),
-            &format!("{CT_WML}{}+xml", if foot { "footnotes" } else { "endnotes" }),
-            prels,
-        );
+        *part = Some((w, prels, k));
     }
     wr.in_notes = false;
+}
+
+/// Put the finished notes parts in the package.
+fn push_notes(parts: [NotesPart; 2], entries: &mut Vec<(String, Vec<u8>)>, overrides: &mut Vec<(String, String)>) {
+    for (name, part) in ["footnotes", "endnotes"].into_iter().zip(parts) {
+        let Some((mut w, prels, _)) = part else { continue };
+        w.close(&format!("w:{name}"));
+        push_part(entries, overrides, &format!("word/{name}.xml"), w.into_bytes(), &format!("{CT_WML}{name}+xml"), prels);
+    }
 }
 
 fn write_comments(
