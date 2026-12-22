@@ -4,6 +4,94 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
+
+- A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
+  by `load`, `load_within`, `load_single`, `load_family` and `face_data`. A file or folder that was replaced by a link
+  after the scan listed it used to give the font the link led to, from any folder the app can read. Loads now give an
+  error, or the bytes read from inside the folder while a caller still holds them, and the scan leaves the file out.
+- `FaceInfo::open_file` opens a face's file through the same check, without waiting on a named pipe. An app that reads
+  font files itself calls it in place of opening `FaceInfo::path`.
+- A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
+  later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
+
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
+
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
+
+- Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
+  floats the panel or group expanded and closes the flyout. When the flyout showed all of the column, the window used to
+  stay collapsed: its strip of icons moved to the pointer with the open flyout beside it. The flyout's Float button and
+  the Float rows of its menu do the same. A group floats with the tab the flyout showed selected. A column dragged by
+  its icons or its grip still floats collapsed.
+- `DockArea` closes the open flyout (`DockEvent::FlyoutChanged` with no panel) in the pass that finds its panel out of a
+  collapsed column: the panel floated or closed, or the column expanded. The flyout used to open again by itself when
+  that column collapsed. The Float button's close now comes in that pass too, once the workspace holds the float.
+- `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
+  `DockDropped::action` itself applies them in order after its workspace accepts that action.
+
+### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
+
+- The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
+  interface, and the wheel, the scroll bars, a drag held at an edge, a reveal of a child and the AccessKit scroll
+  actions all move it in that order. Before, the content started at the right while the bars and the wheel's room were
+  registered for the left, so a horizontal wheel did not scroll into the content. The container's header, end region
+  and vertical bar keep the left-to-right order too. A labeled container still lines up with the rows around it: its
+  label, the places of its header and end region and the side of its vertical bar mirror, and the order inside each
+  region does not.
+- A horizontally scrolling layer opened from inside such a container takes the wheel in the direction it lays its
+  content out in: the interface's, unless the layer declares `ltr_axis` itself.
+- In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
+  scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
+  the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-automation: the agent link reads and writes its files off the UI thread
+
+- `AgentLink::sync` no longer reads or writes the token and connection files on the calling thread. A slow settings
+  folder used to stop the window for as long as each start, stop and check of the connection file took. The work runs
+  in order on one thread. The link asks the root window for a frame when a result changes something, and that frame's
+  sync returns `LinkUpdate::requests` or shows the problem. A stop still frees the port before `sync` returns.
+- Dropping the link finishes the file work that waits, so the connection file is gone when the app has closed. It waits
+  5 seconds at most for a folder that doesn't answer.
+- `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
+  A status line that changes while the page is open is announced to screen readers.
+- `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### craft-ui-contract: measuring keeps the focus of an app's own widget
+
+- An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
+  `measure_slot`, `LiveRoom` and `Pages` measure hidden content. A text field keeps its selection too. Before, the
+  hidden run drew the widget disabled and egui dropped its focus, for example in a resizable dialog whose least size
+  changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
+  the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
+
+### craft-font-marks: the user's font library data, read only
+
+- New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and
+  smart filters of the user's font library. It does not watch the file: call `LibraryReader::refresh` to read a changed
+  file again. It never writes, locks or moves the file. A missing, damaged, oversized or newer file gives empty data
+  with the reason in `Library::state`.
+- `FaceIndex` finds the faces those name among a `craft-font-catalog` catalog's fonts. `ResolvedMembers::missing` lists
+  the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
+  scan.
+
+### craft-font-catalog: reading parts of a cataloged font file
+
+- `FaceInfo::is_file_current` says whether a face's file is still the one the catalog read.
+- `open_font_file` opens a font file, and only a regular file. On systems with a known nonblocking flag it does not wait
+  on a named pipe.
+- `read_suitcase_fonts` gives up to 256 fonts of a Mac suitcase font from one read of at most 256 MiB of its resource
+  fork. A damaged fork can give only some of its fonts. Off macOS it gives none. It returns an error when the file or
+  its fork can't be read at the moment.
+- `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
+  `FontFileError::NotAFont`.
+- `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
@@ -13,6 +101,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
+
+### craft-window: macOS displays have a work area
+
+- On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
+  each display the part of the screen that the menu bar and a visible Dock leave free as `Monitor::work_px`. Placement
+  used to take 48 points off the display's height instead, so a window as tall as the screen allows reopened with a
+  strip of the desktop under it. Displays of different scales are still not listed.
+- `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
+  on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
+  than the work area, its title bar included. A window laid across displays keeps its size as before.
 
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
@@ -58,6 +156,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-ui-patterns: a range alert that names its bounds without the unit
+
+- `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
+  unit stays beside the field. Rows that do not opt in keep their wording.
 
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
@@ -351,6 +454,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+
+### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
+
+- On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
+  it for up to 10 seconds, and answered `false` when that did not finish. An app can now call it on its UI thread.
+- `owner_only::TOOL_LIMIT`, the time limit of the tools the module ran, is removed: it runs none.
 
 ### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
 

@@ -119,7 +119,7 @@ name = "TransportButton"
 old = "craft_timeline::ui::TransportButton"
 new = "craft_timeline::ui::TransportButton"
 status = "same"
-note = "Includes `Record`, `custom_toggle`, and `id()`."
+note = "Includes `Record`, `Mode`, `Stop`, `custom_toggle`, and `id()`."
 
 [[type]]
 name = "MediaControls"
