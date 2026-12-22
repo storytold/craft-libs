@@ -40,8 +40,8 @@ pub enum DockEvent<P> {
         /// The document's id.
         document: u64,
     },
-    /// The tab of a panel's document was dragged to another place among that panel's documents. The host moves it by
-    /// reordering the panel's spec; the dock never changes the order itself.
+    /// A document tab moved within its panel by drag or keyboard. The host updates the order in the panel's spec.
+    /// An unlocked dock reports this even for a fixed panel. A locked dock refuses document moves.
     DocumentMoved {
         /// The panel whose document it is.
         panel: P,
