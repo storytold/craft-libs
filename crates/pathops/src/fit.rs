@@ -233,9 +233,7 @@ fn fit_single_tol(pts: &[Point], t0: Vec2, t1: Vec2, tol: f64) -> (CubicBez, f64
         if best_err <= tol {
             break;
         }
-        for (i, ui) in u.iter_mut().enumerate() {
-            *ui = newton(&best, pts[i], *ui);
-        }
+        reparameterize(&best, pts, &mut u);
         let c = generate(pts, &u, t0, t1);
         let (e, s) = max_error(pts, &c, &u);
         if e < best_err {
@@ -266,9 +264,7 @@ fn fit_single_within(pts: &[Point], mut u: Vec<f64>, t0: Vec2, t1: Vec2, give_up
     }
     let mut best_u = u.clone();
     for _ in 0..MAX_REPARAM {
-        for (i, ui) in u.iter_mut().enumerate() {
-            *ui = newton(&best, pts[i], *ui);
-        }
+        reparameterize(&best, pts, &mut u);
         let c = generate(pts, &u, t0, t1);
         let (e, s) = max_error(pts, &c, &u);
         if e < best_err {
@@ -378,19 +374,24 @@ fn max_error(pts: &[Point], c: &CubicBez, u: &[f64]) -> (f64, usize) {
     (e, idx)
 }
 
-fn newton(c: &CubicBez, p: Point, t: f64) -> f64 {
+/// Take one Newton step per parameter using the same fitted curve and its derivatives.
+fn reparameterize(c: &CubicBez, pts: &[Point], u: &mut [f64]) {
     let d1 = c.deriv();
     let d2 = d1.deriv();
-    let q = c.eval(t) - p;
-    let q1 = d1.eval(t).to_vec2();
-    let q2 = d2.eval(t).to_vec2();
-    let num = q.dot(q1);
-    let den = q1.dot(q1) + q.dot(q2);
-    if den.abs() < 1e-12 {
-        return t;
+    for (i, t) in u.iter_mut().enumerate() {
+        let q = c.eval(*t) - pts[i];
+        let q1 = d1.eval(*t).to_vec2();
+        let q2 = d2.eval(*t).to_vec2();
+        let num = q.dot(q1);
+        let den = q1.dot(q1) + q.dot(q2);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let nt = *t - num / den;
+        if nt.is_finite() {
+            *t = nt.clamp(0.0, 1.0);
+        }
     }
-    let nt = t - num / den;
-    if nt.is_finite() { nt.clamp(0.0, 1.0) } else { t }
 }
 
 /// Is the cubic (within `tol`) a straight line from p0 to p3 with handles inside the chord?

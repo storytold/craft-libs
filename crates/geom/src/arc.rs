@@ -78,12 +78,9 @@ impl ArcPath {
     pub fn nearest(&self, p: Point) -> Option<f64> {
         self.segs
             .iter()
-            .map(|(seg, c, l)| {
-                let n = seg.nearest(p, ACCURACY);
-                (n.distance_sq, c + seg.subsegment(0.0..n.t).arclen(ACCURACY).min(*l))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, s)| s)
+            .map(|part| (part, part.0.nearest(p, ACCURACY)))
+            .min_by(|(_, a), (_, b)| a.distance_sq.total_cmp(&b.distance_sq))
+            .map(|((seg, c, l), n)| c + seg.subsegment(0.0..n.t).arclen(ACCURACY).min(*l))
     }
 
     /// [`Self::nearest`] as a fraction (0..1) of the path's length.
@@ -179,6 +176,14 @@ mod tests {
         // Held at an open path's ends.
         assert!(a.at(150.0).0.distance(Point::new(100.0, 0.0)) < 1e-6);
         assert!((a.nearest(Point::new(40.0, 30.0)).unwrap() - 40.0).abs() < 1e-6);
+        let mut compound = kurbo::BezPath::new();
+        compound.move_to((0.0, 0.0));
+        compound.line_to((100.0, 0.0));
+        compound.move_to((0.0, 20.0));
+        compound.line_to((100.0, 20.0));
+        let compound = ArcPath::new(&PathData::from_bezpath(&compound));
+        assert!((compound.nearest(Point::new(25.0, 10.0)).unwrap() - 25.0).abs() < 1e-6, "an equal-distance hit keeps the first segment");
+        assert!((compound.nearest(Point::new(25.0, 19.0)).unwrap() - 125.0).abs() < 1e-6, "a later nearer segment includes its preceding length");
         // Round a closed one.
         let sq = ArcPath::new(&shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         assert!(sq.is_closed() && (sq.len() - 40.0).abs() < 1e-6);

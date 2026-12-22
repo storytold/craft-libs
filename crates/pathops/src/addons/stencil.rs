@@ -540,9 +540,10 @@ impl<'a> Picker<'a> {
             if !self.contours[island - 1].hole || self.root(island) != sheet {
                 continue;
             }
+            // Between iterations only a bridge touching this island is added to `chosen`.
+            let mut mine: Vec<Point> = self.chosen.iter().filter(|b| b.areas.0 == island || b.areas.1 == island).map(|b| b.middle).collect();
             let mut limit = None;
             loop {
-                let mine: Vec<Point> = self.chosen.iter().filter(|b| b.areas.0 == island || b.areas.1 == island).map(|b| b.middle).collect();
                 if mine.len() >= count {
                     break;
                 }
@@ -590,7 +591,10 @@ impl<'a> Picker<'a> {
                     }
                 }
                 match found {
-                    Some(bridge) => self.chosen.push(bridge),
+                    Some(bridge) => {
+                        mine.push(bridge.middle);
+                        self.chosen.push(bridge);
+                    }
                     None => break,
                 }
                 if self.views.iter().any(View::exhausted) {

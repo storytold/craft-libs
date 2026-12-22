@@ -720,3 +720,61 @@ fn disabling_a_mixed_filter_does_not_add_layers_controls() {
     assert!(fixture.by_label("Search layers").is_none(), "disabling does not add controls for a mixed filter");
     assert_eq!(fixture.by_label("Cover").expect("the same layer is visible").rect.top(), top);
 }
+
+const LIBRARY: &str = "Filter for smart objects linked in library";
+
+/// storytold/photocraft#18181: the Smart Object row's first toggle lists smart objects linked to a library. Over a
+/// local link, an embedded smart object and pixel layers, none linked to a library, the toggle alone filters the panel
+/// to nothing with its empty-filter text, next to the other toggles it adds nothing to what they list, and an app's
+/// stored `smart: ["library"]` reads as the same toggle.
+#[trial]
+fn the_library_button_lists_nothing_without_library_links() {
+    let (mut rig, _, _) = message_rig(Some(NO_MATCHES), ONE_PANEL);
+    let loose = rig.id("Loose");
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.missing.clear();
+        let info = &mut tree.layer_mut(loose).info;
+        info.kind = LayerKind::SmartObject;
+        info.smart = Some(SmartSource::Embedded);
+    }
+    rig.filter_by(|filter| {
+        filter.by = FilterBy::SmartObject;
+        filter.smart.clear();
+    });
+    assert_eq!(rig.rows(), BOARDS, "no toggle on: every row");
+
+    let library = rig.fixture.by_label(LIBRARY).expect("the Smart Object row shows the library toggle");
+    let linked = rig.fixture.by_label("Filter for smart objects linked locally").expect("the linked toggle");
+    assert!(library.rect.center().x < linked.rect.center().x, "the library toggle comes before linked locally");
+    rig.fixture.click(&library).idle(3);
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::Library], "a click turns the toggle on");
+    assert!(rig.filter.borrow().active(), "the toggle alone filters the panel");
+    assert!(rig.rows().is_empty(), "no layer is linked to a library: {:?}", rig.rows());
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some(), "the panel shows its empty-filter text");
+    let library = rig.fixture.by_label(LIBRARY).expect("the library toggle stays");
+    rig.fixture.click(&library).idle(3);
+    assert!(rig.filter.borrow().smart.is_empty(), "a second click turns it off");
+    assert_eq!(rig.rows(), BOARDS, "off again: every row");
+
+    let unions: [(&[SmartKind], &[&str]); 3] = [
+        (&[SmartKind::Linked], &["Linked Logo"]),
+        (&[SmartKind::Embedded], &["Loose"]),
+        (&[SmartKind::Linked, SmartKind::Embedded], &["Linked Logo", "Loose"]),
+    ];
+    for (others, want) in unions {
+        rig.filter_by(|filter| {
+            filter.smart.clear();
+            filter.smart.extend_from_slice(others);
+        });
+        assert_eq!(rig.rows(), want, "{others:?} alone");
+        rig.filter_by(|filter| filter.smart.insert(0, SmartKind::Library));
+        assert_eq!(rig.rows(), want, "the library toggle adds nothing to {others:?}");
+    }
+
+    let stored: LayerFilter = serde_json::from_str(r#"{"by":"smartObject","smart":["library"]}"#).expect("an app's stored filter reads");
+    assert_eq!(stored.smart, [SmartKind::Library]);
+    rig.filter_by(|filter| *filter = stored);
+    assert!(rig.rows().is_empty(), "the stored library toggle lists nothing either");
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some());
+}

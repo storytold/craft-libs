@@ -55,7 +55,7 @@ impl BlurPinsStyle {
             turn_extra: TURN_EXTRA,
             round_corner: ROUND_CORNER,
             marker: cx.marker(),
-            amount: cx.color(tokens.color.accent.solid),
+            amount: cx.color(tokens.color.overlay.line),
             focus: cx.focus_look(),
         }
     }

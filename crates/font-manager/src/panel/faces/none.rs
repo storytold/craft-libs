@@ -1,4 +1,5 @@
-//! Where the subsetter does not build: no cuts, so a face whose file is too large to draw whole is not drawn.
+//! Without the subsetter (the web, and builds without the `subset` feature): no cuts, so a face whose file is too
+//! large to draw whole is not drawn.
 
 use craft_ui::fonts::FaceBytes;
 

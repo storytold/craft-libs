@@ -66,6 +66,7 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
     }
     let whole_loop = sp.closed && runs.len() == 1 && !(fit && corner(start));
     let mut out = vec![];
+    let mut piece = vec![];
     for (p, segs) in runs {
         let curves: Vec<CubicBez> = segs.iter().map(|&k| sp.segment(k)).collect();
         if !p {
@@ -89,7 +90,7 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
             })
             .collect();
         for (a, b, kind) in cuts {
-            let mut piece = vec![];
+            piece.clear();
             let mut j = cursor;
             while let (Some(&s0), Some(&l), Some(c)) = (starts.get(j), lens.get(j), curves.get(j)) {
                 if s0 >= b - TINY {

@@ -93,7 +93,7 @@ impl DimmedLook {
             veil,
             title: ink(color.text.normal, text),
             footer: ink(color.text.muted, text),
-            ring: ink(color.accent.solid, mark),
+            ring: ink(color.accent.indicator, mark),
             failed: ink(color.status.bad.solid, mark),
         }
     }
@@ -500,18 +500,18 @@ impl<E: 'static> Component for Node<'_, E> {
         let control = cx.control();
         let color = &cx.tokens.color;
         let raised = cx.surface(SurfaceKind::Raised);
-        let edge = Stateful::new(cx.color(color.line.border)).when(Flags::SELECTED, cx.color(color.accent.solid));
+        let edge = Stateful::new(cx.color(color.line.border)).when(Flags::SELECTED, cx.color(color.accent.indicator));
         let surface = if key.dot {
             SurfaceLook::new(Stateful::new(cx.color(Rgba::TRANSPARENT)))
         } else {
             SurfaceLook::new(Stateful::new(StyleColor(raised.fill)))
                 .kind(SurfaceKind::Raised)
                 .radius(raised.radius)
-                .border(edge.clone(), cx.tokens.stroke.thin)
+                .border(cx.kind_edge(SurfaceKind::Raised, edge.clone()), cx.tokens.stroke.thin)
         };
         let handle = cx.handle();
         let dimmed = key.dimmed.then(|| DimmedLook::new(cx, raised.fill));
-        let ring_ink = dimmed.map_or(cx.color(color.accent.solid), |dimmed| dimmed.ring);
+        let ring_ink = dimmed.map_or(cx.color(color.accent.indicator), |dimmed| dimmed.ring);
         let ring = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::SELECTED, ring_ink);
         NodeStyle {
             label_gap: handle.side / 2.0 + control.pad_x,
