@@ -984,6 +984,22 @@ fn the_host_focuses_and_marks_a_refused_row() {
     assert!(fixture.by_label(WHY).is_none(), "the refusal ends with the host's word");
 }
 
+/// The dialog opens on its first field, or on the printer list when the host asks for it.
+#[trial]
+fn the_dialog_opens_on_the_printer_list_when_asked() {
+    let opened_on = |printer: bool| {
+        let sections = vec![PrintSection::new("General", vec![Param::number("copies", "Copies", 1.0, 1.0, 0)])];
+        let mut state = State::default();
+        state.settings.destination = Destination::Printer("Office".into());
+        state.printers = vec![Printer::new("Office")];
+        let dialog = HostedPrint::new(state, DialogFields::default(), sections).layout(PrintLayout::Sections).opens_on_printer(printer);
+        let (fixture, _host) = hosted_dialog(dialog);
+        fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned)
+    };
+    assert_eq!(opened_on(false).as_deref(), Some("Copies"));
+    assert_eq!(opened_on(true).as_deref(), Some("Printer"));
+}
+
 /// Properties… on a hosted print dialog is filed in the pass that receives the press and taken once, in a frame that
 /// runs twice too: a press taken again, or lost to the second pass, leaves the app opening the driver's options twice
 /// or never.

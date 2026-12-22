@@ -30,7 +30,7 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::{ContentPainterCx, StrokeWidth, TextRun, Wrap, fill_polygon};
 use craft_ui::runtime::env::{Env, EnvView, Label, Message, UnitKind};
-use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use craft_ui::runtime::focus::{ActivateKeys, Initial, KeepKeys, KeyUse};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::HostAnswer;
 use craft_ui::sections::{DialogRole, FooterButton, HeaderStrength, Section};
@@ -1644,6 +1644,10 @@ pub struct PrintDialog<'a> {
     /// The printer list searches a long fleet ([`PrintPanel::printer_search`]).
     #[prop]
     printer_search: bool,
+    /// The dialog opens with the focus on the printer list instead of the first text or number field. In a mode without a
+    /// printer it opens as it does without this.
+    #[prop]
+    opens_on_printer: bool,
     /// Makes Print keep the dialog open and report its press in `PrintDialogOutput::held`.
     #[prop(vis = "pub(crate)")]
     hold_ok: bool,
@@ -1739,6 +1743,7 @@ impl<'a> PrintDialog<'a> {
             duplex_by_layout: false,
             preview_pager: None,
             printer_search: false,
+            opens_on_printer: false,
             hold_ok: false,
             ok_waits: false,
             finish_held: false,
@@ -1779,6 +1784,7 @@ impl<'a> PrintDialog<'a> {
             duplex_by_layout,
             preview_pager,
             printer_search,
+            opens_on_printer,
             hold_ok,
             ok_waits,
             finish_held,
@@ -1812,6 +1818,9 @@ impl<'a> PrintDialog<'a> {
         }
         if !editor && !settings_only && !document {
             form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true).enabled(!ok_waits)]);
+        }
+        if opens_on_printer && mode == PrintMode::Print {
+            form = form.initial_focus(Initial::Default);
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
@@ -1886,7 +1895,8 @@ impl<'a> PrintDialog<'a> {
                                 .destinations(destinations)
                                 .duplex_by_layout(duplex_by_layout)
                                 .inline(document)
-                                .printer_search(printer_search);
+                                .printer_search(printer_search)
+                                .printer_default_stop(opens_on_printer);
                             let panel = match page {
                                 Some(page) => panel.page(page),
                                 None => panel,
@@ -1983,7 +1993,8 @@ impl<'a> PrintDialog<'a> {
                                                     .driver(driver)
                                                     .destinations(destinations)
                                                     .duplex_by_layout(duplex_by_layout)
-                                                    .printer_search(printer_search);
+                                                    .printer_search(printer_search)
+                                                    .printer_default_stop(opens_on_printer);
                                                 let panel = match page {
                                                     Some(page) => panel.page(page),
                                                     None => panel,
@@ -2042,6 +2053,7 @@ impl<'a> PrintDialog<'a> {
                                         .discovering(discovering)
                                         .busy(busy)
                                         .joined(true)
+                                        .printer_default_stop(opens_on_printer)
                                         .show(ui);
                                     refresh |= panel.refresh;
                                     setup |= panel.settings_clicked;
@@ -2171,6 +2183,8 @@ pub struct HostedPrint {
     duplex_by_layout: bool,
     preview_pager: Option<PanePager>,
     printer_search: bool,
+    /// Whether the dialog opens with the focus on the printer list.
+    opens_on_printer: bool,
     /// The destination the user picked, or automation set, not taken yet.
     printer_chosen: Option<Destination>,
     /// `choice: "done"` came in: the next `confirm` answers Done.
@@ -2225,6 +2239,7 @@ impl HostedPrint {
             duplex_by_layout: false,
             preview_pager: None,
             printer_search: false,
+            opens_on_printer: false,
             printer_chosen: None,
             done_chosen: false,
             hold: false,
@@ -2471,6 +2486,13 @@ impl HostedPrint {
         self.printer_search = on;
     }
 
+    /// Whether the dialog opens with the focus on the printer list instead of the first text or number field.
+    #[must_use]
+    pub fn opens_on_printer(mut self, on: bool) -> Self {
+        self.opens_on_printer = on;
+        self
+    }
+
     /// The pager press since the last call.
     pub fn take_preview_step(&mut self) -> Option<PagerStep> {
         self.requests.take_preview_step()
@@ -2626,6 +2648,7 @@ impl StackDialog for HostedPrint {
             .driver(self.driver)
             .duplex_by_layout(self.duplex_by_layout)
             .printer_search(self.printer_search)
+            .opens_on_printer(self.opens_on_printer)
             .hold_ok(self.hold)
             .ok_waits(ok_waits)
             .finish_held(finish_held)
