@@ -532,6 +532,8 @@ fn plate_paint<'a>(
                         return untouched();
                     }
                     s.under = true;
+                    // `sh` sets the pattern's: applied to the film of no ink, it would print.
+                    s.transfer_function = None;
                 }
                 InkUse::Paints | InkUse::Unspecified => {}
             }
