@@ -317,9 +317,9 @@ fn day(captured: &str) -> &str {
 #[non_exhaustive]
 pub enum StripOrientation {
     /// A column at the start edge.
-    #[default]
     Vertical,
     /// A row under the preview.
+    #[default]
     Horizontal,
 }
 
@@ -361,7 +361,7 @@ impl Default for RawBrowse {
             grid_size: GRID_ZOOM.default_value(),
             sort: RawSortBy::Added,
             reverse: false,
-            orientation: StripOrientation::Vertical,
+            orientation: StripOrientation::Horizontal,
             show_names: true,
             show_marks: true,
             filter_bar: false,
