@@ -101,6 +101,16 @@ fn pull(frames: &mut Frames, from: Pos2, to: Pos2, show: &mut impl FnMut(&mut Ui
     frames.idle(2, &mut *show);
 }
 
+/// How far `body` has scrolled sideways, now and after each of `n` frames in which the pointer rests.
+fn resting(frames: &mut Frames, body: Id, n: usize, show: &mut impl FnMut(&mut Ui)) -> Vec<f64> {
+    let mut offsets = vec![scroll_position(&frames.ctx, body).x];
+    for _ in 0..n {
+        frames.idle(1, &mut *show);
+        offsets.push(scroll_position(&frames.ctx, body).x);
+    }
+    offsets
+}
+
 /// Releases at `at`, then a frame with no input.
 fn let_go(frames: &mut Frames, at: Pos2, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![pointer::release(at)], &mut *show);
@@ -336,12 +346,12 @@ fn a_drag_held_at_the_side_edge_of_a_horizontal_body_scrolls_on_past_that_edge()
         let (on, back) =
             if edge_on_right { (at(panel.right() - 5.0), at(panel.left() + 5.0)) } else { (at(panel.left() + 5.0), at(panel.right() - 5.0)) };
         pull(&mut frames, scene.row(2).center(), on, &mut show);
-        frames.idle(HELD, &mut show);
-        let scrolled = scroll_position(&frames.ctx, body).x;
-        assert!(scrolled > 0.0, "{direction:?}, kept {kept}: a drag held at the edge scrolls on");
+        let on_offsets = resting(&mut frames, body, HELD, &mut show);
+        assert!(on_offsets.is_sorted_by(|a, b| a < b), "{direction:?}, kept {kept}: a drag held at the edge scrolls on: {on_offsets:?}");
         frames.frame(vec![pointer::moved(back)], &mut show);
-        frames.idle(HELD / 2, &mut show);
-        assert!(scroll_position(&frames.ctx, body).x < scrolled, "{direction:?}, kept {kept}: one held at the other edge scrolls back");
+        let back_offsets = resting(&mut frames, body, HELD / 2, &mut show);
+        assert!(back_offsets.is_sorted_by(|a, b| a > b), "{direction:?}, kept {kept}: one held at the other edge scrolls back: {back_offsets:?}");
+        assert!(back_offsets.last() < on_offsets.last(), "{direction:?}, kept {kept}: the turn scrolls back: {on_offsets:?}, {back_offsets:?}");
         let_go(&mut frames, back, &mut show);
     }
 }
