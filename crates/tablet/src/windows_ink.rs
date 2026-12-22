@@ -124,6 +124,10 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    fn reading(&self) -> Option<crate::Reading> {
+        self.sample().map(|sample| crate::Reading::new(sample, Some(self.pen_mask & PEN_MASK_ROTATION != 0)))
+    }
+
     /// The frame as a sample, or `None` for a pen out of range.
     fn sample(&self) -> Option<Sample> {
         if self.pointer_flags & POINTER_FLAG_INRANGE == 0 {
@@ -208,7 +212,13 @@ pub(crate) fn is_mouse(extra_info: isize) -> bool {
 
 /// Pure transition for one message, with the samples it gives, oldest first. `frames` is the pointer's pen frames,
 /// newest first as Windows returns them (empty: not a pen); `from_mouse` says a mouse message came from a real mouse.
+#[cfg(test)]
 pub(crate) fn step(prev: PenState, message: u32, w_param: usize, frames: &[Frame], from_mouse: bool) -> (PenState, Vec<Option<Sample>>) {
+    let (next, readings) = step_readings(prev, message, w_param, frames, from_mouse);
+    (next, readings.into_iter().map(|reading| reading.map(|reading| reading.sample)).collect())
+}
+
+fn step_readings(prev: PenState, message: u32, w_param: usize, frames: &[Frame], from_mouse: bool) -> (PenState, Vec<Option<crate::Reading>>) {
     let pointer_id = (w_param & 0xFFFF) as u32;
     let flags = ((w_param >> 16) & 0xFFFF) as u32;
     match message {
@@ -226,7 +236,7 @@ pub(crate) fn step(prev: PenState, message: u32, w_param: usize, frames: &[Frame
                     .rev()
                     .enumerate()
                     .fold(prev, |s, (i, f)| s.pen_message(message, pointer_id, if i == newest { flags } else { 0 }, f));
-                (next, frames.iter().rev().map(Frame::sample).collect())
+                (next, frames.iter().rev().map(Frame::reading).collect())
             }
         },
         // A finger or a palm leaving while the pen stays in range (pen and touch screens).
@@ -253,7 +263,7 @@ pub fn next_state(prev: PenState, message: u32, w_param: usize, pen_flags: impl 
         Vec::new()
     };
     let w_param = if frames.is_empty() { w_param } else { w_param | (POINTER_FLAG_INRANGE as usize) << 16 };
-    PenState { barrel_clicked: prev.barrel_clicked, ..step(prev, message, w_param, &frames, false).0 }
+    PenState { barrel_clicked: prev.barrel_clicked, ..step_readings(prev, message, w_param, &frames, false).0 }
 }
 
 static STATE: Mutex<PenState> =
@@ -266,9 +276,9 @@ fn state() -> MutexGuard<'static, PenState> {
 /// Apply one message to the state the readers ([`is_barrel_button_down`], [`pen_end`], …) read, and return its
 /// samples.
 #[cfg(any(windows, test))]
-fn apply(message: u32, w_param: usize, frames: &[Frame], from_mouse: bool) -> Vec<Option<Sample>> {
+fn apply(message: u32, w_param: usize, frames: &[Frame], from_mouse: bool) -> Vec<Option<crate::Reading>> {
     let mut state = state();
-    let (next, samples) = step(*state, message, w_param, frames, from_mouse);
+    let (next, samples) = step_readings(*state, message, w_param, frames, from_mouse);
     *state = next;
     samples
 }
@@ -295,7 +305,7 @@ mod monitor {
         WM_POINTERUPDATE, apply, is_mouse, state,
     };
 
-    type Callback = Rc<dyn Fn(Option<Sample>)>;
+    type Callback = Rc<dyn Fn(Option<crate::Reading>)>;
 
     thread_local! {
         /// Where the hooks deliver samples: the callback of this thread's one live [`Monitor`].
@@ -334,6 +344,11 @@ mod monitor {
         /// sees each message: one per frame of a pen message, oldest first, and `None` once another pointer, a real
         /// mouse or the pen leaving takes over (see the module docs). A panic in it is caught.
         pub fn install_with(on_sample: impl Fn(Option<Sample>) + 'static) -> Result<Self, crate::Error> {
+            Self::install_readings(move |reading| on_sample(reading.map(|reading| reading.sample)))
+        }
+
+        /// [`Monitor::install_with`] with the rotation mask paired to each coalesced frame.
+        pub fn install_readings(on_sample: impl Fn(Option<crate::Reading>) + 'static) -> Result<Self, crate::Error> {
             // A declined install leaves the live monitor's sink alone.
             let hooks = PointerHooks::install(posted, sent).map_err(|e| crate::Error::Unavailable(e.to_string()))?;
             SINK.set(Some(Rc::new(on_sample)));
@@ -701,3 +716,7 @@ mod tests {
         handle_pointer_message(WM_POINTERLEAVE, wp(0), |_| None);
     }
 }
+
+#[cfg(test)]
+#[path = "windows_ink/reading_tests.rs"]
+mod reading_tests;

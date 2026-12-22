@@ -389,14 +389,14 @@ fn marquee_corners_follow_constraint_and_modifiers() {
     assert_eq!(events, [commit((10.0, 10.0, 51.0, 31.0), SelectionOperation::New)]);
 
     let events = stroke(&mut marquee, (10.5, 10.5), (50.5, 30.5), NONE, Mods::SHIFT);
-    assert_eq!(events, [commit((10.0, 10.0, 51.0, 51.0), SelectionOperation::New)], "Shift after the press squares");
+    assert_eq!(events, [commit((10.0, 10.0, 31.0, 31.0), SelectionOperation::New)], "Shift after the press squares");
 
     let events = stroke(&mut marquee, (100.0, 100.0), (110.0, 120.0), NONE, Mods::ALT);
     assert_eq!(events, [commit((90.0, 80.0, 110.0, 120.0), SelectionOperation::New)], "Alt after the press centres");
 
     // #11389: with nothing selected the press modifiers count from the first move.
     let events = stroke(&mut marquee, (10.5, 10.5), (50.5, 30.5), Mods::SHIFT, Mods::SHIFT);
-    assert_eq!(events, [commit((10.0, 10.0, 51.0, 51.0), SelectionOperation::Add)], "Shift at the press squares with nothing selected");
+    assert_eq!(events, [commit((10.0, 10.0, 31.0, 31.0), SelectionOperation::Add)], "Shift at the press squares with nothing selected");
     let events = stroke(&mut marquee, (100.0, 100.0), (110.0, 120.0), Mods::ALT, Mods::ALT);
     assert_eq!(events, [commit((90.0, 80.0, 110.0, 120.0), SelectionOperation::New)], "Alt at the press centres with nothing selected");
 
@@ -826,21 +826,49 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
 }
 
-// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes; on a lone
-// first vertex it is an ordinary vertex.
+// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes.
 #[trial]
 fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
     let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     focus(&mut rig);
     click(&mut rig, (100.0, 100.0), NONE);
+    click(&mut rig, (300.0, 100.0), NONE);
     hold(&mut rig, Modifiers::COMMAND);
-    click(&mut rig, (300.0, 100.0), Mods::CMD);
-    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 2 }, "a Cmd-click on one vertex adds a vertex");
     click(&mut rig, (300.0, 300.0), Mods::CMD);
     hold(&mut rig, Modifiers::NONE);
     let events = rig.tool_mut().events();
     assert_eq!(events, [polygon(&[(100.0, 100.0), (300.0, 100.0), (300.0, 300.0)], SelectionOperation::New)]);
     assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+}
+
+// photocraft#21652: with only the first vertex set, Cmd shows the close badge and the Cmd-click ends the outline
+// without a vertex, away from the first vertex and on it. A New outline deselects; the others leave the selection.
+#[trial]
+fn a_cmd_click_on_a_lone_first_vertex_ends_a_polygonal_lasso() {
+    use craft_behavior::CursorBadge;
+    let selected = || Fake::selected(Rect::new(400.0, 300.0, 500.0, 400.0));
+    let deselects = [SelectEvent::Deselect];
+    for (probe, first, at, expected) in [
+        (selected(), Modifiers::NONE, (300.0, 100.0), &deselects[..]),
+        (selected(), Modifiers::NONE, (100.0, 100.0), &deselects[..]),
+        (selected(), Modifiers::SHIFT, (300.0, 100.0), &[]),
+        (selected(), Modifiers::ALT, (300.0, 100.0), &[]),
+        (Fake::empty(), Modifiers::NONE, (300.0, 100.0), &[]),
+    ] {
+        let case = format!("first click with {first:?}, Cmd-click at {at:?}");
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, first);
+        click(&mut rig, (100.0, 100.0), Mods { shift: first.shift, alt: first.alt, ..NONE });
+        assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 1 }, "{case}");
+        hold(&mut rig, Modifiers::COMMAND);
+        drag_to(&mut rig, at, Mods::CMD);
+        assert_eq!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "{case}: the cursor");
+        click(&mut rig, at, Mods::CMD);
+        hold(&mut rig, Modifiers::NONE);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{case}: the outline ended");
+        assert_eq!(rig.tool_mut().events(), expected, "{case}");
+    }
 }
 
 // photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does
@@ -1598,6 +1626,52 @@ fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
         up(&mut rig, (220.0, 170.0), Mods::ALT);
         assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
         assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");
+    }
+}
+
+// Pressing Alt after starting a Polygonal Lasso outline without Alt draws freehand during that first press, so the
+// cursor switches to the Lasso's icon with the latched badge until the button or Alt comes up (#6828).
+#[trial]
+fn alt_pressed_during_the_first_polygonal_press_shows_the_lasso_icon_while_drawing_freehand() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    let polygon = || ToolIcon::PolygonalLasso.icon();
+    for (probe, start, badge, lasso, what) in [
+        (Fake::empty(), Modifiers::NONE, None, true, "a plain first press"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), true, "a Shift first press"),
+        (Fake::empty(), Modifiers::ALT, None, false, "an Alt first press"),
+    ] {
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, start);
+        down(&mut rig, (100.0, 100.0), Mods { shift: start.shift, alt: start.alt, ..NONE });
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: at the press");
+
+        hold(&mut rig, start | Modifiers::ALT);
+        let drag_mods = Mods { shift: start.shift, alt: true, ..NONE };
+        drag_to(&mut rig, (125.0, 110.0), drag_mods);
+        drag_to(&mut rig, (150.0, 130.0), drag_mods);
+        assert_eq!(
+            shown(cursor_now(&mut rig)),
+            (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge),
+            "{what}: Alt held during the first press's drag"
+        );
+        if lasso {
+            assert!(
+                matches!(rig.tool().phase(), SelectPhase::Outline { points, .. } if points > 2),
+                "{what}: the first-press Alt drag added freehand points"
+            );
+        }
+
+        up(&mut rig, (150.0, 130.0), drag_mods);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after releasing the first press");
     }
 }
 

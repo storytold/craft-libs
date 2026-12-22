@@ -1,5 +1,8 @@
 //! Portable regressions adapted from PdfCraft 7437bde378f43856eada40af25b983812e615e8a and
-//! a2ec27b4775f53c40cad3456936d9406611e3a8d (MIT OR Apache-2.0).
+//! a2ec27b4775f53c40cad3456936d9406611e3a8d (MIT OR Apache-2.0). Of the viewport-cull tests at the
+//! end, `an_image_outside_the_clip_is_not_decoded` and
+//! `a_form_in_a_pattern_cell_or_a_type3_glyph_is_drawn` are adapted from pdfcer (MIT, same
+//! author as this change); the ink-sink one is written for craft-libs.
 #![cfg(feature = "raster")]
 use craft_pdf::{
     open_slice,
@@ -172,6 +175,39 @@ fn one_page(page: &str, content: &[u8], objects: &[u8]) -> Vec<u8> {
     pdf.extend_from_slice(objects);
     pdf.extend_from_slice(b"\ntrailer << /Root 1 0 R >>\n%%EOF\n");
     pdf
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn packed_gray_image_draws_like_the_same_eight_bit_image() {
+    let page = |bits: u8, decode: &str, data: &[u8]| {
+        let mut image = format!(
+            "5 0 obj << /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent {bits} {decode} /Length {} >> stream\n",
+            data.len()
+        )
+        .into_bytes();
+        image.extend_from_slice(data);
+        image.extend_from_slice(b"\nendstream endobj");
+        one_page("/MediaBox [0 0 4 2] /Resources << /XObject << /Im0 5 0 R >> >>", b"q 4 0 0 2 0 0 cm /Im0 Do Q", &image)
+    };
+    let packed = [0xAF, 0x51];
+    let levels = [255, 0, 255, 0, 0, 255, 0, 255];
+    for decode in ["", "/Decode [1 0]"] {
+        let packed_pdf = page(1, decode, &packed);
+        let one_bit = render(&packed_pdf);
+        let eight_bit = render(&page(8, decode, &levels));
+        assert_eq!((one_bit.width, one_bit.height), (4, 2));
+        assert_eq!(one_bit.rgba, eight_bit.rgba, "{decode}");
+
+        let pdf = open_slice(&packed_pdf, None).unwrap();
+        let opts = Options { scale: [0.5; 2], background: [255; 4], ..Default::default() };
+        let small = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &opts).unwrap();
+        assert_eq!((small.width, small.height), (2, 1));
+        for px in small.bytes().as_chunks::<4>().0 {
+            assert!(px[0] > 0 && px[0] < 255 && px[0] == px[1] && px[1] == px[2] && px[3] == 255, "{px:?}");
+        }
+        println!("Minified packed gray pixels {decode}: {:?}", small.bytes());
+    }
 }
 
 fn type4_mesh_page(data: &[u8]) -> Pixels {
@@ -420,4 +456,120 @@ mod icc_profile_cache {
             assert_near(got, want, what);
         }
     }
+}
+
+/// Whether rendering a page that draws `/Big` by `content` with `settings` reports its decode failure.
+fn decoded_with(content: &str, settings: &craft_pdf::interpret::InterpreterSettings) -> bool {
+    let page = "/MediaBox [0 0 100 100] /Resources << /XObject << /Big 5 0 R >> >>";
+    let big = b"5 0 obj << /Type /XObject /Subtype /Image /Width 20000 /Height 20000 /ColorSpace /DeviceRGB \
+                /BitsPerComponent 8 /Length 3 >> stream\n\0\0\x01\nendstream endobj\n";
+    let pdf = open_slice(&one_page(page, content.as_bytes(), big), None).unwrap();
+    raster::render(&pdf.pages()[0], &RenderCache::new(), settings, &Options::default()).unwrap().diagnostics.image_decode_failed
+}
+
+/// Raster diagnostics describe what was drawn, so a culled image reports nothing; while inks are
+/// reported nothing is culled, and that render reports every image's decode failure.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_render_that_reports_inks_decodes_an_image_outside_the_clip() {
+    let settings = craft_pdf::interpret::InterpreterSettings { ink_sink: Some(std::sync::Arc::new(|_, _| {})), ..Default::default() };
+    assert!(decoded_with("0 0 40 40 re W n q 30 0 0 30 60 60 cm /Big Do Q", &settings));
+}
+
+/// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): an image the page shows none
+/// of, here outside the clip in force, is skipped before it is decoded. `/Big`, a 20000 × 20000
+/// image, fails to decode whenever it is reached, which the raster's diagnostics report.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn an_image_outside_the_clip_is_not_decoded() {
+    let decoded = |content: &str| decoded_with(content, &Default::default());
+    assert!(!decoded("0 0 40 40 re W n q 30 0 0 30 60 60 cm /Big Do Q"), "on the page, outside the clip");
+    assert!(decoded("0 0 40 40 re W n q 30 0 0 30 30 30 cm /Big Do Q"), "overlapping the clip");
+    assert!(decoded("q 0 0 40 40 re W n Q q 30 0 0 30 60 60 cm /Big Do Q"), "after the clip is restored");
+}
+
+/// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): a form drawn by a tiling
+/// pattern's cell or by a Type 3 glyph shows. Only the glyph cases are guarded: a glyph's
+/// `/FontBBox` need not bound what it draws, and here it is deliberately misplaced, so a cull
+/// there leaves the glyph blank, as does one in a soft mask the glyph sets. The pattern-cell
+/// cases (a clipped fill, a cell box off the origin, a mask set in the cell) pass without the
+/// pattern opt-out, and the cell's mask without the soft-mask one, because a cell's context
+/// area is its own `/BBox` in its CTM's space; they keep the cell drawn if that stops being
+/// true, and the pattern opt-out is a precaution.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_form_in_a_pattern_cell_or_a_type3_glyph_is_drawn() {
+    let dark = |content: &str, objects: String| {
+        let page = "/MediaBox [0 0 100 100] /Resources << /Pattern << /P 5 0 R >> /Font << /T3 7 0 R >> >>";
+        let pdf = open_slice(&one_page(page, content.as_bytes(), objects.as_bytes()), None).unwrap();
+        let options = Options { background: [255; 4], ..Default::default() };
+        let raster = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &options).unwrap();
+        raster.bytes().chunks(4).filter(|px| px.first().is_some_and(|&r| r < 128)).count()
+    };
+    let form = "0 g -100 -100 300 300 re f";
+    let pattern = |bbox: &str| {
+        format!(
+            "5 0 obj << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [{bbox}] /XStep 20 /YStep 20 \
+             /Resources << /XObject << /F 6 0 R >> >> /Length 5 >> stream\n/F Do\nendstream endobj\n\
+             6 0 obj << /Type /XObject /Subtype /Form /BBox [{bbox}] /Length {} >> stream\n{form}\nendstream endobj\n",
+            form.len()
+        )
+    };
+    let fill = "/Pattern cs /P scn 0 0 100 100 re f";
+    assert!(dark(&format!("60 60 30 30 re W n {fill}"), pattern("0 0 20 20")) > 0, "a pattern fill under a clip");
+    assert!(dark(fill, pattern("-100 -100 -80 -80")) > 0, "a pattern cell off the origin");
+
+    let type3 = |glyph: &str| {
+        format!(
+            "6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >> stream\n{form}\nendstream endobj\n\
+         7 0 obj << /Type /Font /Subtype /Type3 /FontBBox [50 50 60 60] /FontMatrix [0.1 0 0 0.1 0 0] \
+         /CharProcs << /a 8 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+         /Widths [10] /Resources << /XObject << /F 6 0 R >> /Font << /Inner 12 0 R >> >> >> endobj\n\
+         8 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n\
+         12 0 obj << /Type /Font /Subtype /Type3 /FontBBox [50 50 60 60] /FontMatrix [0.1 0 0 0.1 0 0] \
+         /CharProcs << /b 13 0 R >> /Encoding << /Type /Encoding /Differences [98 /b] >> /FirstChar 98 /LastChar 98 \
+         /Widths [10] >> endobj\n\
+         13 0 obj << /Length 7 >> stream\n10 0 d0\nendstream endobj\n",
+            form.len(),
+            glyph.len()
+        )
+    };
+    let show = "BT /T3 20 Tf 40 40 Td (a) Tj ET";
+    assert!(dark(show, type3("10 0 d0 /F Do")) > 0, "a glyph its /FontBBox misses");
+    assert!(dark(show, type3("10 0 d0 BT /Inner 10 Tf (b) Tj ET /F Do")) > 0, "a form after a glyph the glyph shows");
+
+    // The same, with the form in a soft mask that the cell or glyph sets: white where it shows.
+    let mask = |bbox: &str| {
+        format!(
+            "9 0 obj << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 10 0 R >> >> endobj
+             10 0 obj << /Type /XObject /Subtype /Form /BBox [{bbox}] /Group << /S /Transparency /CS /DeviceGray >>              /Resources << /XObject << /W 11 0 R >> >> /Length 5 >> stream
+/W Do
+endstream endobj
+             11 0 obj << /Type /XObject /Subtype /Form /BBox [{bbox}] /Length 26 >> stream
+1 g -100 -100 300 300 re f
+endstream endobj
+"
+        )
+    };
+    let masked = "/G gs 0 g -100 -100 300 300 re f";
+    let cell = format!(
+        "5 0 obj << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [-100 -100 -80 -80] /XStep 20 /YStep 20          /Resources << /ExtGState << /G 9 0 R >> >> /Length {} >> stream
+{masked}
+endstream endobj
+{}",
+        masked.len(),
+        mask("-100 -100 -80 -80")
+    );
+    assert!(dark(fill, cell) > 0, "a soft mask set in a pattern cell off the origin");
+    let glyph = "10 0 d0 /G gs 0 g 0 0 10 10 re f";
+    let font = format!(
+        "7 0 obj << /Type /Font /Subtype /Type3 /FontBBox [50 50 60 60] /FontMatrix [0.1 0 0 0.1 0 0]          /CharProcs << /a 8 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97          /Widths [10] /Resources << /ExtGState << /G 9 0 R >> >> >> endobj
+         8 0 obj << /Length {} >> stream
+{glyph}
+endstream endobj
+{}",
+        glyph.len(),
+        mask("0 0 10 10")
+    );
+    assert!(dark("BT /T3 20 Tf 40 40 Td (a) Tj ET", font) > 0, "a soft mask set in a glyph its /FontBBox misses");
 }
