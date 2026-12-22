@@ -68,9 +68,12 @@ pub fn encode_g4(data: &[u8], columns: u32, rows: u32) -> Result<Vec<u8>, CodecE
 ///
 /// Bytes after the last row are ignored, as are the bits that pad a row to a whole byte.
 ///
+/// The output can be several times the size of the input for noisy or dithered images (about 4.5
+/// times for samples that alternate), so a writer may want to compare it with another codec's.
+///
 /// Errors: no rows or columns, or rows wider than [`MAX_CCITT_COLUMNS`]
-/// ([`CodecError::Unsupported`]); fewer bytes than the rows need ([`CodecError::Corrupt`]). T.4 has
-/// no widest row: the limit is what [`decode_ccitt_within`] reads back.
+/// ([`CodecError::Unsupported`]); fewer bytes than the rows need ([`CodecError::Corrupt`]). T.4's
+/// run codes set no limit on a row's width: this one is what [`decode_ccitt_within`] reads back.
 pub fn encode_g3(data: &[u8], columns: u32, rows: u32) -> Result<Vec<u8>, CodecError> {
     if !(1..=MAX_CCITT_COLUMNS).contains(&columns) {
         return Err(CodecError::Unsupported(format!("CCITT Group 3 encoding of rows {columns} samples wide")));
@@ -488,17 +491,21 @@ mod tests {
         CcittParams { k: 0, columns: i64::from(columns), ..CcittParams::default() }
     }
 
-    /// `picture`, rows of runs, white first, comes back from its Group 3 coding: with room for more
-    /// rows than it has, so the end-of-block code ends them, and by `/Rows` with `/EndOfBlock false`.
+    /// `picture`, rows of runs, white first, comes back from its Group 3 coding: with bytes after it
+    /// and room for more rows than it has, so only the end-of-block code ends them, and by `/Rows`
+    /// with `/EndOfBlock false`.
     fn assert_group_3_round_trips(picture: &[Vec<u32>], columns: u32, case: &str) {
         let (data, rows) = (pack(picture, columns), picture.len() as u32);
         let coded = encode_g3(&data, columns, rows).unwrap();
+        // Bytes that start with a 1: zeros after the padding could read as a seventh end-of-line code.
+        let more = [coded.as_slice(), &[0xFF; 4]].concat();
+        let raw = decode_ccitt_raw(&more, &g3(columns), rows + 8).unwrap();
+        assert_eq!((raw.rows_decoded, raw.bytes_consumed, raw.error), (rows, coded.len(), None), "{case}, {columns} × {rows}");
+        assert!(raw.data == data, "{case}, {columns} × {rows}, by the end-of-block code");
         let by_rows = CcittParams { rows: i64::from(rows), end_of_block: false, ..g3(columns) };
-        for p in [g3(columns), by_rows] {
-            let mut work = u64::MAX;
-            let decoded = decode_ccitt_within(&coded, &p, rows + 8, &mut work).unwrap();
-            assert!(decoded == data, "{case}, {columns} × {rows}, {p:?}");
-        }
+        let mut work = u64::MAX;
+        let decoded = decode_ccitt_within(&coded, &by_rows, rows + 8, &mut work).unwrap();
+        assert!(decoded == data, "{case}, {columns} × {rows}, by /Rows");
     }
 
     /// Every terminating and make-up code in both colours, each in a row of its own.
