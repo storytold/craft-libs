@@ -335,13 +335,19 @@ pub(crate) fn handle_point(rect: Rect, handle: [i8; 2]) -> Point {
 }
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
-/// (the position along the axis the guide would run along, as `Snap::apply` takes it), and the nearer snap of the two
-/// edges wins.
-pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &dyn Fn(Axis, f64) -> f64) -> Vec2 {
+/// (the position along the axis the guide would run along, as `Snap::target` takes it, giving the target's position
+/// or `None` when the edge has none), and the nearer snap of the two edges wins, the low edge on a tie. An edge
+/// already on a target is the nearest snap and keeps the box in place; an edge with no target never wins, so a box
+/// snaps by its far edge too.
+pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &dyn Fn(Axis, f64) -> Option<f64>) -> Vec2 {
     let nearest = |along: Axis, lo: f64, hi: f64, by: f64| {
         let (a, b) = (lo + by, hi + by);
-        let (da, db) = (snap(along, a) - a, snap(along, b) - b);
-        by + if da.abs() <= db.abs() { da } else { db }
+        let (da, db) = (snap(along, a).map(|t| t - a), snap(along, b).map(|t| t - b));
+        by + match (da, db) {
+            (Some(da), Some(db)) if db.abs() < da.abs() => db,
+            (Some(d), _) | (None, Some(d)) => d,
+            (None, None) => 0.0,
+        }
     };
     Vec2::new(nearest(Axis::Y, rect.x0, rect.x1, by.x), nearest(Axis::X, rect.y0, rect.y1, by.y))
 }

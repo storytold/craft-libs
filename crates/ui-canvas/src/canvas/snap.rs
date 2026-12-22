@@ -89,6 +89,15 @@ impl Snap {
         self.rounded(snapped)
     }
 
+    /// The position of the target across a guide running `along` that `position` snaps to, rounded as
+    /// [`apply`](Self::apply) rounds it; `None` when no target is in reach or snapping is off. Unlike `apply`, this
+    /// tells an edge already on a target (its own position) from an edge with no target.
+    pub fn target(&self, along: Axis, position: f64, mods: Mods) -> Option<f64> {
+        let tolerance = self.reach(mods, false)?;
+        let target = self.targets.nearest_of(along, position, tolerance, craft_behavior::geometry::SnapKinds::ALL)?;
+        Some(self.rounded(target.position))
+    }
+
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines
     /// when snapping is off.
     pub fn point(&self, point: Point, mods: Mods, gesture: GestureSnap) -> (Point, Vec<SnapLine>) {

@@ -182,6 +182,8 @@ impl<'a> ArtboardOverlay<'a> {
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
         let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
+        // A move's edges, by the target each snaps to, if any.
+        let targets = |mods: Mods| move |along: Axis, position: f64| snap.and_then(|snap| snap.target(along, position, mods));
         let items = self.items;
         let pressed = (0..items.len()).flat_map(|index| {
             let contents = (0..items[index].content.len()).map(move |k| (index, CONTENT.at(content_part(index, k))));
@@ -233,7 +235,7 @@ impl<'a> ArtboardOverlay<'a> {
                     let to = space.view.to_doc(pos);
                     match &mut held {
                         Held::Move { indices, copy, rect, run, start, by: shown, .. } => {
-                            let by = whole(snapped_move(*rect, to - *start, &snapping(press.mods)));
+                            let by = whole(snapped_move(*rect, to - *start, &targets(press.mods)));
                             self.events.extend(run.follow(by).into_iter().map(|event| ArtboardEvent::Move {
                                 indices: indices.clone(),
                                 event,
@@ -256,7 +258,7 @@ impl<'a> ArtboardOverlay<'a> {
                     match std::mem::take(&mut held) {
                         Held::Move { indices, copy, narrow, rect, run, start, .. } => {
                             if run.began() {
-                                let by = whole(snapped_move(rect, to - start, &snapping(mods)));
+                                let by = whole(snapped_move(rect, to - start, &targets(mods)));
                                 self.events.extend(run.commit(by).into_iter().map(|event| ArtboardEvent::Move {
                                     indices: indices.clone(),
                                     event,

@@ -1,21 +1,23 @@
 //! The Slice tools: the pixel rules of a new slice, the origin rules of the overlay's moves and resizes, and the keys
 //! of the Select tool.
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CanvasView, EditEvent};
 use craft_draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOptions, SliceOptionsDialog, SliceOrigin,
     SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
+use craft_ui::canvas::{ShowReadouts, Snap};
 use craft_ui::contract::{CommandSet, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Fixture, ToolFixture, access, trial};
+use craft_ui::testing::{Fixture, ToolFixture, access, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A canvas at 100 % whose document origin is the room's top left corner, so a document point is the room's corner
 /// plus the point.
@@ -318,4 +320,136 @@ fn divide_slices_can_retry_a_held_answer_and_cancel_it_while_waiting() {
     host.borrow_mut().open(DivideSlicesDialog::new(draft));
     assert!(host.borrow_mut().confirm::<DivideSlicesDialog>(fixture.ctx()), "ordinary callers close immediately");
     assert_eq!(host.borrow_mut().take::<DivideSlicesDialog>().and_then(DialogResult::ok), Some(draft));
+}
+
+/// [`board`] on a canvas that snaps with `snap`.
+fn snapped_board(selected: Option<usize>, snap: Snap) -> Board {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (slices, seen) = (items(), Rc::clone(&events));
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Select).items(&slices).selected(selected);
+    let fixture = ToolFixture::with_snap("Slices", tool, view, snap, move |ui, body| {
+        let overlay = SliceOverlay::new("Slices", &slices).pick(true);
+        let overlay = match selected {
+            Some(number) => overlay.selected_slice(number),
+            None => overlay,
+        };
+        seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+    });
+    Board { fixture, events }
+}
+
+/// Presses at the document point `from` and moves by `by` in four steps, the button held: the texts of the last frame.
+fn texts_while_dragging(board: &mut Board, from: (f64, f64), by: (f32, f32)) -> Vec<String> {
+    let start = at(&mut board.fixture, from.0, from.1);
+    let by = Vec2::new(by.0, by.1);
+    let fixture = board.fixture.fixture();
+    fixture.frame(vec![pointer::moved(start)]);
+    fixture.frame(vec![pointer::press(start)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(start + by * (step as f32 / 4.0))]);
+    }
+    fixture.texts().iter().map(|run| run.text.clone()).collect()
+}
+
+/// The readout paints each row as the label's run and then the value's run.
+fn value_after(texts: &[String], label: &str) -> Option<String> {
+    let at = texts.iter().position(|text| text == label)?;
+    texts.get(at + 1).cloned()
+}
+
+/// photocraft#26588: a move shows its offset across and down beside the pointer, an edge handle only the size it
+/// changes, a corner none; with Show Transformation Values off nothing shows.
+#[trial]
+fn a_running_move_or_edge_resize_shows_its_readout() {
+    let mut moved = board(Some(1));
+    let texts = texts_while_dragging(&mut moved, (90.0, 80.0), (20.0, 15.0));
+    let across = value_after(&texts, "→:").unwrap_or_else(|| panic!("no offset across: {texts:?}"));
+    let down = value_after(&texts, "↓:").unwrap_or_else(|| panic!("no offset down: {texts:?}"));
+    assert!(across.contains("20") && down.contains("15"), "the offset of the move: {across:?}, {down:?}");
+
+    // The right edge handle of the slice 100 px wide, dragged 37 px right.
+    let mut edge = board(Some(1));
+    let texts = texts_while_dragging(&mut edge, (140.0, 80.0), (37.0, 0.0));
+    let width = value_after(&texts, "W:").unwrap_or_else(|| panic!("no width: {texts:?}"));
+    assert!(width.contains("137"), "the new width: {width:?}");
+    assert!(value_after(&texts, "H:").is_none(), "a side handle shows only the size it changes: {texts:?}");
+
+    let mut corner = board(Some(1));
+    let texts = texts_while_dragging(&mut corner, (140.0, 120.0), (10.0, 6.0));
+    assert!(value_after(&texts, "W:").is_none() && value_after(&texts, "H:").is_none(), "a corner shows no size: {texts:?}");
+
+    let mut silenced = board(Some(1));
+    silenced.fixture.fixture().root_value(ShowReadouts(false)).settle();
+    let texts = texts_while_dragging(&mut silenced, (90.0, 80.0), (20.0, 15.0));
+    assert!(value_after(&texts, "→:").is_none(), "Show Transformation Values off hides the readout: {texts:?}");
+}
+
+/// photocraft#26588: the lines a moved slice snaps to are drawn by the canvas as smart guides, and only while its snap
+/// shows them.
+#[trial]
+fn the_canvas_draws_the_smart_guides_a_moved_slice_snaps_to() {
+    let shapes = |smart: bool| {
+        let mut targets = SnapTargets::new();
+        targets.add(SnapTarget::new(craft_behavior::Axis::Y, 160.0, SnapKind::LayerEdge));
+        let mut options = SnapOptions::default();
+        options.smart_guides = smart;
+        let mut board = snapped_board(Some(1), Snap::new(Arc::new(targets), options));
+        let start = at(&mut board.fixture, 90.0, 80.0);
+        let fixture = board.fixture.fixture();
+        fixture.frame(vec![pointer::moved(start)]);
+        fixture.frame(vec![pointer::press(start)]);
+        fixture.frame(vec![pointer::moved(start + Vec2::new(8.0, 0.0))]);
+        // The right edge, at 140 + 17, snaps to the layer edge at 160.
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(start + Vec2::new(17.0, 0.0))]).len();
+        fixture.frame(vec![pointer::release(start + Vec2::new(17.0, 0.0))]);
+        let moved = board.events.borrow().iter().rev().find_map(|event| match event {
+            SliceEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+            _ => None,
+        });
+        assert_eq!(moved.map(|rect| rect.x1), Some(160.0), "the slice snapped to the edge");
+        shapes
+    };
+    assert!(shapes(true) > shapes(false), "the smart guide is drawn only with smart guides on");
+}
+
+/// The rectangle the last committed move of a slice left, after a press at the document point `from` and a drag by
+/// `by`, on a canvas that snaps with `snap`.
+fn committed_move(snap: Snap, from: (f64, f64), by: Vec2) -> Option<Rect> {
+    let mut board = snapped_board(Some(1), snap);
+    let start = at(&mut board.fixture, from.0, from.1);
+    let fixture = board.fixture.fixture();
+    fixture.frame(vec![pointer::moved(start)]);
+    fixture.frame(vec![pointer::press(start)]);
+    fixture.frame(vec![pointer::moved(start + by * 0.5)]);
+    fixture.frame(vec![pointer::moved(start + by)]);
+    fixture.frame(vec![pointer::release(start + by)]);
+    board.events.borrow().iter().rev().find_map(|event| match event {
+        SliceEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+        _ => None,
+    })
+}
+
+/// Vertical lines (guides that run along the y axis) at `xs`.
+fn vertical_targets(xs: &[f64]) -> Arc<SnapTargets> {
+    let mut targets = SnapTargets::new();
+    for &x in xs {
+        targets.add(SnapTarget::new(craft_behavior::Axis::Y, x, SnapKind::LayerEdge));
+    }
+    Arc::new(targets)
+}
+
+/// A slice edge that already sits on a target keeps it: a far edge in reach of another target does not pull the slice
+/// off it, and an edge with no target, rounded to whole pixels, does not stop the far edge snapping.
+#[trial]
+fn a_moved_slice_keeps_an_edge_on_its_target_and_snaps_by_its_far_edge() {
+    // The left edge, at 40, sits on a target; the right edge, at 140, is in reach of one at 142. A drag straight down.
+    let on_target = Snap::new(vertical_targets(&[40.0, 142.0]), SnapOptions::default());
+    let moved = committed_move(on_target, (90.0, 80.0), Vec2::new(0.0, 15.0)).expect("the slice moved");
+    assert_eq!(moved.x0, 40.0, "the left edge stays on its target: {moved:?}");
+
+    // Whole-pixel snapping: the left edge lands between pixels with no target, the right edge in reach of 160.
+    let whole = Snap::new(vertical_targets(&[160.0]), SnapOptions::default()).whole_pixels(true);
+    let moved = committed_move(whole, (90.0, 80.0), Vec2::new(17.6, 0.0)).expect("the slice moved");
+    assert_eq!(moved.x1, 160.0, "the right edge snaps to its target: {moved:?}");
 }
