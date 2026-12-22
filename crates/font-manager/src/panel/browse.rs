@@ -112,6 +112,7 @@ craft_ui::words! {
         list_rollback: "fontsBrowse.listRollback" = "The font list offered is older than the one in use, so it wasn't used.";
         list_needs_app: "fontsBrowse.listNeedsApp" = "A newer font list needs an app update.";
         list_incomplete: "fontsBrowse.listIncomplete" = "A newer font list couldn't be used in full, so the list in use stays.";
+        list_built_in: "fontsBrowse.listBuiltIn" = "The newest font list isn't complete on this device. Showing the built-in list.";
         looking: "fontsBrowse.looking" = "Looking for installed fonts…";
         no_installed: "fontsBrowse.noInstalled" = "No installed fonts match";
         installed_empty: "fontsBrowse.installedEmpty" = "Fonts you install from Browse go here, for every Craft app.";
@@ -494,6 +495,7 @@ impl FontsPanel {
                 ProblemKind::NotVerified => browse.list_not_verified.clone(),
                 ProblemKind::Rollback => browse.list_rollback.clone(),
                 ProblemKind::NeedsNewerApp => browse.list_needs_app.clone(),
+                ProblemKind::BuiltinInUse => browse.list_built_in.clone(),
                 _ => browse.list_incomplete.clone(),
             };
             let tone = if problem.kind == ProblemKind::Unreachable { Tone::Info } else { Tone::Warn };

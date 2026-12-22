@@ -518,8 +518,10 @@ pub enum ProblemKind {
     Rollback,
     /// The newest list is in a format this app doesn't read: the app needs an update.
     NeedsNewerApp,
-    /// The newer list couldn't be downloaded in full, or the saved one is incomplete.
+    /// The newer list couldn't be downloaded in full. The list in use is kept.
     Incomplete,
+    /// The files of the last accepted list are missing or damaged, so the built-in list is used.
+    BuiltinInUse,
 }
 
 pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, BTreeMap<String, Sample>, Vec<Family>);

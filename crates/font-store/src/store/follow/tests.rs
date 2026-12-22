@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::http::Timeouts;
+use crate::pin::IndexPin;
+use crate::verify::sha256_hex;
 use crate::{Caller, Client, PublicKey, Signer};
 
 const BASE: u64 = 1_766_150_000;
@@ -261,6 +263,60 @@ fn offline_falls_back_to_the_cache() {
     let index = store.refresh_indexes(&trust, &Cancel::new()).unwrap();
     assert_eq!((list_name(&index), index.issued()), ("Test list a".into(), Some(BASE + 1000)));
     assert_eq!(kinds(&index), [ProblemKind::Unreachable]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An app built before the signed records fetches its pinned list into the store folder the apps share: the accepted
+/// list stays in use, and Refresh doesn't download it again.
+#[test]
+fn another_apps_pinned_list_leaves_the_accepted_one() {
+    let server = Server::start();
+    let (dir, store) = server.store("shared");
+    let trust = trust();
+    server.serve_release("b");
+    server.serve_files("b");
+    store.refresh_indexes(&trust, &Cancel::new()).unwrap();
+
+    server.serve_files("a");
+    let pin = IndexPin { repo: REPO, commit: commit("a"), sha256: sha256_hex(&sources("a")).leak() };
+    assert_eq!(list_name(&store.fetch_indexes(&pin, &Cancel::new()).unwrap()), "Test list a");
+
+    let index = store.current_indexes(&trust);
+    assert_eq!((list_name(&index), index.issued()), ("Test list b".into(), Some(BASE + 2000)));
+    assert!(index.problems().is_empty(), "{:?}", index.problems());
+    let files = || server.requests().iter().filter(|r| r.contains('@')).count();
+    let before = files();
+    store.refresh_indexes(&trust, &Cancel::new()).unwrap();
+    assert_eq!(files(), before, "nothing to download again");
+    assert_eq!(store.cached_indexes(&pin).map(|i| list_name(&i)), Some("Test list a".into()), "the other app keeps its own");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A newer record's list replaces the older one's files, and files that went missing say that the built-in list is
+/// used, until a Refresh has them again.
+#[test]
+fn only_the_accepted_lists_files_are_kept_and_missing_ones_are_reported() {
+    let server = Server::start();
+    let (dir, store) = server.store("missing");
+    let trust = trust();
+    let folder = |list: &str| dir.join(record_folder(&sha256_hex(&sources(list))));
+    for list in ["a", "b"] {
+        server.serve_release(list);
+        server.serve_files(list);
+        store.refresh_indexes(&trust, &Cancel::new()).unwrap();
+        assert!(folder(list).is_dir());
+    }
+    assert!(!folder("a").exists(), "the older list's files are gone");
+
+    std::fs::remove_dir_all(folder("b")).unwrap();
+    server.serve(&format!("cdn/gh/{REPO}@{}/sources.json", commit("b")), Reply::Status(503));
+    let index = store.refresh_indexes(&trust, &Cancel::new()).unwrap();
+    assert_ne!(list_name(&index), "Test list b");
+    assert_eq!(kinds(&index), [ProblemKind::BuiltinInUse]);
+
+    server.serve_files("b");
+    let index = store.refresh_indexes(&trust, &Cancel::new()).unwrap();
+    assert_eq!((list_name(&index), kinds(&index)), ("Test list b".into(), vec![]));
     let _ = std::fs::remove_dir_all(dir);
 }
 

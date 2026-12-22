@@ -9,6 +9,7 @@
 //! indexes/             the last indexes fetched: sources.json, one file per source; the accepted
 //!                      signed record and key list, each with its signature (index-pin.json.saved,
 //!                      index-keys.json.saved)
+//! indexes/<sha256>/    the accepted record's indexes, by the sha256 of its sources.json
 //! previews/            preview subsets from the preview service (WOFF2), a cache of at most 50 MB
 //! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)

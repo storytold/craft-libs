@@ -187,15 +187,15 @@ impl FontStore {
     /// The indexes saved by the last [`FontStore::fetch_indexes`], when its `sources.json` is
     /// `pin`'s and every built-in index matches it, with the sources the user added.
     pub fn cached_indexes(&self, pin: &IndexPin) -> Option<Index> {
-        let builtin = self.cached_builtin(pin.sha256)?;
+        let builtin = self.cached_builtin(INDEX_CACHE, pin.sha256)?;
         let (users, problems) = self.cached_user_indexes();
         Some(Index::merge(std::iter::once(builtin).chain(users)).with_problems(problems))
     }
 
-    /// The built-in indexes saved in the cache, when the saved `sources.json` has `sha256` and
-    /// every index matches it.
-    pub(crate) fn cached_builtin(&self, sha256: &str) -> Option<Index> {
-        let cache = self.dir.join(INDEX_CACHE);
+    /// The built-in indexes saved in `folder` of the store, when the saved `sources.json` has
+    /// `sha256` and every index matches it.
+    pub(crate) fn cached_builtin(&self, folder: &str, sha256: &str) -> Option<Index> {
+        let cache = self.dir.join(folder);
         let bytes = read_limited(&cache.join(SOURCES_CACHE), MAX_SOURCES_BYTES as u64)?;
         if sha256_hex(&bytes) != sha256 {
             return None;
@@ -306,13 +306,14 @@ impl FontStore {
         Ok(set)
     }
 
-    /// Saves a fetched set for [`FontStore::cached_indexes`]: the indexes, then `sources.json`.
-    pub(crate) fn write_builtin_set(&self, sources: &[u8], files: &[BuiltinFile]) -> Result<(), Error> {
-        std::fs::create_dir_all(self.dir.join(INDEX_CACHE)).map_err(io("creating the index folder"))?;
+    /// Saves a fetched set in `folder` of the store, for [`FontStore::cached_builtin`]: the
+    /// indexes, then `sources.json`.
+    pub(crate) fn write_builtin_set(&self, folder: &str, sources: &[u8], files: &[BuiltinFile]) -> Result<(), Error> {
+        std::fs::create_dir_all(self.dir.join(folder)).map_err(io("creating the index folder"))?;
         for file in files {
-            self.write_file(&format!("{INDEX_CACHE}/{}", file.cache_name), &file.bytes)?;
+            self.write_file(&format!("{folder}/{}", file.cache_name), &file.bytes)?;
         }
-        self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), sources)
+        self.write_file(&format!("{folder}/{SOURCES_CACHE}"), sources)
     }
 
     fn fetch_builtin(&self, repo: &str, commit: &str, entry: &SourceEntry, cancel: &Cancel) -> Result<(Index, Vec<u8>), Error> {

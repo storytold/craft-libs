@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store, craft-font-manager: an older app's Refresh leaves the signed font list
+
+- The indexes of the accepted signed record are saved in a folder of their own, `indexes/<sha256>/`, removed when a newer
+  record replaces it. `fetch_indexes`, which apps built before the signed records call on Refresh, no longer replaces them.
+- `ProblemKind::BuiltinInUse`: the accepted list's files are missing, so the built-in list is used. It was reported as
+  `Incomplete`, and the font panel said that the list in use stays.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

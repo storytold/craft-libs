@@ -48,6 +48,14 @@ enum Outcome {
     Stop,
 }
 
+/// The folder, in the store, of the indexes of the record whose `sources.json` has
+/// `sources_sha256`. It is apart from the files [`FontStore::fetch_indexes`] saves: an app on the
+/// same store folder that fetches another list, as one built before the signed records does, would
+/// replace them.
+fn record_folder(sources_sha256: &str) -> String {
+    format!("{INDEX_CACHE}/{sources_sha256}")
+}
+
 /// What went wrong while following, for [`Index::problems`].
 #[derive(Default)]
 struct Report {
@@ -151,7 +159,12 @@ impl FontStore {
             }
         }
         let (builtin, issued, mut problems) = self.current_builtin(trust);
-        problems.extend(report.finish(accepted));
+        let mut reported = report.finish(accepted);
+        if problems.iter().any(|p| p.kind == ProblemKind::BuiltinInUse) {
+            // The accepted list isn't in use, so "the list in use is kept" doesn't hold.
+            reported.retain(|p| p.kind != ProblemKind::Incomplete);
+        }
+        problems.extend(reported);
         let mut parts = vec![builtin];
         for user in self.user_sources() {
             match self.fetch_user(&user, cancel) {
@@ -189,10 +202,12 @@ impl FontStore {
         let mut problems: Vec<SourceProblem> =
             errors.iter().map(|e| problem(problem_kind(e), format!("the saved font list was dropped: {e}"))).collect();
         if let Some(record) = signed.record() {
-            if let Some(index) = self.cached_builtin(&record.value.sources_sha256) {
+            let sha256 = &record.value.sources_sha256;
+            // An earlier build saved a record's indexes beside the pinned ones.
+            if let Some(index) = self.cached_builtin(&record_folder(sha256), sha256).or_else(|| self.cached_builtin(INDEX_CACHE, sha256)) {
                 return (index, Some(record.value.issued), problems);
             }
-            problems.push(problem(ProblemKind::Incomplete, "the saved font list is incomplete, so the built-in one is used".into()));
+            problems.push(problem(ProblemKind::BuiltinInUse, "the saved font list is incomplete, so the built-in one is used".into()));
         }
         let builtin = self.bundled_builtin(&mut problems);
         (builtin, Some(trust.floor()).filter(|f| *f > 0), problems)
@@ -262,33 +277,40 @@ impl FontStore {
                 }
             };
             let (mut signed, _) = self.signed_index(trust);
-            let had_record = signed.record().is_some();
+            let replaced = signed.record().map(|r| r.value.sources_sha256.clone());
             match signed.accept_record(trust, &bytes, &signature, now) {
                 Ok(Accepted::Unchanged) => {
                     // The record in use, but its files may have been lost.
-                    return match signed.record().filter(|_| had_record) {
+                    return match signed.record().filter(|_| replaced.is_some()) {
                         Some(record) => self.ensure_files(&record.value, cancel, report),
                         None => Ok(Outcome::Done),
                     };
                 }
                 Ok(Accepted::Newer) => {
                     let Some(record) = signed.record() else { return Ok(Outcome::Next) };
+                    let fetched = record.value.sources_sha256.clone();
                     let outcome = self.ensure_files(&record.value, cancel, report)?;
                     if !matches!(outcome, Outcome::Done) {
                         return Ok(outcome);
                     }
                     let outcome = match self.save_record(trust, &bytes, &signature, now) {
-                        Ok(Accepted::Newer) => return Ok(Outcome::Done),
+                        Ok(Accepted::Newer) => {
+                            self.remove_replaced(trust, replaced.as_deref());
+                            return Ok(Outcome::Done);
+                        }
                         Ok(_) => Outcome::Done,
                         // Another app saved a newer record meanwhile.
-                        Err(Error::Signed(SignedError::Rollback { .. })) => Outcome::Done,
+                        Err(Error::Signed(SignedError::Rollback { .. })) => {
+                            self.remove_replaced(trust, Some(&fetched));
+                            Outcome::Done
+                        }
                         Err(e) => {
                             report.add(ProblemKind::Incomplete, format!("the new font list couldn't be saved: {e}"));
                             Outcome::Stop
                         }
                     };
-                    // The files just written belong to this record, not to the one saved now:
-                    // make sure the saved record has its own.
+                    // The files just written belong to this record, which may not be the one saved
+                    // now: make sure the saved record has its own.
                     let (current, _) = self.signed_index(trust);
                     return match current.record() {
                         Some(saved) => match self.ensure_files(&saved.value, cancel, report)? {
@@ -312,7 +334,8 @@ impl FontStore {
 
     /// Downloads and saves the indexes `record` names unless the cache holds them already.
     fn ensure_files(&self, record: &SignedRecord, cancel: &Cancel, report: &mut Report) -> Result<Outcome, Error> {
-        if self.cached_builtin(&record.sources_sha256).is_some() {
+        let folder = record_folder(&record.sources_sha256);
+        if self.cached_builtin(&folder, &record.sources_sha256).is_some() {
             return Ok(Outcome::Done);
         }
         let failed = |report: &mut Report, why: String| {
@@ -327,9 +350,20 @@ impl FontStore {
         if let Some(problem) = set.parts.iter().find_map(|(_, p)| p.as_ref()) {
             return failed(report, format!("{}: {}", problem.name, problem.error));
         }
-        match self.write_builtin_set(&set.sources, &set.files) {
+        match self.write_builtin_set(&folder, &set.sources, &set.files) {
             Ok(()) => Ok(Outcome::Done),
             Err(e) => failed(report, e.to_string()),
+        }
+    }
+
+    /// Removes the indexes of a record a newer one replaced, unless the saved record names the same.
+    fn remove_replaced(&self, trust: &Trust, sources_sha256: Option<&str>) {
+        let (saved, _) = self.signed_index(trust);
+        let Some(old) = sources_sha256.filter(|old| saved.record().is_some_and(|r| r.value.sources_sha256 != *old)) else { return };
+        let folder = self.dir.join(record_folder(old));
+        match std::fs::remove_dir_all(&folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("can't remove {}: {e}", folder.display()),
+            _ => {}
         }
     }
 }

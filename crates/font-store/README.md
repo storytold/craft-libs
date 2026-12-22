@@ -98,7 +98,7 @@ A signer is a set of keys; a file is signed by it when every one of its keys has
 | `store.refresh_indexes(&trust, &cancel)` | The user's Refresh: asks now, and fetches the user's sources. |
 | `store.update_indexes(&trust, &cancel)` | The same, but only when the last successful check is `CHECK_INTERVAL` (24 h) old; else `current_indexes`. |
 
-Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask the preview service (`<service>/v1/index-pin.json` and `.sig`, and `index-keys.json`) first, then the index repository's latest GitHub release; a record and signature that don't match are fetched once more. The first record that verifies and is newer than the one in use wins; its `sources.json` and indexes are downloaded at its commit only when the cache lacks them, checked down the sha chain, and the record is saved last. Nothing is replaced unless everything checks out. Each failure is a `SourceProblem` in `Index::problems()` with a `ProblemKind` a host words in its own language: `Unreachable` (the list in use is dated `Index::issued()`), `NotVerified`, `Rollback`, `NeedsNewerApp`, `Incomplete`. `fetch_indexes(&IndexPin)` stays for a service that mirrors one pinned commit.
+Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask the preview service (`<service>/v1/index-pin.json` and `.sig`, and `index-keys.json`) first, then the index repository's latest GitHub release; a record and signature that don't match are fetched once more. The first record that verifies and is newer than the one in use wins; its `sources.json` and indexes are downloaded at its commit only when the cache lacks them, checked down the sha chain, and the record is saved last. Nothing is replaced unless everything checks out. Each failure is a `SourceProblem` in `Index::problems()` with a `ProblemKind` a host words in its own language: `Unreachable` (the list in use is dated `Index::issued()`), `NotVerified`, `Rollback`, `NeedsNewerApp`, `Incomplete`, `BuiltinInUse` (the accepted list's files are missing). The accepted record's files have a folder of their own, `indexes/<sha256>/`, which a newer record replaces, so an app on the same store folder that calls `fetch_indexes` leaves them alone. `fetch_indexes(&IndexPin)` stays for a service that mirrors one pinned commit.
 
 ## Exact matches only
 
@@ -169,6 +169,7 @@ settings.json        the network setting and the sources the user added
 manifest.json        what is installed
 os-fonts.json        the ledger of copies in the OS user font folder
 indexes/             the last indexes fetched: sources.json, <source>.json.gz, user-<hash>
+indexes/<sha256>/    the accepted signed record's indexes: sources.json, <source>.json.gz
 previews/            preview subsets (WOFF2) the preview pool caches, at most 50 MB
 <family folder>/     the font files and the licence
 language-packs/      installed Language packs, one folder per locale
