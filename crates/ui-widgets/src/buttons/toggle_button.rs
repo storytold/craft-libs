@@ -210,7 +210,9 @@ impl Component for ToggleButton<'_> {
             if ghost {
                 surface.border = None;
             }
-            (surface, face.metrics)
+            // Between the icon and a trailing icon; an icon over its label's room keeps none.
+            let gap = if key.arrangement == Arrangement::Stacked { face.metrics.gap } else { cx.control().gap };
+            (surface, face.metrics.gap(gap))
         } else if tile {
             icon.color = icon.color.on(on.text.off);
             (face::on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)), face::tile_metrics(cx))

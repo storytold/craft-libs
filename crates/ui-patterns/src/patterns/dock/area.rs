@@ -3320,7 +3320,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
             };
-            let icons = IconicSizes::of(ui.ctx()).icons_height(column);
+            let icons = IconicSizes::style(&StyleCx::of_env(ui.ctx(), &Env::of(ui))).icons_height(column);
             let shown = match footer {
                 Some(panel) => {
                     let shown = Panel::new(name.clone()).id(dock.with(("rail footer", panel))).pad(Pad::None).footer(|ui, _| {
@@ -3636,7 +3636,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (scene.origin.shown_rect(began.rect), began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
             let shape = if window.column.iconic {
-                let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
+                let size = Vec2::new(
+                    scene.sizes.width(&window.column, &spec_of),
+                    IconicSizes::style(&StyleCx::of_env(&ctx, &Env::of(ui))).icons_height(&window.column),
+                );
                 WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
             } else if let Some(content) = content {
                 WindowColumn::fitted(edge, Vec2::new(width, content))

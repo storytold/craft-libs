@@ -594,6 +594,20 @@ fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// An icon-only toggle with a trailing icon has room for both icons and the gap between them.
+#[trial]
+fn an_icon_only_toggle_has_room_for_its_trailing_icon() {
+    let width = |trailing: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let toggle = ToggleButton::new("Bold", Bind::given(false)).icon(IconId::new("plus")).icon_only();
+            let _ = if trailing { toggle.trailing_icon(IconId::new("check")) } else { toggle }.show(ui);
+        });
+        fixture.settle();
+        fixture.by_label("Bold").expect("the toggle is shown").rect.width()
+    };
+    assert!(width(true) > width(false), "{} with two icons against {}", width(true), width(false));
+}
+
 /// A stacked button or toggle takes the control corners: the capsule an inline button may take, stretched over an
 /// icon and two label lines, drew a pressed ribbon pen as an oval.
 #[trial]

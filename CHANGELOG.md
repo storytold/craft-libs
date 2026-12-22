@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: five layouts that kept another size than they drew
+
+- An icon-only `ToggleButton` with a trailing icon is as wide as both icons and the gap between them. It kept the width of
+  one, and the icons reached past its edges.
+- The number field of a stacked `SliderField` is as high as the other fields of a ribbon whose rows (`RibbonLook::row`) are
+  higher than a control. It was squeezed to a control's height, and the room kept for it stayed empty.
+- A `ToolRail` with a `ThemeScope` of its own, a dock's columns collapsed to icons and the shortcut dialog's category list
+  take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
+  counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
+  context of a scope inside the one a `Ui` is in.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with

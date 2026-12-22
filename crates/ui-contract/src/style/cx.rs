@@ -230,6 +230,14 @@ impl<'a> StyleCx<'a> {
         Self::with_root_scoped(ctx, &crate::runtime::env::ThemeScope::new(), f)
     }
 
+    /// Runs `f` with the style context `scope` makes inside the scope `ui` is in: for code that works out the size of a
+    /// container with a `ThemeScope` of its own before it shows it.
+    pub fn with_scoped<R>(ui: &egui::Ui, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
+        let ctx = ui.ctx();
+        let env = crate::runtime::env::Env::of(ui).derive(|scoped| scope.apply(ctx, scoped));
+        f(&StyleCx::of_env(ctx, &env))
+    }
+
     /// Runs `f` with the root style at the tokens `scope` resolves, for code that has a context and no `Ui`.
     pub fn with_root_scoped<R>(ctx: &Context, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
         let env = crate::runtime::env::Env::of_root(ctx).derive_local(|scoped| scope.apply(ctx, scoped));
