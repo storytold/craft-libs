@@ -32,3 +32,17 @@ fn imported_styles_with_built_in_names_keep_their_formatting_through_doc() {
     assert_eq!(before.len(), 5);
     assert_eq!(looks(&reopened), before);
 }
+
+#[test]
+fn imported_styles_whose_names_the_doc_reader_would_join_keep_their_formatting() {
+    // The reader starts each word of a style id in upper case, and `ß` in upper case is `SS`.
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1 heading 1;}{\s2 \u223?a;}{\s3 SSa;}}
+\pard\s1\contextualspace Heading\par
+\pard\s2 Body\par
+\pard\s3\outlinelevel0 Second heading\par}";
+    let imported = craft::rtf::doc::import(rtf).unwrap();
+    let reopened = craft::doc_binary::read(&craft::doc_binary::write(&imported).unwrap()).unwrap();
+    let before = looks(&imported);
+    assert_eq!(before.len(), 3);
+    assert_eq!(looks(&reopened), before);
+}

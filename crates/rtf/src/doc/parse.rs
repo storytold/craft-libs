@@ -438,7 +438,8 @@ const BUILT_IN_NAMES: &[&str] = &[
 /// style of the sheet, ignoring case and spaces: the `.doc` writer picks built-ins by name and
 /// its reader makes style ids from names, so a shared name would merge the two styles.
 fn add_custom_styles(styles: &mut Vec<Style>, custom: Vec<Style>) {
-    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
+    // Upper case first, as the reader starts each word of an id: `ß` and `SS` are one name to it.
+    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect::<String>();
     let mut taken: HashSet<String> =
         BUILT_IN_NAMES.iter().copied().chain(styles.iter().flat_map(|s| [s.name.as_str(), s.id.as_str()])).map(key).collect();
     taken.extend(custom.iter().map(|s| key(&s.id)));
