@@ -70,9 +70,12 @@ struct TableB {
     break_before: bool,
     /// A page break is due after this caption.
     break_after_caption: bool,
-    /// Whether a page break was due when the first cell started (`None`: no cell yet). The cells
-    /// may use it up; a bottom caption after them gives it back to the table.
+    /// The page break that was due when the first cell started (`None`: no cell yet). Set aside until
+    /// a bottom caption claims it for the table or the table closes, so that no break from the
+    /// cells merges with it.
     break_before_cells: Option<bool>,
+    /// One of the cells so far has text.
+    has_text: bool,
 }
 
 impl TableB {
@@ -289,11 +292,11 @@ fn start_page(blocks: &mut Vec<FBlock>) {
     }
 }
 
-/// The page break of the first paragraph in `rows` that has one, nested tables included.
-fn first_break(rows: &mut [Vec<Cell>]) -> Option<&mut bool> {
-    rows.iter_mut().flatten().flat_map(|cell| &mut cell.blocks).find_map(|block| match block {
-        FBlock::Para(p) => Some(&mut p.page_break).filter(|page_break| **page_break),
-        FBlock::Table(t) => first_break(&mut t.rows),
+/// The first paragraph in `blocks` other than a rule, those in tables included.
+fn first_text(blocks: &mut [FBlock]) -> Option<&mut Para> {
+    blocks.iter_mut().find_map(|block| match block {
+        FBlock::Para(p) => Some(p).filter(|p| p.kind != Kind::Rule),
+        FBlock::Table(t) => t.rows.iter_mut().flatten().find_map(|cell| first_text(&mut cell.blocks)),
     })
 }
 
@@ -711,7 +714,14 @@ impl<'r> Builder<'r> {
                         }
                         break;
                     }
-                    ElKind::Table => break,
+                    ElKind::Table => {
+                        // A top caption or misplaced text: put out before the table, even if it comes
+                        // after cells. It takes the break before them if they have no text.
+                        if let Some(t) = self.tables.last_mut().filter(|t| !t.has_text) {
+                            self.pending_page_break |= t.break_before_cells.as_mut().is_some_and(std::mem::take);
+                        }
+                        break;
+                    }
                     ElKind::Heading(n) if p.kind == Kind::Normal => p.kind = Kind::Heading(n.clamp(1, 6)),
                     ElKind::Pre if p.kind == Kind::Normal => p.kind = Kind::Code,
                     ElKind::Quote if p.kind == Kind::Normal => p.kind = Kind::Quote,
@@ -999,6 +1009,7 @@ impl<'r> Builder<'r> {
                 let mut cell = self.cells.pop().unwrap_or_default();
                 cell.blocks = blocks;
                 if let Some(t) = self.tables.last_mut() {
+                    t.has_text = t.has_text || first_text(&mut cell.blocks).is_some();
                     t.row.get_or_insert_with(Vec::new).push(cell);
                 }
             }
@@ -1014,6 +1025,13 @@ impl<'r> Builder<'r> {
                 if let Some(mut t) = self.tables.pop() {
                     t.commit_pending_colgroup();
                     t.finish_row_group();
+                    if t.break_before_cells == Some(true) {
+                        // No bottom caption has claimed it: the first text in the cells takes it, or what comes next.
+                        match t.rows.iter_mut().flatten().find_map(|cell| first_text(&mut cell.blocks)) {
+                            Some(text) => text.page_break = true,
+                            None => self.pending_page_break = true,
+                        }
+                    }
                     // What the table puts out: itself, if it has rows, then its bottom caption.
                     let mut blocks = std::mem::take(&mut t.bottom_caption);
                     let borderless = !t.bordered;
@@ -1417,6 +1435,7 @@ impl<'r> Builder<'r> {
                 break_before: false,
                 break_after_caption: false,
                 break_before_cells: None,
+                has_text: false,
             }),
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
@@ -1442,7 +1461,7 @@ impl<'r> Builder<'r> {
                     t.row = Some(Vec::new());
                 }
                 if let Some(t) = self.tables.last_mut() {
-                    t.break_before_cells.get_or_insert(self.pending_page_break);
+                    t.break_before_cells.get_or_insert_with(|| std::mem::take(&mut self.pending_page_break));
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));
                 let colspan = num("colspan").unwrap_or(1);
@@ -1510,16 +1529,11 @@ impl<'r> Builder<'r> {
             let before =
                 self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).fold(false, |any, e| std::mem::take(&mut e.page_break) | any);
             if let Some(t) = self.tables.last_mut() {
-                t.break_before |= before;
+                let pending = std::mem::take(&mut self.pending_page_break);
                 let before_cells = t.break_before_cells.replace(false);
-                if before_cells == Some(true) {
-                    // The first paragraph in the cells has taken it. If they have none, it is still pending.
-                    let page_break = first_break(&mut t.rows).unwrap_or(&mut self.pending_page_break);
-                    t.break_before |= std::mem::take(page_break);
-                }
-                // A break after rows that are read already is due behind the caption.
-                let due = if before_cells.is_none() { &mut t.break_before } else { &mut t.break_after_caption };
-                *due |= std::mem::take(&mut self.pending_page_break);
+                t.break_before |= before || before_cells.unwrap_or(pending);
+                // After cells, a pending break comes from them: it is due behind the caption.
+                t.break_after_caption |= pending && before_cells.is_some();
             }
             self.containers.push(Vec::new());
         }

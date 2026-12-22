@@ -2905,8 +2905,48 @@ fn a_page_break_before_a_table_stays_there_when_its_bottom_caption_comes_after_t
         ("<tr><td>C</td></tr><caption style='caption-side:bottom'>M</caption><tr><td><p style='break-before:page'>D</p></td></tr>", "A |C |D M N Z"),
         // A row without cells: the caption takes it.
         ("<tr></tr>", "A |N Z"),
+        // A stray line break before the caption changes nothing.
+        ("<tr><td></td><td>C</td></tr><br>", "A | C N Z"),
     ] {
         let html = format!("<p style='break-after:page'>A</p><table>{rows}{caption}</table><p>Z</p>");
+        assert_eq!(page_starts(&html), order, "{html}");
+    }
+}
+
+#[test]
+fn page_breaks_asked_for_in_the_cells_stay_when_the_table_starts_a_page() {
+    for (rows, order) in [
+        // A nested table asks for one, wherever its own caption is written.
+        ("<tr><td><table style='break-before:page'><caption>M</caption><tr><td>C</td></tr></table></td></tr>", "A | |C M N Z"),
+        ("<tr><td><table style='break-before:page'><tr><td>C</td></tr><caption>M</caption></table></td></tr>", "A | |C M N Z"),
+        // The first text does, but not in the first cell.
+        ("<tr><td></td><td><p style='break-before:page'>C</p></td></tr>", "A | |C N Z"),
+        // A row without text does.
+        ("<tr style='break-after:page'><td></td></tr>", "A | N |Z"),
+        // The line break that editors put into an empty cell doesn't use up the page break.
+        ("<tr><td><br></td><td>C</td></tr>", "A | C N Z"),
+    ] {
+        // It makes no difference whether the caption comes before the rows or after them.
+        for inner in [format!("<caption>N</caption>{rows}"), format!("{rows}<caption>N</caption>")] {
+            let html = format!("<p style='break-after:page'>A</p><table style='caption-side:bottom'>{inner}</table><p>Z</p>");
+            assert_eq!(page_starts(&html), order, "{html}");
+        }
+    }
+}
+
+#[test]
+fn a_page_break_before_a_table_without_a_bottom_caption_goes_to_the_first_text() {
+    for (inner, order) in [
+        ("<tr><td>C</td></tr>", "A |C Z"),
+        ("<tr><td></td><td>C</td></tr>", "A |C Z"),
+        ("<tr><td></td></tr>", "A |Z"),
+        // A top caption or misplaced text after cells is put out before the table, but takes the
+        // break only if those cells have no text.
+        ("<tr><td></td></tr><caption>N</caption>", "A |N Z"),
+        ("<tr><td></td>N<td>C</td></tr>", "A |N C Z"),
+        ("<tr><td>C</td></tr><caption>N</caption>", "A N |C Z"),
+    ] {
+        let html = format!("<p style='break-after:page'>A</p><table>{inner}</table><p>Z</p>");
         assert_eq!(page_starts(&html), order, "{html}");
     }
 }
