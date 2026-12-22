@@ -9,19 +9,19 @@
 Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
 `AgentContext` traits) and its panel rebuilt on craft-ui components.
 
-## JPL VICAR image reader tests
-
-`crates/image-codecs/tests/it/vicar.rs` generates original image records in memory from
-test-authored labels, binary prefixes and integer samples. Craft contributors wrote these
-fixtures from Robert G. Deen's [VICAR file format](https://nasa-ammos.github.io/VICAR-DOCS/external/VICAR_file_fmt.pdf)
-for VICAR 8.0 onwards. They are licensed MIT OR Apache-2.0 with this repository.
-
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
 dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding tables
 (Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
 and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
+
+## JPL VICAR image reader tests
+
+`crates/image-codecs/tests/it/vicar.rs` generates original image records in memory from
+test-authored labels, binary prefixes and integer samples. Craft contributors wrote these
+fixtures from Robert G. Deen's [VICAR file format](https://nasa-ammos.github.io/VICAR-DOCS/external/VICAR_file_fmt.pdf)
+for VICAR 8.0 onwards. They are licensed MIT OR Apache-2.0 with this repository.
 
 ## PPTX aspect-lock regression input
 

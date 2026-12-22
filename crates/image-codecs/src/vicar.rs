@@ -100,6 +100,20 @@ pub fn matches(bytes: &[u8]) -> bool {
 /// Each label allocation is capped at 16 MiB, with up to 65,536 fields total and 65,536 items
 /// in any list. Binary header and prefix bytes are borrowed, never interpreted as samples.
 pub fn decode<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Image<'a>, Error> {
+    read_image(bytes, limits, true).map(|(image, _)| image)
+}
+
+/// Read the declared image at the start of an archive record and return the unparsed remainder.
+///
+/// Some Galileo camera files contain extra bytes after the image or its continuation label.
+/// Preserve the returned slice alongside the measurements. Its contents are not validated and
+/// may be significant. Use [`decode`] to require a complete standalone file with no remainder.
+/// Both entry points require a complete image, including any declared end label.
+pub fn decode_prefix<'a>(bytes: &'a [u8], limits: &Limits) -> Result<(Image<'a>, &'a [u8]), Error> {
+    read_image(bytes, limits, false)
+}
+
+fn read_image<'a>(bytes: &'a [u8], limits: &Limits, strict: bool) -> Result<(Image<'a>, &'a [u8]), Error> {
     let mut fields = Vec::new();
     let (label, body) = label::read(bytes, &mut fields)?;
     let front_system = system(&fields);
@@ -112,9 +126,9 @@ pub fn decode<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Image<'a>, Error> 
     limits.check_bytes(width, height, encoding.bytes() as u64).map_err(|_| LimitExceeded("sample dimensions or buffer size"))?;
     let (binary_header, data) = take_records(body, header_records, record_size)?;
     let (records, tail) = take_records(data, height, record_size)?;
-    let end_label = if eol {
+    let (end_label, remainder) = if eol {
         let (end, extra) = label::read(tail, &mut fields)?;
-        if !end.len().is_multiple_of(record_size) || !extra.is_empty() {
+        if !end.len().is_multiple_of(record_size) || (strict && !extra.is_empty()) {
             return Err(Malformed("invalid end label extent"));
         }
         // The end label continues the current group. Only assignments still in the system
@@ -122,16 +136,17 @@ pub fn decode<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Image<'a>, Error> 
         if system(&fields)[system_len..].iter().any(|(key, _)| is_layout_key(key)) {
             return Err(Unsupported("layout fields in end label"));
         }
-        Some(end)
+        (Some(end), extra)
     } else {
-        if !tail.is_empty() {
+        if strict && !tail.is_empty() {
             return Err(Malformed("unexplained bytes after image"));
         }
-        None
+        (None, tail)
     };
     // Only reserve pixel storage after the entire record sequence and labels have been checked.
     let samples = layout.samples(records)?;
-    Ok(Image { width, height, samples, label, end_label, fields, binary_header, record_size, prefix_size, records })
+    let image = Image { width, height, samples, label, end_label, fields, binary_header, record_size, prefix_size, records };
+    Ok((image, remainder))
 }
 
 fn take_records(data: &[u8], count: u32, record_size: usize) -> Result<(&[u8], &[u8]), Error> {

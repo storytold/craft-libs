@@ -55,7 +55,10 @@ for instrument data.
 The reader handles one uncompressed, band-sequential (BSQ) image band with fixed-length
 records. The opening label must describe the complete image layout. Additional metadata can
 follow the last row. The reader leaves calibration, missing-data decisions and display scaling to the caller.
-Keep the source file. There is no VICAR writer.
+Some Galileo camera files have additional bytes after all declared records. For archive
+recovery, use `vicar::decode_prefix` to get both the image and the remaining bytes.
+Keep that remainder with the source. Its meaning is unknown and it may contain nonzero data.
+The strict `vicar::decode` still rejects trailing bytes. There is no VICAR writer.
 
 ## Capability matrix (default build)
 

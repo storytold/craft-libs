@@ -232,3 +232,24 @@ fn bound_metadata_and_dimensions_before_sample_allocation() {
         assert!(matches!(decode(&label(270_000, &fields), &Limits::none()), Err(Error::LimitExceeded(_))));
     }
 }
+
+#[test]
+fn archive_recovery_preserves_the_exact_suffix_after_all_declared_records() {
+    let limits = Limits::default();
+    for eol in [0, 1] {
+        let mut bytes = file(&format!("{BYTE} EOL={eol}"), &[1, 2, 3, 4, 5, 6]);
+        if eol == 1 {
+            bytes.extend(label(120, "TASK='EDIT'"));
+        }
+        assert!(vicar::decode_prefix(&bytes[..bytes.len() - 1], &limits).is_err());
+        assert!(vicar::decode_prefix(&bytes, &limits).unwrap().1.is_empty());
+        let suffix = b"\0\x02LBLSIZE=9";
+        bytes.extend(suffix);
+        assert!(matches!(decode(&bytes, &limits), Err(Error::Malformed(_))));
+        let (image, remaining) = vicar::decode_prefix(&bytes, &limits).unwrap();
+        assert_eq!(remaining, suffix);
+        assert_eq!(image.samples, Samples::Byte(vec![1, 2, 3, 4, 5, 6]));
+        assert_eq!(image.end_label.is_some(), eol == 1);
+        assert!(vicar::decode_prefix(&bytes, &Limits::new(2, 2, 4, 4)).is_err());
+    }
+}
