@@ -334,6 +334,28 @@ fn a_held_ok_files_its_answer_and_keeps_the_workspace_open_until_the_app_answers
     assert_eq!(finish(&host), Some(RawFinish::Done), "the app's answer closes the workspace with the filed result");
 }
 
+/// The app gives a held OK back with its reason: the workspace stays open and shows the reason to everyone, a screen
+/// reader too, until the next OK.
+#[trial]
+fn a_refused_ok_says_why_until_the_next_ok() {
+    const REASON: &str = "The raw file is gone.";
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), Source::new()).held_ok());
+    fixture.idle(10);
+    let done = fixture.by_label("Done").expect("Done");
+    fixture.click(&done).idle(4);
+    host.borrow_mut().get_mut::<Hosted>().expect("open").answer_ok(Err(REASON.into()));
+    fixture.idle(4);
+    assert!(finish(&host).is_none(), "a refused OK keeps the workspace open");
+    assert!(fixture.by_label(REASON).is_some(), "the reason shows");
+    assert_eq!(fixture.by_role(Role::ALERT).len(), 1, "and is announced as an alert");
+
+    let done = fixture.by_label("Done").expect("Done");
+    fixture.click(&done).idle(4);
+    assert!(fixture.by_label(REASON).is_none(), "a new OK drops the old reason");
+}
+
 /// The key `key` going down or up, as a keyboard reports it.
 fn key_event(key: Key, pressed: bool) -> Event {
     Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE }

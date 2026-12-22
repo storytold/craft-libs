@@ -37,6 +37,7 @@ use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
+use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
@@ -47,6 +48,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
@@ -482,6 +484,8 @@ pub struct RawDevelopWorkspace {
     queued: Vec<RawDevelopEvent>,
     /// A finish the automation surface asked for; the next pass reports it.
     requested: Option<RawFinish>,
+    /// Why the app refused the last held OK, shown at the top of the side column until the next one.
+    failed: Option<Label>,
     /// How the raws are browsed: `None` until the first pass fills it from the saved slot.
     browse: Option<RawBrowse>,
     /// The browse state as last written to the saved slot.
@@ -547,6 +551,7 @@ impl RawDevelopWorkspace {
             coalesce: preview::Coalesce::default(),
             queued: Vec::new(),
             requested: None,
+            failed: None,
             browse: None,
             browse_written: None,
         }
@@ -1228,6 +1233,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let (at, has_selection) = (w.hover, source.has_selection());
                 let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
                 FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
+                    if let Some(reason) = &w.failed {
+                        Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).announce(Politeness::Assertive).show(ui);
+                    }
                     Row::new().show(ui, |ui, _| {
                         if offers_save && save_images::save_button(ui, &save_words, save_on) {
                             actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
@@ -1654,6 +1662,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             (None, true) => (output.closed.map(|_| DialogResult::Cancel), matches!(footer, Some(Footer::Finish(_))).then(|| self.result(finish))),
             (None, false) => (output.result(|| self.result(finish)), None),
         };
+        if held.is_some() {
+            self.failed = None;
+        }
         WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas)
     }
 
@@ -1928,7 +1939,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         if self.settings.validate_changes(&self.stored).is_err() {
             self.settings.validate_changes(&opened).ok()?;
         }
+        // A confirm from automation is a new OK: the last refusal no longer applies.
+        self.failed = None;
         Some(self.result(self.target.accept()))
+    }
+
+    /// The app refused the held OK: the workspace stays open and shows why.
+    fn ok_failed(&mut self, reason: Label) {
+        self.failed = Some(reason);
     }
 }
 
