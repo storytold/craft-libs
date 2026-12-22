@@ -554,14 +554,22 @@ endstream endobj
         assert_eq!((whole.width, whole.height, whole.planes.len()), (120, 120, 5));
         let mut joined = vec![Vec::new(); 5];
         let mut tops = Vec::new();
-        separate(&pdf, 0, 216.0, &Options::default(), plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(7) }, &mut |band: Band| {
-            assert_eq!((band.plates.width, band.page_height, band.plates.inks.len()), (120, 120, 5));
-            tops.push((band.top, band.plates.height));
-            for (plane, part) in joined.iter_mut().zip(&band.plates.planes) {
-                plane.extend_from_slice(part);
-            }
-            ControlFlow::Continue(())
-        })
+        separate(
+            &pdf,
+            0,
+            216.0,
+            (&Options::default(), Blending::OnPaper),
+            plate_scale,
+            BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(7) },
+            &mut |band: Band| {
+                assert_eq!((band.plates.width, band.page_height, band.plates.inks.len()), (120, 120, 5));
+                tops.push((band.top, band.plates.height));
+                for (plane, part) in joined.iter_mut().zip(&band.plates.planes) {
+                    plane.extend_from_slice(part);
+                }
+                ControlFlow::Continue(())
+            },
+        )
         .unwrap();
         assert_eq!(tops.len(), 18, "17 bands of 7 rows and one of 1: {tops:?}");
         assert_eq!(tops.last(), Some(&(119, 1)));
@@ -586,7 +594,7 @@ endstream endobj
             &pdf,
             0,
             370.0,
-            &Options::default(),
+            (&Options::default(), Blending::OnPaper),
             |w, h, scale| plate_scale_within(w, h, scale, cap),
             BandLimit { pixels: cap, rows: Some(u32::MAX) },
             &mut |band: Band| {
@@ -600,7 +608,7 @@ endstream endobj
         assert!((whole.dpi - 360.0).abs() < 0.01);
         assert_eq!((whole.width, whole.height), (200, 200));
         let mut bands = Vec::new();
-        separate(&pdf, 0, 370.0, &Options::default(), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |band| {
+        separate(&pdf, 0, 370.0, (&Options::default(), Blending::OnPaper), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |band| {
             let p = &band.plates;
             assert!((p.width * p.height) as f32 <= cap);
             bands.push((band.top, p.height, p.width, p.dpi, band.page_height));
@@ -614,14 +622,16 @@ endstream endobj
         assert_eq!(bands.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(0, 195), (195, 10)]);
 
         let mut seen = 0;
-        separate(&pdf, 0, 370.0, &Options::default(), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| {
+        separate(&pdf, 0, 370.0, (&Options::default(), Blending::OnPaper), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| {
             seen += 1;
             ControlFlow::Break(())
         })
         .unwrap();
         assert_eq!(seen, 1);
         assert!(matches!(
-            separate(&pdf, 0, f32::NAN, &Options::default(), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| ControlFlow::Continue(()),),
+            separate(&pdf, 0, f32::NAN, (&Options::default(), Blending::OnPaper), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| {
+                ControlFlow::Continue(())
+            },),
             Err(Error::InvalidDpi)
         ));
     }
