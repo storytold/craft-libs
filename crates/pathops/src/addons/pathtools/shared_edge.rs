@@ -122,8 +122,14 @@ impl Stretch {
         if !sp.closed && self.start + self.segments > count {
             return None;
         }
-        let forward: Vec<CubicBez> = (0..self.segments).map(|k| sp.segment((self.start + k) % count)).collect();
-        Some(if self.reversed { backward(&forward) } else { forward })
+        let mut chain: Vec<CubicBez> = (0..self.segments).map(|k| sp.segment((self.start + k) % count)).collect();
+        if self.reversed {
+            chain.reverse();
+            for curve in &mut chain {
+                *curve = CubicBez::new(curve.p3, curve.p2, curve.p1, curve.p0);
+            }
+        }
+        Some(chain)
     }
 }
 
@@ -388,8 +394,13 @@ fn in_line(a: &Anchor) -> bool {
 /// `chain`'s joints and the two at the ends move to `chain`'s ends, their outer handles with them.
 /// An end whose handles no longer line up turns into a corner.
 fn splice(sp: &SubPath, st: Stretch, chain: &[CubicBez]) -> Option<SubPath> {
-    let own = backward(chain);
-    let chain = if st.reversed { own.as_slice() } else { chain };
+    let reversed;
+    let chain = if st.reversed {
+        reversed = backward(chain);
+        reversed.as_slice()
+    } else {
+        chain
+    };
     let (first, last) = (chain.first()?, chain.last()?);
     let mut out = sp.anchors.to_vec();
     let start = st.start.min(out.len());
