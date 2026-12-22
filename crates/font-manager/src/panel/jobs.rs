@@ -63,13 +63,6 @@ pub enum Kind {
     SystemFonts,
 }
 
-/// Failures hidden while a job is pending, restored if it is refused.
-#[derive(Default)]
-pub(crate) struct HiddenFailures {
-    pub download: Option<Failure>,
-    pub removals: Vec<(Running, Failure)>,
-}
-
 /// A job that has not ended.
 #[non_exhaustive]
 pub struct Running {
@@ -97,7 +90,7 @@ pub struct Running {
     busy: bool,
     /// The latest report of the installer.
     pub progress: Progress,
-    pub(crate) hidden_failures: HiddenFailures,
+    pub(crate) hidden_download: Option<Failure>,
     /// Stops the download; none for a job that can't be canceled.
     cancel: Option<Cancel>,
 }
@@ -143,6 +136,11 @@ impl Running {
     /// Whether the job still accepts cancellation.
     pub fn can_cancel(&self) -> bool {
         self.cancel.as_ref().is_some_and(Cancel::can_cancel)
+    }
+
+    /// Whether the user canceled the job.
+    pub(crate) fn canceled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(Cancel::is_cancelled)
     }
 
     /// How far along, when the size is known.
@@ -328,7 +326,7 @@ impl Jobs {
 
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
     /// the family's choice and copies it into the OS user font folder when that is the choice and the user started
-    /// the install.
+    /// the install. Returns the queued job's ID.
     pub(crate) fn start(
         &mut self,
         host: Option<&Arc<Host>>,
@@ -336,10 +334,8 @@ impl Jobs {
         catalog: Arc<Catalog>,
         mut request: Request,
         leftovers: &HashMap<String, Vec<PathBuf>>,
-        hidden_failures: HiddenFailures,
-    ) {
-        let id = self.next;
-        self.next += 1;
+        hidden_download: Option<Failure>,
+    ) -> Option<u64> {
         let install = match &request {
             Request::Replace(_, install) => install.as_ref(),
             other => other,
@@ -356,12 +352,12 @@ impl Jobs {
         let personal = share.is_some() || matches!(install, Request::AvailableToAll(..));
         let (source, family, kind, file, total) = match install {
             Request::Install(index, i, ..) | Request::Preview(index, i, _) => {
-                let Some(f) = index.families().get(*i) else { return };
+                let f = index.families().get(*i)?;
                 let kind = if matches!(install, Request::Install(..)) { Kind::Install } else { Kind::Preview };
                 (f.source.clone(), f.family.clone(), kind, None, f.size())
             }
             Request::InstallFile(index, i, path, _) => {
-                let Some(f) = index.families().get(*i) else { return };
+                let f = index.families().get(*i)?;
                 let size = f.files.iter().find(|x| &x.path == path).map_or(0, |x| x.size);
                 (f.source.clone(), f.family.clone(), Kind::Install, Some(path.clone()), size)
             }
@@ -372,6 +368,8 @@ impl Jobs {
             Request::AvailableToAll(key, ..) => (key.source.clone(), key.family.clone(), Kind::SystemFonts, None, 0),
             Request::ShareAtStart | Request::Replace(..) => (String::new(), String::new(), Kind::SystemFonts, None, 0),
         };
+        let id = self.next;
+        self.next += 1;
         // Canceling a replacement could leave the family it removed first missing, so it runs to its end.
         let active = download_installer(installer.as_ref(), injected);
         let cancelable = matches!(kind, Kind::Install | Kind::Preview) && !matches!(request, Request::Replace(..)) && active.can_cancel();
@@ -422,7 +420,7 @@ impl Jobs {
                 switches,
                 busy: !matches!(request, Request::ShareAtStart),
                 progress: Progress { done: 0, total },
-                hidden_failures,
+                hidden_download,
                 cancel,
             },
         );
@@ -611,6 +609,7 @@ impl Jobs {
                 }),
             );
         }
+        Some(id)
     }
 
     /// Takes the progress reports, and returns the jobs that ended.
@@ -625,11 +624,7 @@ impl Jobs {
                 }
                 Msg::Done(id, result, removed) => {
                     if let Some(job) = self.running.remove(&id) {
-                        let result = if result.is_none() && job.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
-                            Some(Ok(Finished::Canceled))
-                        } else {
-                            result
-                        };
+                        let result = if result.is_none() && job.canceled() { Some(Ok(Finished::Canceled)) } else { result };
                         done.push(Completed { job, result, removed });
                     }
                 }

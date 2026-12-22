@@ -878,14 +878,16 @@ fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
     let mut leftovers = Vec::new();
-    for (family, file) in [("Old Serif", "first.ttf"), ("Old Sans", "second.ttf")] {
+    for (family, file, remove) in [("Old Serif", "first.ttf", false), ("Old Sans", "second.ttf", true)] {
         let path = root.join(file);
         std::fs::write(&path, b"changed").unwrap();
         rig.open(family);
         rig.store.leave_on_next_withdrawal(vec![path.clone()]);
         rig.click("Keep in Craft apps only");
-        rig.click("Remove all");
-        assert!(!rig.has_installed(family));
+        if remove {
+            rig.click("Remove all");
+        }
+        assert_eq!(rig.has_installed(family), !remove);
         rig.key(Key::Escape);
         leftovers.push(path);
     }
@@ -1424,13 +1426,21 @@ fn a_failing_preview_service_is_named_and_previews_are_offered() {
 
 /// A variable upright file with three named instances and a static italic.
 fn variable_index(family: &str) -> Index {
+    variable_index_with_extra_style(family, None)
+}
+
+fn variable_index_with_extra_style(family: &str, extra_style: Option<&str>) -> Index {
     let file = |path: &str, sha: &str, style: &str, more: &str| {
         format!(r#"{{"path":"ofl/varia/{path}","size":1000,"sha256":"{}","style":"{style}","weight":400,"postscript":[],{more}}}"#, sha.repeat(32))
     };
     let instance = |name: &str, weight: u32| format!(r#"{{"name":"{name}","coordinates":{{"wght":{weight}}}}}"#);
     let instances = [instance("Thin", 100), instance("Regular", 400), instance("Bold", 700)].join(",");
     let axes = format!(r#""axes":[{{"tag":"wght","min":100,"max":900}}],"instances":[{instances}],"list_instance":1"#);
-    let files = [file("Varia[wght].ttf", "ab", "normal", &axes), file("Varia-Italic.ttf", "cd", "italic", r#""axes":[]"#)].join(",");
+    let mut files = vec![file("Varia[wght].ttf", "ab", "normal", &axes), file("Varia-Italic.ttf", "cd", "italic", r#""axes":[]"#)];
+    if let Some(path) = extra_style {
+        files.push(file(path, "ef", "normal", r#""axes":[]"#));
+    }
+    let files = files.join(",");
     service_index(&format!(
         r#"{{"family":"{family}","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"OFL","sample_script":"Latn","files":[{files}]}}"#
     ))
@@ -2334,11 +2344,15 @@ fn canceling_a_running_install_installs_nothing() {
 }
 
 #[trial]
-fn an_error_after_canceling_a_download_leaves_no_retry() {
+fn an_error_after_canceling_a_retry_leaves_no_download_failure() {
     let deferred = Arc::new(Deferred::default());
     let mut rig = setup_jobs("cancel-failed-download", Arc::new(MemorySections::default()), deferred.clone());
     rig.allow();
     rig.type_into("Search", "Hack");
+    rig.store.fail_next("First download failed");
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
     let (failing, started) = mpsc::channel();
     let (release, released) = mpsc::channel();
     rig.store.fail_next_with(move || {
@@ -2347,7 +2361,7 @@ fn an_error_after_canceling_a_download_leaves_no_retry() {
         "Download failed".into()
     });
 
-    rig.click("Install");
+    rig.click("Retry");
     let runner = std::thread::spawn(deferred.runner());
     started.recv_timeout(HANG).expect("the download reached the error");
     rig.click("Cancel");
@@ -2412,6 +2426,65 @@ fn an_install_cannot_be_canceled_while_writing_store_files() {
     rig.fx.settle();
     assert!(!can_cancel, "the install has stopped accepting cancellation");
     assert!(!installed_before_write && rig.has_installed("Hack"), "the files are installed after the write resumes");
+}
+
+#[trial]
+fn the_sheet_moves_focus_from_cancel_when_installation_starts_writing() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-focus-during-write", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.open("Hack");
+    rig.click_in_sheet("Install all");
+    let cancel = rig.sheet_button("Cancel");
+    rig.fx.access(AccessActionKind::Focus, &cancel).settle();
+    assert_eq!(rig.fx.tree().focused_key(), cancel.node);
+    let _ = craft_ui::runtime::frame::take_output(rig.fx.ctx());
+
+    rig.fx.access(AccessActionKind::Click, &cancel).settle();
+    let sheet = rig.named(Role::DIALOG, "Hack");
+    let tree = rig.fx.tree();
+    let focused = tree.focused_key();
+    assert_ne!(focused, cancel.node);
+    assert!(std::iter::successors(tree.parent_of_key(focused), |node| tree.parent_of_key(*node)).any(|node| node == sheet.node));
+    let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
+    assert!(announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == "Download canceled."));
+    assert!(announcements.iter().all(|text| !text.starts_with("Installing")));
+    assert!(rig.fx.by_label("Cancel").is_none());
+
+    let (writing, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    rig.store.before_next_write(move || {
+        writing.send(()).unwrap();
+        released.recv_timeout(HANG).expect("the trial releases the write");
+    });
+
+    rig.click_in_sheet("Install all");
+    let cancel = rig.sheet_button("Cancel");
+    rig.fx.access(AccessActionKind::Focus, &cancel).settle();
+    assert_eq!(rig.fx.tree().focused_key(), cancel.node);
+    let controls = rig.fx.tree().keys();
+    let _ = craft_ui::runtime::frame::take_output(rig.fx.ctx());
+
+    let runner = std::thread::spawn(deferred.runner());
+    started.recv_timeout(HANG).expect("the install reached the write");
+    rig.fx.settle();
+    release.send(()).unwrap();
+    runner.join().unwrap();
+
+    let sheet = rig.named(Role::DIALOG, "Hack");
+    let tree = rig.fx.tree();
+    let focused = tree.focused_key();
+    assert_ne!(focused, cancel.node);
+    assert!(controls.contains(&focused), "focus moves to a control that was already shown");
+    assert!(std::iter::successors(tree.parent_of_key(focused), |node| tree.parent_of_key(*node)).any(|node| node == sheet.node));
+    let status = rig
+        .fx
+        .texts()
+        .iter()
+        .find(|text| sheet.rect.contains(text.rect.center()) && text.text.starts_with("Installing"))
+        .expect("the sheet shows install progress");
+    let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
+    assert_eq!(announcements.iter().filter(|text| text.trim_end_matches('\u{200b}') == status.text.as_str()).count(), 1);
 }
 
 #[trial]
@@ -2659,12 +2732,14 @@ fn canceling_after_the_preview_download_discards_the_files() {
 }
 
 #[trial]
-fn a_style_install_failure_retires_another_styles_removal_failure() {
+fn a_canceled_style_install_restores_a_removal_failure_until_an_install_finishes() {
     let root = root("style-install-after-failed-removal");
+    let extra = "Varia-Bold.ttf";
     let regular = "ofl/varia/Varia[wght].ttf";
     let files = HashMap::from([
         ("ofl/varia/Varia-Italic.ttf".to_owned(), super::picker::named_face("Hack", "Italic", "Hack-Italic", 400, [0; 10])),
         (regular.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec()),
+        (format!("ofl/varia/{extra}"), super::picker::named_face("Hack", "Bold", "Hack-Bold", 700, [0; 10])),
     ]);
     let store = Arc::new(FakeStore::new(root.join("store"), files));
     let deferred = Arc::new(Deferred::default());
@@ -2682,6 +2757,12 @@ fn a_style_install_failure_retires_another_styles_removal_failure() {
     rig.fx.settle();
     assert!(rig.present("Couldn't remove"));
 
+    rig.click_in_sheet("Install");
+    assert!(!rig.present("Couldn't remove"));
+    rig.click_in_sheet("Cancel");
+    assert!(rig.present("Couldn't remove"));
+    assert!(!rig.present("Retry"), "the canceled download leaves no retry");
+
     rig.store.fail_next("Download failed");
     rig.click_in_sheet("Install");
     assert!(!rig.present("Couldn't remove"));
@@ -2689,6 +2770,7 @@ fn a_style_install_failure_retires_another_styles_removal_failure() {
     rig.fx.settle();
     assert!(rig.present("Couldn't install"));
     assert!(rig.present("Retry"));
+    assert!(!rig.present("Couldn't remove"));
 
     rig.click("Remove all");
     rig.store.fail_next_removal_with(|| "Removal failed".into());
@@ -2707,6 +2789,43 @@ fn a_style_install_failure_retires_another_styles_removal_failure() {
     deferred.runner()();
     rig.fx.settle();
     assert_eq!(rig.store.calls().get(before), Some(&Call::InstallFile("Varia".into(), regular.into())));
+    assert!(!rig.present("Retry"));
+
+    rig.panel.borrow_mut().set_index(Ok(variable_index_with_extra_style("Varia", Some(extra))));
+    rig.fx.settle();
+    rig.open("Varia");
+    rig.store.fail_next_removal_with(|| "Removal failed".into());
+    rig.click_in_sheet("Remove");
+    rig.click_in_sheet("Install");
+
+    let (writing, started) = mpsc::channel();
+    let (release_write, write_released) = mpsc::channel();
+    rig.store.before_next_write(move || {
+        writing.send(()).unwrap();
+        write_released.recv_timeout(HANG).expect("the trial releases the first install");
+    });
+    let runner = std::thread::spawn(deferred.runner());
+    started.recv_timeout(HANG).expect("the first style reached its write");
+    rig.fx.settle();
+    assert!(rig.present("Couldn't remove"), "the removal failed after the first style was queued");
+
+    rig.click_in_sheet("Install");
+    assert!(!rig.present("Couldn't remove"), "the second style hides the failure");
+    let (downloading, started) = mpsc::channel();
+    let (release_download, download_released) = mpsc::channel();
+    rig.store.fail_next_with(move || {
+        downloading.send(()).unwrap();
+        download_released.recv_timeout(HANG).expect("the trial releases the second install");
+        "Download interrupted".into()
+    });
+    release_write.send(()).unwrap();
+    started.recv_timeout(HANG).expect("the first style finished and the second started");
+    rig.fx.settle();
+    rig.click_in_sheet("Cancel");
+    release_download.send(()).unwrap();
+    runner.join().unwrap();
+    rig.fx.settle();
+    assert!(!rig.present("Couldn't remove"), "canceling the second style leaves the retired failure gone");
     assert!(!rig.present("Retry"));
 }
 

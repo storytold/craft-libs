@@ -26,11 +26,12 @@ use craft_ui::display::{Badge, Progress, Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::primitives::Wrap;
+use craft_ui::runtime::access::announce;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::focus::{self, Initial};
 use craft_ui::style::Variant;
 use craft_ui::text::TextField;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 
 use self::rows::{Action, Lines, Pressed, StyleLine, StyleList, StyleRow};
 use crate::axes::{AxisSliders, AxisValues, FontAxis, OpticalSize, read_axes, shown_axes};
@@ -277,11 +278,13 @@ struct Run {
     fraction: Option<f32>,
     /// The job's ID if it can be canceled.
     cancel: Option<u64>,
+    /// The user canceled it, and it has not ended yet.
+    canceled: bool,
 }
 
 impl Run {
     fn new(job: &Running, faces: &[FaceInfo]) -> Run {
-        Run { kind: job.kind_for(faces), fraction: job.fraction(), cancel: job.can_cancel().then_some(job.id) }
+        Run { kind: job.kind_for(faces), fraction: job.fraction(), cancel: job.can_cancel().then_some(job.id), canceled: job.canceled() }
     }
 }
 
@@ -497,15 +500,19 @@ impl<'a> DetailsSheet<'a> {
         let [failure, leftovers] = detail_key.as_deref().map_or([None, None], |key| panel.system_font_messages(&words, key));
         let mut todo: Vec<Do> = Vec::new();
         let mut open = true;
+        let cancel_id = ui.make_persistent_id("font-details-cancel");
+        // The header's Cancel had the keyboard and is not shown this time.
+        let cancel_gone = focus::has(ui.ctx(), cancel_id) && sheet.run.as_ref().is_none_or(|run| run.cancel.is_none());
         // The sheet is for reading: no field of it takes the keyboard when it opens.
-        let mut shown = Dialog::prompt(sheet.title.clone())
+        let dialog = Dialog::prompt(sheet.title.clone())
             .initial_focus(Initial::Keep)
             .overlay(|overlay| {
                 let dismiss = overlay.dismiss.outside(Outside::Absorb);
                 overlay.dismiss(dismiss)
             })
-            .opened(Bind::bound(&mut open))
-            .show(ui, |ui, _| {
+            .opened(Bind::bound(&mut open));
+        let show = |ui: &mut Ui| {
+            dialog.show(ui, |ui, _| {
                 Stack::new().fill_width().show(ui, |ui, _| {
                     for (salt, problem) in problems.iter().flatten() {
                         Notice::new(Tone::Bad, problem.clone()).id_salt(*salt).announce(Politeness::Assertive).show(ui);
@@ -522,10 +529,25 @@ impl<'a> DetailsSheet<'a> {
                             .announce(Politeness::Assertive)
                             .show(ui);
                     }
-                    sheet.header(ui, &env, &words, &mut todo);
+                    sheet.header(ui, &env, &words, cancel_id, &mut todo);
                     sheet.body(ui, &env, &words, points, &mut panel.detail_axes, &mut todo);
                 });
-            });
+            })
+        };
+        let mut shown = if cancel_gone {
+            let ctx = ui.ctx().clone();
+            let (shown, stops) = focus::stops_in(&ctx, || show(ui));
+            if let Some(target) = stops.first {
+                focus::request(&ctx, target);
+            }
+            // The end of a job, canceled or not, is announced when it comes.
+            if let Some(run) = sheet.run.as_ref().filter(|run| run.kind == Kind::Install && !run.canceled) {
+                announce(&ctx, progress_text(&env, &words, &words.installing, run.fraction), Politeness::Polite);
+            }
+            shown
+        } else {
+            show(ui)
+        };
         let text = sheet.preview_text();
         let family = sheet.index.zip(index.as_deref()).and_then(|(i, index)| Some((index, index.families().get(i)?, text)));
         if !craft_ui::runtime::frame::will_rerun(ui.ctx()) {
@@ -717,7 +739,7 @@ impl Sheet {
     }
 
     /// The eyebrow, the "Aa" in the family's face, the byline, and the family's install and remove controls.
-    fn header(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, todo: &mut Vec<Do>) {
+    fn header(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, cancel_id: Id, todo: &mut Vec<Do>) {
         Text::new(self.eyebrow.clone()).shade(Shade::Faint).show(ui);
         if let Some(face) = &self.hero {
             FontSample::new(format!("{}: Aa", self.title), "Aa", HeldFace::sample(Some(face)), HERO_POINTS).show(ui);
@@ -734,7 +756,7 @@ impl Sheet {
                     Kind::SystemFonts => &words.updating_system_fonts,
                 };
                 progress(ui, env, words, what, run.fraction);
-                let cancel = Button::new(words.cancel.clone()).description(words.cancel_download.as_str()).variant(Variant::SECONDARY);
+                let cancel = Button::new(words.cancel.clone()).id(cancel_id).description(words.cancel_download.as_str()).variant(Variant::SECONDARY);
                 if let Some(id) = run.cancel
                     && clicked(&cancel.show(ui))
                 {
@@ -927,16 +949,20 @@ impl Sheet {
 
 /// A job's progress: the job and the percent done when known, with a bar.
 fn progress(ui: &mut Ui, env: &Env, words: &DetailsWords, what: &Label, fraction: Option<f32>) {
-    let what = env.view().resolve(what);
-    let text = match fraction {
-        Some(f) => words.progress.fill(&[("what", what.as_str()), ("percent", &env.format().percent(f64::from(f), 0))]),
-        None => words.progress_unknown.fill(&[("what", what.as_str())]),
-    };
+    let text = progress_text(env, words, what, fraction);
     Text::new(text.clone()).shade(Shade::Muted).show(ui);
     match fraction {
         Some(f) => Progress::new(f).label(text).show(ui),
         None => Progress::indeterminate().label(text).show(ui),
     };
+}
+
+fn progress_text(env: &Env, words: &DetailsWords, what: &Label, fraction: Option<f32>) -> String {
+    let what = env.view().resolve(what);
+    match fraction {
+        Some(f) => words.progress.fill(&[("what", what.as_str()), ("percent", &env.format().percent(f64::from(f), 0))]),
+        None => words.progress_unknown.fill(&[("what", what.as_str())]),
+    }
 }
 
 /// The styles of a family of the index, as its sheet lists them.

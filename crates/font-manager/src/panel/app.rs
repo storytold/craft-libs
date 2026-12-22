@@ -37,7 +37,7 @@ use crate::panel::browse::{FontsBrowseWords, Texts};
 use crate::panel::details::{DetailsSheet, DetailsWords, copies_left_in_place_text, system_font_issue_text};
 use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
-use crate::panel::jobs::{self, Completed, Finished, HiddenFailures, Jobs, Kind, Request, Running, SystemFontChange};
+use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
 use crate::panel::legal::LegalTexts;
 use crate::panel::samples;
 use crate::panel::subsets::Subsets;
@@ -328,6 +328,14 @@ impl FontsPanel {
         let mut lines = Vec::new();
         let mut leftovers = Vec::new();
         for key in families {
+            let Some(issue) = self.system_font_issues.get(key) else {
+                if detail_key != Some(key.as_str())
+                    && let Some(files) = self.left_in_place.get(key)
+                {
+                    leftovers.extend_from_slice(files);
+                }
+                continue;
+            };
             let (source, name) = key.split_once('\n').unwrap_or(("", key.as_str()));
             let name = index
                 .as_ref()
@@ -347,9 +355,7 @@ impl FontsPanel {
             if let Some(name) = name {
                 openable.push((key.as_str(), name));
             } else {
-                if let Some(issue) = self.system_font_issues.get(key) {
-                    lines.push(system_font_issue_text(&details, issue));
-                }
+                lines.push(system_font_issue_text(&details, issue));
                 if let Some(files) = self.left_in_place.get(key) {
                     leftovers.extend_from_slice(files);
                 }
@@ -392,6 +398,12 @@ pub(crate) struct Failure {
     pub kind: Kind,
     pub error: String,
     pub retry: Option<Retry>,
+}
+
+struct FailedRemoval {
+    job: Running,
+    failure: Failure,
+    hidden_by: Option<u64>,
 }
 
 /// A failed download's target and action, independent of the index order.
@@ -480,7 +492,7 @@ pub struct FontsPanel {
     /// Install and preview problems, by source and index name.
     pub(crate) failed: HashMap<String, Failure>,
     /// Removal problems, matched to the files shown on either tab.
-    failed_removals: Vec<(Running, Failure)>,
+    failed_removals: Vec<FailedRemoval>,
     /// The last problem shown above the list.
     pub(crate) notice: Option<Problem>,
     /// Problems copying or withdrawing families, by store key.
@@ -994,9 +1006,19 @@ impl FontsPanel {
     fn poll_jobs(&mut self, ctx: &Context, words: &FontsPanelWords) -> bool {
         let mut changed = false;
         for Completed { mut job, result, removed } in self.jobs.poll() {
-            let hidden = std::mem::take(&mut job.hidden_failures);
+            let restore = result.is_none() || matches!(result, Some(Ok(Finished::Canceled)));
+            self.failed_removals.retain_mut(|failure| {
+                if failure.hidden_by != Some(job.id) {
+                    return true;
+                }
+                failure.hidden_by = None;
+                restore
+            });
+            let hidden_download = job.hidden_download.take();
             let Some(result) = result else {
-                self.restore_failures(&job, hidden);
+                if let Some(failure) = hidden_download {
+                    self.failed.entry(family_key(&job.source, &job.family)).or_insert(failure);
+                }
                 self.notice = Some(Problem::OnlyTheUser);
                 continue;
             };
@@ -1005,8 +1027,8 @@ impl FontsPanel {
                 changed = true;
             }
             let key = family_key(&job.source, &job.family);
-            self.failed_removals.retain(|(job, _)| !removed.iter().any(|removal| job.removed_by(removal)));
-            if job.kind == Kind::Install {
+            self.failed_removals.retain(|failure| !removed.iter().any(|removal| failure.job.removed_by(removal)));
+            if job.kind == Kind::Install && !matches!(result, Ok(Finished::Canceled)) {
                 self.retire_removal_failures(&job.source, &job.family);
             }
             for removal in &removed {
@@ -1045,8 +1067,9 @@ impl FontsPanel {
                         self.record_system_font_change(family_key(&family.source, &family.family), Some(change));
                     }
                 }
-                // The family is offered again, without an error.
-                Ok(Finished::Canceled) => announce(ctx, words.download_canceled.as_str(), Politeness::Polite),
+                Ok(Finished::Canceled) => {
+                    announce(ctx, words.download_canceled.as_str(), Politeness::Polite);
+                }
                 Err(e) if job.kind == Kind::SystemFonts => self.notice = Some(Problem::SystemFonts(e.0)),
                 Ok(Finished::Previewed(files)) => {
                     self.failed.remove(&key);
@@ -1069,7 +1092,7 @@ impl FontsPanel {
                     log::warn!("{} ({:?}): {e}", job.family, job.kind);
                     let failure = Failure { kind: job.kind, error: e.0, retry };
                     if job.kind == Kind::Remove {
-                        self.failed_removals.push((job, failure));
+                        self.failed_removals.push(FailedRemoval { job, failure, hidden_by: None });
                     } else {
                         self.failed.insert(key, failure);
                     }
@@ -1119,19 +1142,17 @@ impl FontsPanel {
         self.left_in_place = paths;
     }
 
-    fn restore_failures(&mut self, job: &Running, hidden: HiddenFailures) {
-        if let Some(failure) = hidden.download {
-            self.failed.entry(family_key(&job.source, &job.family)).or_insert(failure);
-        }
-        if !hidden.removals.is_empty() {
-            self.failed_removals.extend(hidden.removals);
-            self.failed_removals.sort_by_key(|(job, _)| job.id);
+    fn hide_removal_failures(&mut self, id: u64, faces: &[FaceInfo]) {
+        for failure in &mut self.failed_removals {
+            if failure.hidden_by.is_none() && failure.job.removes_any(faces) {
+                failure.hidden_by = Some(id);
+            }
         }
     }
 
     fn retire_removal_failures(&mut self, source: &str, family: &str) {
         let faces = self.installs.store_faces(source, family);
-        self.failed_removals.retain(|(job, _)| !job.removes_any(&faces));
+        self.failed_removals.retain(|failure| !failure.job.removes_any(&faces));
     }
 
     fn retire_install_failures(&mut self, removal: &RemoveRequest) {
@@ -1193,7 +1214,10 @@ impl FontsPanel {
     }
 
     pub(crate) fn removal_failure(&self, faces: &[FaceInfo]) -> Option<&Failure> {
-        self.failed_removals.iter().rev().find_map(|(job, failure)| job.removes_any(faces).then_some(failure))
+        self.failed_removals
+            .iter()
+            .rev()
+            .find_map(|failure| (failure.hidden_by.is_none() && failure.job.removes_any(faces)).then_some(&failure.failure))
     }
 
     pub(crate) fn installed_failure(&self, family: &InstalledFamily) -> Option<&Failure> {
@@ -1250,11 +1274,11 @@ impl FontsPanel {
             return;
         }
         let request = Request::AvailableToAll(key, files, on, self.injected);
-        self.start_job(host, request, HiddenFailures::default());
+        let _ = self.start_job(host, request, None);
     }
 
-    fn start_job(&mut self, host: Option<&Arc<Host>>, request: Request, hidden_failures: HiddenFailures) {
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request, &self.left_in_place, hidden_failures);
+    fn start_job(&mut self, host: Option<&Arc<Host>>, request: Request, hidden_download: Option<Failure>) -> Option<u64> {
+        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request, &self.left_in_place, hidden_download)
     }
 
     /// Once per start, copies the store families whose choice is the OS user font folder and that aren't all there
@@ -1265,7 +1289,7 @@ impl FontsPanel {
             return;
         }
         if self.installer.available_to_all_supported() {
-            self.start_job(host, Request::ShareAtStart, HiddenFailures::default());
+            let _ = self.start_job(host, Request::ShareAtStart, None);
         }
     }
 
@@ -1440,12 +1464,15 @@ impl FontsPanel {
         let Ok(c) = &self.catalogue else { return };
         let index = Arc::clone(&c.index);
         let Some(f) = index.families().get(pending.family()) else { return };
-        let mut hidden = HiddenFailures { download: self.failed.remove(&family_key(&f.source, &f.family)), ..Default::default() };
-        if matches!(pending.download(), Pending::Install(..) | Pending::InstallFile(..)) {
-            let faces = self.installs.store_faces(&f.source, &f.family);
-            hidden.removals = self.failed_removals.extract_if(.., |(job, _)| job.removes_any(&faces)).collect();
+        let hidden_download = self.failed.remove(&family_key(&f.source, &f.family));
+        let faces = if matches!(pending.download(), Pending::Install(..) | Pending::InstallFile(..)) {
+            self.installs.store_faces(&f.source, &f.family)
+        } else {
+            Vec::new()
+        };
+        if let Some(id) = self.start_job(host, request_of(index, pending, injected), hidden_download) {
+            self.hide_removal_failures(id, &faces);
         }
-        self.start_job(host, request_of(index, pending, injected), hidden);
     }
 
     /// Removes store files: a whole family, or the files of some of its styles.
@@ -1463,13 +1490,13 @@ impl FontsPanel {
         if matches!(self.notice, Some(Problem::NoFilesToRemove)) {
             self.notice = None;
         }
-        let hidden =
-            HiddenFailures { removals: self.failed_removals.extract_if(.., |(job, _)| job.removes_any(faces)).collect(), ..Default::default() };
         let mut request = RemoveRequest::new(family, files, whole);
         if whole {
             request.target = self.installs.owner_of_files(&request.files).cloned();
         }
-        self.start_job(host, Request::Remove(request, self.injected), hidden);
+        if let Some(id) = self.start_job(host, Request::Remove(request, self.injected), None) {
+            self.hide_removal_failures(id, faces);
+        }
     }
 
     pub(crate) fn index(&self) -> Option<Arc<Index>> {
