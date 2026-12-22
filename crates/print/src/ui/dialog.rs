@@ -2000,8 +2000,8 @@ pub struct PrintAnswer {
     pub settings: Settings,
     /// The sections' values.
     pub fields: DialogFields,
-    /// Latest undrained crop proposal when closing without held OK. A held dialog
-    /// keeps its live proposals available through [`HostedPrint::take_crops`].
+    /// Latest undrained crop proposal at final close. While held OK is waiting or has
+    /// produced its preliminary answer, live proposals remain in [`HostedPrint::take_crops`].
     pub pending_crop: Option<Rect>,
 }
 
@@ -2383,6 +2383,12 @@ impl HostedPrint {
         PrintAnswer { finish, settings: self.state.settings.clone(), fields: self.fields.clone(), pending_crop }
     }
 
+    fn finish_held_answer(&mut self) -> Option<PrintAnswer> {
+        let mut answer = self.held.finish()?;
+        answer.pending_crop = self.take_crops().pop();
+        Some(answer)
+    }
+
     /// Whether the dialog's OK can answer now: a job can start, or in the editor the name can be saved.
     fn can_answer(&self) -> bool {
         match self.mode {
@@ -2547,7 +2553,7 @@ impl StackDialog for HostedPrint {
         }
         self.requests.extend(requests);
         match (finish, closed) {
-            (_, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
+            (_, Some(CloseReason::Activated)) if finish_held => Some(self.finish_held_answer().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (Some(PrintFinish::Done), Some(_)) if self.hold => Some(DialogResult::Cancel),
             // A held dialog files Done for the app, as `choice: "done"` does, and closes once the app accepts it.
             (Some(PrintFinish::Done), _) if self.hold => {
@@ -2575,7 +2581,7 @@ impl StackDialog for HostedPrint {
     /// answers none; once the app accepted the held answer, it answers that.
     fn confirm(&mut self, _: &egui::Context) -> Option<PrintAnswer> {
         if self.held.is_accepted() {
-            return self.held.finish();
+            return self.finish_held_answer();
         }
         if self.held.is_waiting() {
             return None;

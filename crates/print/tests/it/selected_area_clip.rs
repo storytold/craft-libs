@@ -648,3 +648,85 @@ fn an_unheld_done_keeps_the_crop_from_its_last_pass() {
     assert_eq!(answer.finish, PrintFinish::Done);
     assert_eq!(answer.pending_crop, Some(Rect::from_min_max(selected.min, pos2(0.8, 0.65))));
 }
+
+#[trial]
+fn held_done_keeps_a_crop_accepted_in_the_closing_pass() {
+    use super::PrintFinish;
+    use craft_ui::dialog::DialogResult;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    let (mut f, host) = held_crop_dialog();
+    let done = f.by_label("Done").unwrap();
+    f.click(&done).settle();
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<super::HostedPrint>().unwrap();
+        let filed = dialog.take_ok().unwrap();
+        assert_eq!(filed.finish, PrintFinish::Done);
+        assert!(filed.pending_crop.is_none(), "filing an answer does not take the live queue");
+        assert!(dialog.take_crops().is_empty());
+        dialog.answer_ok(Ok(()));
+    }
+    f.frame(vec![access_request_on(AccessActionKind::SetValue(0.65), &bottom)]).settle();
+    let answer = host.borrow_mut().take::<super::HostedPrint>().and_then(DialogResult::ok).unwrap();
+    assert_eq!(answer.finish, PrintFinish::Done);
+    assert_eq!(answer.pending_crop, Some(Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.65))));
+}
+
+#[trial]
+fn held_confirm_returns_only_the_latest_undrained_crop_from_the_current_source() {
+    use super::{HostedPrint, PrintFinish};
+    use craft_ui::dialog::DialogResult;
+    use craft_ui::testing::focus::AccessActionKind;
+
+    for case in ["undrained", "drained", "replaced"] {
+        let (mut f, host) = held_crop_dialog();
+        let done = f.by_label("Done").unwrap();
+        f.click(&done).settle();
+        let bottom = f.by_label("Crop bottom edge").unwrap();
+        f.access(AccessActionKind::SetValue(0.6), &bottom).settle();
+        let bottom = f.by_label("Crop bottom edge").unwrap();
+        f.access(AccessActionKind::SetValue(0.65), &bottom).settle();
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedPrint>().unwrap();
+        assert!(dialog.take_ok().is_some());
+        let expected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.65));
+        if case == "drained" {
+            assert_eq!(dialog.take_crops().last().copied(), Some(expected));
+        } else if case == "replaced" {
+            dialog.set_sheet(held_crop_sheet(2));
+        }
+        dialog.answer_ok(Ok(()));
+        assert!(host.confirm::<HostedPrint>(f.ctx()));
+        let answer = host.take::<HostedPrint>().and_then(DialogResult::ok).unwrap();
+        assert_eq!(answer.finish, PrintFinish::Done);
+        assert_eq!(answer.pending_crop, (case == "undrained").then_some(expected), "{case}");
+    }
+}
+
+fn held_crop_sheet(source: u64) -> PrintSheet {
+    let paper = vec2(300.0, 400.0);
+    let texture = egui::load::SizedTexture::new(egui::TextureId::default(), vec2(20.0, 20.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    PrintSheet::new(paper, Rect::from_min_size(Pos2::ZERO, paper), texture, "Synthetic".into())
+        .crop(PrintCrop::new(selected, vec2(0.01, 0.01)).unwrap())
+        .crop_source(source)
+}
+
+fn held_crop_dialog() -> (Fixture, Rc<std::cell::RefCell<craft_ui::dialog::DialogHost>>) {
+    use super::HostedPrint;
+    use crate::ui::State;
+    use craft_ui::dialog::DialogHost;
+    use craft_ui::patterns::form_dialogs::DialogFields;
+    use std::cell::RefCell;
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::new(), Vec::new()).held_ok();
+    dialog.set_sheet(held_crop_sheet(1));
+    host.borrow_mut().open(dialog);
+    let shown = host.clone();
+    let mut f = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    f.room(vec2(1200.0, 900.0)).settle();
+    (f, host)
+}
