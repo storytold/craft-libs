@@ -29,6 +29,24 @@ fn encode_ints(values: &[i64]) -> Result<Vec<u8>> {
     integers::encode(values, Width::I32, MAX_DECODED_BYTES).map_err(|e| SceneError::Malformed(e.to_string()))
 }
 
+/// `text` as a `.usda` string, in quotes and on one line.
+fn quote(s: &mut String, text: &str) {
+    s.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => s.extend(['\\', c]),
+            '\n' => s.push_str("\\n"),
+            '\r' => s.push_str("\\r"),
+            '\t' => s.push_str("\\t"),
+            c if c.is_ascii_control() => {
+                let _ = write!(s, "\\x{:02x}", u32::from(c));
+            }
+            c => s.push(c),
+        }
+    }
+    s.push('"');
+}
+
 /// Text of a value as `.usda` writes it.
 fn usda_value(s: &mut String, v: &UsdValue) {
     let tuple = |s: &mut String, c: &[f32]| {
@@ -49,9 +67,7 @@ fn usda_value(s: &mut String, v: &UsdValue) {
         s.push(']');
     };
     match v {
-        UsdValue::Token(t) | UsdValue::Str(t) => {
-            let _ = write!(s, "\"{t}\"");
-        }
+        UsdValue::Token(t) | UsdValue::Str(t) => quote(s, t),
         UsdValue::Int(i) => {
             let _ = write!(s, "{i}");
         }
@@ -109,7 +125,9 @@ fn usda_prim(s: &mut String, p: &UsdPrim, depth: usize) {
 pub fn usda(layer: &UsdLayer) -> String {
     let mut s = format!("#usda 1.0\n(\n    defaultPrim = \"{}\"\n", layer.root.name);
     if let Some(doc) = &layer.doc {
-        let _ = writeln!(s, "    doc = \"{doc}\"");
+        s.push_str("    doc = ");
+        quote(&mut s, doc);
+        s.push('\n');
     }
     let _ = writeln!(s, "    metersPerUnit = {}\n    upAxis = \"{}\"\n)", layer.meters_per_unit, layer.up_axis);
     usda_prim(&mut s, &layer.root, 0);
@@ -658,5 +676,27 @@ mod tests {
         );
         let p_prim = layer.prims.iter().find(|p| p.path == "/P").unwrap();
         assert_eq!(p_prim.specifier, Specifier::Class);
+    }
+
+    #[test]
+    fn strings_with_quotes_backslashes_and_line_breaks() {
+        for text in ["say \"hi\"", "C:\\new\\table", "two\nlines\tand a tab", "ends in a backslash\\", "\"\"\"", "naïve 日本"] {
+            let mut root = UsdPrim::new("A", "Xform");
+            root.attrs.push(UsdAttr::new("note", "string", Some(UsdValue::Str(text.into()))));
+            root.attrs.push(UsdAttr::new("kind", "token", Some(UsdValue::Token(text.into()))));
+            root.attrs.push(UsdAttr::new("after", "int", Some(UsdValue::Int(1))));
+            let mut layer = UsdLayer::new(root);
+            layer.doc = Some(text.into());
+            for bytes in [usda(&layer).into_bytes(), usdc(&layer).unwrap()] {
+                let read = read_layer(&bytes).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+                let value = |name: &str| read.prims[1].props[name].value.clone();
+                assert_eq!(value("note"), Some(Val::Tok(vec![text.into()])));
+                assert_eq!(value("kind"), Some(Val::Tok(vec![text.into()])));
+                assert_eq!(value("after"), Some(Val::Num(vec![1.0])), "{text:?}");
+            }
+        }
+        let mut layer = UsdLayer::new(UsdPrim::new("A", "Xform"));
+        layer.doc = Some("a\r\u{1}\u{7f}".into());
+        assert!(usda(&layer).contains(r#"doc = "a\r\x01\x7f""#));
     }
 }

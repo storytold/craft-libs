@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd: quotes and line breaks in written `.usda` strings
+
+- `write_usda` escapes quotes, backslashes, line breaks and control characters in strings, tokens and the layer's `doc`. A text with a quote or a line break made a file that no USD program could open.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
