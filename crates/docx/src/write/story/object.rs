@@ -43,7 +43,7 @@ impl Writer<'_> {
             InlineObject::CommentStart { id } => {
                 if self.doc.comments.contains_key(id) {
                     w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
-                    if let Some(replies) = self.comment_replies.starts.get(id) {
+                    if let Some(replies) = self.comment_replies.starts.remove(id) {
                         for reply_id in replies {
                             w.empty("w:commentRangeStart", &[("w:id", &reply_id.to_string())]);
                         }
@@ -53,9 +53,9 @@ impl Writer<'_> {
             InlineObject::CommentEnd { id } => {
                 if self.doc.comments.contains_key(id) {
                     self.write_comment_end(w, *id);
-                    if let Some(replies) = self.comment_replies.ends.get(id) {
+                    if let Some(replies) = self.comment_replies.ends.remove(id) {
                         for reply_id in replies {
-                            self.write_comment_end(w, *reply_id);
+                            self.write_comment_end(w, reply_id);
                         }
                     }
                 }

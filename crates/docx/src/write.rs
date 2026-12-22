@@ -244,9 +244,10 @@ impl<'a, F: FnMut(&craft_wordmodel::Paragraph)> StoryWalk<'a, F> {
     }
 }
 
-/// Visits every paragraph in the stories that `write_parts` actually emits in emission order
-/// (excluding retained glossary packages and unreferenced or budget-skipped headers, footers,
-/// notes, or text boxes). Regenerated glossary entries are walked and recorded.
+/// Visits every paragraph in the main-document stories that `write_parts` actually emits in
+/// emission order (excluding retained glossary packages and unreferenced or budget-skipped headers,
+/// footers, notes, or text boxes). Regenerated glossary entries are followed for note references
+/// without recording comment markers into main-document reply anchors.
 fn each_written_story_para(
     doc: &Document,
     txbx_links: &HashMap<u32, (u32, u32)>,
@@ -281,7 +282,7 @@ fn each_written_story_para(
     }
     if regenerate_glossary {
         for e in &doc.glossary {
-            walk.walk_blocks(&e.blocks, 0, true);
+            walk.walk_blocks(&e.blocks, 0, false);
         }
     }
 

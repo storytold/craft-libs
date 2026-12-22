@@ -302,6 +302,65 @@ fn orphaned_header_reply_inherits_body_anchor_while_exported_header_and_point_co
 }
 
 #[test]
+fn repeated_parent_markers_emit_reply_once_and_glossary_markers_stay_isolated() {
+    use craft_wordmodel::{Block, BuildingBlock, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = Document::new();
+    let c0 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Body parent", CharProps::default()))]);
+    let c1 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Reply to body", CharProps::default()))]);
+    let c2 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Glossary parent", CharProps::default()))]);
+    let c3 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Reply to glossary", CharProps::default()))]);
+    d.comments.insert(0, Comment { author: "Ann".into(), part: c0, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Ben".into(), parent: Some(0), part: c1, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cat".into(), part: c2, ..Default::default() });
+    d.comments.insert(3, Comment { author: "Dan".into(), parent: Some(2), part: c3, ..Default::default() });
+
+    // Body repeats parent 0's markers multiple times.
+    let mut blocks = Vec::new();
+    for _ in 0..4 {
+        let mut p = Paragraph::with_text("Body target.", CharProps::default());
+        let s = p.text.find("target").unwrap();
+        let e = s + "target".len();
+        p.insert_object(e, InlineObject::CommentEnd { id: 0 }, &CharProps::default()).unwrap();
+        p.insert_object(s, InlineObject::CommentStart { id: 0 }, &CharProps::default()).unwrap();
+        blocks.push(para_block(p));
+    }
+    d.body = blocks;
+
+    // Regenerated glossary entry holds a marker for comment 2; reply 3 must not be synthesized there.
+    let mut gp = Paragraph::with_text("Glossary item.", CharProps::default());
+    let gs = gp.text.find("item").unwrap();
+    let ge = gs + "item".len();
+    gp.insert_object(ge, InlineObject::CommentEnd { id: 2 }, &CharProps::default()).unwrap();
+    gp.insert_object(gs, InlineObject::CommentStart { id: 2 }, &CharProps::default()).unwrap();
+    d.glossary.push(BuildingBlock { name: "Entry".into(), blocks: vec![para_block(gp)], ..Default::default() });
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut doc_xml = String::new();
+    let mut gls_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+    let gls_name = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|n| n.starts_with("word/glossary") && n.ends_with(".xml"))
+        .expect("regenerated glossary part")
+        .into_owned();
+    std::io::Read::read_to_string(&mut archive.by_name(&gls_name).unwrap(), &mut gls_xml).unwrap();
+
+    // Reply 1 is emitted at most once in document.xml despite 4 parent occurrences.
+    assert_eq!(doc_xml.matches(r#"<w:commentRangeStart w:id="1"/>"#).count(), 1);
+    assert_eq!(doc_xml.matches(r#"<w:commentRangeEnd w:id="1"/>"#).count(), 1);
+    assert_eq!(doc_xml.matches(r#"<w:commentReference w:id="1"/>"#).count(), 1);
+
+    // Reply 3 is not synthesized into the regenerated glossary part.
+    assert_eq!(gls_xml.matches(r#"<w:commentRangeStart w:id="3"/>"#).count(), 0);
+    assert_eq!(gls_xml.matches(r#"<w:commentRangeEnd w:id="3"/>"#).count(), 0);
+    assert_eq!(gls_xml.matches(r#"<w:commentReference w:id="3"/>"#).count(), 0);
+}
+
+#[test]
 fn reply_in_budget_skipped_box_and_group_member_still_inherits_body_anchor() {
     use craft_wordmodel::para::{GroupChild, MAX_GROUP_CHILDREN, ShapeKind};
     use craft_wordmodel::{Block, CharProps, Comment, Paragraph, PartKind};
