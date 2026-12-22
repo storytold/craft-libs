@@ -1,6 +1,9 @@
-//! A primary press on a standalone toggle can set the other toggles of its layout as it sweeps.
+//! A primary press on a standalone toggle can set the other toggles of its group as it sweeps.
+//! The group is the toggles of one layout and its labeled rows, or those under a container with `toggle_sweep`,
+//! with nested containers with headers or their own `toggle_sweep`, collection rows and a popup, dialog or window
+//! opened inside keeping their own.
 //!
-//! A drag from a toggle that crosses no other toggle of its layout and does not end on the toggle itself is not a sweep:
+//! A drag from a toggle that crosses no other toggle of its group and does not end on the toggle itself is not a sweep:
 //! it cancels, as a press released outside a control does, and the pressed toggle keeps its value. Only a toggle that
 //! takes the sweep in the pass the drag reaches it counts as crossed: one that pass disables, hides, moves or leaves out
 //! takes nothing, so the press stays one released outside the control.
@@ -243,6 +246,19 @@ pub(crate) struct ToggleTarget {
     pub visible: Rect,
     pub enabled: bool,
     pub press: PressPhase,
+}
+
+/// Whether toggles in this viewport still need to check a sweep in this pass.
+pub(crate) fn running(ctx: &Context) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let pass = pointer::pass_of(ctx);
+    let input = pointer::pass_pointer(ctx);
+    let cancelled = pointer::cancel_of_pass(ctx).is_some();
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        record.advance(pass, &input, cancelled);
+        record.sweep.is_some() || record.completed.is_some()
+    })
+    .unwrap_or(false)
 }
 
 pub(crate) fn value(ctx: &Context, target: ToggleTarget, group: Id, on: Option<bool>) -> Option<bool> {

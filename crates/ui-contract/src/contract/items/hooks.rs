@@ -1290,6 +1290,7 @@ fn row_env(base: &Env, row: Id, facts: ItemFacts) -> Env {
         scoped.item = Some(facts.item);
         scoped.row = Some(row);
         scoped.item_facts = Some(Arc::new(facts));
+        scoped.sweep_group = None;
     })
 }
 
