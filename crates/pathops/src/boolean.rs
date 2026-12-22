@@ -24,6 +24,8 @@ thread_local! {
     pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The input curves [`exact_merge`] tested on this thread.
     static EXACT_MERGE_CURVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The pieces [`try_merge`] was given, summed over its calls on this thread.
+    static MERGE_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Default curve-refit tolerance (document points) used to merge split curve pieces back together.
@@ -460,16 +462,32 @@ impl Arrangement {
 
     /// All distinct non-empty coverages that occur next to some edge, each as the inputs it covers
     /// (ascending, as [`Self::covered`] gives them), in the order of their masks ([`Self::mask`])
-    /// sorted.
-    pub(crate) fn distinct_masks(&self) -> Vec<Vec<usize>> {
+    /// sorted. `None` when reading the edges' windings passes [`MAX_MASK_WORK`] entries or the masks held
+    /// pass [`MAX_MASK_ENTRIES`]: a stack of thousands of shapes makes a distinct mask for each edge, each as
+    /// long as the stack is high.
+    pub(crate) fn distinct_masks(&self) -> Option<Vec<Vec<usize>>> {
+        self.distinct_masks_within(MAX_MASK_WORK, MAX_MASK_ENTRIES)
+    }
+
+    /// [`Self::distinct_masks`] with its two limits given.
+    pub(crate) fn distinct_masks_within(&self, max_work: usize, max_entries: usize) -> Option<Vec<Vec<usize>>> {
         let mut set: HashSet<Vec<usize>> = HashSet::new();
         let mut cover = Vec::new();
+        let (mut work, mut held) = (0usize, 0usize);
         for s in self.top.segment_indices() {
             let h = s.first_half();
             for w in [self.top.winding_clockwise(h), self.top.winding_counter_clockwise(h)] {
+                work = work.saturating_add(w.0.len().max(1));
+                if work > max_work {
+                    return None;
+                }
                 cover.clear();
                 cover.extend(self.covered(w));
                 if !cover.is_empty() && !set.contains(cover.as_slice()) {
+                    held = held.saturating_add(cover.len());
+                    if held > max_entries {
+                        return None;
+                    }
                     set.insert(cover.clone());
                 }
             }
@@ -479,7 +497,7 @@ impl Arrangement {
         // That input is the smaller of the first two entries that differ, or the next entry of the
         // longer list where the shorter one ends.
         masks.sort_unstable_by(|a, b| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
-        masks
+        Some(masks)
     }
 
     /// Vertices where three or more edges meet (true intersections / touch points).
@@ -496,6 +514,13 @@ impl Arrangement {
         v
     }
 }
+
+/// The most winding entries [`Arrangement::distinct_masks`] reads: the inputs that cover each side of each edge, summed.
+/// Art reads a few for each of a few hundred thousand edges.
+pub(crate) const MAX_MASK_WORK: usize = 1 << 26;
+
+/// The most input indices the distinct masks of [`Arrangement::distinct_masks`] hold together (128 MiB).
+pub(crate) const MAX_MASK_ENTRIES: usize = 1 << 24;
 
 /// Convert selected contours into a tidy compound path.
 pub(crate) fn contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy) -> PathData {
@@ -589,6 +614,14 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
     Some(SubPath::new(anchors, closed))
 }
 
+/// The most work, in pieces tested, that [`tidy_segments`] spends re-testing one run it merges. Merging `n` collinear
+/// pieces tests `n²/2` of them, so a run on a straight line ends at about 4,000 pieces, and one on a curve, which
+/// costs [`MERGE_CURVE_COST`] a piece, at about 500. Real art merges runs of a few dozen pieces.
+const MAX_MERGE_WORK: usize = 1 << 23;
+
+/// Pieces tested a curved piece counts for: it is sampled and fitted, not just compared with a line.
+const MERGE_CURVE_COST: usize = 16;
+
 /// Merge segments that were split from one curve (or collinear lines) back together, dropping
 /// degenerate pieces. `closed` segments form a loop.
 pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Seg> {
@@ -623,9 +656,16 @@ pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Se
     let mut out: Vec<Seg> = Vec::with_capacity(n);
     let mut i = 0;
     while i < n {
+        // Each piece added to a run tests the whole run again, so a run costs the square of its length.
+        let mut work = 0usize;
         let mut cur = segs[i];
         let mut j = i + 1;
         while j < n && mergeable(&segs[j - 1], &segs[j]) {
+            // Past the work a run may take it ends, and the next run starts from the pieces left (more anchors, the same outline).
+            work = work.saturating_add((j - i + 1).saturating_mul(if segs[i].line { 1 } else { MERGE_CURVE_COST }));
+            if work > MAX_MERGE_WORK {
+                break;
+            }
             match try_merge(&segs[i..=j], tidy) {
                 Some(m) => {
                     cur = m;
@@ -641,6 +681,8 @@ pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Se
 }
 
 fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
+    #[cfg(test)]
+    MERGE_PIECES.with(|n| n.set(n.get() + run.len()));
     let precision = tidy.precision;
     let first = run[0].c;
     let last = run[run.len() - 1].c;
@@ -1591,6 +1633,28 @@ mod tests {
         lens.curve_to(upper.p2, upper.p1, upper.p0);
         lens.close_path();
         assert_eq!(tidy.repair(&lens), lens);
+    }
+
+    /// A long run of collinear pieces is merged by testing the whole run again for each piece added; the work is
+    /// bounded, and what is left unmerged past it is still the same line.
+    #[test]
+    fn merging_a_long_straight_run_takes_bounded_work() {
+        let n = 40_000usize;
+        let line = |a: usize, b: usize| Seg::line(Point::new(a as f64, 0.0), Point::new(b as f64, 0.0));
+        let pieces: Vec<Seg> = (0..n).map(|k| line(k, k + 1)).collect();
+        let mut row = BezPath::new();
+        row.move_to((0.0, 0.0));
+        row.line_to((n as f64, 0.0));
+        let tidy = Tidy::keeping(DEFAULT_PRECISION, [&row]);
+        MERGE_PIECES.with(|c| c.set(0));
+        let merged = tidy_segments(pieces, false, &tidy);
+        let tested = MERGE_PIECES.with(std::cell::Cell::get);
+        // Unbounded, the run would test about n²/2 = 800 million pieces.
+        assert!(tested < n * 4_500, "{tested} pieces tested");
+        assert!(merged.len() < n / 1000, "{} pieces left of {n}", merged.len());
+        assert_eq!(merged.first().map(|s| s.c.p0), Some(Point::new(0.0, 0.0)));
+        assert_eq!(merged.last().map(|s| s.c.p3), Some(Point::new(n as f64, 0.0)));
+        assert!(merged.windows(2).all(|w| w[0].c.p3 == w[1].c.p0));
     }
 
     #[test]

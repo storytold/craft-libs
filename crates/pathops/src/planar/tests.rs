@@ -2,6 +2,9 @@ use super::*;
 use craft_geom::{Rect, shapes};
 use proptest::prelude::*;
 
+use super::graph::{Fill, Fills};
+use super::map::face_regions_with;
+
 /// Sparse crossings add, compare and read like the dense counts they stand for.
 #[test]
 fn crossings_are_sparse_counts() {
@@ -2198,4 +2201,28 @@ fn holes_touching_at_a_point_stay_holes() {
             assert!((a - want).abs() < 0.5, "{a} vs {want}: {sizes:?}");
         }
     }
+}
+
+/// The inputs that fill a face are found by the point's place among the inputs' bounds, and are the same ones a test of
+/// every input gives; past the work limit the faces are refused.
+#[test]
+fn faces_find_their_inputs_by_bounds_and_stop_at_a_work_limit() {
+    let n = 40usize;
+    let nested: Vec<Shape> = (0..n).map(|k| rect(k as f64, k as f64, 200.0 - k as f64, 200.0 - k as f64, k as u64)).collect();
+    // Some inputs apart, an open one and an empty one.
+    let mut shapes = nested.clone();
+    shapes.push(rect(300.0, 0.0, 400.0, 100.0, 90));
+    shapes.push(line((0.0, 0.0), (10.0, 10.0), 91));
+    shapes.push(Shape::new(PathData::default(), FillRule::NonZero, 92));
+    let map = map(&shapes, false).expect("a map");
+    let all = face_regions_with(&map, &Fills::with_work(&shapes, usize::MAX)).expect("within the limit");
+    let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
+    for region in &all {
+        let p = interior_point(&region.path).expect("a point inside");
+        let tested: Vec<usize> = fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect();
+        assert_eq!(region.sources, tested);
+    }
+    assert!(all.iter().any(|r| r.sources.len() == n), "the middle of the stack is in every square");
+    assert!(face_regions_with(&map, &Fills::with_work(&shapes, 0)).is_err());
+    assert!(face_regions_with(&map, &Fills::with_work(&shapes, 100)).is_err());
 }

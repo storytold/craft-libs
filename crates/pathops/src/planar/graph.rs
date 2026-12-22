@@ -51,6 +51,44 @@ impl Fill {
     }
 }
 
+/// The most steps of winding numbers [`Fills::covering`] may take for one map: a step reads one element of a path.
+pub(super) const MAX_FILL_WORK: usize = 1 << 27;
+
+/// The areas the inputs fill, found by the point inside them. A face is asked about every input, and the inputs
+/// whose bounds hold its point alone have their winding number taken.
+pub(super) struct Fills {
+    fills: Vec<Fill>,
+    bounds: RectIndex<usize>,
+    /// What is left of [`MAX_FILL_WORK`].
+    left: std::cell::Cell<usize>,
+}
+
+impl Fills {
+    pub(super) fn new(shapes: &[Shape]) -> Self {
+        Self::with_work(shapes, MAX_FILL_WORK)
+    }
+
+    pub(super) fn with_work(shapes: &[Shape], work: usize) -> Self {
+        let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
+        let bounds = RectIndex::new(fills.iter().enumerate().map(|(i, f)| (f.bounds, i)).collect());
+        Self { fills, bounds, left: std::cell::Cell::new(work) }
+    }
+
+    /// The inputs that fill `p`, ascending; [`TooManyPieces`] once the winding numbers taken pass the work limit.
+    pub(super) fn covering(&self, p: Point) -> Result<Vec<usize>, TooManyPieces> {
+        let mut out = Vec::new();
+        for &i in self.bounds.at(p, 0.0) {
+            let Some(f) = self.fills.get(i) else { continue };
+            let left = self.left.get().checked_sub(f.path.elements().len() + 1).ok_or(TooManyPieces)?;
+            self.left.set(left);
+            if f.contains(p) {
+                out.push(i);
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// One output segment of the sweep: an edge of the planar graph between two vertices.
 pub(super) struct Edge {
     pub(super) segs: Vec<Seg>,
