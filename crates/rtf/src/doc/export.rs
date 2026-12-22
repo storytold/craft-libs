@@ -54,6 +54,36 @@ pub(super) struct Annotation {
     blocks: Vec<FBlock>,
 }
 
+/// A list being written.
+#[derive(Default)]
+pub(super) struct OpenList {
+    /// Its number in the list table (`\ls`); 0 before its first item.
+    ls: usize,
+    counter: model::ListCounter,
+    /// The levels an item has shown the kind of.
+    seen: [bool; 9],
+}
+
+impl OpenList {
+    /// The `\ls` number and the label of the list's next item, whose list `lists` gets with its
+    /// first one.
+    fn item(&mut self, li: model::ListInfo, lists: &mut Vec<[bool; 9]>) -> (usize, String) {
+        if self.ls == 0 {
+            // Levels nobody uses follow the first item's kind.
+            lists.push([li.ordered; 9]);
+            self.ls = lists.len();
+        }
+        let level = usize::from(li.level.min(8));
+        if let Some(seen) = self.seen.get_mut(level)
+            && !std::mem::replace(seen, true)
+            && let Some(kind) = lists.get_mut(self.ls - 1).and_then(|kinds| kinds.get_mut(level))
+        {
+            *kind = li.ordered;
+        }
+        (self.ls, self.counter.label(li))
+    }
+}
+
 pub(super) struct Writer {
     pub(super) marks: Vec<Mark>,
     /// Whether the body emitted a footnote or an endnote, in that order.
@@ -63,6 +93,9 @@ pub(super) struct Writer {
     pub(super) styles: std::sync::Arc<craft_wordmodel::styles::StyleSheet>,
     /// List definitions: per list, the ordered flag per level.
     pub(super) lists: Vec<[bool; 9]>,
+    /// The document's lists written so far, by [`ListInfo::list`](model::ListInfo::list): each
+    /// goes on wherever its next item is.
+    pub(super) open_lists: std::collections::HashMap<u32, OpenList>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
     pub(super) authors: Option<Interned<String, String>>,
     /// The character formatting the current paragraph's style gives its runs (heading bold and
@@ -810,8 +843,8 @@ impl Writer {
     }
 
     fn blocks(&mut self, blocks: &[FBlock], intbl: bool, last_end: &str, out: &mut String, depth: usize) {
-        let mut counter = model::ListCounter::default();
-        let mut cur_list: Option<usize> = None;
+        // The list of items the source gives no number: a run of them.
+        let mut run = OpenList::default();
         let mut top_ordered = false;
         let n = blocks.len();
         for (i, b) in blocks.iter().enumerate() {
@@ -827,52 +860,26 @@ impl Writer {
                             end.push_str("\\pard\\plain \\par");
                         }
                     }
-                    let ls = match p.list {
-                        Some(li) => {
+                    let ls = p.list.map(|li| {
+                        if li.list != 0 {
+                            return self.open_lists.entry(li.list).or_default().item(li, &mut self.lists);
+                        }
+                        if li.level == 0 {
                             // A top-level item of the other kind starts a new list.
-                            if li.level == 0 && cur_list.is_some() && top_ordered != li.ordered {
-                                cur_list = None;
+                            if top_ordered != li.ordered {
+                                run = OpenList::default();
                             }
-                            if li.level == 0 {
-                                top_ordered = li.ordered;
-                            }
-                            let id = match cur_list {
-                                Some(id) => id,
-                                None => {
-                                    // Level kinds from the whole run of list paragraphs.
-                                    let mut kinds = [li.ordered; 9];
-                                    let mut seen = [false; 9];
-                                    for q in blocks.iter().skip(i) {
-                                        let FBlock::Para(q) = q else { break };
-                                        let Some(ql) = q.list else { break };
-                                        let l = ql.level.min(8) as usize;
-                                        if l == 0 && seen[0] && kinds[0] != ql.ordered {
-                                            break;
-                                        }
-                                        if let (Some(s), Some(k)) = (seen.get_mut(l), kinds.get_mut(l))
-                                            && !*s
-                                        {
-                                            *s = true;
-                                            *k = ql.ordered;
-                                        }
-                                    }
-                                    self.lists.push(kinds);
-                                    counter.reset();
-                                    self.lists.len()
-                                }
-                            };
-                            cur_list = Some(id);
-                            Some((id, counter.label(li)))
+                            top_ordered = li.ordered;
                         }
-                        None => {
-                            cur_list = None;
-                            None
-                        }
-                    };
+                        run.item(li, &mut self.lists)
+                    });
+                    if p.list.is_none_or(|li| li.list != 0) {
+                        run = OpenList::default();
+                    }
                     self.para(p, intbl, ls, &end, out);
                 }
                 FBlock::Table(t) => {
-                    cur_list = None;
+                    run = OpenList::default();
                     if intbl || depth > 0 {
                         // Nested table: its cells' paragraphs flow into this cell.
                         let inner: Vec<FBlock> = t.rows.iter().flatten().flat_map(|c| c.blocks.clone()).collect();
@@ -1008,7 +1015,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     });
     let doc = shown.as_ref().unwrap_or(doc);
     // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
-    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, lists: true, numbered_headings: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer {
         styles: doc.styles.clone(),
@@ -1016,6 +1023,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         notes_written: [false; 2],
         t: Tables::new(base_font),
         lists: Vec::new(),
+        open_lists: Default::default(),
         authors: None,
         base: Fmt::default(),
         sections: Vec::new(),

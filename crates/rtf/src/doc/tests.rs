@@ -1703,6 +1703,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         t: Tables::new("Aptos".into()),
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
+        open_lists: Default::default(),
         authors: None,
         base: Fmt::default(),
         sections: Vec::new(),
@@ -1735,6 +1736,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         t: Tables::new("Aptos".into()),
         styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
+        open_lists: Default::default(),
         authors: None,
         base: Fmt::default(),
         sections: Vec::new(),
@@ -3233,4 +3235,43 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
     assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
+}
+
+/// A numbered list goes on after other text and in a table, but the items after either were in a
+/// new list, which started at 1. Two lists with nothing between them were one.
+#[test]
+fn a_saved_list_goes_on_after_other_text() {
+    let mut d = Document::new();
+    let numbering = Arc::make_mut(&mut d.numbering);
+    let mut add = || numbering.add_list(craft_wordmodel::ListKind::Numbered);
+    let (one, other) = (add(), add());
+    let para = |text: &str, at: Option<(u32, u8)>| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = at.map(|(num, level)| craft_wordmodel::props::NumRef { num, level });
+        craft_wordmodel::para_block(p)
+    };
+    let mut table = craft_wordmodel::Table::new(1, 1, 200.0);
+    table.rows[0].cells[0].blocks = vec![para("in a cell", Some((one, 0)))];
+    d.body = vec![
+        para("one", Some((one, 0))),
+        para("text", None),
+        para("two", Some((one, 0))),
+        para("inner", Some((one, 1))),
+        Arc::new(craft_wordmodel::Block::Table(table)),
+        para("four", Some((one, 0))),
+        para("other", Some((other, 0))),
+    ];
+    let rtf = export(&d);
+    // Each item's list (`\ls`) and the label written for programs that don't number it.
+    let item = |text: &str| -> (String, String) {
+        let before = rtf.split_once(&format!("\\tab}}{text}")).unwrap_or_else(|| panic!("no {text:?}: {rtf}")).0;
+        let list = before.rsplit_once("\\ls").unwrap().1.split('\\').next().unwrap().to_string();
+        (list, before.rsplit(' ').next().unwrap().to_string())
+    };
+    let list = item("one").0;
+    for (text, label) in [("one", "1."), ("two", "2."), ("inner", "a."), ("in a cell", "3."), ("four", "4.")] {
+        assert_eq!(item(text), (list.clone(), label.to_string()), "{text}: {rtf}");
+    }
+    assert_ne!(item("other").0, list);
+    assert_eq!(item("other").1, "1.");
 }
