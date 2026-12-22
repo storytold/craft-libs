@@ -27,13 +27,14 @@ LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/test-ci-deny-warnings.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
   cargo fmt --check
 fi
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --locked -- -D warnings
+python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 """
 EXPECTED_SOURCE = {"lint-command": LINT_SOURCE}
 SCRIPT = ROOT / "scripts/ci-workspace-tests.sh"
@@ -59,6 +60,11 @@ cargo() {
   if [ -n "$FAIL" ] && [ "$*" = "$FAIL" ]; then return 17; fi
 }
 python3() { :; }
+python() {
+  test "$1" = scripts/ci-deny-warnings.py || return 31
+  shift
+  "$@"
+}
 """ + LINT_SOURCE
 
 
