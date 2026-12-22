@@ -2474,6 +2474,11 @@ impl HostedPrint {
         self
     }
 
+    /// Replaces the rows above the sections.
+    pub fn set_header(&mut self, header: Vec<Param>) {
+        self.header = header;
+    }
+
     /// Replaces the app's sections.
     pub fn set_sections(&mut self, sections: Vec<PrintSection>) {
         self.sections = sections;
