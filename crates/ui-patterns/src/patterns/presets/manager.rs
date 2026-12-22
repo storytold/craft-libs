@@ -4,21 +4,21 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::browser::PresetBrowser;
+use super::browser::{PresetBrowser, PresetReorder};
 use super::event::PresetEvent;
 use super::footer::PresetFooterOptions;
 use super::model::PresetRow;
 use super::source::{PresetFns, PresetSource};
 use super::state::{PresetState, PresetView};
 use super::words::PresetWords;
-use crate::contract::{Bind, Entry, MemoProps, NoValue, Outcome, Pattern, Props, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Entry, MemoProps, NoValue, Outcome, Pattern, Props, ReorderMove, Show as _, ShowContainer as _};
 use crate::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::layout_components::Stack;
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::{DialogRole, FooterButton};
-use craft_behavior::{Mixed, Selection, Value};
+use craft_behavior::{EditEvent, Mixed, Selection, Value};
 use egui::{Response, Ui};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -81,7 +81,9 @@ impl<G, K> Outcome for PresetManagerOutput<G, K> {
 /// on each row and buttons for the host's own `actions` (Load, Save, Reset).
 ///
 /// Each kind keeps its own view state in the dialog's memory. The host replaces `rows` when `taken.kind` changes.
-/// Without a `selection`, a picked row is reported in `taken.events` but is not kept selected.
+/// Without a `selection`, a picked row is reported in `taken.events` but is not kept selected. With `reorder`, the rows
+/// drag, and Cmd/Ctrl+] or [ move the focused row; each move comes out in `taken.events` as `PresetEvent::Reorder`, for
+/// the host to perform.
 #[must_use = "show the manager with `show`"]
 #[derive(Pattern, Props)]
 #[pattern(probe(PresetManager<'static, u32, u32>))]
@@ -106,18 +108,41 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// host that reorders or replaces `kinds` binds it with `Bind::bound` and clears it instead.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// The list's rows drag and move by these rules; without it, they stay where the host puts them.
+    #[prop]
+    reorder: Option<PresetReorder>,
+    /// Which set the rows are (`PresetBrowser::rows_revision`).
+    rows_revision: u64,
 }
 
 impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetManager<'a, G, K> {
     /// A manager titled `title` over the preset `kinds`, with `kind` the picked one and `source` its presets (whose
     /// tests say which presets Rename and Delete apply to).
     pub fn new(title: impl Into<Label>, kinds: &'a [Entry<G>], kind: Bind<'a, G>, source: &'a PresetSource<'a, K>) -> Self {
-        PresetManager { title: title.into(), kinds, kind, source, actions: Vec::new(), empty: None, open: None, selection: None }
+        PresetManager {
+            title: title.into(),
+            kinds,
+            kind,
+            source,
+            actions: Vec::new(),
+            empty: None,
+            open: None,
+            selection: None,
+            reorder: None,
+            rows_revision: 0,
+        }
+    }
+
+    /// Says the rows are another set than under the last revision, though the keys may be the same: the list's
+    /// keyboard lead then starts over from the selection's lead.
+    fn rows_revision(mut self, revision: u64) -> Self {
+        self.rows_revision = revision;
+        self
     }
 
     /// Shows the manager.
     pub fn show(self, ui: &mut Ui) -> PresetManagerOutput<G, K> {
-        let PresetManager { title, kinds, mut kind, source, actions, empty, open, mut selection } = self;
+        let PresetManager { title, kinds, mut kind, source, actions, empty, open, mut selection, reorder, rows_revision } = self;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let empty = empty.unwrap_or_else(|| words.manager_empty.clone());
@@ -157,7 +182,12 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
                         .toolbar(false)
                         .empty(empty.clone())
                         .max_rows(LIST_ROWS)
+                        .rows_revision(rows_revision)
                         .footer(PresetFooterOptions::new().can_delete(true));
+                    let browser = match reorder {
+                        Some(reorder) => browser.reorder(reorder),
+                        None => browser,
+                    };
                     match selection.as_mut() {
                         Some(selection) => browser.selection(selection.reborrowed()),
                         None => browser,
@@ -183,6 +213,14 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
 
 /// A [`PresetManager`] the [`DialogHost`](crate::dialog::DialogHost) owns, over the names of the picked kind's
 /// presets, each keyed by its index. The app reads what the user did with [`take`](HostedPresetManager::take).
+///
+/// The manager keeps the list's selection: a picked preset stays selected until the kind changes, a preset is deleted
+/// or the app sets fewer names (the footer's Delete names no preset, so the app deletes the selected ones). After a
+/// move the selection waits for the app's next [`names`](Self::names): until then it names the presets as the list
+/// shows them, and once the names come in their new order the moved presets are selected at the indices the move gives
+/// them. The list's keyboard lead goes with the grabbed one, so the next move shortcut moves the same preset. The
+/// selection's changes are not reported as `PresetEvent::Selection`: the app reads
+/// [`selection`](HostedPresetManager::selection).
 pub struct HostedPresetManager<G> {
     id: DialogId,
     title: Label,
@@ -190,12 +228,54 @@ pub struct HostedPresetManager<G> {
     kind: G,
     names: Vec<String>,
     actions: Vec<(Label, Option<Label>)>,
+    reorder: Option<PresetReorder>,
+    selection: Selection<usize>,
+    /// The selection a reported move gives, until the app's next names say whether it performed the move.
+    moved: Option<Selection<usize>>,
+    /// The moves the app's names followed: the indices name other presets after each.
+    moves: u64,
     queued: PresetManagerTaken<G, usize>,
 }
 
 /// One preset row per name, keyed by its index.
 fn name_rows(names: &&Vec<String>, _: &Env) -> Vec<PresetRow<usize>> {
     names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0)).collect()
+}
+
+/// The move of `event` that leaves its rows at other indices: a committed one that is not a copy.
+fn committed_move(event: &PresetEvent<usize>) -> Option<&ReorderMove<usize>> {
+    match event {
+        PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) if !after.copy => Some(after),
+        _ => None,
+    }
+}
+
+/// What `events` did to the indices the selection holds.
+enum Reindex {
+    /// Nothing: a copy and every other event leave the indices.
+    Kept,
+    /// A delete: the indices after it mean other presets.
+    Dropped,
+    /// A committed move, with the selection it gives once the names follow it: the moved rows at the indices they land
+    /// on in the flat list of names (the first at `to`, the rest after it in order), led by the grabbed row.
+    Moved(Selection<usize>),
+}
+
+/// What the last delete or committed move of `events` did to the indices.
+fn reindex(events: &[PresetEvent<usize>]) -> Reindex {
+    let last = events.iter().rev().find_map(|event| match event {
+        PresetEvent::Delete(_) => Some(None),
+        event => committed_move(event).map(Some),
+    });
+    match last {
+        Some(Some(moved)) => {
+            let items: Vec<usize> = (moved.to..moved.to + moved.keys.len()).collect();
+            let lead = moved.keys.iter().position(|key| *key == moved.key).map(|at| moved.to + at);
+            Reindex::Moved(Selection::new(items, lead, lead))
+        }
+        Some(None) => Reindex::Dropped,
+        None => Reindex::Kept,
+    }
 }
 
 impl<G: Value> HostedPresetManager<G> {
@@ -208,12 +288,27 @@ impl<G: Value> HostedPresetManager<G> {
             kind,
             names: Vec::new(),
             actions: Vec::new(),
+            reorder: None,
+            selection: Selection::default(),
+            moved: None,
+            moves: 0,
             queued: PresetManagerTaken::default(),
         }
     }
 
-    /// Sets the names of the picked kind's presets.
+    /// Sets the names of the picked kind's presets. Fewer names than before mean a preset is gone (the app performed
+    /// the footer's Delete on the [`selection`](Self::selection), say), so the indices after it name other presets:
+    /// nothing stays selected. After a reported move, as many names in another order mean the app performed it: the
+    /// moved presets are selected at their new indices. The same names mean it did not, and the selection stays.
     pub fn names(&mut self, names: Vec<String>) {
+        let moved = self.moved.take();
+        if names.len() < self.names.len() {
+            self.selection = Selection::default();
+        } else if let Some(moved) = moved.filter(|_| names != self.names) {
+            self.selection = moved;
+            // The list's lead is a key too: it starts over from the selection's, on the grabbed preset's new index.
+            self.moves = self.moves.wrapping_add(1);
+        }
         self.names = names;
     }
 
@@ -223,12 +318,29 @@ impl<G: Value> HostedPresetManager<G> {
         self.actions = actions;
     }
 
+    /// Lets the user reorder the presets by `reorder`: dragging a row, or Cmd/Ctrl+] or [ on the focused one. Each move
+    /// is reported in [`PresetManagerTaken::events`] as `PresetEvent::Reorder` with the presets' indices; the app
+    /// performs it and sets the new [`names`](Self::names), also when it did not perform the move. The selection
+    /// follows the move as reported once the names change, so an app that puts the presets elsewhere leaves another row
+    /// selected. A move reported before the names of an earlier one are set counts its indices in the names the list
+    /// still shows. `None` turns reordering off, as a new manager has it.
+    pub fn reorder(&mut self, reorder: Option<PresetReorder>) {
+        self.reorder = reorder;
+    }
+
+    /// The presets selected in the list, by index.
+    pub fn selection(&self) -> &Selection<usize> {
+        &self.selection
+    }
+
     /// The kind the manager shows.
     pub fn kind(&self) -> &G {
         &self.kind
     }
 
-    /// What the user did since the last call.
+    /// What the user did since the last call. The events name presets by their index in the kind shown when they
+    /// happened, and a kind pick does not say which events came before it: an app that takes less often than every
+    /// pass leaves out the events of a result that has a kind pick.
     pub fn take(&mut self) -> PresetManagerTaken<G, usize> {
         std::mem::take(&mut self.queued)
     }
@@ -242,9 +354,27 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, actions, queued, .. } = self;
+        let HostedPresetManager { title, kinds, kind, names, actions, reorder, selection, moved, moves, queued, .. } = self;
         let source = PresetSource::new(&*names, PresetFns::new(name_rows));
-        let out = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone()).show(ui);
+        let manager = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source)
+            .actions(actions.clone())
+            .selection(Bind::bound(&mut *selection))
+            .rows_revision(*moves);
+        let out = match reorder {
+            Some(reorder) => manager.reorder(*reorder),
+            None => manager,
+        }
+        .show(ui);
+        // The keys are indices into the picked kind's names: they mean other presets once the kind changes, those of a
+        // move reported with the change too. A move's indices hold once the app's names follow it.
+        match (out.taken.kind.is_some(), reindex(&out.taken.events)) {
+            (true, _) | (false, Reindex::Dropped) => {
+                *selection = Selection::default();
+                *moved = None;
+            }
+            (false, Reindex::Moved(after)) => *moved = Some(after),
+            (false, Reindex::Kept) => {}
+        }
         queued.absorb(out.taken);
         match out.closed? {
             CloseReason::Enter | CloseReason::Activated => Some(DialogResult::Ok(())),
@@ -270,8 +400,26 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
                 self.kinds.iter().filter_map(|entry| entry.value()).filter_map(|kind| serde_json::to_value(kind).ok()).collect();
             return Err(format!("`kind` can't take {value}: the manager shows {}", serde_json::Value::from(accepted)));
         };
+        // The selection's indices name presets of the kind shown: setting that kind again leaves them.
+        if self.kind != kind {
+            self.selection = Selection::default();
+            self.moved = None;
+        }
         self.kind = kind.clone();
         self.queued.kind = Some(kind);
+        Ok(())
+    }
+
+    /// As the default, with the selection, a move's pending one and the queued kind put back too: a refused batch
+    /// changes nothing, though a kind set earlier in it dropped the selection.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.kind.clone(), self.selection.clone(), self.moved.clone(), self.queued.kind.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.kind, self.selection, self.moved, self.queued.kind) = before;
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 }
