@@ -360,8 +360,11 @@ fn load(pkg: &Package, name: &str) -> Option<Doc> {
     let mut d = pkg.xml(name)?;
     let rels = pkg.rels(name);
     // A 3-D model choice stays (even when its `Requires` prefix is not otherwise understood), so
-    // the shape reader can keep the model and its fallback picture.
-    xmlx::resolve_mc_keeping(&mut d.root, &|ac| ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels)));
+    // the shape reader can keep the model and its fallback picture. So does an equation whose
+    // fallback is a picture of it.
+    xmlx::resolve_mc_keeping(&mut d.root, &|ac| {
+        ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels)) || shapes::equation_picture_el(ac).is_some()
+    });
     Some(d)
 }
 
@@ -658,7 +661,9 @@ fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Optio
         return None;
     }
     let pkg = imp.pkg;
-    let nd = load(pkg, &n.target)?;
+    let mut nd = load(pkg, &n.target)?;
+    // Notes keep the text of their body only, so nothing there needs a fallback.
+    xmlx::resolve_mc(&mut nd.root);
     let np = Part::new(pkg, &n.target, &nd);
     Some(read_notes(imp, &np, &nd.root))
 }
@@ -907,6 +912,9 @@ fn default_text_anchor(p: &mut Presentation) {
                 // Middle is the model's own default for shapes, so it is kept as unset.
                 let got = t.body.anchor.unwrap_or(crate::text::Anchor::Top);
                 t.body.anchor = (got != crate::text::Anchor::Middle).then_some(got);
+                if let Some(shown) = s.equation_picture.as_mut().and_then(|p| p.text.as_mut()) {
+                    shown.body.anchor = t.body.anchor;
+                }
             }
         });
     }

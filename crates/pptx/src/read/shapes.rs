@@ -76,7 +76,10 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
                 log::warn!("pptx: content part in {} not imported", part.name);
                 None
             }),
-            "AlternateContent" => read_model_alternate(imp, part, ctx, e),
+            "AlternateContent" => match equation_picture_el(e) {
+                Some(picture) => read_equation_alternate(imp, part, ctx, e, picture),
+                None => read_model_alternate(imp, part, ctx, e),
+            },
             _ => None,
         };
         if let Some(s) = s {
@@ -353,6 +356,26 @@ fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> 
         return Some(s);
     }
     e.child(Local("Fallback")).and_then(|fb| fb.elements().find(|c| c.is(Local("pic"))).map(|p| pic(imp, part, ctx, p)))
+}
+
+/// The `a:blipFill` of the fallback in an `mc:AlternateContent` whose first choice, for readers
+/// that know Office Math, is a shape with an equation.
+pub fn equation_picture_el(ac: &El) -> Option<&El> {
+    let choice = ac.child(Local("Choice")).filter(|c| c.attr_local("Requires") == Some("a14"))?;
+    let paragraphs = choice.child(Local("sp"))?.child(Local("txBody"))?;
+    paragraphs.children(Local("p")).find(|p| p.child(Local("m")).is_some())?;
+    ac.child(Local("Fallback"))?.path(&[Local("sp"), Local("spPr"), Local("blipFill")])
+}
+
+/// An equation shape wrapped in `mc:AlternateContent`, with the fallback's `picture` of it.
+fn read_equation_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, picture: &El) -> Option<Shape> {
+    let mut choice = El { children: vec![craft_xml::Node::El(e.clone())], ..Default::default() };
+    xmlx::resolve_mc(&mut choice);
+    let mut s = sp(imp, part, ctx, choice.child(Local("sp"))?);
+    if let Some(fill) = dml::blip_fill(&mut Src(imp, part), picture) {
+        s.equation_picture = Some(Box::new(crate::EquationPicture { fill, text: s.text.clone(), size: s.xfrm.map(|x| [x.w, x.h]) }));
+    }
+    Some(s)
 }
 
 fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {

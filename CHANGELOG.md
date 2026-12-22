@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pptx: an equation keeps the picture that other readers show
+
+- Saving a presentation keeps the picture that `mc:Fallback` holds of an equation shape, for readers without Office
+  Math. It was replaced by the equation's plain text and left out of the package. After a change to the shape's text or
+  size the fallback is the plain text again, as the picture would show the old equation.
+- `Shape::equation_picture` (`EquationPicture`) holds the picture. It names a media item, so code that visits or renumbers
+  the media of a presentation has to include it.
+
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
 - A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed

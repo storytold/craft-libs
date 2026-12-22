@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::Fill;
 use crate::table::Table;
-use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, walk};
+use crate::{AspectLock, Geom, Paragraph, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, TextBody, walk};
 use craft_drawingml::Xfrm;
 
 use craft_drawingml::write::{self as dml, emu, emu_pos};
@@ -294,14 +294,22 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
     match &s.kind {
         ShapeKind::Shape => {
             if s.text.as_ref().is_some_and(dml::has_math) {
-                // Equations: OMML for readers that know it, plain text otherwise.
+                // Equations: OMML for readers that know it, otherwise the picture of it that the
+                // file came with, or plain text.
                 w.tag("mc:AlternateContent").attr("xmlns:mc", NS_MC).open();
                 w.tag("mc:Choice").attr("xmlns:a14", craft_drawingml::ns::NS_A14).attr("Requires", "a14").open();
                 let id = cx.id_for(s);
                 sp(w, x, o, id, s, true);
                 w.close();
                 w.open("mc:Fallback", &[]);
-                sp(w, x, o, id, s, false);
+                match s.current_equation_picture().filter(|p| x.media(p.media).is_some_and(|m| !m.data.is_empty())) {
+                    Some(picture) => {
+                        let blank = s.text.as_ref().map(|t| TextBody { paragraphs: vec![Paragraph::new(" ")], ..t.clone() });
+                        let shown = Shape { fill: Some(Fill::Picture(picture.clone())), text: blank, ..s.clone() };
+                        sp(w, x, o, id, &shown, false);
+                    }
+                    None => sp(w, x, o, id, s, false),
+                }
                 w.close();
                 w.close();
             } else {
