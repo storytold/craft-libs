@@ -2,11 +2,13 @@
 
 use super::measure::MeasureCx;
 use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
-use crate::contract::{Component, Tooltip};
+use crate::contract::{Component, Tooltip, ValueOf};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::{ActivateKeys, FocusShape};
 use crate::runtime::memory::{MemoryStage, Slot};
-use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense};
+use craft_behavior::{
+    Axis, Cursor, CursorIcon, Flow, Gesture, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense,
+};
 use craft_keymap::Mods;
 use craft_theme::Flags;
 use egui::{Id, Rect};
@@ -363,12 +365,11 @@ pub struct PartsCx<'a, C: Component> {
     pub(crate) scrolls: &'a mut Vec<ScrollDecl>,
     pub(crate) text: &'a mut crate::contract::text::TextStep,
     pub(crate) last_state: (bool, bool),
-    pub(crate) gesture_running: bool,
     pub(crate) measure: MeasureCx<'a, C>,
     /// What the shape laid out before `parts`: a collection's rows as the item step places them this pass, a
     /// container's part slots.
     pub(crate) items: Option<std::rc::Rc<dyn std::any::Any>>,
-    /// The component's memory and id, for `press_slot`; none for a collection's member.
+    /// The component's memory and id for `press_slot`, `gesture_running` and `recall`. None for a collection's member.
     pub(crate) stage: Option<(&'a MemoryStage, Id)>,
 }
 
@@ -467,7 +468,8 @@ impl<C: Component> PartsCx<'_, C> {
     /// The component's value gesture runs: begun in an earlier pass and not yet committed or cancelled. A part that
     /// only a gesture keeps declared reads it.
     pub fn gesture_running(&self) -> bool {
-        self.gesture_running
+        // Most components declare parts without consulting a gesture. Only read the typed slot on demand.
+        self.stage.is_some_and(|(stage, id)| stage.recall::<Gesture<ValueOf<C>>>(super::gesture_key(id)).is_running())
     }
 
     /// A copy of the component's press slot as `update` left it (`Remember::press_slot`), so the parts can follow
