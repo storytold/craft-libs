@@ -147,7 +147,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocxError> {
 
 /// [`read`] for bytes known not to be an encrypted package, with caller-supplied options.
 pub(crate) fn read_package(bytes: &[u8], opts: &ReadOptions) -> Result<Document, DocxError> {
-    let max_total = opts.max_package_bytes.unwrap_or(crate::package::MAX_PACKAGE);
+    let max_total = opts.max_package_bytes.unwrap_or(crate::package::MAX_PACKAGE).min(craft_wordmodel::para::FileOrderScan::MAX_SOURCE_BYTES);
     read_opened(&Package::open_limited(bytes, crate::package::MAX_PART, max_total)?, opts.chunks)
 }
 

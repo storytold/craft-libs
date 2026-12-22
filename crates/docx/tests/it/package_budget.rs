@@ -23,6 +23,10 @@ fn read_with_respects_caller_package_budget_on_plain_and_encrypted_packages() {
     let below_limit = read_with(&bytes, &ReadOptions { max_package_bytes: Some(total_uncompressed - 1), ..Default::default() });
     assert!(matches!(below_limit, Err(DocxError::Limit(_))), "expected Limit error, got {below_limit:?}");
 
+    // Budgets above the 2 GiB ceiling are clamped rather than rejected upfront on small files.
+    let generous = read_with(&bytes, &ReadOptions { max_package_bytes: Some(u64::MAX), ..Default::default() }).unwrap();
+    assert_eq!(generous.plain_text(StoryRef::Body), doc.plain_text(StoryRef::Body));
+
     // Encrypted packages route the caller-supplied budget through the same path after decryption.
     let encrypted = encrypt(&bytes, "secret").unwrap();
     let enc_at_limit =

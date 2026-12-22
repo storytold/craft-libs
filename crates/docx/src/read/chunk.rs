@@ -41,7 +41,8 @@ pub struct ReadOptions<'a> {
     /// Imports `w:altChunk` content in formats other than WordprocessingML.
     pub chunks: Option<ChunkImporter<'a>>,
     /// Maximum total decompressed bytes across all parts of a zipped `.docx` package.
-    /// `None` uses the default 512 MiB budget.
+    /// `None` uses the default 512 MiB budget; values above 2 GiB are clamped to the 2 GiB
+    /// stacking-order scan ceiling.
     pub max_package_bytes: Option<u64>,
 }
 
