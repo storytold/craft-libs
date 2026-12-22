@@ -132,115 +132,188 @@ fn each_story_para(doc: &Document, f: &mut impl FnMut(&craft_wordmodel::Paragrap
     }
 }
 
-/// Visits every paragraph in the main-document stories that `write_parts` actually emits
-/// (excluding glossary packages and unreferenced headers, footers, notes, or text boxes).
-fn each_written_story_para(doc: &Document, txbx_links: &HashMap<u32, (u32, u32)>, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
-    let mut queue: Vec<&Blocks> = Vec::new();
-    let mut seen_hf = HashSet::new();
-    let mut seen_notes = HashSet::new();
-    let mut seen_boxes = HashSet::new();
+struct StoryWalk<'a, F> {
+    doc: &'a Document,
+    txbx_links: &'a HashMap<u32, (u32, u32)>,
+    seen_hf: HashSet<(u32, bool)>,
+    seen_notes: HashSet<(bool, u32)>,
+    seen_boxes: HashSet<u32>,
+    boxes: craft_wordmodel::BoxBudget,
+    has_footnotes: bool,
+    has_endnotes: bool,
+    note_queue: Vec<u32>,
+    f: F,
+}
 
-    let mut enqueue_section = |s: &craft_wordmodel::SectionProps| {
+impl<'a, F: FnMut(&craft_wordmodel::Paragraph)> StoryWalk<'a, F> {
+    fn enqueue_section(&mut self, s: &craft_wordmodel::SectionProps, hf: &mut Vec<&'a Blocks>) {
         for (set, footer) in [(&s.headers, false), (&s.footers, true)] {
             for id in [set.default, set.first, set.even].into_iter().flatten() {
-                if let Some(part) = doc.parts.get(&id)
+                if let Some(part) = self.doc.parts.get(&id)
                     && matches!(part.kind, PartKind::Header | PartKind::Footer)
-                    && seen_hf.insert((id, footer))
+                    && self.seen_hf.insert((id, footer))
                 {
-                    queue.push(&part.blocks);
+                    hf.push(&part.blocks);
                 }
             }
         }
+    }
+
+    fn walk_blocks(&mut self, blocks: &'a Blocks, depth: usize, record: bool) {
+        if depth > story::MAX_DEPTH {
+            return;
+        }
+        for b in blocks {
+            match &**b {
+                craft_wordmodel::Block::Para(p) => self.walk_para(p, depth, record),
+                craft_wordmodel::Block::Table(t) => {
+                    for r in t.rows.iter().filter(|r| !r.cells.is_empty()) {
+                        for c in &r.cells {
+                            self.walk_blocks(&c.blocks, depth + 1, record);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn walk_para(&mut self, p: &craft_wordmodel::Paragraph, depth: usize, record: bool) {
+        if record {
+            (self.f)(p);
+        }
+        for o in &p.objects {
+            match o {
+                InlineObject::NoteRef { kind, id, .. } => {
+                    let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
+                    if self.seen_notes.insert((foot, *id)) {
+                        if foot {
+                            self.has_footnotes = true;
+                        } else {
+                            self.has_endnotes = true;
+                        }
+                        self.note_queue.push(*id);
+                    }
+                }
+                InlineObject::Shape { story: Some(id), .. } => self.walk_shape_story(*id, depth, record),
+                InlineObject::Group { children, .. } => {
+                    let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+                    self.walk_group_members(children, depth, &mut remaining, record);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_shape_story(&mut self, id: u32, depth: usize, record: bool) {
+        if let Some(part) = self.doc.parts.get(&id).filter(|p| p.kind == PartKind::TextBox)
+            && !self.txbx_links.get(&id).is_some_and(|(_, seq)| *seq > 0)
+            && self.boxes.enter(id)
+        {
+            if self.seen_boxes.insert(id) {
+                self.walk_blocks(&part.blocks, depth + 1, record);
+            }
+            self.boxes.leave();
+        }
+    }
+
+    fn walk_group_members(&mut self, children: &[craft_wordmodel::para::GroupChild], depth: usize, remaining: &mut usize, record: bool) {
+        if depth > story::MAX_DEPTH {
+            return;
+        }
+        for c in children {
+            if *remaining == 0 {
+                break;
+            }
+            *remaining -= 1;
+            match &c.obj {
+                InlineObject::Shape { story: Some(id), .. } => self.walk_shape_story(*id, depth, record),
+                InlineObject::Group { children, .. } if depth < story::MAX_DEPTH => {
+                    self.walk_group_members(children, depth + 1, remaining, record);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn drain_notes(&mut self) {
+        while let Some(id) = self.note_queue.pop() {
+            if let Some(part) = self.doc.parts.get(&id) {
+                self.walk_blocks(&part.blocks, 0, true);
+            }
+        }
+    }
+}
+
+/// Visits every paragraph in the main-document stories that `write_parts` actually emits
+/// (excluding retained glossary packages and unreferenced or budget-skipped headers, footers,
+/// notes, or text boxes). Regenerated glossary entries are followed for note references.
+fn each_written_story_para(
+    doc: &Document,
+    txbx_links: &HashMap<u32, (u32, u32)>,
+    regenerate_glossary: bool,
+    f: impl FnMut(&craft_wordmodel::Paragraph),
+) {
+    let mut walk = StoryWalk {
+        doc,
+        txbx_links,
+        seen_hf: HashSet::new(),
+        seen_notes: HashSet::new(),
+        seen_boxes: HashSet::new(),
+        boxes: craft_wordmodel::BoxBudget::default(),
+        has_footnotes: false,
+        has_endnotes: false,
+        note_queue: Vec::new(),
+        f,
     };
 
+    let mut hf = Vec::new();
     for b in &doc.body {
         if let craft_wordmodel::Block::Para(p) = &**b
             && let Some(s) = p.section.as_deref()
         {
-            enqueue_section(s);
+            walk.enqueue_section(s, &mut hf);
         }
     }
-    enqueue_section(&doc.last_section);
+    walk.enqueue_section(&doc.last_section, &mut hf);
 
-    queue.push(&doc.body);
+    walk.walk_blocks(&doc.body, 0, true);
+    for blocks in hf {
+        walk.walk_blocks(blocks, 0, true);
+    }
+    if regenerate_glossary {
+        for e in &doc.glossary {
+            walk.walk_blocks(&e.blocks, 0, false);
+        }
+    }
     for c in doc.comments.values() {
         if let Some(part) = doc.parts.get(&c.part) {
-            queue.push(&part.blocks);
+            walk.walk_blocks(&part.blocks, 0, true);
         }
     }
 
-    let mut has_footnotes = false;
-    let mut has_endnotes = false;
     let mut added_fn_seps = false;
     let mut added_en_seps = false;
-    let mut obj_stack: Vec<(&InlineObject, usize)> = Vec::new();
-
     loop {
-        while let Some(blocks) = queue.pop() {
-            for b in blocks {
-                craft_wordmodel::walk::each_para(b, 0, &mut |p| {
-                    f(p);
-                    for o in &p.objects {
-                        match o {
-                            InlineObject::NoteRef { kind, id, .. } => {
-                                let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
-                                if seen_notes.insert((foot, *id)) {
-                                    if foot {
-                                        has_footnotes = true;
-                                    } else {
-                                        has_endnotes = true;
-                                    }
-                                    if let Some(part) = doc.parts.get(id) {
-                                        queue.push(&part.blocks);
-                                    }
-                                }
-                            }
-                            InlineObject::Shape { .. } | InlineObject::Group { .. } => {
-                                obj_stack.push((o, 0));
-                                while let Some((obj, depth)) = obj_stack.pop() {
-                                    match obj {
-                                        InlineObject::Shape { story: Some(id), .. } => {
-                                            if let Some(part) = doc.parts.get(id).filter(|p| p.kind == PartKind::TextBox)
-                                                && !txbx_links.get(id).is_some_and(|(_, seq)| *seq > 0)
-                                                && seen_boxes.insert(*id)
-                                            {
-                                                queue.push(&part.blocks);
-                                            }
-                                        }
-                                        InlineObject::Group { children, .. } if depth < story::MAX_DEPTH => {
-                                            for child in children {
-                                                obj_stack.push((&child.obj, depth + 1));
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-            }
-        }
+        walk.drain_notes();
         let mut pushed_seps = false;
-        if (has_footnotes || !doc.footnote_separators.is_empty()) && !added_fn_seps {
+        if (walk.has_footnotes || !doc.footnote_separators.is_empty()) && !added_fn_seps {
             added_fn_seps = true;
             for b in
                 [&doc.footnote_separators.separator, &doc.footnote_separators.continuation_separator, &doc.footnote_separators.continuation_notice]
                     .into_iter()
                     .flatten()
             {
-                queue.push(b);
+                walk.walk_blocks(b, 0, true);
                 pushed_seps = true;
             }
         }
-        if (has_endnotes || !doc.endnote_separators.is_empty()) && !added_en_seps {
+        if (walk.has_endnotes || !doc.endnote_separators.is_empty()) && !added_en_seps {
             added_en_seps = true;
             for b in [&doc.endnote_separators.separator, &doc.endnote_separators.continuation_separator, &doc.endnote_separators.continuation_notice]
                 .into_iter()
                 .flatten()
             {
-                queue.push(b);
+                walk.walk_blocks(b, 0, true);
                 pushed_seps = true;
             }
         }
@@ -260,13 +333,13 @@ pub(crate) struct CommentReplyAnchors {
 }
 
 impl CommentReplyAnchors {
-    pub(crate) fn new(doc: &Document, txbx_links: &HashMap<u32, (u32, u32)>) -> Self {
+    pub(crate) fn new(doc: &Document, txbx_links: &HashMap<u32, (u32, u32)>, regenerate_glossary: bool) -> Self {
         if !doc.comments.values().any(|c| c.parent.is_some()) {
             return Self::default();
         }
         let mut has_start = HashSet::new();
         let mut has_end = HashSet::new();
-        each_written_story_para(doc, txbx_links, &mut |p| {
+        each_written_story_para(doc, txbx_links, regenerate_glossary, |p| {
             for o in &p.objects {
                 match o {
                     InlineObject::CommentStart { id } => {

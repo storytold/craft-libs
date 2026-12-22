@@ -300,3 +300,177 @@ fn orphaned_header_reply_inherits_body_anchor_while_exported_header_and_point_co
     assert_eq!(reread.comments[&3].parent, Some(0));
     assert_eq!(reread.comments[&4].parent, Some(3));
 }
+
+#[test]
+fn reply_in_budget_skipped_box_and_group_member_still_inherits_body_anchor() {
+    use craft_wordmodel::para::{GroupChild, MAX_GROUP_CHILDREN, ShapeKind};
+    use craft_wordmodel::{Block, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = Document::new();
+    let c0 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Root", CharProps::default()))]);
+    let c1 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Skipped box reply", CharProps::default()))]);
+    let c2 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Skipped group reply", CharProps::default()))]);
+    d.comments.insert(0, Comment { author: "Ann".into(), part: c0, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Ben".into(), parent: Some(0), part: c1, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cat".into(), parent: Some(0), part: c2, ..Default::default() });
+
+    // Create a text box chain deeper than BoxBudget::MAX_DEPTH (4) so the innermost box is not expanded.
+    let mut inner_p = Paragraph::with_text("Too deep.", CharProps::default());
+    inner_p.insert_object(4, InlineObject::CommentEnd { id: 1 }, &CharProps::default()).unwrap();
+    inner_p.insert_object(0, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
+    let mut box_id = d.add_part(PartKind::TextBox, vec![para_block(inner_p)]);
+    for _ in 0..5 {
+        let mut outer_p = Paragraph::with_text("Box", CharProps::default());
+        outer_p
+            .insert_object(
+                3,
+                InlineObject::Shape {
+                    kind: ShapeKind::TextBox,
+                    w: 72.0,
+                    h: 36.0,
+                    float: Default::default(),
+                    story: Some(box_id),
+                    fill: None,
+                    stroke: None,
+                    stroke_width: 0.0,
+                    freeform: None,
+                    effects: Default::default(),
+                    extra: Default::default(),
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+        box_id = d.add_part(PartKind::TextBox, vec![para_block(outer_p)]);
+    }
+
+    // Create a group with more than MAX_GROUP_CHILDREN members; the trailing text box has reply 2's only marker.
+    let mut grp_p = Paragraph::with_text("Past group cap.", CharProps::default());
+    grp_p.insert_object(4, InlineObject::CommentEnd { id: 2 }, &CharProps::default()).unwrap();
+    grp_p.insert_object(0, InlineObject::CommentStart { id: 2 }, &CharProps::default()).unwrap();
+    let grp_box = d.add_part(PartKind::TextBox, vec![para_block(grp_p)]);
+    let mut children = Vec::with_capacity(MAX_GROUP_CHILDREN + 1);
+    for _ in 0..MAX_GROUP_CHILDREN {
+        children.push(GroupChild {
+            x: 0.0,
+            y: 0.0,
+            link: None,
+            obj: InlineObject::Shape {
+                kind: ShapeKind::Rectangle,
+                w: 10.0,
+                h: 10.0,
+                float: Default::default(),
+                story: None,
+                fill: None,
+                stroke: None,
+                stroke_width: 0.0,
+                freeform: None,
+                effects: Default::default(),
+                extra: Default::default(),
+            },
+        });
+    }
+    children.push(GroupChild {
+        x: 0.0,
+        y: 0.0,
+        link: None,
+        obj: InlineObject::Shape {
+            kind: ShapeKind::TextBox,
+            w: 72.0,
+            h: 36.0,
+            float: Default::default(),
+            story: Some(grp_box),
+            fill: None,
+            stroke: None,
+            stroke_width: 0.0,
+            freeform: None,
+            effects: Default::default(),
+            extra: Default::default(),
+        },
+    });
+
+    let mut body_p = Paragraph::with_text("Body target.", CharProps::default());
+    let b_start = body_p.text.find("target").unwrap();
+    let b_end = b_start + "target".len();
+    body_p.insert_object(b_end, InlineObject::CommentEnd { id: 0 }, &CharProps::default()).unwrap();
+    body_p.insert_object(b_start, InlineObject::CommentStart { id: 0 }, &CharProps::default()).unwrap();
+    body_p
+        .insert_object(
+            0,
+            InlineObject::Shape {
+                kind: ShapeKind::TextBox,
+                w: 72.0,
+                h: 36.0,
+                float: Default::default(),
+                story: Some(box_id),
+                fill: None,
+                stroke: None,
+                stroke_width: 0.0,
+                freeform: None,
+                effects: Default::default(),
+                extra: Default::default(),
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+    body_p
+        .insert_object(
+            0,
+            InlineObject::Group { w: 100.0, h: 100.0, float: Default::default(), ch_w: 100.0, ch_h: 100.0, children, canvas: None },
+            &CharProps::default(),
+        )
+        .unwrap();
+    d.body = vec![para_block(body_p)];
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut doc_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+
+    for id in [0, 1, 2] {
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 1, "doc start {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1, "doc end {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "doc ref {id}");
+    }
+}
+
+#[test]
+fn regenerated_glossary_footnote_reply_keeps_its_footnote_anchor() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{Block, BuildingBlock, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = Document::new();
+    let c0 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Body parent", CharProps::default()))]);
+    let c1 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Glossary footnote reply", CharProps::default()))]);
+    d.comments.insert(0, Comment { author: "Ann".into(), part: c0, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Ben".into(), parent: Some(0), part: c1, ..Default::default() });
+
+    let mut body_p = Paragraph::with_text("Body target.", CharProps::default());
+    let b_start = body_p.text.find("target").unwrap();
+    let b_end = b_start + "target".len();
+    body_p.insert_object(b_end, InlineObject::CommentEnd { id: 0 }, &CharProps::default()).unwrap();
+    body_p.insert_object(b_start, InlineObject::CommentStart { id: 0 }, &CharProps::default()).unwrap();
+    d.body = vec![para_block(body_p)];
+
+    let mut fn_p = Paragraph::with_text("Footnote reply.", CharProps::default());
+    fn_p.insert_object(8, InlineObject::CommentEnd { id: 1 }, &CharProps::default()).unwrap();
+    fn_p.insert_object(0, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
+    let fn_id = d.add_part(PartKind::Footnote, vec![para_block(fn_p)]);
+
+    let mut g_p = Paragraph::with_text("Glossary note", CharProps::default());
+    g_p.insert_object(8, InlineObject::NoteRef { kind: NoteKind::Footnote, id: fn_id, custom: String::new() }, &CharProps::default()).unwrap();
+    d.glossary.push(BuildingBlock { name: "BB".into(), blocks: vec![para_block(g_p)], ..Default::default() });
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut doc_xml = String::new();
+    let mut fn_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+    std::io::Read::read_to_string(&mut archive.by_name("word/footnotes.xml").unwrap(), &mut fn_xml).unwrap();
+
+    assert_eq!(doc_xml.matches(r#"<w:commentRangeStart w:id="1"/>"#).count(), 0, "footnote-anchored reply must not duplicate into body");
+    assert_eq!(fn_xml.matches(r#"<w:commentRangeStart w:id="1"/>"#).count(), 1, "footnote keeps reply anchor");
+    assert_eq!(fn_xml.matches(r#"<w:commentRangeEnd w:id="1"/>"#).count(), 1);
+    assert_eq!(fn_xml.matches(r#"<w:commentReference w:id="1"/>"#).count(), 1);
+}
