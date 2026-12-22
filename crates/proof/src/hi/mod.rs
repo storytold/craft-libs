@@ -187,6 +187,13 @@ mod tests {
         let aff = "SET UTF-8\nFORBIDDENWORD F\nIGNORE x\nICONV 1\nICONV y र\n";
         let d = AffixDict::from_hunspell(aff, "2\nक\u{093C}\u{0959}ग\u{093C}र\n\u{0958}ख\u{093C}ग\u{093C}र/F\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "कx\u{093C}ख\u{093C}ग\u{093C}y"));
+        // A conversion that matches another spelling of the word as typed applies to it: ज and the
+        // nukta is the precomposed ज़, which reads as र here, so the word is ररा, listed or forbidden.
+        let aff = "SET UTF-8\nFORBIDDENWORD F\nICONV 1\nICONV \u{095B} र\n";
+        for (dic, want) in [("1\nररा\n", true), ("2\nजरा\nररा/F\n", false)] {
+            let d = AffixDict::from_hunspell(aff, dic, &[]).unwrap();
+            assert_eq!(is_correct_with(&d, "ज\u{093C}रा"), want, "{dic:?}");
+        }
         // A loan letter with two nuktas is a slip, not the spelling with or without one.
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}रा\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ज\u{093C}\u{093C}रा"));

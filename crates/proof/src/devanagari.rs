@@ -7,8 +7,14 @@ use crate::indic;
 use crate::script_checks::Script;
 
 /// Devanagari for the shared checks.
-pub(crate) const SCRIPT: Script =
-    Script { in_words: is_letter, is_letter, is_digit: is_devanagari_digit, variants: nukta_spellings, same_spelling: nukta_forms };
+pub(crate) const SCRIPT: Script = Script {
+    in_words: is_letter,
+    is_letter,
+    is_digit: is_devanagari_digit,
+    variants: nukta_spellings,
+    same_spelling: nukta_forms,
+    is_slip: doubled_loan_nukta,
+};
 
 fn is_letter(c: char) -> bool {
     indic::Script::Devanagari.is_letter(c)

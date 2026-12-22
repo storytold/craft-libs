@@ -22,6 +22,10 @@ pub(crate) struct Script {
     /// The same spelling of a word in other characters (Devanagari's precomposed nukta letters,
     /// [`crate::devanagari::nukta_forms`]): a dictionary that forbids one forbids the word.
     pub(crate) same_spelling: fn(&str) -> Vec<String>,
+    /// Is a word, as the dictionary reads it, a slip that must not be matched through the variants
+    /// of the word as typed (a Devanagari loan letter with two nuktas,
+    /// [`crate::devanagari::doubled_loan_nukta`])?
+    pub(crate) is_slip: fn(&str) -> bool,
 }
 
 /// Is `word` spelled correctly against `d`, the dictionary of a language written in `script`?
@@ -64,9 +68,11 @@ pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
 
 /// Does the dictionary forbid `w` ([`forbidden`]) or the same spelling in other characters
 /// ([`Script::same_spelling`]), as typed or without its joiners? The other characters are those of
-/// the word as the dictionary reads it, after its `ICONV` and `IGNORE`.
+/// the word as the dictionary reads it, after its `ICONV` and `IGNORE`, and those of the word as
+/// typed, which the dictionary converts itself.
 fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
-    let same = |x: &str| (script.same_spelling)(&d.normalize(x)).iter().any(|s| d.is_forbidden(s));
+    let same =
+        |x: &str| (script.same_spelling)(&d.normalize(x)).iter().any(|s| d.is_forbidden(s)) || (script.same_spelling)(x).iter().any(|s| d.forbids(s));
     forbidden(d, w) || same(w) || (w.contains(crate::indic::is_joiner) && same(&w.replace(crate::indic::is_joiner, "")))
 }
 
@@ -76,16 +82,18 @@ fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
 /// joiner or non-joiner (`પુસ્` U+200D `તક`) is tried as typed, then without its joiners, as a
 /// dictionary that ignores them (Hunspell's `IGNORE`) would: they choose how a conjunct is drawn,
 /// not how the word is spelled. The dictionary is asked for the variants of the word as it reads
-/// it, after its `ICONV` and `IGNORE`; the user dictionary, which has neither, for those of the
-/// word as typed.
+/// it, after its `ICONV` and `IGNORE`, and for those of the word as typed, which it converts
+/// itself, unless what it reads is a slip ([`Script::is_slip`]); the user dictionary, which has
+/// neither, for those of the word as typed.
 fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
     let in_user = |w: &str| crate::in_user_dictionary(&w.to_lowercase());
     let variants = variants && !forbids_spelling(script, d, w);
-    let spelled = |x: &str| {
-        d.check(x)
-            || in_user(x)
-            || (variants && ((script.variants)(&d.normalize(x)).iter().any(|v| d.check_read(v)) || (script.variants)(x).iter().any(|v| in_user(v))))
+    let by_variant = |x: &str| {
+        let read = d.normalize(x);
+        let slip = (script.is_slip)(&read);
+        (script.variants)(&read).iter().any(|v| d.check_read(v)) || (script.variants)(x).iter().any(|v| in_user(v) || (!slip && d.check(v)))
     };
+    let spelled = |x: &str| d.check(x) || in_user(x) || (variants && by_variant(x));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
 }
 
