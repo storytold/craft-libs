@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: a floating dock window at its least height shows its whole panel
+
+- The least height of a floating window in a `DockArea` counts the tab strip over the panel, as a docked group's does.
+  It used to be the panel's own minimum (`PanelSpec::limits`) alone, so the bottom of the panel, about as high as the
+  strip, was cut off. In a group of tabs the tallest minimum of its panels counts.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

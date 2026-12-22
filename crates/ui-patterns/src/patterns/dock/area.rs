@@ -3799,11 +3799,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
             // other limits, raising its width floor for content-sized panels just as the model raises each spec.
             // A fitted stepped column still takes its steps' width instead of these limits.
-            let limits = specs
+            let mut limits = specs
                 .iter()
                 .filter(|spec| spec.least_width_from_content && !spec.host_body)
                 .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
                 .limits;
+            // The least height holds the first open group as the column lays it out: its strip, under those of the
+            // minimized groups above it, and the tallest minimum of its panels. Groups below it scroll.
+            if let Some((above, group)) = window.groups().iter().enumerate().find(|(_, group)| !group.minimized) {
+                let body = group.panels.iter().map(|panel| scene.spec(panel).limits.min.y).fold(scene.sizes.least, f32::max);
+                limits.min.y = scene.sizes.strip * (above + 1) as f32 + body;
+                if let Some(max) = limits.max.as_mut() {
+                    max.y = max.y.max(limits.min.y);
+                }
+            }
             let mut group = FloatingGroup::new(spec.label.clone(), opening.rect)
                 .keys(window_keys)
                 .limits(limits)
