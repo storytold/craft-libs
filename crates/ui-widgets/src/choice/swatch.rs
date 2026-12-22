@@ -360,7 +360,8 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
 /// such as the harmony colour among its variations, and the locked, web-safe, transparent, source, global, spot and
 /// inverted marks. Global, spot and inverted wells have accessible descriptions. `stroke` shows the colour as a ring
-/// and `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
+/// and `face` replaces the fill with a host painter; both are drawn on a square or round well. `drawn` draws a well of
+/// one color in another color without changing what it reports. `shape` makes the well round, or a hexagon, a cell of a
 /// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
 /// bottom: an export's channel wells. A lone square well widens to hold a caption wider than it, as at the large text
 /// size.
@@ -400,6 +401,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// The face the well shows over its checker instead of the colour; ring, mark and mixed look unchanged.
     #[prop]
     face: Option<FacePaint>,
+    /// The color a well of one color draws in place of its own, for a host that previews how the color comes out (its
+    /// nearest printable one). A custom [`FacePaint`] takes precedence. The accessible value, color request, and host
+    /// data keep the well's own color.
+    #[prop]
+    drawn: Option<Srgba>,
     /// The shape of the well.
     #[prop]
     shape: SwatchShape,
@@ -447,6 +453,7 @@ impl Swatch<()> {
             marks: CellMarks::default(),
             stroke: false,
             face: None,
+            drawn: None,
             shape: SwatchShape::default(),
             mixed_mark: MixedMark::default(),
             picker: None,
@@ -495,6 +502,7 @@ impl<T: Value + 'static> Swatch<T> {
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
+            drawn: self.drawn,
             shape: self.shape,
             mixed_mark: self.mixed_mark,
             picker: self.picker,
@@ -873,10 +881,14 @@ impl<T: Value + 'static> Component for Swatch<T> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let drawn = match self.fill {
+            SwatchFill::Color(Mixed::Same(_)) if self.face.is_none() => self.drawn.map(|color| SwatchFill::Color(Mixed::Same(color))),
+            _ => None,
+        };
         let face = Face {
             style: cx.style,
             state: cx.state(),
-            fill: &self.fill,
+            fill: drawn.as_ref().unwrap_or(&self.fill),
             face: self.face.as_ref(),
             // An off toggle chip shows its colour as the ring.
             stroke: self.stroke || cx.value() == Some(&false),

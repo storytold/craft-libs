@@ -917,6 +917,61 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
+/// A FIFO without a writer holds up a plain open for as long as the test runs.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "haiku"
+))]
+#[test]
+fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
+    let root = temp("open-font-file");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    assert!(open_font_file(&file).is_ok());
+    assert!(open_font_file(&root).is_err());
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    assert!(open_font_file(&file).is_err());
+}
+
+#[test]
+fn a_suitcase_read_tells_a_file_that_cannot_be_read_from_one_without_fonts() {
+    let root = temp("suitcase-read");
+    let _remove = RemoveOnDrop(root.clone());
+    let (empty, plain) = (root.join("Empty"), root.join("Draft.ttf"));
+    write(&empty, Vec::new());
+    write(&plain, font(&spec("Draft Sans", "Regular", 400)));
+    assert!(read_suitcase_fonts(&empty).unwrap().is_empty());
+    assert!(read_suitcase_fonts(&plain).unwrap().is_empty(), "a font file with data is not a suitcase");
+    assert_eq!(read_suitcase_fonts(&root.join("Gone")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_face_knows_when_its_file_was_saved_again() {
+    let file = temp("file-current").join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::of_files(vec![file.clone()]);
+    let face = cat.styles("Draft Sans")[0].clone();
+    assert!(face.is_file_current());
+    write(&file, font(&spec("Draft Sans", "Extra Bold", 800)));
+    assert!(!face.is_file_current());
+    cat.rescan();
+    assert!(cat.styles("Draft Sans")[0].is_file_current());
+    std::fs::remove_file(&file).unwrap();
+    assert!(!face.is_file_current(), "a file that is gone is not current");
+
+    let added = cat.add_bytes(font(&spec("Bytes Sans", "Regular", 400)), Source::Document, &Limits::default()).unwrap();
+    assert!(added[0].is_file_current(), "a face with no file can't fall behind one");
+}
+
 /// Loading a face whose file was saved again but can't be read now uses the bytes still held, as for a removed file.
 #[cfg(unix)]
 #[test]
@@ -1555,6 +1610,24 @@ fn every_file_of_a_face_is_one_of_its_versions() {
 }
 
 #[test]
+fn faces_with_versions_lists_each_face_once_with_listed_faces_first() {
+    let root = temp("faces-with-versions");
+    let paths = ["a.ttf", "b.ttf", "c.ttf"].map(|name| root.join(name));
+    let regular = font(&spec("Test Sans", "Regular", 400));
+    write(&paths[0], regular.clone());
+    write(&paths[1], regular);
+    write(&paths[2], font(&spec("Test Sans", "Bold", 700)));
+    let cat = Catalog::of_files(paths.to_vec());
+
+    let listed = cat.faces();
+    assert_eq!(listed.len(), 2);
+    let all = cat.faces_with_versions();
+    assert!(all.starts_with(&listed));
+    assert_eq!(all.len(), paths.len());
+    assert_eq!(all.iter().map(|face| face.path.as_ref().unwrap()).collect::<HashSet<_>>(), paths.iter().collect());
+}
+
+#[test]
 fn a_background_scan_that_panics_lets_the_next_call_scan_again() {
     let root = temp("panic");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1698,6 +1771,38 @@ fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succee
     assert!(cat.is_ready());
     assert_eq!(ready_calls.load(Ordering::Relaxed), 1, "pending readiness callback fires after successful retry");
     assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
+}
+
+/// A target without threads (wasm32) can't start the scan's thread: the scan runs on the calling thread, so the catalog
+/// becomes ready, lists the faces the app added and wakes its waiters, instead of a font picker waiting for good
+/// (storytold/wordcraft#10441).
+#[test]
+fn without_threads_the_scan_runs_on_the_calling_thread() {
+    let root = temp("no_threads");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let lister: Lister = Arc::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let bundled: &'static [u8] = Box::leak(font(&spec("Bundled Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(bundled, Source::Bundled).unwrap();
+    cat.add_bytes(font(&spec("User Serif", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let woke = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&woke);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let no_threads = |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    assert!(cat.start_scan_with(no_threads).is_none(), "no thread was started");
+    assert!(cat.is_ready(), "the scan ran without a thread");
+    assert_eq!(woke.load(Ordering::Relaxed), 1, "the waiters were woken");
+    let families = cat.families();
+    assert!(["Bundled Sans", "User Serif"].iter().all(|f| families.iter().any(|g| g == f)), "the added faces are listed: {families:?}");
+    // Asked again (a picker asks every frame until it is ready), nothing scans again.
+    assert!(cat.start_scan_with(no_threads).is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "the catalog was scanned once");
 }
 
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
@@ -1846,6 +1951,18 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
 
 /// Ubuntu Regular: a real font, with every table a drawing face has.
 const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+
+#[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
 
 #[test]
 fn a_face_of_a_collection_loads_alone_from_its_own_tables() {

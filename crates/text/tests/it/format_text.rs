@@ -150,6 +150,19 @@ fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
     assert!((wider.width() - field.width()).abs() < 1.0, "a wider panel should give its extra room to the family name");
 }
 
+/// A scale field with no host-supplied presets has no preset affordance.
+#[trial]
+fn horizontal_scale_without_presets_has_no_empty_dropdown() {
+    let mut fixture = Fixture::new(|ui| {
+        let character = CharacterValues { horizontal_scale: Some(100.0), ..Default::default() };
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
+    });
+    fixture.room(egui::vec2(340.0, 600.0)).idle(5);
+    let scale = fixture.by_label("Horizontal scale").expect("scale is shown");
+    let chevron = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), scale.node.into(), craft_behavior::PartKey::new("presets"));
+    assert!(chevron.is_none(), "horizontal scale has no empty preset dropdown");
+}
+
 /// Both numeric fields must fit the sidebar, including the trailing button that opens the scale presets.
 #[trial]
 fn horizontal_scale_presets_fit_the_edit_sidebar() {
