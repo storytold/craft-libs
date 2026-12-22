@@ -12,7 +12,7 @@ use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
 use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
-use crate::display::{Shade, Text};
+use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use super::model::set_pixels;
@@ -31,7 +31,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{HexField, NumberField};
 
-use craft_behavior::{IconId, NumberCodec};
+use craft_behavior::{IconId, NumberCodec, Selection};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
@@ -44,6 +44,54 @@ craft_ui::words! {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
     }
+}
+
+// The table menu's further entries, kept apart from SaveForWebWords for the same reason.
+craft_ui::words! {
+    /// The Color Table's selection, lock, transparency, web shift and New Color entries.
+    struct TableMenuWords {
+        new_color: "saveForWeb.newColor" = "New Color";
+        select_all: "saveForWeb.selectAllColors" = "Select All Colors";
+        select_web_safe: "saveForWeb.selectWebSafe" = "Select All Web-Safe Colors";
+        select_non_web_safe: "saveForWeb.selectNonWebSafe" = "Select All Non-Web-Safe Colors";
+        deselect_all: "saveForWeb.deselectAllColors" = "Deselect All Colors";
+        lock_toggle: "saveForWeb.lockToggle" = "Lock or Unlock Selected Colors";
+        /// The lock button's label while every selected colour is locked.
+        unlock: "saveForWeb.unlock" = "Unlock Colors";
+        unlock_all: "saveForWeb.unlockAll" = "Unlock All Colors";
+        map_toggle: "saveForWeb.mapToggle" = "Map or Unmap Selected Colors as Transparent";
+        /// The transparency button's label while every selected colour is transparent.
+        unmap: "saveForWeb.unmap" = "Unmap Colors from Transparent";
+        unmap_all: "saveForWeb.unmapAll" = "Unmap All Transparent Colors";
+        shift_toggle: "saveForWeb.shiftToggle" = "Shift or Unshift Selected Colors to Web Palette";
+    }
+}
+
+/// The colours a selection entry of the table menu selects.
+#[derive(Clone, Copy)]
+enum TablePick {
+    All,
+    WebSafe,
+    NonWebSafe,
+    Nothing,
+}
+
+/// The selection of the cells of `palette` that `pick` selects; the last of them leads.
+fn picked(palette: &[[u8; 3]], pick: TablePick) -> Selection<usize> {
+    let web_safe = |color: &[u8; 3]| color.iter().all(|channel| channel % WEB_STEP == 0);
+    let cells: Vec<usize> = palette
+        .iter()
+        .enumerate()
+        .filter(|&(_, color)| match pick {
+            TablePick::All => true,
+            TablePick::WebSafe => web_safe(color),
+            TablePick::NonWebSafe => !web_safe(color),
+            TablePick::Nothing => false,
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let last = cells.last().copied();
+    Selection::new(cells, last, last)
 }
 
 /// The range of a percent slider.
@@ -453,31 +501,43 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
         // A mixed selection offers both actions. Each keeps its identity when the other appears or disappears.
         let show_shift = shifted_count.is_none_or(|count| count == 0 || count < selected.len());
         let show_unshift = shifted_count.is_none_or(|count| count > 0);
+        let any = !selected.is_empty();
+        let menu_words = Env::of(ui).words::<TableMenuWords>();
+        let locked = marks.map_or(&[][..], |marks| marks.locked.as_slice());
+        let transparent = marks.map_or(&[][..], |marks| marks.transparent.as_slice());
+        // Lock and Map toggle: a selection whose colours all carry the mark takes it off.
+        let all_locked = any && selected.iter().all(|color| locked.contains(color));
+        let all_transparent = any && selected.iter().all(|color| transparent.contains(color));
+        let (lock_label, lock_edit) = if all_locked { (&menu_words.unlock, ColorTableEdit::Unlock) } else { (&words.lock, ColorTableEdit::Lock) };
+        let (map_label, map_edit) =
+            if all_transparent { (&menu_words.unmap, ColorTableEdit::Unmap) } else { (&words.make_transparent, ColorTableEdit::Transparent) };
+        // The icon, the label, the edit, the slot of a Shift or Unshift button among the focus targets, and whether it
+        // is enabled. New Color needs no selection.
         let tools = [
-            show_shift.then_some(("web_colors", &words.web_shift, ColorTableEdit::WebShift)),
-            show_unshift.then_some(("undo", &words.unshift, ColorTableEdit::Unshift)),
-            Some(("lock", &words.lock, ColorTableEdit::Lock)),
-            Some(("grid", &words.make_transparent, ColorTableEdit::Transparent)),
-            Some(("trash", &words.delete_color, ColorTableEdit::Delete)),
+            Some(("grid", map_label, map_edit.clone(), None, any)),
+            show_shift.then_some(("web_colors", &words.web_shift, ColorTableEdit::WebShift, Some(0), any)),
+            show_unshift.then_some(("undo", &words.unshift, ColorTableEdit::Unshift, Some(1), any)),
+            Some(("lock", lock_label, lock_edit.clone(), None, any)),
+            Some(("plus", &menu_words.new_color, ColorTableEdit::New, None, true)),
+            Some(("trash", &words.delete_color, ColorTableEdit::Delete, None, any)),
         ];
+        // The colours an edit applies to: Unshift only the web-shifted ones, New and the others the selection.
+        let colors_for = |edit: &ColorTableEdit| match (edit, web_shifted) {
+            (ColorTableEdit::Unshift, Some(shifted)) => selected.iter().copied().filter(|color| shifted.contains(color)).collect(),
+            _ => selected.clone(),
+        };
         Row::new().id_salt("table-tools").show(ui, |ui, _| {
             let interactive = !crate::runtime::measure::active(ui.ctx());
             let focused_action = live.table_actions.iter().position(|id| id.is_some_and(|id| focus::is_focused(ui.ctx(), id)));
             let mut targets = [None; 2];
-            for (index, tool) in tools.iter().enumerate() {
-                let Some((icon, label, edit)) = tool else { continue };
-                let button = IconButton::new(IconId::new(icon)).label((*label).clone()).enabled(!selected.is_empty()).id_salt(*icon).show(ui);
-                if !selected.is_empty()
-                    && let Some(target) = targets.get_mut(index)
-                {
+            for tool in &tools {
+                let Some((icon, label, edit, slot, enabled)) = tool else { continue };
+                let button = IconButton::new(IconId::new(icon)).label((*label).clone()).enabled(*enabled).id_salt(*icon).show(ui);
+                if *enabled && let Some(target) = slot.and_then(|slot| targets.get_mut(slot)) {
                     *target = Some(button.response.id);
                 }
                 if clicked(&button) {
-                    let colors = match (edit, web_shifted) {
-                        (ColorTableEdit::Unshift, Some(shifted)) => selected.iter().copied().filter(|color| shifted.contains(color)).collect(),
-                        _ => selected.clone(),
-                    };
-                    asked.table.push(ColorTableEvent { edit: edit.clone(), colors });
+                    asked.table.push(ColorTableEvent { edit: edit.clone(), colors: colors_for(edit) });
                 }
             }
             let more = IconButton::new(IconId::new("more")).label(words.table_menu.clone()).id_salt("menu").show(ui);
@@ -498,34 +558,109 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
                     crate::runtime::frame::request_repaint(ui.ctx());
                 }
             }
-            let orders = [
-                (&words.order_unsorted, TableOrder::Unsorted),
-                (&words.order_hue, TableOrder::Hue),
-                (&words.order_luminance, TableOrder::Luminance),
-                (&words.order_popularity, TableOrder::Popularity),
-            ];
-            let _ = Menu::new(words.table_menu.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
-                for (label, order) in orders {
-                    if MenuItem::new(label.clone()).show(ui).ran {
-                        asked.table.push(ColorTableEvent { edit: ColorTableEdit::Sort(order), colors: Vec::new() });
-                    }
-                }
-                if MenuItem::new(words.unshift_all.clone()).show(ui).ran {
-                    asked.table.push(ColorTableEvent { edit: ColorTableEdit::UnshiftAll, colors: Vec::new() });
-                }
-                if MenuItem::new(words.delete_color.clone()).enabled(!selected.is_empty()).show(ui).ran {
-                    asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: selected.clone() });
-                }
-                if kit.table_files {
-                    let file_words = Env::of(ui).words::<TableFileWords>();
-                    for (label, edit) in [(&file_words.save_table, ColorTableEdit::Save), (&file_words.load_table, ColorTableEdit::Load)] {
-                        if MenuItem::new(label.clone()).show(ui).ran {
-                            asked.table.push(ColorTableEvent { edit, colors: Vec::new() });
-                        }
-                    }
-                }
-            });
+            // An "All" entry is on while the host's marks hold such colours. Where the host does not say (no marks, or
+            // for Unshift All no web-shift state and no shifted pair), a selection enables it.
+            let any_marked = |marked: Option<bool>| marked.unwrap_or(any);
+            let shifted_any = marks
+                .and_then(|marks| if marks.shifted.is_empty() { marks.web_shifted.as_ref().map(|shifted| !shifted.is_empty()) } else { Some(true) });
+            // Without the host's web-shift state the menu's one entry goes by the shifted pairs: it unshifts a selection
+            // of shifted colours and shifts any other.
+            let pairs = marks.map_or(&[][..], |marks| marks.shifted.as_slice());
+            let all_paired = any && selected.iter().all(|color| pairs.iter().any(|(_, to)| to == color));
+            let unshift = if web_shifted.is_some() { !show_shift } else { all_paired };
+            let shift = if unshift { ColorTableEdit::Unshift } else { ColorTableEdit::WebShift };
+            let menu = TableMenu {
+                words,
+                menu_words: &menu_words,
+                palette,
+                selected: &selected,
+                lock: lock_edit.clone(),
+                map: map_edit.clone(),
+                shift: (shift.clone(), colors_for(&shift)),
+                unlock_all: any_marked(marks.map(|marks| !marks.locked.is_empty())),
+                unmap_all: any_marked(marks.map(|marks| !marks.transparent.is_empty())),
+                unshift_all: any_marked(shifted_any),
+                order: marks.and_then(|marks| marks.order),
+                files: kit.table_files,
+            };
+            table_menu(ui, &more.response, &menu, live, asked);
         });
+    });
+}
+
+/// What the Color Table menu shows and files.
+struct TableMenu<'m> {
+    words: &'m SaveForWebWords,
+    menu_words: &'m TableMenuWords,
+    palette: &'m [[u8; 3]],
+    selected: &'m [[u8; 3]],
+    /// Lock or Unlock, by whether every selected colour is locked.
+    lock: ColorTableEdit,
+    /// Transparent or Unmap, by whether every selected colour is transparent.
+    map: ColorTableEdit,
+    /// Web Shift or Unshift and the colours it applies to.
+    shift: (ColorTableEdit, Vec<[u8; 3]>),
+    unlock_all: bool,
+    unmap_all: bool,
+    unshift_all: bool,
+    /// The order the host's table is in, which the menu marks; `None` marks no order.
+    order: Option<TableOrder>,
+    /// Load Color Table… and Save Color Table… show.
+    files: bool,
+}
+
+/// The Color Table menu that `opener` opens: New Color and Delete Color; the selection entries; lock, transparency and
+/// web shift, each with its All entry; the orders, the current one marked; Load and Save when the host has them.
+/// Entries that act on the selection are disabled without one. The selection entries change only `live.table`.
+fn table_menu(ui: &mut Ui, opener: &egui::Response, menu: &TableMenu<'_>, live: &mut Live, asked: &mut Asked) {
+    let TableMenu { words, menu_words, palette, selected, .. } = *menu;
+    let any = !selected.is_empty();
+    let _ = Menu::new(words.table_menu.clone()).opened_by(opener, Trigger::Click).show(ui, |ui, _| {
+        let mut run = |ui: &mut Ui, item: MenuItem<'_>, edit: ColorTableEdit, colors: Vec<[u8; 3]>| {
+            if item.show(ui).ran {
+                asked.table.push(ColorTableEvent { edit, colors });
+            }
+        };
+        run(ui, MenuItem::new(menu_words.new_color.clone()), ColorTableEdit::New, selected.to_vec());
+        run(ui, MenuItem::new(words.delete_color.clone()).enabled(any), ColorTableEdit::Delete, selected.to_vec());
+        Divider::horizontal().show(ui);
+        let picks = [
+            (&menu_words.select_all, true, TablePick::All),
+            (&menu_words.select_web_safe, true, TablePick::WebSafe),
+            (&menu_words.select_non_web_safe, true, TablePick::NonWebSafe),
+            (&menu_words.deselect_all, any, TablePick::Nothing),
+        ];
+        for (label, enabled, pick) in picks {
+            if MenuItem::new(label.clone()).enabled(enabled).show(ui).ran {
+                live.table = picked(palette, pick);
+            }
+        }
+        Divider::horizontal().show(ui);
+        run(ui, MenuItem::new(menu_words.lock_toggle.clone()).enabled(any), menu.lock.clone(), selected.to_vec());
+        run(ui, MenuItem::new(menu_words.unlock_all.clone()).enabled(menu.unlock_all), ColorTableEdit::UnlockAll, Vec::new());
+        Divider::horizontal().show(ui);
+        run(ui, MenuItem::new(menu_words.map_toggle.clone()).enabled(any), menu.map.clone(), selected.to_vec());
+        run(ui, MenuItem::new(menu_words.unmap_all.clone()).enabled(menu.unmap_all), ColorTableEdit::UnmapAll, Vec::new());
+        Divider::horizontal().show(ui);
+        run(ui, MenuItem::new(menu_words.shift_toggle.clone()).enabled(any), menu.shift.0.clone(), menu.shift.1.clone());
+        run(ui, MenuItem::new(words.unshift_all.clone()).enabled(menu.unshift_all), ColorTableEdit::UnshiftAll, Vec::new());
+        Divider::horizontal().show(ui);
+        let orders = [
+            (&words.order_unsorted, TableOrder::Unsorted),
+            (&words.order_hue, TableOrder::Hue),
+            (&words.order_luminance, TableOrder::Luminance),
+            (&words.order_popularity, TableOrder::Popularity),
+        ];
+        for (label, order) in orders {
+            run(ui, MenuItem::new(label.clone()).radio_mark(Some(order) == menu.order), ColorTableEdit::Sort(order), Vec::new());
+        }
+        if menu.files {
+            Divider::horizontal().show(ui);
+            let file_words = Env::of(ui).words::<TableFileWords>();
+            for (label, edit) in [(&file_words.load_table, ColorTableEdit::Load), (&file_words.save_table, ColorTableEdit::Save)] {
+                run(ui, MenuItem::new(label.clone()), edit, Vec::new());
+            }
+        }
     });
 }
 
