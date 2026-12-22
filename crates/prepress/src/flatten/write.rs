@@ -331,7 +331,7 @@ impl<'a> Painter<'a, '_> {
                 Join::Bevel => LineJoin::Bevel,
             },
             opacity: normalized(opacity),
-            dash: (!dashes.is_empty()).then(|| StrokeDash { array: dashes, offset: style.dash_offset as f32 }),
+            dash: (!dashes.is_empty()).then_some(StrokeDash { array: dashes, offset: style.dash_offset as f32 }),
         };
         with_overprint(s, overprint, |s| {
             s.push_transform(&to_transform(stroke.transform));

@@ -168,6 +168,18 @@ fn image_to_process(im: &ImageItem, process: &InkSet, cms: &dyn CmykConversion) 
     Some(ImageItem { space: ImageSpace::Cmyk, samples: samples.into(), jpeg: None, ..im.clone() })
 }
 
+/// `im` without its inks other than `only`; `None` when no ink is left.
+fn only_inks(im: ImageItem, only: &BTreeSet<InkId>) -> Option<ImageItem> {
+    let ImageSpace::Inks(ids) = &im.space else { return Some(im) };
+    let keep: Vec<usize> = ids.iter().enumerate().filter(|(_, id)| only.contains(id)).map(|(i, _)| i).collect();
+    if keep.len() == ids.len() {
+        return Some(im);
+    }
+    let kept: Vec<InkId> = keep.iter().filter_map(|&i| ids.get(i)).copied().collect();
+    let samples: Vec<u8> = im.samples.chunks_exact(ids.len()).flat_map(|px| keep.iter().filter_map(|&i| px.get(i))).copied().collect();
+    (!kept.is_empty()).then(|| ImageItem { space: ImageSpace::Inks(kept), samples: samples.into(), ..im.clone() })
+}
+
 /// The picture of `region`, made as `how` says.
 pub(super) fn make_picture(
     raster: &mut Rasterizer<'_>,
@@ -178,6 +190,7 @@ pub(super) fn make_picture(
 ) -> Result<Option<ImageItem>, WriteError> {
     let made = match raster.region_at(region, how.dpi) {
         Ok(Some(im)) if how.to_process => Some(image_to_process(&im, &all_process(&list.inks), cms).unwrap_or(im)),
+        Ok(Some(im)) if how.only.is_some() => how.only.as_ref().and_then(|only| only_inks(im, only)),
         Ok(made) => made,
         // The art names more spot inks than are separated: it is painted in process color. There
         // an overprinting spot ink replaces the process inks it converts to.
