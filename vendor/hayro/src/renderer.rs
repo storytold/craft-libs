@@ -892,6 +892,8 @@ pub(crate) struct PlateGroup {
     blend: peniko::BlendMode,
     /// The next group goes under what the plate holds.
     under: bool,
+    /// Per open group: it is isolated.
+    isolated: Vec<bool>,
 }
 
 impl PlateGroup {
@@ -900,7 +902,14 @@ impl PlateGroup {
             spot: matches!(plate.ink, hayro_interpret::color::Ink::Spot(_)),
             blend: peniko::BlendMode::default(),
             under: false,
+            isolated: Vec::new(),
         }
+    }
+
+    /// Whether paper goes under what the open group holds. A group that isn't isolated is drawn
+    /// on a layer of its own, without its backdrop: paper there would cover the backdrop's ink.
+    fn takes_paper(&self) -> bool {
+        self.isolated.last().copied().unwrap_or(true)
     }
 
     /// `mode` as it applies to the plate's ink: a spot ink takes only the separable modes that
@@ -2012,8 +2021,8 @@ impl Renderer {
             && let Some(group) = &self.plate_group
         {
             let paper = match paint {
-                Paint::Color(c) => c.paper_under(),
-                Paint::Pattern(_) => None,
+                Paint::Color(c) if group.takes_paper() => c.paper_under(),
+                _ => None,
             };
             self.ctx.set_blend_mode(if paper.is_some() { under_blend_mode() } else { group.blend });
             if let Some(paper) = paper {
@@ -2765,6 +2774,19 @@ impl<'a> Device<'a> for Renderer {
         self.image_transparency_stack
             .push(force_images_may_have_transparency);
         self.knockout.push(false);
+        // Craft patch (plate page group)
+        if let Some(group) = &mut self.plate_group {
+            group.isolated.push(false);
+        }
+    }
+
+    /// Craft patch (plate page group)
+    fn set_isolated(&mut self) {
+        if !self.erasing
+            && let Some(top) = self.plate_group.as_mut().and_then(|g| g.isolated.last_mut())
+        {
+            *top = true;
+        }
     }
 
     fn pop_clip_path(&mut self) {
@@ -2778,6 +2800,9 @@ impl<'a> Device<'a> for Renderer {
         }
         self.image_transparency_stack.pop();
         self.knockout.pop();
+        if let Some(group) = &mut self.plate_group {
+            group.isolated.pop();
+        }
         self.ctx.pop_layer();
     }
 
@@ -2987,8 +3012,8 @@ impl<'a> Device<'a> for Renderer {
             return false;
         }
         self.plate_group.as_mut().is_some_and(|g| {
-            g.under = true;
-            true
+            g.under = g.takes_paper();
+            g.under
         })
     }
 
