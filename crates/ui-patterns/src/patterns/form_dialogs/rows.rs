@@ -1076,7 +1076,8 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
-        let wants_focus = self.focus == Some(line.key);
+        // A disabled row may register a stop all the same, for the reason a dimmed option shows on keyboard focus.
+        let wants_focus = self.focus == Some(line.key) && line.enabled && Env::of(ui).enabled;
         if self.access_keys {
             // The row takes its place before the rows nested in its control (a radio option's), and focus on a nested
             // row is that row's.

@@ -1731,7 +1731,7 @@ pub struct PrintDialog<'a> {
     header: &'a [Param],
     /// Moves the focus to the row of a section or of the header with this key in this pass, as after a refusal of its
     /// value; a dialog that opens in this pass opens on that row. Give it in the passes of one frame only. A key no shown
-    /// row has leaves the focus where it is, and the initial focus of a dialog that opens.
+    /// row has, and a disabled row, leave the focus where it is, and the initial focus of a dialog that opens.
     #[prop]
     focus_field: Option<&'a str>,
     /// The values the host refuses, by row key: each row shows its reason under its control in the error tone, and the
@@ -2505,7 +2505,7 @@ impl HostedPrint {
     /// Moves the focus, in the next frame that shows the rows, to the row with the key `key` of the sections or the header:
     /// the row a refusal is about. Asked for before the dialog opens, the row takes the place of the dialog's initial focus.
     /// It is asked for once. Only a row that shows then takes the focus, so with [`PrintLayout::Sections`] the app shows the
-    /// row's section first (`set_json_field("section", ..)`); a key no shown row has does nothing.
+    /// row's section first (`set_json_field("section", ..)`); a key no shown row has, or a disabled row, does nothing.
     pub fn focus_field(&mut self, key: impl Into<String>) {
         self.focus_field = Some(AskedRow { key: key.into(), frame: None });
     }
