@@ -555,6 +555,44 @@ fn queue_metadata_stays_with_its_printer_group() {
     assert!(reply.queues[1].accepting_jobs);
 }
 
+/// A `nameWithLanguage` or `textWithLanguage` value.
+fn with_language(language: &str, text: &str) -> Vec<u8> {
+    let part = |s: &str| [&(s.len() as u16).to_be_bytes(), s.as_bytes()].concat();
+    [part(language), part(text)].concat()
+}
+
+#[trial]
+fn a_destination_named_with_a_language_is_listed_like_a_plain_name() {
+    let localized = ipp_reply(
+        0,
+        &[
+            &group(1),
+            &group(4),
+            &attr(0x36, "printer-name", &with_language("de", "Büro")),
+            &attr(0x35, "printer-info", &with_language("de", "Drucker im Büro")),
+            &group(4),
+            &printer_name("Plain"),
+        ],
+    );
+    let fake = FakeCups::on_tcp(vec![http_reply(&localized), http_reply(&localized), http_reply(&localized)]).unwrap();
+    for is_class in [false, true] {
+        let queues = super::queues_at(fake.endpoint(), is_class).unwrap();
+        let listed: Vec<_> = queues.iter().map(|q| (q.name.as_str(), q.info.as_str())).collect();
+        assert_eq!(listed, [("Büro", "Drucker im Büro"), ("Plain", "")]);
+    }
+    assert_eq!(super::default_at(fake.endpoint()).unwrap().as_deref(), Some("Büro"));
+}
+
+#[trial]
+fn a_name_with_broken_language_framing_is_a_malformed_reply() {
+    // No lengths, a language past the value, a negative length, a text past the value, a byte after the text.
+    let broken: [&[u8]; 6] = [b"", b"\0", b"\0\x09en\0\x01x", b"\xff\xff", b"\0\x02en\0\x09x", b"\0\x02en\0\x01xy"];
+    for (value, name) in broken.iter().flat_map(|v| [(v, "printer-name"), (v, "printer-info")]) {
+        let reply = ipp_reply(0, &[&group(4), &printer_name("Plain"), &group(4), &attr(0x36, name, value)]);
+        assert!(super::parse_reply(&reply).is_err(), "{name}: {value:?}");
+    }
+}
+
 #[trial]
 fn reply_identity_and_metadata_request_are_checked() {
     let request = super::discovery_request(0x4002);

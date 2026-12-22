@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: CUPS destinations named with a language
+
+- CUPS discovery reads a `printer-name` or `printer-info` sent with its language (`nameWithLanguage`,
+  `textWithLanguage`). A queue, class or default destination named that way was left out, so an app could pick another
+  one.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
