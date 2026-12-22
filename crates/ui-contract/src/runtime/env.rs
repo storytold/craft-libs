@@ -1409,15 +1409,21 @@ fn shipped_app_icon(ctx: &Context, host: Option<&Arc<Host>>) -> Option<Arc<AppIc
     })
 }
 
-#[cfg(test)]
-#[crate::testing::trial]
-fn a_rebased_env_drops_the_openers_popup_region() {
-    let ctx = Context::default();
-    let root = Env::of_root(&ctx);
-    let region = egui::Rect::from_min_size(egui::pos2(0.0, 68.0), egui::vec2(200.0, 100.0));
-    let opener = root.derive(|s| {
-        s.inherited_mut().values.set(PopupRegion(Some(region)));
-    });
-    assert_eq!(opener.get::<PopupRegion>().0, Some(region));
-    assert_eq!(opener.rebase(&root).get::<PopupRegion>().0, None);
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod trials {
+    use super::{Env, PopupRegion};
+    use crate::testing::{Frames, trial};
+
+    #[trial]
+    fn a_rebased_env_drops_the_openers_popup_region() {
+        Frames::new().frame(vec![], |ui| {
+            let root = Env::of(ui);
+            let region = egui::Rect::from_min_size(egui::pos2(0.0, 68.0), egui::vec2(200.0, 100.0));
+            let opener = root.derive(|s| {
+                s.inherited_mut().values.set(PopupRegion(Some(region)));
+            });
+            assert_eq!(opener.get::<PopupRegion>().0, Some(region));
+            assert_eq!(opener.rebase(&root).get::<PopupRegion>().0, None);
+        });
+    }
 }
