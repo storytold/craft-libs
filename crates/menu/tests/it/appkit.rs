@@ -195,7 +195,8 @@ pub(super) fn run() {
     assert_eq!(pass(&mut menu, &mut frames).1, [CommandRef::new("doc.1")], "choosing the second row brings that document forward");
 
     // View › Snap To while Snap is off: the checked entries, greyed or not, show the dash, the unchecked one nothing;
-    // with Snap on they show the check mark. The Window menu, which is rebuilt on its own, shows the dash too.
+    // with Snap on they show the check mark. The Window menu, which is rebuilt on its own, shows the dash too, on
+    // the app's own Zoom and not on the system's Zoom above it.
     let snapping = |snap: bool, documents: usize| {
         let mark = |id: &'static str, label: &'static str| if snap { Item::new(id, label).check(true) } else { Item::new(id, label).mixed() };
         let mut bar = bar(documents);
@@ -209,7 +210,7 @@ pub(super) fn run() {
                 m.children.push(Node::submenu("Snap To", entries));
             }
             if m.role == MenuRole::Window {
-                m.children.insert(0, mark("window.panels", "Panels").into());
+                m.children.insert(0, mark("window.zoomed", "Zoom").into());
             }
         }
         mac_layout(&bar, &options)
@@ -218,8 +219,16 @@ pub(super) fn run() {
         let main = main_menu();
         let snap_to = submenu(&submenu(&main, "View"), "Snap To");
         let window = submenu(&main, "Window");
-        [(&snap_to, "Guides & Rulers"), (&snap_to, "Grid"), (&snap_to, "Layers"), (&window, "Panels")]
-            .map(|(menu, title)| menu.itemAtIndex(index(menu, title)).expect("the item").state())
+        let zooms: Vec<_> = (0..window.numberOfItems())
+            .filter_map(|i| window.itemAtIndex(i))
+            .filter(|it| it.title().to_string() == "Zoom")
+            .map(|it| it.state())
+            .collect();
+        assert_eq!(zooms.len(), 2, "the system's Zoom and the app's: {:?}", titles(&window));
+        assert_eq!(zooms[0], NSControlStateValueOff, "the system's Zoom has no mark");
+        let [guides, grid, layers] =
+            ["Guides & Rulers", "Grid", "Layers"].map(|title| snap_to.itemAtIndex(index(&snap_to, title)).expect("the item").state());
+        [guides, grid, layers, zooms[1]]
     };
     let (on, off, dash) = (NSControlStateValueOn, NSControlStateValueOff, NSControlStateValueMixed);
     menu.sync_with(&3_u64, || snapping(false, 2));

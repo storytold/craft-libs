@@ -156,9 +156,10 @@ impl Item {
         self
     }
 
-    /// Make it a check item with this state.
+    /// Make it a check item with this state, not mixed.
     pub fn checked(mut self, checked: Option<bool>) -> Item {
         self.checked = checked;
+        self.mixed = false;
         self
     }
 

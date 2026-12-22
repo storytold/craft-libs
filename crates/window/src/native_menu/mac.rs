@@ -507,7 +507,11 @@ fn mark_mixed_in(entries: &mut Entries, menu: &NSMenu, nodes: &[Node]) {
                     mark_mixed_in(entries, &sub, children);
                 }
             }
-            Node::Separator | Node::Platform { .. } => {}
+            // Taken too, so an app's item with the same title after it is not mistaken for it.
+            Node::Platform { title, .. } => {
+                next(title);
+            }
+            Node::Separator => {}
         }
     }
 }
