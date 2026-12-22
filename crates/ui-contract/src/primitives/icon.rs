@@ -7,6 +7,7 @@ use crate::contract::{MemoKey, MemoProps};
 use crate::style::{DataColor, Ink, StyleColor, UiTokens, ink_color, log_once};
 use craft_behavior::IconId;
 use craft_i18n::Direction;
+use craft_theme::variant::Tone;
 use craft_theme::{IconPackId, Srgba};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Painter, Rect, Vec2, pos2, vec2};
@@ -159,17 +160,21 @@ pub struct IconSpec<'a> {
     pub color: Option<StyleColor>,
     /// Mirroring under right-to-left.
     pub mirror: Mirror,
-    /// A data-colour mark on the icon: a dot at the bottom-trailing corner (see [`badge`](Self::badge)) or a bar across
-    /// the bottom (see [`with_mark`](Self::with_mark)).
+    /// A mark on the icon: a dot at the bottom-trailing corner in a data colour (see [`badge`](Self::badge)) or in a
+    /// tone's ink (see [`status_badge`](Self::status_badge)), or a bar across the bottom (see
+    /// [`with_mark`](Self::with_mark)).
     pub badge: Option<IconMark>,
 }
 
-/// A data-colour mark on an icon.
+/// A mark on an icon, in a colour from data or in a tone's ink.
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum IconMark {
     /// A dot at the icon's bottom-trailing corner, ringed in the icon's colour.
     Dot(DataColor),
+    /// The dot of [`Dot`](Self::Dot) in the ink of a tone, read from the theme the icon is shown in: the status of
+    /// what the icon stands for (running, paused, failed).
+    Status(Tone),
     /// A bar across the bottom of the icon square, inside it; `weight` is its thickness in points, else `StrokeWidth::Thick`.
     #[non_exhaustive]
     Bar {
@@ -280,6 +285,15 @@ impl<'a> IconSpec<'a> {
     /// tone a point picker sets. The dot is a data colour (`Draw::data_fill`); the ring follows the icon's colour.
     pub fn badge(mut self, color: DataColor) -> Self {
         self.badge = Some(IconMark::Dot(color));
+        self
+    }
+
+    /// Adds a dot in the ink of `tone` at the bottom-trailing corner of an SVG or glyph icon, ringed in the icon's
+    /// colour: the status of what the icon stands for (a running machine `Tone::Good`, a paused one `Tone::Warn`). The
+    /// dot follows the theme and dims with a disabled component, as a [`badge`](Self::badge) does. Colour is not the
+    /// only signal: the component that shows the icon says the status in its text, description or accessible name.
+    pub fn status_badge(mut self, tone: Tone) -> Self {
+        self.badge = Some(IconMark::Status(tone));
         self
     }
 

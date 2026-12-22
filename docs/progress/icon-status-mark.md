@@ -1,0 +1,1 @@
+An icon can carry a status mark in a tone's ink (`IconSpec::status_badge(Tone)`, `IconMark::Status`): a dot at its bottom-trailing corner whose colour follows the theme, so an app marks a running or paused item without reading tokens itself.

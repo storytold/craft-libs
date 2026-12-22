@@ -48,3 +48,18 @@ fn icon_sizes(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         })
         .into()
 }
+
+/// An icon with a status mark in each status tone: a dot in the tone's ink at the icon's bottom-trailing corner. The
+/// label says the status too, so colour is not its only signal.
+#[story(Icon<'static>, covers = [], drive = Drive::Never, title = "Status marks")]
+fn icon_status_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 4];
+    let marks = [(Tone::Good, "Running"), (Tone::Warn, "Paused"), (Tone::Bad, "Failed"), (Tone::Info, "Updating")];
+    Grid::new(COLUMNS)
+        .show(ui, |ui, _| {
+            for (tone, status) in marks {
+                Icon::new(IconSpec::svg(IconId::new("settings")).status_badge(tone)).label(status).id_salt(status).show(ui);
+            }
+        })
+        .into()
+}
