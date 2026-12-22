@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: the preset manager's list can reorder
+
+- `PresetManager::reorder` lets the host turn on dragging the list's rows and moving the focused row with Cmd/Ctrl+]
+  or [, by `PresetReorder` rules. Each move comes out in `taken.events` as `PresetEvent::Reorder`. It stays off by
+  default.
+- `HostedPresetManager::reorder` does the same for the hosted manager, which now keeps the list's selection
+  (`HostedPresetManager::selection`): a picked preset stays selected until the kind changes or a preset is deleted, and
+  the moved presets are selected at the indices a move gives them once the app sets the names in their new order
+  (until then, and when the app does not perform the move, the selection stays as the list shows it). The list's
+  keyboard lead goes with them, so the next move shortcut moves the same preset.
+  Since the manager now holds the selection, its changes no longer come out in `HostedPresetManager::take` as
+  `PresetEvent::Selection` (a pick still comes out as `PresetEvent::Select`); read `selection` instead.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with

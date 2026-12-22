@@ -532,6 +532,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// `reorder` presets still drag, to the zone and to the host's own drop targets only.
     #[prop]
     drop_zone: Option<DropZone>,
+    /// Which set the rows are, beside the search query (`rows_revision`).
+    rows_revision: u64,
     actions: Vec<Label>,
     /// Paints the tip that shows on hover over a tile or row.
     #[prop(boxed = "Fn(&mut Ui, &K) + 'a")]
@@ -643,6 +645,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             view_lock: None,
             reorder: None,
             drop_zone: None,
+            rows_revision: 0,
             actions: Vec::new(),
             tip: None,
             after: None,
@@ -701,6 +704,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// Makes Escape in the search field go on to the enclosing scope, with the text kept, in place of clearing the field.
     pub(super) fn search_passes_escape(mut self) -> Self {
         self.search_passes_escape = true;
+        self
+    }
+
+    /// Says the rows are another set than under the last revision, though the keys may be the same (a host that keys
+    /// its presets by index, after a move): the keyboard lead then starts over from the selection's lead.
+    pub(super) fn rows_revision(mut self, revision: u64) -> Self {
+        self.rows_revision = revision;
         self
     }
 
@@ -893,10 +903,11 @@ fn full_position<K: Eq>(rows: &[PresetRow<K>], shown: &[usize], moved: &[K], to:
     }
 }
 
-/// The rows stamp of a query: another query starts the lead over.
-fn query_stamp(query: &str) -> u64 {
+/// The rows stamp of a query and the host's rows revision: another of either starts the lead over.
+fn rows_stamp(query: &str, revision: u64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     query.hash(&mut hasher);
+    revision.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1062,6 +1073,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             view_lock,
             reorder,
             drop_zone,
+            rows_revision,
             actions,
             tip: tip_painter,
             drops,
@@ -1226,6 +1238,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 min_rows,
                 reorder,
                 drop_zone,
+                rows_revision,
                 actions: &actions,
                 row_menu,
                 allow_empty_inline_rename,
@@ -1408,6 +1421,7 @@ struct ListProps<'p, 'a, K: 'static> {
     min_rows: u16,
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
+    rows_revision: u64,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
     allow_empty_inline_rename: bool,
@@ -1524,7 +1538,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         held.anchor.clone().map(BrowserKey::of),
     );
     let payload_drag = reorder.is_some() || drop_zone.is_some() || !drops.is_empty() || !payloads.is_empty() || drags;
-    let stamp = query_stamp(&query);
+    let stamp = rows_stamp(&query, props.rows_revision);
 
     let can_drag = |key: &BrowserKey| {
         let key = key.preset::<K>();
