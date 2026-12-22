@@ -342,6 +342,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Sets the bar's inset without changing the size or spacing of its controls.
+    /// A two-line transport can keep full-sized keys inside a smaller frame.
+    #[must_use]
+    pub fn pad(mut self, pad: Pad) -> Self {
+        self.props = self.props.pad(pad);
+        self
+    }
+
     /// Applies the kind's padding to `edges` only: a bar of several rows set in a container that gives it a pad of its
     /// own above and under it (a media bin's header) keeps the kind's padding at its ends alone.
     #[must_use]

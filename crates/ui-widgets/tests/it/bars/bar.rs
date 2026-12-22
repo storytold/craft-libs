@@ -13,7 +13,7 @@ use craft_ui::bars::{
 };
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::{Checkbox, Segmented};
-use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, Entry, Pad, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout::RowUnitCount;
@@ -1443,14 +1443,14 @@ fn middle_drops(width: f32) -> [Rect; 4] {
     seen.get()
 }
 
-/// The rect of the bar and of its one button, under a picture or not.
-fn bar_and_member(under_picture: bool) -> (Rect, Rect) {
+/// The bar and its button after applying the requested insets.
+fn bar_and_member(configure: impl Fn(Bar<'static>) -> Bar<'static> + 'static) -> (Rect, Rect) {
     let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         let mut member = Rect::NOTHING;
         let bar = Bar::new("Monitor controls", BarKind::Options);
-        let bar = if under_picture { bar.under_picture() } else { bar };
+        let bar = configure(bar);
         let shown = bar.show(ui, |ui, _| member = Button::new("Fit").show(ui).rect);
         out.set((shown.response.rect, member));
     });
@@ -1459,9 +1459,18 @@ fn bar_and_member(under_picture: bool) -> (Rect, Rect) {
 }
 
 #[trial]
+fn a_smaller_bar_inset_keeps_the_button_at_its_original_size() {
+    let (bar, button) = bar_and_member(|bar| bar);
+    let (slim, target) = bar_and_member(|bar| bar.pad(Pad::Chip));
+    assert!(slim.height() < bar.height());
+    assert!(target.left() - slim.left() < button.left() - bar.left());
+    assert!((target.size() - button.size()).length() < SLACK);
+}
+
+#[trial]
 fn a_bar_under_a_picture_keeps_its_side_pad_and_drops_the_pad_above_and_below() {
-    let (bar, member) = bar_and_member(false);
-    let (under, under_member) = bar_and_member(true);
+    let (bar, member) = bar_and_member(|bar| bar);
+    let (under, under_member) = bar_and_member(Bar::under_picture);
     assert!(under.height() < bar.height(), "a bar under a picture ({under:?}) is no shorter than a standard bar ({bar:?})");
     assert!(under_member.height() >= member.height() - SLACK, "its member shrank: {under_member:?} against {member:?}");
     assert!(under_member.min.y - under.min.y < member.min.y - bar.min.y, "its member stands as far below its top: {under:?} {under_member:?}");
