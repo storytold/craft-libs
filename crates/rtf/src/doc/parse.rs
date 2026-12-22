@@ -322,6 +322,9 @@ impl ParagraphStyles {
                     }
                     // Its old formatting or a text box in it may have taken the last style.
                     self.past_the_cap(p);
+                    if let Some(change) = p.fmt_change.as_deref_mut() {
+                        self.past_the_cap(&mut change.old);
+                    }
                 }
                 FBlock::Table(t) => {
                     for cell in t.rows.iter_mut().flatten() {

@@ -572,15 +572,20 @@ fn past_the_cap_on_added_styles_an_explicit_off_stays() {
 #[test]
 fn the_cap_on_added_styles_reached_inside_a_paragraph_covers_that_paragraph() {
     // Headings of two styles. The old formatting of the first, or a text box in it, takes the last
-    // style, so both have the built-in one, and neither may take the space between them.
+    // style, so both have the built-in one, and neither may take the space between them. Nor may the
+    // old formatting of the first, which comes back when the change is rejected.
     let text_box = r"{\shp{\*\shpinst{\sp{\sn shapeType}{\sv 202}}{\shptxt \pard\s4002 Boxed\par}}}";
-    for inside in [r"{\*\oldpprops \pard\s4002}", text_box] {
+    let changed = format!(r"{{\*\oldpprops \pard\s4001\contextualspace}}{text_box}");
+    for inside in [r"{\*\oldpprops \pard\s4002}", text_box, &changed] {
         let body = format!(r"\pard\s4001\contextualspace{inside}One\par\pard\s4002\outlinelevel0\contextualspace Two\par");
         let d = import_near_the_cap(1, &body);
         let [.., one, two] = doc_paras(&d)[..] else { panic!("two headings") };
         for p in [one, two] {
             assert_eq!(p.props.style.as_deref(), Some("Heading1"), "{inside}");
             assert!(!d.styles.resolve_para(&p.props).contextual_spacing, "{inside}: {}", p.text);
+        }
+        if let Some(change) = &one.props.fmt_change {
+            assert!(!d.styles.resolve_para(&change.old).contextual_spacing, "{inside}: old formatting");
         }
     }
 }
