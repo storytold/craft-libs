@@ -571,17 +571,21 @@ fn a_picture_fills_its_rectangle_with_the_gradient_resolution_alone() {
     assert_eq!(run(0.0, 72.0).1, [false]);
 }
 
-/// Between its stops a gradient that converts has the process color of the spots there.
+/// Between its stops a gradient that converts has the process color of the spots there. Nine spots
+/// of cyan make that far from a straight line.
 #[test]
 fn a_converted_gradient_is_right_between_its_stops() {
-    let inks = inks(5);
-    let color = |t: f32| InkColor::Tints(inks.iter().map(|(id, _)| (id, t)).collect());
+    let mut inks = InkSet::new();
+    let spots: Vec<InkId> = (0..9)
+        .map(|i| inks.add(Ink::Spot(Spot { name: format!("Cyan {i}"), alternate: Alternate::Cmyk([1.0, 0.0, 0.0, 0.0]), solidity: None })).unwrap())
+        .collect();
+    let color = |t: f32| InkColor::Tints(spots.iter().map(|id| (*id, t)).collect());
     let geometry =
         GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
     let shade = |stops| fill(square(10.0, 10.0, 90.0, 90.0), Paint::Gradient { stops, geometry: geometry.clone() }, false);
     let pages = [
         vec![shade(vec![(0.0, color(0.0)), (1.0, color(0.9))])],
-        vec![shade(vec![(0.0, color(0.8)), (0.5, color(0.1)), (0.5, color(0.7)), (1.0, color(0.2))])],
+        vec![shade(vec![(0.0, color(0.8)), (0.5, color(0.0)), (0.5, color(0.7)), (1.0, color(0.1))])],
     ];
     let source = drawn(&inks, &pages);
     let plain = flattened(&source, settings()).0;
@@ -590,11 +594,13 @@ fn a_converted_gradient_is_right_between_its_stops() {
     let mut worst = 0.0_f32;
     for page in 0..pages.len() {
         for (spots, got) in values(&plain, page, &inks, points).iter().zip(values(&out, page, &inks, points)) {
-            let want = converted(&spots.iter().map(|v| f32::from(*v) / 255.0).collect::<Vec<_>>());
-            worst = got.iter().zip(want).map(|(got, want)| (f32::from(*got) - want * 255.0).abs()).fold(worst, f32::max);
+            let paper: f32 = spots[4..].iter().map(|v| 1.0 - f32::from(*v) / 255.0).product();
+            worst = worst.max((f32::from(got[0]) - (1.0 - paper) * 255.0).abs());
+            assert!(got[1..].iter().all(|v| *v == 0), "{got:?}");
         }
     }
-    assert!(worst <= 4.0, "off by {worst} of 255");
+    // A step of 8 bits in each of the nine spots alone can make about this much.
+    assert!(worst <= 8.0, "off by {worst} of 255");
 }
 
 #[test]
