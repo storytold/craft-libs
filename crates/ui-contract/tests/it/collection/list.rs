@@ -94,6 +94,28 @@ fn focus_list(frames: &mut Frames, seen: &Seen, show: &mut impl FnMut(&mut Ui)) 
     frames.idle(2, &mut *show);
 }
 
+/// A host testing the exposed row can hand off a press on the bar without guessing
+/// whether the content overflowed or how wide the theme draws the bar.
+#[trial]
+fn a_shown_row_excludes_the_docked_bar_only_while_it_scrolls() {
+    for count in [6, ROWS] {
+        let mut frames = Frames::new();
+        let words = Count(count);
+        let area = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::None).docked();
+                let out = list.show_items(ui, &words, &mut |_, _| Row::new());
+                area.set(out.shown.first().map(|row| (row.rect, row.visible_rect)));
+            });
+        };
+        frames.idle(3, &mut show);
+        let (row, visible) = area.get().expect("a visible row");
+        assert!(visible.contains(row.center()));
+        assert_eq!(visible.right() < row.right(), count == ROWS);
+    }
+}
+
 /// The end of each row remains clickable until the list actually needs its vertical scroll bar.
 #[trial]
 fn the_end_of_a_row_picks_it_only_while_the_scroll_bar_is_absent() {

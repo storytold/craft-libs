@@ -204,6 +204,11 @@ impl<'a> List<'a> {
         }
     }
 
+    pub fn docked(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
     /// The arrows move a cursor of the list's own (`ItemKeys::Cursor`): its `update` takes each arrow move into `moves`.
     pub fn cursor(mut self, moves: &'a RefCell<Vec<NavMove>>) -> Self {
         self.items = self.items.item_keys(craft_ui::contract::ItemKeys::Cursor);
