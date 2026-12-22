@@ -10,17 +10,19 @@
 //!   Full Size Brush Tip, Caps Lock, Show Only Crosshair While Painting), through zoom, rotation, flip and pixel
 //!   aspect. The cursor service shows it as the window's cursor image where the window takes one.
 //! - [`TipCell`]: an aliased tip's pixel cell, a canvas control the tool shows beside the hidden pointer.
-//! - [`BrushResize`]: Photoshop's resize drag (Alt + right drag, or Control + Alt + drag): left and right set the
-//!   diameter, up and down the hardness ([`BrushLevel`]), reported as [`ResizeStep`]s.
+//! - [`BrushResize`]: Photoshop's resize drag, started by a press of the tool's [`ResizeChords`]: it moves one pair
+//!   of [`ResizeAxes`], the diameter and a level ([`BrushLevel`]) or the level and the angle, reported as
+//!   [`ResizeStep`]s.
 //! - [`TipFalloff`] and [`FalloffPreview`]: the tip's falloff and the canvas control that shows it with the brush
 //!   circle round it.
 //! - [`StrokeTrail`] and [`CoverageMask`]: the footprint of the stroke being painted, a coverage raster the tool
 //!   stamps and the control uploads by its changed rows, in a [`TrailTone`].
 //! - [`SourceMarker`]: the clone source's crosshair at a document point.
 //!
-//! A brush tool returns [`BrushCursor::cursor`] from `CanvasTool::cursor`. The app shows [`BrushResize::preview`] or
-//! [`BrushCursor::tip_cell`] at the canvas rect in the canvas body, and the tool hands
-//! [`BrushResize::readout_rows`] to `ToolContext::readout`.
+//! A brush tool returns [`BrushCursor::cursor`] from `CanvasTool::cursor` and [`ResizeChords::takes`] from
+//! `CanvasTool::takes`, and starts a resize when [`ResizeChords::axes`] names the press. The app shows
+//! [`BrushResize::preview`] or [`BrushCursor::tip_cell`] at the canvas rect in the canvas body, and the tool hands
+//! [`BrushResize::readout_rows`] to [`BrushResize::show_readout`], which places them beside the circle's centre.
 
 pub(crate) mod cursor;
 pub(crate) mod falloff;
@@ -35,7 +37,7 @@ pub(crate) mod trials;
 
 pub use cursor::{BrushCursor, BrushCursorOptions, PaintingCursor, TipCell, TipCellStyle};
 pub use falloff::{FalloffPreview, FalloffPreviewStyle, TipFalloff};
-pub use resize::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, RESIZE_TRAVEL, ResizeStep};
+pub use resize::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, RESIZE_TRAVEL, ResizeAxes, ResizeChords, ResizeStep};
 pub use source_marker::SourceMarker;
 pub use tip::{BrushTip, BrushTipOutline, TipPose, TipRings};
 pub use trail::{CoverageMask, StrokeTrail, TrailTone};

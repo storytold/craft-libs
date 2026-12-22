@@ -321,6 +321,7 @@ fn plan_view(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState, 
         (report.unmatched_without_shortcut, &w.count_without_shortcut),
         (report.unreadable.len(), &w.count_unreadable),
         (report.approximated.len(), &w.count_approximate),
+        (report.suggestions_omitted, &w.count_suggestions_omitted),
         (report.truncated, &w.count_cut),
     ] {
         if n > 0 {

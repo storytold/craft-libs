@@ -45,7 +45,12 @@
 
 #[cfg(any(feature = "dds", test))]
 pub mod dds;
+pub mod filters;
 pub mod mip;
+pub mod resample;
+mod storage;
+use storage::Backing;
+pub use storage::{ImageBacking, Statistics, StoredSamples};
 
 use std::sync::Arc;
 
@@ -163,14 +168,14 @@ pub struct Image {
     /// texture. Off for every new image.
     integer_sampling: bool,
     /// Row-major, `kind.channels()` floats per pixel.
-    data: Arc<Vec<f32>>,
+    data: Arc<Backing>,
 }
 
 /// Images are equal when their size, kind, integer-sampling flag and floats are equal. Floats
 /// compare as `f32` does, so an image holding NaN is unequal to every image, its clones included.
 impl PartialEq for Image {
     fn eq(&self, o: &Image) -> bool {
-        self.w == o.w && self.h == o.h && self.kind == o.kind && self.integer_sampling == o.integer_sampling && self.data == o.data
+        self.w == o.w && self.h == o.h && self.kind == o.kind && self.integer_sampling == o.integer_sampling && self.samples_equal(o)
     }
 }
 
@@ -248,7 +253,7 @@ impl Image {
         let (w, h, len) = bounded_size(w, h, kind, MAX_ALLOC_BYTES);
         let mut data = vec![0.0f32; len];
         fill(&mut data, w, kind.channels(), &f);
-        Image { w, h, kind, integer_sampling: false, data: Arc::new(data) }
+        Image { w, h, kind, integer_sampling: false, data: Backing::float(Arc::new(data)) }
     }
 
     /// An image checked against `limits`, with its memory reserved before any pixel is generated.
@@ -258,7 +263,7 @@ impl Image {
         data.try_reserve_exact(len).map_err(|_| ImageError::OutOfMemory(w, h))?;
         data.resize(len, 0.0);
         fill(&mut data, w, kind.channels(), &f);
-        Ok(Image { w, h, kind, integer_sampling: false, data: Arc::new(data) })
+        Ok(Image { w, h, kind, integer_sampling: false, data: Backing::float(Arc::new(data)) })
     }
 
     /// A constant image, each side clamped to `1..=MAX_SIDE`.
@@ -311,7 +316,7 @@ impl Image {
         if data.len() != expected {
             return Err(ImageError::BadDataLength { expected, found: data.len() });
         }
-        Ok(Image { w, h, kind, integer_sampling: false, data })
+        Ok(Image { w, h, kind, integer_sampling: false, data: Backing::float(data) })
     }
 
     /// This image with the integer-sampling flag set to `on`. The flag only changes
@@ -347,7 +352,7 @@ impl Image {
 
     /// The shared buffer behind [`Image::data`].
     pub fn shared_data(&self) -> &Arc<Vec<f32>> {
-        &self.data
+        self.data.floats()
     }
 
     pub fn channels(&self) -> usize {
@@ -370,16 +375,7 @@ impl Image {
     pub fn get_axes(&self, x: i64, y: i64, tiling: [bool; 2]) -> [f32; 4] {
         let (x, y) = (wrap(x, self.w, tiling[0]), wrap(y, self.h, tiling[1]));
         let i = y * self.w as usize + x;
-        match self.kind {
-            Kind::Gray => {
-                let v = self.data.get(i).copied().unwrap_or(0.0);
-                [v, v, v, 1.0]
-            }
-            Kind::Color => {
-                let s = self.data.get(i * 4..i * 4 + 4).unwrap_or(&[0.0, 0.0, 0.0, 1.0]);
-                [s[0], s[1], s[2], s[3]]
-            }
-        }
+        self.data.pixel(i, self.kind)
     }
 
     /// The gray value, or the Rec. 709 luminance of a color image.
@@ -605,7 +601,7 @@ impl Image {
 
     /// Raw float access for gray images (`None` for color).
     pub fn gray_data(&self) -> Option<&[f32]> {
-        (self.kind == Kind::Gray).then_some(self.data.as_slice())
+        (self.kind == Kind::Gray).then(|| self.data())
     }
 
     /// 8-bit sRGB-encoded RGBA for display (gray shown as is; color through the sRGB curve).
@@ -633,54 +629,49 @@ impl Image {
     }
 
     fn fill_display(&self, out: &mut [u8]) {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        let pixel = |(i, px): (usize, &mut [u8])| match self.kind {
-            Kind::Gray => {
-                let v = q(self.data.get(i).copied().unwrap_or(0.0));
-                px.copy_from_slice(&[v, v, v, 255]);
+        fn write<T: Copy + Sync>(samples: &[T], kind: Kind, out: &mut [u8], decode: impl Fn(T) -> f32 + Sync) {
+            let quantize = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let row = |(src, dst): (&[T], &mut [u8])| match kind {
+                Kind::Gray => {
+                    for (&sample, px) in src.iter().zip(dst.as_chunks_mut::<4>().0) {
+                        let g = quantize(decode(sample));
+                        *px = [g, g, g, 255];
+                    }
+                }
+                Kind::Color => {
+                    for (&rgba, px) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+                        let [r, g, b, a] = rgba.map(&decode);
+                        *px = [quantize(linear_to_srgb(r)), quantize(linear_to_srgb(g)), quantize(linear_to_srgb(b)), quantize(a)];
+                    }
+                }
+            };
+            #[cfg(feature = "parallel")]
+            {
+                // Amortize Rayon scheduling over contiguous blocks of display pixels
+                const BLOCK: usize = 1024;
+                samples.par_chunks(BLOCK * kind.channels()).zip(out.par_chunks_mut(BLOCK * 4)).for_each(row);
             }
-            Kind::Color => {
-                let s = self.data.get(i * 4..i * 4 + 4).unwrap_or(&[0.0, 0.0, 0.0, 1.0]);
-                px.copy_from_slice(&[q(linear_to_srgb(s[0])), q(linear_to_srgb(s[1])), q(linear_to_srgb(s[2])), q(s[3])]);
-            }
-        };
-        #[cfg(feature = "parallel")]
-        out.par_chunks_mut(4).enumerate().for_each(pixel);
-        #[cfg(not(feature = "parallel"))]
-        out.chunks_mut(4).enumerate().for_each(pixel);
+            #[cfg(not(feature = "parallel"))]
+            row((samples, out));
+        }
+
+        match self.stored_samples() {
+            StoredSamples::Float(v) => write(v, self.kind, out, |v| v),
+            StoredSamples::U8(v) => write(v, self.kind, out, |v| f32::from(v) / f32::from(u8::MAX)),
+            StoredSamples::U16(v) => write(v, self.kind, out, |v| f32::from(v) / f32::from(u16::MAX)),
+        }
     }
 
     /// Mean of each channel (as RGBA), e.g. for tests and auto levels. A NaN or infinite pixel
     /// makes its channel's mean non-finite.
     pub fn mean(&self) -> [f32; 4] {
-        let c = self.channels();
-        let n = f64::from(self.w) * f64::from(self.h);
-        let mut s = [0f64; 4];
-        for px in self.data.chunks(c) {
-            for (k, v) in px.iter().enumerate() {
-                s[k] += f64::from(*v);
-            }
-        }
-        if c == 1 {
-            let m = (s[0] / n) as f32;
-            return [m, m, m, 1.0];
-        }
-        s.map(|v| (v / n) as f32)
+        self.statistics().mean
     }
 
     /// Minimum and maximum over all channels (alpha excluded). NaN values are skipped; `(0, 0)`
     /// when every value is NaN.
     pub fn range(&self) -> (f32, f32) {
-        let c = self.channels();
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for px in self.data.chunks(c) {
-            for v in px.iter().take(c.min(3)) {
-                lo = lo.min(*v);
-                hi = hi.max(*v);
-            }
-        }
-        if lo > hi { (0.0, 0.0) } else { (lo, hi) }
+        self.statistics().range
     }
 }
 
