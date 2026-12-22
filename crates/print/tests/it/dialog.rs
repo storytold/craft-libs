@@ -1417,8 +1417,16 @@ fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
             let params = if enabled { vec![unit, path] } else { vec![unit.disabled(), path.disabled()] };
             let section = PrintSection::new("Placement", params);
             let section = if reporting { section.description() } else { section };
-            let fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
-            let expected = if enabled { normal } else { disabled };
+            let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+            assert_eq!(fixture.by_label("Description").is_some(), reporting, "only opting-in Print hosts show the Description area");
+            if !reporting {
+                fixture.frame(vec![pointer::moved(Pos2::ZERO)]).settle();
+                assert!(!description_paints(&fixture, normal) && !description_paints(&fixture, disabled), "no Print Description text is painted");
+            }
+            // The shared Field contract now gives a control with no tooltip of its own
+            // the field's normal tooltip as its intrinsic accessible hint. Only the
+            // reporting host replaces it with the disabled row reason.
+            let expected = if reporting && !enabled { disabled } else { normal };
             for (role, label) in [(Role::SPIN_BUTTON, "Physical amount"), (Role::COMBO_BOX, "Unit"), (Role::TEXT_INPUT, "Output folder")] {
                 let target = fixture
                     .by_role(role)
@@ -1427,15 +1435,12 @@ fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
                     .expect("the actual accessible leaf");
                 assert_eq!(fixture.tree().is_disabled_key(target.node), !enabled, "the child retains its enabled state");
                 let description = fixture.tree().description_of(target.node);
-                if reporting {
-                    let expected = if role == Role::COMBO_BOX { format!("{expected}. Inches") } else { expected.to_owned() };
-                    assert_eq!(description, Some(expected.as_str()), "{label}: enabled/disabled row help reaches its child");
-                } else {
-                    assert!(
-                        description.is_none_or(|text| !text.contains(normal) && !text.contains(disabled)),
-                        "default hosts receive no propagated row help"
-                    );
-                }
+                let expected = if role == Role::COMBO_BOX { format!("{expected}. Inches") } else { expected.to_owned() };
+                assert_eq!(
+                    description,
+                    Some(expected.as_str()),
+                    "{label}: the intrinsic Field hint is preserved without reporting, and the reporting host exposes its enabled/disabled row help"
+                );
             }
             let browse = fixture.by_role(Role::BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Browse…")).unwrap();
             assert!(fixture.tree().is_disabled_key(browse.node));

@@ -574,3 +574,52 @@ fn a_fill_width_child_of_a_scrolling_stack_leaves_the_bars_lane() {
     assert!(stack != Rect::NOTHING && button != Rect::NOTHING, "the stack showed");
     assert!(button.max.x <= stack.max.x - 4.0, "the button leaves the bar's lane: {button:?} in {stack:?}");
 }
+
+/// A display can use the same ink and fill as the canvas inside a frame, without losing space for its contents.
+#[trial]
+fn framing_a_canvas_keeps_its_fill_and_content_room() {
+    use craft_ui::style::SurfaceKind;
+    let bounds = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let out = bounds.clone();
+    let framed = Rc::new(Cell::new(false));
+    let draw_frame = framed.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = Row::new().pad(Pad::Control);
+        let row = if draw_frame.get() { row.framed_surface(SurfaceKind::Canvas) } else { row.surface(SurfaceKind::Canvas) };
+        let child = Cell::new(Rect::NOTHING);
+        let shown = row.show(ui, |ui, _| {
+            child.set(Text::new("Position").show(ui).rect);
+        });
+        if !ui.is_sizing_pass() {
+            out.set((shown.output.rect, child.get()));
+        }
+    });
+    let read = |fixture: &mut Fixture| {
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        let (body, child) = bounds.get();
+        let mut fill = None;
+        let mut border = None;
+        for shape in shapes {
+            if let egui::Shape::Rect(rect) = shape
+                && rect.rect.contains_rect(child)
+                && (rect.rect.size() - body.size()).length() < 2.0
+            {
+                if rect.fill.a() > 0 {
+                    fill = Some((rect.fill, rect.corner_radius));
+                }
+                if rect.stroke.width > 0.0 {
+                    border = Some(rect.corner_radius);
+                }
+            }
+        }
+        (body, child, fill.expect("a painted canvas"), border)
+    };
+    let plain = read(&mut fixture);
+    framed.set(true);
+    let framed = read(&mut fixture);
+    assert_eq!((plain.0, plain.1), (framed.0, framed.1));
+    assert_eq!(plain.2.0, framed.2.0);
+    assert!(plain.3.is_none());
+    assert_eq!(framed.3, Some(framed.2.1), "the frame follows the canvas corners");
+}
