@@ -646,7 +646,8 @@ impl WindowHost {
     /// The scale the pass of `viewport`'s window runs at, without the interface zoom: the one the window reports, else
     /// egui's 1. Unlike [`WindowFacts::scale`] it needs no rect, which Wayland tells no window, and never comes from the
     /// monitors. `None` before the window's first pass.
-    pub(crate) fn native_scale(&self, viewport: ViewportId) -> Option<f32> {
+    #[doc(hidden)]
+    pub fn native_scale(&self, viewport: ViewportId) -> Option<f32> {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts).map(|facts| facts.native_scale.unwrap_or(1.0))
     }
 

@@ -55,10 +55,10 @@ pub fn opens_os_windows(ctx: &Context, config: &DockConfig) -> bool {
     config.native_windows && host.opens_windows() && host.positions_reported()
 }
 
-/// The display scale the OS window `viewport` lays out at: its monitor's scale with the app's zoom, as the window
-/// reported it (`WindowHost::facts`). `None` before it reported one.
+/// The display scale the OS window `viewport` lays out at: the scale its own pass runs at with the app's zoom
+/// (`WindowHost::native_scale`), which the bands of its rules take too. `None` before its first pass.
 pub fn pixels_per_point(ctx: &Context, viewport: ViewportId) -> Option<f32> {
-    WindowHost::of(ctx).facts(viewport)?.scale.map(|scale| scale * ctx.zoom_factor())
+    WindowHost::of(ctx).native_scale(viewport).map(|scale| scale * ctx.zoom_factor())
 }
 
 /// The window a group of panels with `specs` opens: a document window when any panel is a document, else a tool

@@ -2603,24 +2603,34 @@ fn a_collapsed_native_palette_on_a_1x_monitor_beside_a_2x_main_window_fits_its_i
 /// The role, name and rect of each node of a window's tree, in a fixed order.
 type Laid = Vec<(Option<Role>, Option<String>, Rect)>;
 
-/// The size of the window and the nodes of a native palette collapsed to two icon groups set apart by a rule
-/// (`IconGroupSeparator::Rule`), with the main window on a monitor at `main` and the palette on one at `own`.
-fn ruled_strip(main: f32, own: f32) -> (Vec2, Laid) {
+/// A native palette collapsed to two icon groups set apart by a rule (`IconGroupSeparator::Rule`), settled at the place
+/// it returns, with the main window on a monitor at `main` and the palette's window reporting the scale `own`. The
+/// monitor the desktop lists is at 2x.
+fn ruled_palette(main: f32, own: Option<f32>) -> (NativeDock, Rect) {
     let column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![3], 0)]);
     let palette = Floating::new(103, column, Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size()));
-    let mut dock = NativeDock::with(Os::Mac, Arc::new(FakeSystem::new()), palette, false);
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("dense", [3840, 2160]), [0, 0], [3840, 2160], 2.0)]);
+    let mut dock = NativeDock::with(Os::Mac, system, palette, false);
     let mut root = RootEnv::new();
     root.values.set(IconGroupSeparator::Rule);
     dock.windows.root_env(root);
     dock.windows.root_info(scaled(true, MAIN_AT, main));
+    let report = |at: Rect| ViewportInfo { native_pixels_per_point: own, ..info(true, at) };
     let mut at = FLOAT_AT;
-    dock.windows.child_info(scaled(true, at, own));
+    dock.windows.child_info(report(at));
     Arc::make_mut(&mut dock.workspace).apply(Action::set_iconic(1, true), false, |_| Permissions::ALL).expect("the column collapses");
     for _ in 0..4 {
         let commands = dock.frame(vec![]).1;
         at = placed_by(&commands, at);
-        dock.windows.child_info(scaled(true, at, own));
+        dock.windows.child_info(report(at));
     }
+    (dock, at)
+}
+
+/// The size of the window of a [`ruled_palette`] and the nodes in it.
+fn ruled_strip(main: f32, own: Option<f32>) -> (Vec2, Laid) {
+    let (dock, at) = ruled_palette(main, own);
     let tree = dock.palette_tree.as_ref().expect("the palette ran a pass");
     let mut shown: Laid = tree
         .keys()
@@ -2634,10 +2644,27 @@ fn ruled_strip(main: f32, own: f32) -> (Vec2, Laid) {
 /// A native palette collapsed to icon groups set apart by a rule lays out at its own monitor's scale, whatever the main
 /// window's: on a monitor at 1x beside a main window at 2x, and at 2x beside one at 1x, its window, the rule under its
 /// title row, its icons and the rule between their groups are where they are with both windows at the palette's scale.
+/// One that reports no scale paints at 1x, whatever its monitor's, and is where it is at 1x.
 #[trial]
 fn a_collapsed_native_palette_lays_out_at_its_own_monitors_scale_beside_a_main_window_at_another() {
     for (main, own) in [(2.0, 1.0), (1.0, 2.0)] {
-        assert_eq!(ruled_strip(main, own), ruled_strip(own, own), "the palette at {own}x beside a main window at {main}x");
+        assert_eq!(ruled_strip(main, Some(own)), ruled_strip(own, Some(own)), "the palette at {own}x beside a main window at {main}x");
+    }
+    assert_eq!(ruled_strip(1.0, None), ruled_strip(1.0, Some(1.0)), "the palette reports no scale, on a monitor at 2x");
+}
+
+/// A minimized window reports its scale but not its place. The dock still sizes a collapsed palette at that scale, not
+/// at the main window's, so a minimized one is sent no other size limits.
+#[trial]
+fn a_minimized_collapsed_palette_keeps_its_size_limits_beside_a_main_window_at_another_scale() {
+    for (main, own) in [(2.0, 1.0), (1.0, 2.0)] {
+        let (mut dock, _) = ruled_palette(main, Some(own));
+        dock.windows.child_info(ViewportInfo { minimized: Some(true), native_pixels_per_point: Some(own), ..ViewportInfo::default() });
+        let limits: Vec<ViewportCommand> = (0..3)
+            .flat_map(|_| dock.frame(vec![]).1)
+            .filter(|command| matches!(command, ViewportCommand::MinInnerSize(_) | ViewportCommand::MaxInnerSize(_)))
+            .collect();
+        assert_eq!(limits, vec![], "the palette at {own}x beside a main window at {main}x");
     }
 }
 
