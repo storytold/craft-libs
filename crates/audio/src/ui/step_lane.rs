@@ -783,16 +783,27 @@ impl Component for StepLane<'_> {
                 _ => style.off,
             };
             draw.fill(&face, fill);
+            let mut well_cap = None;
             if let (Some(signed), Some(StepValue::Value(value))) = (self.bars(), value) {
                 let y = rect.bottom() - self.share_of(value) * rect.height();
                 let base = if signed { rect.center().y } else { rect.bottom() };
                 draw.fill(&PaintShape::Rect(Rect::from_two_pos(pos2(rect.left(), base), pos2(rect.right(), y)), CornerRadius::ZERO), style.on);
-                // The cap marks the value even where the bar has no height: the bottom, or the centre line.
-                let cap = if self.graph_wells { style.lit } else { style.on };
-                draw.stroke(&PaintShape::Path(vec![pos2(rect.left(), y), pos2(rect.right(), y)]), StrokeWidth::Medium, cap);
+                if self.graph_wells {
+                    well_cap = Some(y);
+                } else {
+                    draw.stroke_path(vec![pos2(rect.left(), y), pos2(rect.right(), y)], StrokeWidth::Medium, style.on);
+                }
             }
             if self.bars() == Some(true) {
                 draw.stroke(&PaintShape::Path(vec![rect.left_center(), rect.right_center()]), StrokeWidth::Thin, style.centre);
+            }
+            // A zero-height bar still has a value. Keep its cap above the centre rule and clear
+            // of the well's inside stroke, without changing the fill or the pointer's value range.
+            if let Some(y) = well_cap {
+                let margin = draw.width(StrokeWidth::Thin) + draw.width(StrokeWidth::Medium) / 2.0;
+                let inner = rect.shrink2(vec2(margin.min(rect.width() / 4.0), margin.min(rect.height() / 4.0)));
+                let y = y.max(inner.top()).min(inner.bottom());
+                draw.stroke_path(vec![pos2(inner.left(), y), pos2(inner.right(), y)], StrokeWidth::Medium, style.lit);
             }
             if !inset && !self.graph_wells && self.beats.shaded(n) {
                 draw.fill(&face, style.stripe);

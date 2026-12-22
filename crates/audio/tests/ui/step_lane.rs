@@ -263,6 +263,52 @@ fn a_bar_sweep_sets_each_crossed_bar_from_where_the_pointer_crossed_it() {
     assert_eq!(lane.steps.borrow()[3], None, "the empty step stays empty");
 }
 
+/// Even at zero height a present step needs a visible cap to distinguish it from an empty well.
+#[trial]
+fn graph_caps_clear_the_well_edges_and_cover_the_signed_centre_rule() {
+    for face in [StepFace::Bars, StepFace::SignedBars] {
+        let id = Rc::new(Cell::new(Id::NULL));
+        let owner = id.clone();
+        let mut graph = Fixture::new(move |ui| {
+            let values = [Some(0.0), Some(0.5), Some(1.0), None];
+            let out = StepLane::new("Level", StepCells::Values(&values)).face(face).graph_wells().show(ui);
+            owner.set(out.response.id);
+        });
+        graph.room(vec2(480.0, 160.0)).settle();
+        let shapes = graph.frame_shapes();
+        let well = |n| graph.part(id.get(), STEP.at(n)).unwrap().rect;
+        let top_mark = |cell: Rect| {
+            shapes.iter().rev().find_map(|shape| {
+                let egui::Shape::Path(path) = shape else { return None };
+                let [from, to] = path.points.as_slice() else { return None };
+                let line = Rect::from_two_pos(*from, *to);
+                (cell.contains(line.center()) && line.width() > line.height()).then(|| line.expand(path.stroke.width / 2.0))
+            })
+        };
+        let cap = |n| {
+            let cell = well(n);
+            let edge = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.rect == cell && r.stroke.width > 0.0 => Some(r.stroke.width),
+                    _ => None,
+                })
+                .expect("well outline");
+            let mark = top_mark(cell).expect("value cap");
+            assert!(cell.shrink(edge).contains_rect(mark), "{face:?} step {n} cap {mark:?} must clear the well outline");
+            mark
+        };
+        let (low, middle, high) = (cap(0), cap(1), cap(2));
+        assert!(low.top() > middle.bottom() && middle.top() > high.bottom());
+        if face == StepFace::SignedBars {
+            let rule = top_mark(well(3)).expect("centre rule in the empty well");
+            assert!(middle.height() > rule.height(), "the signed zero cap is visible over the rule");
+        } else {
+            assert!(top_mark(well(3)).is_none(), "an empty well has no cap");
+        }
+    }
+}
+
 /// A graph with independent sliders skips the gaps and keeps keyboard and accessibility edits on the intended bar.
 #[trial]
 fn graph_controls_skip_empty_steps_and_report_the_requested_slider() {
