@@ -4,15 +4,15 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
     PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias, WebDocument,
-    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, percent_of,
+    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, percent_of,
 };
 use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 
-use crate::display::{Shade, Text};
+use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use super::model::set_pixels;
@@ -20,16 +20,16 @@ use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample, resize_from_scale};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, Naming, PickerField, PresetError, PresetFns, PresetPicker, PresetRow, PresetSource, PresetWords,
 };
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, UnitKind, Units};
+use crate::runtime::env::{Env, Label, Message, UnitKind, Units};
 use crate::runtime::focus::{self, FocusTarget};
 
 use crate::sections::Section;
 use crate::style::TypeRole;
-use crate::text::{HexField, NumberField};
+use crate::text::{HexField, NumberField, TextField};
 
 use craft_behavior::{IconId, NumberCodec};
 use craft_theme::{Rgba, Srgba};
@@ -44,6 +44,32 @@ craft_ui::words! {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
     }
+}
+
+// Kept apart from `SaveForWebWords` for the same reason as `TableFileWords`.
+craft_ui::words! {
+    /// The menu beside Preset and the rows of Save Settings….
+    struct PresetMenuWords {
+        menu: "saveForWeb.presetMenu" = "Preset Menu";
+        save_settings: "saveForWeb.saveSettings" = "Save Settings…";
+        delete_settings: "saveForWeb.deleteSettings" = "Delete Settings";
+        repopulate: "saveForWeb.repopulateViews" = "Repopulate Views";
+        link_slices: "saveForWeb.linkSlices" = "Link Slices";
+        unlink_slices: "saveForWeb.unlinkSlices" = "Unlink Slices";
+        unlink_all_slices: "saveForWeb.unlinkAllSlices" = "Unlink All Slices";
+        edit_output: "saveForWeb.editOutputSettings" = "Edit Output Settings…";
+        settings_name: "saveForWeb.settingsName" = "Settings name";
+        save: "saveForWeb.saveSettingsSave" = "Save";
+        cancel: "saveForWeb.saveSettingsCancel" = "Cancel";
+    }
+}
+
+/// The name Save Settings… asks for.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SettingsDraft {
+    text: String,
+    /// The rows have just opened and the name field asks for the focus.
+    focus: bool,
 }
 
 /// The range of a percent slider.
@@ -136,7 +162,17 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
     let vector = matches!(document, WebDocument::Vector { .. });
     FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
         Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
-            preset_row(ui, kit, options, live, asked);
+            Row::new().id_salt("preset-line").show(ui, |ui, _| {
+                preset_row(ui, kit, options, live, asked);
+                preset_menu(ui, kit, options, live, asked);
+            });
+            // The name rows follow the entry's greying: a named preset holds these settings, so there is nothing to name.
+            if kit.presets.iter().any(|preset| preset.is_set_in(options)) {
+                live.save_settings = None;
+            }
+            if live.save_settings.is_some() {
+                save_settings_rows(ui, kit, options, live, asked);
+            }
             if kit.optimize {
                 optimize_rows(ui, kit, options, live, asked);
             }
@@ -217,6 +253,92 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Delete(key) => asked.presets.push(WebPresetEvent::Deleted(key)),
             _ => {}
         }
+    }
+}
+
+/// The menu right of the Preset row, in the reference application's order: Save Settings… (greyed while a named
+/// preset is selected), Delete Settings (for a user preset), Optimize to File Size…, Repopulate Views (greyed in a
+/// one-pane view), the slice entries and Edit Output Settings…. Nothing links slices or edits the output settings yet,
+/// so those entries stay greyed.
+fn preset_menu(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
+    let Kit { words, presets, .. } = *kit;
+    let menu_words = Env::of(ui).words::<PresetMenuWords>();
+    let held = presets.iter().find(|preset| preset.is_set_in(options));
+    // As the Preset row: a name a built-in preset has is not deleted, since the host deletes by name.
+    let user = held.filter(|held| !presets.iter().any(|preset| preset.built_in && preset.name == held.name));
+    let one_pane = matches!(live.view, WebView::Original | WebView::Optimized);
+    let button = IconButton::new(IconId::new("more")).label(menu_words.menu.clone()).id_salt("preset-menu").show(ui);
+    let _ = Menu::new(menu_words.menu.clone()).opened_by(&button, Trigger::Click).show(ui, |ui, _| {
+        if MenuItem::new(menu_words.save_settings.clone()).enabled(held.is_none()).show(ui).ran {
+            // Rows that are open keep the name typed in them and take the focus again.
+            let draft = live.save_settings.get_or_insert_with(|| SettingsDraft { text: words.new_preset_name.as_str().to_owned(), focus: false });
+            draft.focus = true;
+        }
+        if MenuItem::new(menu_words.delete_settings.clone()).enabled(user.is_some()).show(ui).ran
+            && let Some(preset) = user
+        {
+            asked.presets.push(WebPresetEvent::Deleted(preset.name.clone()));
+        }
+        Divider::horizontal().show(ui);
+        if MenuItem::new(words.optimize_open.clone()).enabled(kit.optimize && !live.optimize.open).show(ui).ran {
+            live.optimize.open();
+            asked.optimize_open = true;
+        }
+        Divider::horizontal().show(ui);
+        if MenuItem::new(menu_words.repopulate.clone()).enabled(!one_pane).show(ui).ran {
+            live.repopulate = true;
+        }
+        Divider::horizontal().show(ui);
+        for label in [&menu_words.link_slices, &menu_words.unlink_slices, &menu_words.unlink_all_slices] {
+            let _ = MenuItem::new(label.clone()).enabled(false).show(ui);
+        }
+        Divider::horizontal().show(ui);
+        let _ = MenuItem::new(menu_words.edit_output.clone()).enabled(false).show(ui);
+    });
+}
+
+/// The rows of Save Settings…: the name, focused when they open, then Save and Cancel. Save, or Enter in the field,
+/// reports the current settings as a new preset under the name; a blank name waits, and a name the list has is
+/// refused through the field, as in the Preset row's own prompt. Cancel closes the rows. In a modal dialog Escape is the
+/// dialog's Cancel, as in its other fields; where the field takes Escape itself, it closes the rows.
+fn save_settings_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
+    let env = Env::of(ui);
+    let menu_words = env.words::<PresetMenuWords>();
+    let preset_words = env.words::<PresetWords>();
+    let Some(mut draft) = live.save_settings.clone() else { return };
+    let names: Vec<&str> = kit.presets.iter().map(|preset| preset.name.as_str()).collect();
+    let check = NameCheck::new(names, |names, typed| names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken));
+    let naming = Naming::new(Some(&check), &preset_words.name_taken, &preset_words.name_invalid);
+    let (mut submitted, mut escaped) = (false, false);
+    row(ui, &menu_words.settings_name, "settings-name", |ui| {
+        let bind = Bind::given(draft.text.clone()).check_with(&naming, |naming, text| match naming.problem(text.trim()) {
+            Some(message) => Validity::Refuse(Message::new(message)),
+            None => Validity::Ok,
+        });
+        let edit = TextField::new(menu_words.settings_name.clone(), bind).id_salt("settings-name-text").select_on_focus().submits().show(ui);
+        if draft.focus {
+            draft.focus = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+        }
+        if let Some(value) = edit.value() {
+            draft.text.clone_from(value);
+        }
+        submitted |= edit.submitted;
+        escaped |= edit.escaped;
+    });
+    let name = draft.text.trim().to_owned();
+    let usable = !name.is_empty() && naming.problem(&name).is_none();
+    let (mut save, mut cancel) = (submitted && usable, escaped);
+    Row::new().id_salt("settings-buttons").show(ui, |ui, _| {
+        save |= clicked(&Button::new(menu_words.save.clone()).id_salt("settings-save").enabled(usable).show(ui));
+        cancel |= clicked(&Button::new(menu_words.cancel.clone()).id_salt("settings-cancel").show(ui));
+    });
+    if save {
+        asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
+        live.save_settings = None;
+    } else if cancel {
+        live.save_settings = None;
+    } else {
+        live.save_settings = Some(draft);
     }
 }
 
