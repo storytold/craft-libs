@@ -14,7 +14,8 @@ use std::sync::Arc;
 use craft_i18n::{I18n, Lang, Words};
 
 pub use files::{
-    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
+    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAction, PickAnswer, PickId, PickKind, PickRequest, Picked, PickedAction,
+    ScriptedFiles, WriteIntent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
@@ -324,6 +325,19 @@ mod tests {
         }
         assert!(files.written().is_empty(), "non-save picks write nothing");
         assert!(files.file(&path).is_none());
+    }
+
+    /// A scripted press reports only what a picker can: a press that names no button of the pick is refused and leaves
+    /// the pick open, so an app test cannot pass on a press no user could make.
+    #[test]
+    fn a_scripted_press_names_one_of_the_picks_actions() {
+        let files = ScriptedFiles::held();
+        let id = files.pick(PickRequest::save("document").action(PickAction::new("Save a Copy")));
+        assert_eq!(files.press_action(PickedAction::new(1, "art", None)), None, "the pick has one action");
+        assert_eq!((files.open(), files.take_answer(id)), (1, None), "the pick is still open");
+        assert_eq!(files.press_action(PickedAction::new(0, "art", None)), Some(id));
+        assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
+        assert_eq!(files.take_action(id).map(|pressed| pressed.index), Some(0));
     }
 
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every

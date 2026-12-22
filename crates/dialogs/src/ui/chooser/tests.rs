@@ -5,11 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use craft_browse::places::{FakeDirectories, FolderCache, StandardFolder};
-use craft_host::{Files as _, ManualJobs, PickRequest, Picked, Wake};
+use craft_host::{Files as _, ManualJobs, PickAction, PickRequest, Picked, PickedAction, Wake};
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::{Fixture, trial};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
@@ -44,15 +44,24 @@ struct Chooser {
     fake: Arc<FakeDirectories>,
     fixture: Fixture,
     twice: Rc<Cell<bool>>,
+    /// Where the chooser puts a press of one of the request's actions.
+    pressed: Arc<Mutex<Option<PickedAction>>>,
 }
 
 impl Chooser {
     fn open(request: PickRequest) -> Self {
-        let fake = Arc::new(tree());
+        Self::open_over(tree(), request)
+    }
+
+    /// A chooser for `request` over the folders of `tree`.
+    fn open_over(tree: FakeDirectories, request: PickRequest) -> Self {
+        let fake = Arc::new(tree);
         let jobs = Arc::new(ManualJobs::new());
         let cache = FolderCache::new(fake.clone(), jobs.clone(), Wake::none());
         let host = Rc::new(RefCell::new(DialogHost::new()));
-        host.borrow_mut().open(FileChooser::new(request, None, cache));
+        let chooser = FileChooser::new(request, None, cache);
+        let pressed = chooser.pressed_slot();
+        host.borrow_mut().open(chooser);
         let twice = Rc::new(Cell::new(false));
         let (shown, rerun) = (host.clone(), twice.clone());
         let mut fixture = Fixture::new(move |ui| {
@@ -63,7 +72,7 @@ impl Chooser {
             }
         });
         fixture.idle(10);
-        let chooser = Chooser { host, fake, fixture, twice };
+        let chooser = Chooser { host, fake, fixture, twice, pressed };
         assert_eq!(chooser.field("listed"), Value::Bool(true), "the folder is listed");
         chooser
     }
@@ -202,6 +211,102 @@ fn a_missing_name_on_open_is_refused_and_said() {
     assert!(missing.fixture.by_label(&not_found).is_some(), "the chooser says what was not found");
 }
 
+// photocraft#26064: a request's own button shows beside OK and Cancel, with the request's note; a press ends the chooser
+// as a Cancel and leaves which button it was, with the name and type the chooser held.
+#[trial]
+fn an_action_button_ends_the_chooser_with_its_name_and_type() {
+    let note = "Other file types are in Save a Copy.";
+    let request = PickRequest::save("document")
+        .directory("/d")
+        .file_name("saveas-test.psb")
+        .filter("Large Document Format", &["psb"])
+        .filter("Document", &["docx"])
+        .action(PickAction::new("Save a Copy…"))
+        .info(note);
+    let mut save = Chooser::open(request);
+    assert!(save.fixture.by_label(note).is_some(), "the request's note is shown");
+    save.click("Save a Copy…");
+    assert_eq!(save.answer(), Some(DialogResult::Cancel), "the press ends the chooser without a file");
+    let pressed = save.pressed.lock().unwrap().take();
+    assert_eq!(pressed, Some(PickedAction::new(0, "saveas-test.psb", Some(0))), "the press carries the held name and type");
+}
+
+#[trial]
+fn ok_and_cancel_leave_no_action_press() {
+    let request = PickRequest::save("document").directory("/d").file_name("letter").action(PickAction::new("Save a Copy…"));
+    let mut save = Chooser::open(request);
+    save.click("Save");
+    assert_eq!(save.answer(), saved("/d/letter"), "OK still answers the typed name");
+    assert_eq!(save.pressed.lock().unwrap().take(), None, "OK is no action press");
+    let request = PickRequest::save("document").directory("/d").file_name("letter").action(PickAction::new("Save a Copy…"));
+    let mut cancelled = Chooser::open(request);
+    cancelled.click("Cancel");
+    assert_eq!(cancelled.answer(), Some(DialogResult::Cancel), "Cancel answers no file");
+    assert_eq!(cancelled.pressed.lock().unwrap().take(), None, "Cancel is no action press");
+}
+
+// A Save starts on the type its suggested name belongs to, as the system's dialogs do: started on the first type, an
+// untouched Save of `art.docx` would answer the first type and the service would rename it to `art.psb`.
+#[trial]
+fn a_save_starts_on_the_type_of_its_suggested_name() {
+    let request = PickRequest::save("document")
+        .directory("/d")
+        .file_name("art.docx")
+        .filter("Large Document Format", &["psb"])
+        .filter("Document", &["docx"])
+        .info("Other file types are in Save a Copy.");
+    let mut save = Chooser::open(request);
+    save.click("Save");
+    let answer = Some(DialogResult::Ok(Answer::Saved { path: Path::new("/d/art.docx").to_path_buf(), filter: Some(1) }));
+    assert_eq!(save.answer(), answer, "the answer names the type that lists the name's extension");
+}
+
+// A file the picked type leaves out of the list is still a file: saved over without the question, a Save that names
+// it would replace it unasked, which the system's dialog such a request went to before never does.
+#[trial]
+fn a_file_of_another_type_is_replaced_only_after_the_question() {
+    let tree = FakeDirectories::new().file("/d/art.docx").file("/d/notes.txt");
+    let request = PickRequest::save("document").directory("/d").filter("Document", &["docx"]).filter("Text", &["txt"]).info("Two types.");
+    let mut save = Chooser::open_over(tree, request);
+    assert!(save.fixture.by_label("notes.txt").is_none(), "a file of another type is left out");
+    save.type_name("notes.txt");
+    save.click("Save");
+    assert_eq!(save.answer(), None, "the chooser asks before replacing a file it does not show");
+    save.click("Replace");
+    let answer = Some(DialogResult::Ok(Answer::Saved { path: Path::new("/d/notes.txt").to_path_buf(), filter: Some(0) }));
+    assert_eq!(save.answer(), answer);
+}
+
+// The listing leaves out hidden files (and, where letter case does not tell names apart, lists another spelling): a
+// Save that names a file on the disk the listing does not have still replaces it, so it asks first.
+#[trial]
+fn a_file_the_listing_leaves_out_is_replaced_only_after_the_question() {
+    let dir = craft_testkit::TempDir::new("craft-dialogs-chooser-unlisted").unwrap();
+    let target = dir.path().join(".notes");
+    std::fs::write(&target, b"kept").unwrap();
+    let tree = FakeDirectories::new().folder(dir.path());
+    let request = PickRequest::save("document").directory(dir.path()).info("One note.");
+    let mut save = Chooser::open_over(tree, request);
+    save.type_name(".notes");
+    save.click("Save");
+    assert_eq!(save.answer(), None, "the chooser asks before replacing a file the listing leaves out");
+    save.click("Replace");
+    assert_eq!(save.answer(), Some(DialogResult::Ok(Answer::Saved { path: target, filter: None })));
+}
+
+// A type with a compound extension lists its files, and only those: matched on the part after the last dot alone,
+// `backup.tar.gz` would be left out and could not be opened.
+#[trial]
+fn a_compound_extension_lists_and_opens_its_files() {
+    let tree = FakeDirectories::new().file("/d/backup.tar.gz").file("/d/notes.gz");
+    let request = PickRequest::open("import").directory("/d").filter("Archives", &["tar.gz"]).info("Archives only.");
+    let mut open = Chooser::open_over(tree, request);
+    assert!(open.fixture.by_label("notes.gz").is_none(), "a file of another type is left out");
+    open.click("backup.tar.gz");
+    open.click("Open");
+    assert_eq!(open.answer(), picked("/d/backup.tar.gz"));
+}
+
 /// No window: `pump_with(.., None::<&NoWindow>)`.
 struct NoWindow;
 
@@ -285,6 +390,33 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     assert_eq!(service.take_answer(id), Some(Picked::Cancelled));
     assert!(!host.borrow().is_open::<FileChooser>(), "the chooser closed");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// photocraft#26064: a request with its own buttons is shown in the chooser even when the native panels could show, since
+// they cannot show the buttons; a press answers Cancelled and `take_action` tells which button, once.
+#[trial]
+fn a_request_with_actions_opens_the_chooser_and_reports_the_press() {
+    let (service, panels) = FileService::scripted(Wake::none(), []);
+    let panels = Rc::new(RefCell::new(panels));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let (pumped, shown) = (panels.clone(), host.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        pumped.borrow_mut().pump_with(&mut shown.borrow_mut(), NONE);
+        shown.borrow_mut().run(ui);
+    });
+    let request = PickRequest::save("document").file_name("saveas-test.psb").action(PickAction::new("Save a Copy…"));
+    let id = service.pick(request);
+    fixture.idle(4);
+    assert!(host.borrow().is_open::<FileChooser>(), "the chooser shows the request, not a native panel");
+    assert_eq!(service.take_answer(id), None, "nothing is answered yet");
+    let button = fixture.by_label("Save a Copy…").expect("the request's button is shown");
+    fixture.click(&button);
+    fixture.idle(6);
+    assert_eq!(service.take_answer(id), Some(Picked::Cancelled), "the press ends the pick without a file");
+    let pressed = service.take_action(id).expect("the press is reported");
+    assert_eq!((pressed.index, pressed.file_name.as_str()), (0, "saveas-test.psb"));
+    assert_eq!(service.take_action(id), None, "the press is reported once");
+    assert!(!host.borrow().is_open::<FileChooser>(), "the chooser closed");
 }
 
 #[trial]
