@@ -236,11 +236,22 @@ pub struct Item {
     /// (in-window bar only; the native menu ignores it, as it ignores `tint`).
     // PLAN: mn.M6 gives `Option<FacePaint>`, but the row's cell (mn.M14) needs the aspect too; the sheet follows q182.
     pub sample: Option<(ThumbAspect, FacePaint)>,
+    /// The model's label while [`apply_state`](crate::apply_state) shows a command state's title in `label`; restored
+    /// when the title goes away.
+    pub base_label: Option<String>,
     /// A colour mark shown in the row's mark column by the in-window bar; the native macOS menu
     /// ignores it. Unlike [`Item::tint`] it does not shade the row's background.
     pub swatch: Option<Srgba>,
     /// The automation key of the row in the in-window bar; native menus ignore it.
     pub key: Option<String>,
+    /// A muted second line under the label (a recent file that is gone: "Missing"). The in-window bar shows it and
+    /// reports it as the row's accessible description while the row shows no tooltip; the native macOS menu ignores it.
+    pub detail: Option<String>,
+    /// Choosing the row in the in-window bar leaves the menus open, for a row that changes what the open menu shows
+    /// (Show All Menu Items). Focus stays in the menu, so the command does not reach the control that had focus before
+    /// the menu opened: keep it for commands that don't act on the focused control (not Copy or Paste). The native
+    /// macOS menu ignores it: AppKit closes the menu on every choice.
+    pub keep_open: bool,
 }
 
 /// A plain item, or one with a checked state.
@@ -293,6 +304,9 @@ pub enum ItemRole {
     Appearance,
     /// The app's language chooser, a submenu.
     Language,
+    /// The row ending a menu that has rows the user hid, which shows them again
+    /// ([`crate::Customization::apply_showing`]): it stays last in its menu.
+    ShowAllMenuItems,
 }
 
 /// The items AppKit provides.
@@ -414,9 +428,24 @@ impl Item {
             disabled_reason: None,
             alternate: None,
             sample: None,
+            base_label: None,
             swatch: None,
             key: None,
+            detail: None,
+            keep_open: false,
         }
+    }
+
+    /// Show `text` as a muted line under the label in the in-window bar ([`Item::detail`](Item#structfield.detail)).
+    pub fn detail(mut self, text: impl Into<String>) -> Item {
+        self.detail = Some(text.into());
+        self
+    }
+
+    /// Leave the in-window menus open when the row is chosen ([`Item::keep_open`](Item#structfield.keep_open)).
+    pub fn keep_open(mut self, keep_open: bool) -> Item {
+        self.keep_open = keep_open;
+        self
     }
 
     /// Mark the row with `color` in the in-window bar's mark column.

@@ -1,9 +1,9 @@
 //! `Badge`: a small label in a tone, soft or solid, and the count form.
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
-use crate::primitives::{TextRun, Wrap};
+use crate::primitives::{PaintShape, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Flow, Insets, Metrics, Sense};
 use craft_theme::{
     Variant,
@@ -82,12 +82,15 @@ pub struct Badge {
     #[style_key]
     #[prop]
     shape: BadgeShape,
+    /// A colour from the item the badge identifies. The label uses contrasting ink on this fill.
+    #[prop]
+    tint: Option<DataColor>,
 }
 
 impl Badge {
     /// A neutral, soft badge showing `label`, which is also its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
-        Badge { common: Common::new(), muted: false, end_mark: false, shape: BadgeShape::Pill }.label(label)
+        Badge { common: Common::new(), muted: false, end_mark: false, shape: BadgeShape::Pill, tint: None }.label(label)
     }
 
     /// A count: `99+` above `MAX_COUNT`.
@@ -146,7 +149,14 @@ impl Component for Badge {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let draw = ui.draw();
         let text = if self.muted { &cx.style.muted } else { &cx.style.text };
-        let run = TextRun::new(cx.resolved.label).role(text.role).color(cx.resolve(&text.color)).wrap(Wrap::Elide);
+        // The item's colour is project data. Keep it out of the theme's variant and style cache.
+        let ink = if let Some(tint) = self.tint {
+            draw.data_fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), tint);
+            ui.with_style(cx.resolved.variant, |style| style.ink_on(tint))
+        } else {
+            cx.resolve(&text.color)
+        };
+        let run = TextRun::new(cx.resolved.label).role(text.role).color(ink).wrap(Wrap::Elide);
         let content = cx.content_rect;
         let room = self.mark_room(cx.style, content.height());
         let (label, _) = Flow::new(content, cx.flow.is_rtl()).take_start((content.width() - room).max(0.0));

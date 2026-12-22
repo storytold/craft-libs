@@ -227,26 +227,35 @@ impl ParametricShape {
     /// speech bubble's at the top left corner) and running clockwise; a ring's hole runs the
     /// other way. `None` when a number is out of range ([`Self::check`]).
     pub fn path(&self) -> Option<PathData> {
+        self.path_with_open_slice(false)
+    }
+
+    /// The outline on the page, optionally omitting a slice's radial edges. In open mode, a
+    /// sliced ring has two open arcs with opposite directions and no radial joins. Whole shapes
+    /// and kinds that do not slice keep their usual closed contours.
+    /// `None` when a number is out of range ([`Self::check`]) or a cut misses the outline.
+    pub fn path_with_open_slice(&self, open: bool) -> Option<PathData> {
         self.check().ok()?;
         let (rx, ry) = (self.width / 2.0, self.height / 2.0);
         let at = |x: f64, y: f64| Point::new(x * rx, y * ry);
-        let polygon = |pts: Vec<Point>| vec![SubPath::polyline(&pts, true)];
+        let polygon = |pts: &[Point]| vec![SubPath::polyline(pts, true)];
         let (a, b) = (self.a, self.b);
-        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> Vec<Point> {
-            (0..n)
+        let around = |n: usize, turn: f64, radius_at: &dyn Fn(usize) -> f64| -> SubPath {
+            let anchors = (0..n)
                 .map(|i| {
                     let (s, c) = (i as f64 * turn).sin_cos();
                     let r = radius_at(i);
-                    at(r * s, -r * c)
+                    Anchor::corner(at(r * s, -r * c))
                 })
-                .collect()
+                .collect();
+            SubPath::new(anchors, true)
         };
         let n = self.count as usize;
         let subpaths = match self.kind {
-            ShapeKind::Rectangle => polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
+            ShapeKind::Rectangle => polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]),
             ShapeKind::Ellipse => vec![ellipse(rx, ry)],
-            ShapeKind::Polygon => polygon(around(n, TAU / n as f64, &|_| 1.0)),
-            ShapeKind::Star => polygon(around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })),
+            ShapeKind::Polygon => vec![around(n, TAU / n as f64, &|_| 1.0)],
+            ShapeKind::Star => vec![around(2 * n, PI / n as f64, &|i| if i % 2 == 0 { 1.0 } else { a })],
             ShapeKind::Ring => {
                 let mut hole = ellipse(rx * a, ry * a);
                 hole.reverse();
@@ -255,13 +264,13 @@ impl ParametricShape {
             ShapeKind::Arrow => {
                 // The head from the top down to `yb`, the shaft below it.
                 let (yb, sw) = (-1.0 + 2.0 * a, b);
-                polygon(vec![at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
+                polygon(&[at(0.0, -1.0), at(1.0, yb), at(sw, yb), at(sw, 1.0), at(-sw, 1.0), at(-sw, yb), at(-1.0, yb)])
             }
             ShapeKind::Cross => {
                 // The bar across, `a` of the way from the middle to an end of the upright.
                 let (t, y0) = (b, a * (1.0 - b));
                 let (top, bottom) = (y0 - t, y0 + t);
-                polygon(vec![
+                polygon(&[
                     at(-t, -1.0),
                     at(t, -1.0),
                     at(t, top),
@@ -281,20 +290,20 @@ impl ParametricShape {
                 // Each tooth's flanks and tip, centred on its angle; straight roots between them.
                 let step = TAU / n as f64;
                 let root = 1.0 - a;
-                let mut pts = Vec::with_capacity(4 * n);
+                let mut anchors = Vec::with_capacity(4 * n);
                 for i in 0..n {
                     for (f, r) in [(-0.3, root), (-0.15, 1.0), (0.15, 1.0), (0.3, root)] {
                         let (s, c) = ((i as f64 + f) * step).sin_cos();
-                        pts.push(at(r * s, -r * c));
+                        anchors.push(Anchor::corner(at(r * s, -r * c)));
                     }
                 }
-                polygon(pts)
+                vec![SubPath::new(anchors, true)]
             }
             ShapeKind::Bubble => {
                 // The body above `by`, the tail's base on its bottom edge, its tip on the bottom.
                 let by = 1.0 - 2.0 * a;
                 let (mid, half) = (b * 0.5, 0.3);
-                polygon(vec![at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
+                polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, by), at(mid + half, by), at(b, 1.0), at(mid - half, by), at(-1.0, by)])
             }
         };
         let mut path = PathData::new(subpaths);
@@ -302,7 +311,7 @@ impl ParametricShape {
             path = cut_corners(&path, &vec![self.radius; path.anchor_count()], &[]).0;
         }
         if self.sliced() {
-            path = slice(&path, rx, ry, self.slice_start, self.slice_end)?;
+            path = slice(&path, rx, ry, self.slice_start, self.slice_end, open)?;
         }
         path.transform(self.frame());
         Some(path)
@@ -313,13 +322,26 @@ impl ParametricShape {
     /// otherwise unedited: the new centre, size, rotation and corner radius. `None` when its
     /// anchors were edited, or it was skewed or mirrored.
     pub fn recover(&self, path: &PathData) -> Option<Self> {
-        let drawn = self.path()?;
-        let pts = |p: &PathData| p.anchors().map(|(_, _, a)| a.p).collect::<Vec<_>>();
-        let (from, to) = (pts(&drawn), pts(path));
-        if from.len() != to.len() || drawn.subpaths.len() != path.subpaths.len() {
+        self.recover_with_open_slice(path, false)
+    }
+
+    /// Recover a transformed outline generated with the same `open` flag passed to
+    /// [`Self::path_with_open_slice`]. An open slice can use its curve handles to recover a
+    /// transform when its anchors alone lie on a line. A straight open perimeter cannot determine
+    /// the full transform and returns `None`.
+    pub fn recover_with_open_slice(&self, path: &PathData, open: bool) -> Option<Self> {
+        let drawn = self.path_with_open_slice(open)?;
+        if drawn.anchor_count() != path.anchor_count() || drawn.subpaths.len() != path.subpaths.len() {
             return None;
         }
-        let m = fit_affine(&from, &to)? * self.frame();
+        self.transformed_with_open_slice(path, fit_affine(&drawn, path, open && self.sliced())?, open)
+    }
+
+    /// Apply a known object transform, checking that the shape can represent it and that
+    /// the result matches the transformed outline. Also works for straight open slices,
+    /// which do not carry enough geometry to recover an unknown transform.
+    pub fn transformed_with_open_slice(&self, path: &PathData, transform: Affine, open: bool) -> Option<Self> {
+        let m = transform * self.frame();
         let [m0, m1, m2, m3, ..] = m.as_coeffs();
         let (x, y) = (Vec2::new(m0, m1), Vec2::new(m2, m3));
         let (sx, sy) = (x.hypot(), y.hypot());
@@ -336,7 +358,7 @@ impl ParametricShape {
             ..*self
         };
         out.check().ok()?;
-        same(&out.path()?, path).then_some(out)
+        same(&out.path_with_open_slice(open)?, path).then_some(out)
     }
 }
 
@@ -463,8 +485,9 @@ fn point_at(sp: &SubPath, at: Spot) -> Point {
 /// `end` degrees clockwise from the top, measured as if `rx` and `ry` were equal: one contour
 /// runs from the center out along the start, round to the end and back to the center; a contour
 /// with a hole (a ring) runs round the outside from the start to the end, then back along the
-/// hole. `None` when a cut misses the outline.
-fn slice(path: &PathData, rx: f64, ry: f64, start: f64, end: f64) -> Option<PathData> {
+/// hole. With `open`, keep only the stretches along the outer and inner contours. `None` when
+/// a cut misses the outline.
+fn slice(path: &PathData, rx: f64, ry: f64, start: f64, end: f64, open: bool) -> Option<PathData> {
     let dir = |deg: f64| {
         let (s, c) = deg.to_radians().sin_cos();
         Vec2::new(s * rx, -c * ry)
@@ -472,43 +495,52 @@ fn slice(path: &PathData, rx: f64, ry: f64, start: f64, end: f64) -> Option<Path
     let far = path.anchors().flat_map(|(_, _, a)| [a.p, a.h_in, a.h_out]).fold(0.0, |m: f64, p| m.max(p.to_vec2().hypot()));
     let reach = 2.0 * far + 1.0;
     let (d0, d1) = (dir(start), dir(end));
-    let mut anchors = vec![];
-    match path.subpaths.as_slice() {
-        [outer] => {
-            let (a, b) = (crossing(outer, d0, reach)?, crossing(outer, d1, reach)?);
-            anchors.push(Anchor::corner(Point::ZERO));
-            anchors.push(Anchor::corner(point_at(outer, a)));
-            walk(outer, a, b, &mut anchors);
-        }
-        [outer, hole] => {
-            let (a, b) = (crossing(outer, d0, reach)?, crossing(outer, d1, reach)?);
-            let (ha, hb) = (crossing(hole, d0, reach)?, crossing(hole, d1, reach)?);
-            anchors.push(Anchor::corner(point_at(outer, a)));
-            walk(outer, a, b, &mut anchors);
-            if let Some(last) = anchors.last_mut() {
-                last.kind = AnchorKind::Corner;
-            }
-            anchors.push(Anchor::corner(point_at(hole, hb)));
-            walk(hole, hb, ha, &mut anchors);
-        }
+    let (outer, hole) = match path.subpaths.as_slice() {
+        [outer] => (outer, None),
+        [outer, hole] => (outer, Some(hole)),
         _ => return None,
+    };
+
+    let (a, b) = (crossing(outer, d0, reach)?, crossing(outer, d1, reach)?);
+    let mut anchors = Vec::new();
+    if !open && hole.is_none() {
+        anchors.push(Anchor::corner(Point::ZERO));
     }
-    // Where the cut meets the outline the corners are sharp.
+    append_slice_edge(outer, a, b, &mut anchors);
+    if let Some(hole) = hole {
+        let (ha, hb) = (crossing(hole, d0, reach)?, crossing(hole, d1, reach)?);
+        if open {
+            let mut inner = Vec::new();
+            append_slice_edge(hole, hb, ha, &mut inner);
+            return Some(PathData::new(vec![SubPath::new(anchors, false), SubPath::new(inner, false)]));
+        }
+        append_slice_edge(hole, hb, ha, &mut anchors);
+    }
+    Some(PathData::single(SubPath::new(anchors, !open)))
+}
+
+/// Append the exposed perimeter with sharp ends and preserve its active Bézier handles.
+fn append_slice_edge(sp: &SubPath, from: Spot, to: Spot, anchors: &mut Vec<Anchor>) {
+    anchors.push(Anchor::corner(point_at(sp, from)));
+    walk(sp, from, to, anchors);
     if let Some(last) = anchors.last_mut() {
         last.kind = AnchorKind::Corner;
     }
-    Some(PathData::single(SubPath::new(anchors, true)))
 }
 
 /// The affine map taking each of `from` to the point of `to` at its index, worked out from
 /// three of them far apart; `None` when they all lie on a line.
-fn fit_affine(from: &[Point], to: &[Point]) -> Option<Affine> {
-    let (&p0, &q0) = (from.first()?, to.first()?);
-    let far = (0..from.len()).max_by(|&i, &j| dist(from, i, p0).total_cmp(&dist(from, j, p0)))?;
-    let p1 = *from.get(far)?;
-    let wide = |i: usize| from.get(i).map_or(0.0, |p| (p1 - p0).cross(*p - p0).abs());
-    let third = (0..from.len()).max_by(|&i, &j| wide(i).total_cmp(&wide(j)))?;
-    let (p2, q1, q2) = (*from.get(third)?, *to.get(far)?, *to.get(third)?);
+fn fit_affine(from: &PathData, to: &PathData, use_handles: bool) -> Option<Affine> {
+    let pairs = || {
+        from.anchors().zip(to.anchors()).flat_map(|((_, _, p), (_, _, q))| {
+            let pairs = [(p.p, q.p), (p.h_in, q.h_in), (p.h_out, q.h_out)];
+            pairs.into_iter().take(if use_handles { 3 } else { 1 })
+        })
+    };
+    let (p0, q0) = pairs().next()?;
+    let ((p1, q1), _) = pairs().map(|pair| (pair, pair.0.distance(p0))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let span = p1 - p0;
+    let ((p2, q2), _) = pairs().map(|pair| (pair, span.cross(pair.0 - p0).abs())).max_by(|a, b| a.1.total_cmp(&b.1))?;
     let basis = |o: Point, u: Vec2, v: Vec2| Affine::new([u.x, u.y, v.x, v.y, o.x, o.y]);
     let g = basis(p0, p1 - p0, p2 - p0);
     let det = g.determinant();
@@ -517,10 +549,6 @@ fn fit_affine(from: &[Point], to: &[Point]) -> Option<Affine> {
         return None;
     }
     Some(basis(q0, q1 - q0, q2 - q0) * g.inverse())
-}
-
-fn dist(pts: &[Point], i: usize, from: Point) -> f64 {
-    pts.get(i).map_or(0.0, |p| p.distance(from))
 }
 
 /// Are `a` and `b` the same outline, anchor for anchor and handle for handle (to well under a
@@ -588,18 +616,17 @@ pub fn recognise_with_order(path: &PathData) -> Option<(ParametricShape, Vec<usi
     let unit = |kind| ParametricShape { count: n as u32, ..ParametricShape::new(kind, Point::ZERO, 2.0, 2.0) };
     // The path read from each anchor in turn, either way round.
     for reversed in [false, true] {
-        let mut sp = sp.clone();
+        let mut candidate = PathData::single(sp.clone());
         let mut order: Vec<usize> = (0..n).collect();
         if reversed {
-            sp.reverse();
+            candidate.subpaths[0].reverse();
             order.reverse();
         }
         for _ in 0..n {
-            let candidate = PathData::single(sp.clone());
             if let Some(s) = kinds.iter().find_map(|k| unit(*k).recover(&candidate)) {
                 return Some((s, order));
             }
-            sp.anchors.rotate_left(1);
+            candidate.subpaths[0].anchors.rotate_left(1);
             order.rotate_left(1);
         }
     }
@@ -776,6 +803,21 @@ mod tests {
     }
 
     #[test]
+    fn a_known_transform_preserves_a_straight_open_slice() {
+        let shape = sliced(ShapeKind::Rectangle, 80.0, 100.0);
+        let mut path = shape.path_with_open_slice(true).unwrap();
+        assert_eq!(path.anchor_count(), 2);
+        let transform = Affine::translate((25.0, -17.0)) * Affine::rotate(0.3);
+        path.transform(transform);
+
+        assert!(shape.recover_with_open_slice(&path, true).is_none());
+        let moved = shape.transformed_with_open_slice(&path, transform, true).unwrap();
+        assert_eq!(moved.center, transform * shape.center);
+        assert!(same(&moved.path_with_open_slice(true).unwrap(), &path));
+        assert!(shape.transformed_with_open_slice(&path, Affine::IDENTITY, true).is_none());
+    }
+
+    #[test]
     fn a_sliced_ring_runs_back_along_its_hole() {
         let half = sliced(ShapeKind::Ring, 0.0, 180.0).path().unwrap();
         let whole = shape(ShapeKind::Ring).path().unwrap();
@@ -783,6 +825,51 @@ mod tests {
         assert_eq!(half.subpaths.len(), 1);
         assert!((area(&half) / area(&whole) - 0.5).abs() < 1e-6, "{}", area(&half) / area(&whole));
         assert!(half.bounds().unwrap().x0 >= 100.0 - 1e-9, "the right half");
+    }
+
+    #[test]
+    fn an_open_ellipse_slice_keeps_its_curved_perimeter_and_loses_the_radial_edges() {
+        let s = sliced(ShapeKind::Ellipse, 20.0, 70.0);
+        let open = s.path_with_open_slice(true).unwrap();
+        let closed = s.path().unwrap();
+        assert_eq!(s.path_with_open_slice(false), Some(closed.clone()));
+        let [arc] = open.subpaths.as_slice() else { panic!("one open perimeter") };
+        assert!(!arc.closed);
+        assert_eq!(arc.segment_count(), 1);
+        assert_eq!(closed.subpaths[0].segment_count(), arc.segment_count() + 2);
+        assert_eq!(arc.segment(0), closed.subpaths[0].segment(1));
+        let (a, b) = (arc.anchors[0], arc.anchors[1]);
+        assert!(!a.has_in() && a.has_out() && b.has_in() && !b.has_out());
+    }
+
+    #[test]
+    fn an_open_ring_slice_has_separate_oppositely_directed_arcs() {
+        let s = sliced(ShapeKind::Ring, 0.0, 180.0);
+        let open = s.path_with_open_slice(true).unwrap();
+        let [outer, inner] = open.subpaths.as_slice() else { panic!("two open perimeters") };
+        assert!(!outer.closed && !inner.closed);
+        assert!(outer.anchors[0].p.y < outer.anchors[outer.anchors.len() - 1].p.y);
+        assert!(inner.anchors[0].p.y > inner.anchors[inner.anchors.len() - 1].p.y);
+        assert!(open.subpaths.iter().all(|sp| (0..sp.segment_count()).all(|i| !sp.segment_is_line(i))));
+        let legacy = s.path().unwrap();
+        assert!(closed(&legacy));
+        assert_eq!(legacy.subpaths[0].segment_count(), outer.segment_count() + inner.segment_count() + 2);
+        for whole in [shape(ShapeKind::Ring), sliced(ShapeKind::Bubble, 20.0, 70.0)] {
+            assert!(!whole.sliced());
+            assert_eq!(whole.path_with_open_slice(true), whole.path());
+        }
+    }
+
+    #[test]
+    fn open_arc_handles_allow_shape_recovery_after_a_transform() {
+        let s = sliced(ShapeKind::Ellipse, 20.0, 70.0);
+        let p = s.path_with_open_slice(true).unwrap();
+        assert_eq!(p.anchor_count(), 2);
+        let moved = p.transformed(Affine::translate((40.0, -15.0)) * Affine::rotate_about(0.5, s.center));
+        let recovered = s.recover_with_open_slice(&moved, true).unwrap();
+        assert!(same(&recovered.path_with_open_slice(true).unwrap(), &moved));
+        assert_eq!((recovered.slice_start, recovered.slice_end), (s.slice_start, s.slice_end));
+        assert!(s.recover(&moved).is_none());
     }
 
     #[test]
