@@ -5792,3 +5792,15 @@ fn a_picture_keeps_its_shadow_and_glow_and_their_room_through_a_save() {
     let Some(InlineObject::Image { fx: saved, .. }) = paras(&again)[0].objects.first() else { panic!("no picture") };
     assert_eq!(saved, fx);
 }
+
+/// An effect whose colour does not resolve (a placeholder colour outside a theme's style, an
+/// unknown preset) falls back to the default colour but keeps the transparency it states.
+#[test]
+fn an_effect_with_an_unresolved_colour_keeps_its_transparency() {
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="1" name="Synthetic shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/><a:effectLst><a:glow rad="63500"><a:prstClr val="noSuchColour"><a:alpha val="50000"/><a:alphaMod val="50000"/></a:prstClr></a:glow><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:schemeClr val="phClr"><a:alpha val="60000"/></a:schemeClr></a:outerShdw></a:effectLst></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let file = docx(body, &[("rId1", "theme", "theme/theme1.xml")], &[("word/theme/theme1.xml", ACCENTS_THEME)]);
+    let d = craft_docx::read(&file).unwrap();
+    let Some(InlineObject::Shape { effects, .. }) = paras(&d)[0].objects.first() else { panic!("no shape") };
+    assert_eq!(effects.shadow.map(|s| (s.color, s.transparency)), Some((Rgb::BLACK, 40.0)));
+    assert_eq!(effects.glow.map(|g| g.transparency), Some(75.0));
+}

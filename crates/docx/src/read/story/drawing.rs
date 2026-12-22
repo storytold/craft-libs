@@ -917,13 +917,16 @@ fn effect_list(l: &El, theme: &[Rgb]) -> ShapeEffects {
 }
 
 /// The colour inside an effect, with theme colours and their modifiers resolved against `theme`,
-/// and its transparency, percent (from `a:alpha`, opaque when absent).
+/// and its transparency, percent (from `a:alpha`, opaque when absent). A colour that does not
+/// resolve is `None` and keeps the transparency it states.
 fn effect_color(e: &El, theme: &[Rgb]) -> (Option<Rgb>, f32) {
-    match crate::read::drawing_color::color_alpha(e, theme, None) {
-        // `a:alpha` is in 1000ths of a percent: keep that precision, not float noise.
-        Some((rgb, transparency)) => (Some(rgb), (transparency * 1000.0).round() / 1000.0),
-        None => (None, 0.0),
-    }
+    use crate::read::drawing_color::{color_alpha, transparency};
+    let (rgb, transparency) = match color_alpha(e, theme, None) {
+        Some((rgb, transparency)) => (Some(rgb), transparency),
+        None => (None, transparency(e).unwrap_or(0.0)),
+    };
+    // `a:alpha` is in 1000ths of a percent: keep that precision, not float noise.
+    (rgb, (transparency * 1000.0).round() / 1000.0)
 }
 
 /// A DrawingML `a:xfrm` (ECMA-376 §20.1.7.5/6) in points: offset, extent and, for a group, its
