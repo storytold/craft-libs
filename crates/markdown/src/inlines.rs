@@ -299,6 +299,9 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
     // which is quadratic on hostile input. Once the budget is gone, further brackets are plain
     // text. A scan pays for what it reads; earlier bracket matches are looked up in `known`.
     let ticks = Backticks::new(s);
+    // Where the last comment end is, found at the first comment opener: an opener after it has
+    // none to find, so a run of unclosed `<!--` doesn't search the rest of the text once each.
+    let mut last_comment_end: Option<Option<usize>> = None;
     let mut links = LinkScan { text: s, refs, ticks: &ticks, known: HashMap::new(), budget: s.len().saturating_mul(8).saturating_add(8192) };
     let b = s.as_bytes();
     let mut i = 0usize;
@@ -390,7 +393,16 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                 }
             }
             b'<' => {
-                if let Some((end, parsed)) = angle_inlines(s, i, base) {
+                let comment_end = if b.get(i..i + 4) == Some(b"<!--") {
+                    *last_comment_end.get_or_insert_with(|| {
+                        let e = s.rfind("-->");
+                        work(e.map_or(s.len(), |e| s.len() - e));
+                        e
+                    })
+                } else {
+                    None
+                };
+                if let Some((end, parsed)) = angle_inlines(s, i, base, comment_end) {
                     flush!();
                     nodes.extend(parsed);
                     i = end;
@@ -431,8 +443,9 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
     nodes
 }
 
-fn angle_inlines(s: &str, start: usize, base: &Fmt) -> Option<(usize, Vec<Node>)> {
-    if let Some(comment) = s.get(start..).and_then(|rest| rest.strip_prefix("<!--")) {
+fn angle_inlines(s: &str, start: usize, base: &Fmt, last_comment_end: Option<usize>) -> Option<(usize, Vec<Node>)> {
+    let closable = last_comment_end.is_some_and(|e| e >= start + 4);
+    if let Some(comment) = s.get(start..).and_then(|rest| rest.strip_prefix("<!--")).filter(|_| closable) {
         let pos = comment.find("-->");
         work(pos.map_or(comment.len(), |p| p + 3));
         if let Some(pos) = pos {
