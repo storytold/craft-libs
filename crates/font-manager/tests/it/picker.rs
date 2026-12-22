@@ -1108,6 +1108,23 @@ fn the_interface_languages_fonts_list_as_a_group_under_the_recents() {
     assert!(filtered.iter().all(|row| !row.language_group), "a filter lists the filtered families only: {filtered:?}");
 }
 
+/// The group of a Korean interface holds the fonts that have Hangul, not those for Chinese or Japanese alone, which
+/// still pass the East Asian filter with it.
+#[trial]
+fn a_korean_interfaces_group_leaves_out_fonts_without_hangul() {
+    let korean = face_mapping("Test Korean", &['가', '한', '글']);
+    let chinese = face_mapping("Test Chinese", &['中', '国', '日']);
+    let catalog = catalog_of(&[INTER_REGULAR, &korean, &chinese]);
+    let infos = FamilyInfos::of(&catalog);
+    let mut settings = FontPickerSettings::default();
+    settings.language_fonts_first = true;
+    let group = |language: &str| {
+        families_where(&family_rows(&catalog, &infos, "", Some(&settings), &FontFilters::default(), &[], language), |row| row.language_group)
+    };
+    assert_eq!(group("ko"), ["Test Korean"]);
+    assert_eq!(group("zh-Hans"), ["Test Chinese"]);
+}
+
 /// A language's script comes from its script subtag when it has one: Punjabi in Arabic script is not Gurmukhi, and
 /// Serbian in Latin script has no group.
 #[trial]
@@ -1120,6 +1137,7 @@ fn a_languages_script_subtag_names_its_script() {
     assert_eq!(FontScript::of_language("pt-BR"), None);
     assert_eq!(FontScript::of_language("ja-Hrkt"), Some(FontScript::Japanese));
     assert_eq!(FontScript::of_language("zh-Hanb"), Some(FontScript::EastAsian));
+    assert_eq!(FontScript::of_language("ko-Kore-KR"), Some(FontScript::Korean));
     assert_eq!(FontScript::of_language("en-u-nu-deva"), None, "an extension's subtag is no script");
     assert_eq!(FontScript::of_language("ja-u-nu-thai"), Some(FontScript::Japanese), "an extension's subtag is no script");
     assert_eq!(FontScript::of_language("en-x-deva"), None, "a private-use subtag is no script");

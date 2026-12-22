@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: a Korean interface's font group holds only fonts with Hangul
+
+- With `language_fonts_first`, the group of a Korean interface lists the families that can draw Korean. Before, it also listed fonts for Chinese or Japanese alone. `FontScript::Korean` is new, "Korean" in the script filter, for a face with common Hangul syllables; Korean fonts still pass `FontScript::EastAsian`. `FontScript::ALL` has one more entry.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
