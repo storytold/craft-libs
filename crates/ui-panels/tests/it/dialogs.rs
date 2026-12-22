@@ -3890,13 +3890,14 @@ fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
     assert!(!open.get(), "the next Escape closes the dialog");
 }
 
-/// A context menu of disabled rows over a dialog has the focus itself: one Escape closes the menu, and the dialog, the
-/// typing in the field the focus goes back to and the app's own reader of the window's Escape see none of it.
+/// A context menu over a dialog, none of whose rows can take the focus or one of which can: one Escape closes the menu,
+/// and the dialog, what was typed in it and the app's own reader of the window's Escape see none of it.
 #[trial]
 fn escape_closes_a_menu_of_disabled_rows_before_the_dialog_below_it() {
     use craft_ui::menu::{Menu, MenuItem};
     use craft_ui::runtime::keys::{Intent, with_window_intents};
-    for modal in [true, false] {
+    for (modal, enabled) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("modal {modal}, a row enabled {enabled}");
         let open = Rc::new(Cell::new(true));
         let typed = Rc::new(RefCell::new(String::new()));
         let cancels = Rc::new(Cell::new(0_usize));
@@ -3909,7 +3910,7 @@ fn escape_closes_a_menu_of_disabled_rows_before_the_dialog_below_it() {
                 TextField::new("Pages", Bind::bound(&mut *text.borrow_mut())).show(ui);
                 let preset = Button::new("Preset").show(ui);
                 Menu::context("Preset menu", &preset).show(ui, |ui, _| {
-                    MenuItem::new("Rename").enabled(false).show(ui);
+                    MenuItem::new("Rename").enabled(enabled).show(ui);
                     MenuItem::new("Delete").enabled(false).show(ui);
                 });
             });
@@ -3922,29 +3923,26 @@ fn escape_closes_a_menu_of_disabled_rows_before_the_dialog_below_it() {
         let pages = fixture.by_label("Pages").expect("the dialog's field shows");
         fixture.click(&pages).settle();
         fixture.type_text("12").settle();
-        let at = fixture.by_label("Preset").expect("the menu's target shows").center();
+        assert_eq!(fixture.tree().focused_key(), pages.node, "{case}: premise: the field has the focus");
+        let preset = fixture.by_label("Preset").expect("the menu's target shows");
+        let at = preset.center();
         fixture.frame(vec![pointer::moved(at)]);
         fixture.frame(vec![pointer::secondary(at, true)]);
         fixture.frame(vec![pointer::secondary(at, false)]).settle();
-        assert!(fixture.by_label("Rename").is_some(), "modal {modal}: premise: the menu is open");
-        let focused = fixture.tree().focused_key();
-        assert_eq!(fixture.tree().name_of(focused), Some("Preset menu"), "modal {modal}: the menu has the focus");
+        assert!(fixture.by_label("Rename").is_some(), "{case}: premise: the menu is open");
+        let focused = fixture.tree().role_of(fixture.tree().focused_key());
+        assert_eq!(focused, Some(if enabled { Role::MENU_ITEM } else { Role::MENU }), "{case}: the menu has the focus");
 
         cancels.set(0);
         fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
-        assert!(fixture.by_label("Rename").is_none(), "modal {modal}: the first Escape closes the menu");
-        assert!(open.get(), "modal {modal}: the first Escape leaves the dialog open");
-        assert_eq!(*typed.borrow(), "12", "modal {modal}: the field keeps its typing");
-        assert_eq!(cancels.get(), 0, "modal {modal}: the app gets no Escape");
-        assert_eq!(fixture.tree().focused_key(), pages.node, "modal {modal}: the field has the focus");
+        assert!(fixture.by_label("Rename").is_none(), "{case}: the first Escape closes the menu");
+        assert!(open.get(), "{case}: the first Escape leaves the dialog open");
+        assert_eq!(*typed.borrow(), "12", "{case}: what was typed stays");
+        assert_eq!(cancels.get(), 0, "{case}: the app gets no Escape");
+        assert_eq!(fixture.tree().focused_key(), preset.node, "{case}: the focus is on the control the menu was opened on");
 
-        // A modeless window's field takes the next Escape for its typing first.
         fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
-        if modal {
-            assert!(!open.get(), "the next Escape closes the dialog");
-        } else {
-            assert!(open.get() && typed.borrow().is_empty(), "the next Escape takes the field's typing back");
-        }
+        assert!(!open.get(), "{case}: the next Escape closes the dialog");
     }
 }
 

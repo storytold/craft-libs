@@ -289,7 +289,6 @@ impl State {
         self.asked = false;
         self.candidates_seen = 0;
         self.host_canvases.clear();
-        self.menus.clear();
     }
 
     /// The registrations of last pass, which Tab and the arrows move over.
@@ -1023,23 +1022,12 @@ impl State {
         }
     }
 
-    /// The opener of a scope that went away, or plays its exit, while focus was inside it. A menu that had the focus
-    /// itself gives it back to the stop it took it from while that stop is still shown, and to none when it took it from
-    /// none (`hold_menu`).
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
         let key = *self.focused.get(&root).unwrap_or(&(root, None));
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
-        let gone = |id: Id| self.scopes.get(&id).is_none_or(|now| now.closing);
-        if let Some((_, from)) = self.held_menu.filter(|(menu, _)| key == (*menu, None))
-            && inside.scope.is_some_and(gone)
-        {
-            let from = from?;
-            if let Some(rec) = self.stops.iter().find(|rec| rec.stop.key() == from && !self.fading(rec.scope)) {
-                return Some(rec.clone());
-            }
-        }
-        let opener = self.opener_back(inside.scope, gone)?;
+        let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
         self.stops.iter().find(|rec| rec.stop.key() == opener).cloned()
     }
 
@@ -1106,10 +1094,10 @@ impl State {
         None
     }
 
-    /// The menu `rec` is a row of: it sits in that menu and joined the roving group of the body it is in. A field in
-    /// a menu (Help's search) sits in the body without joining it.
-    pub(super) fn row_menu(&self, rec: &StopRec) -> Option<Id> {
-        (rec.stop.group.is_some() && rec.stop.group == rec.stop.body).then(|| self.menu_scope(rec.scope)).flatten()
+    /// The menu `rec` is a row of: it sits in that menu and joined the roving group of the body it is in, or stands in for
+    /// the rows of a menu with none to focus. A field in a menu (Help's search) sits in the body without joining it.
+    fn row_menu(&self, rec: &StopRec) -> Option<Id> {
+        (rec.stop.menu || (rec.stop.group.is_some() && rec.stop.group == rec.stop.body)).then(|| self.menu_scope(rec.scope)).flatten()
     }
 
     /// Where focus goes once the menus around the scope `from` close, and the outermost of them: the walk out of the

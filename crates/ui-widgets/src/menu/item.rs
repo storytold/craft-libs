@@ -45,6 +45,17 @@ pub(crate) fn close_on_pick(ctx: &Context) {
     }
 }
 
+/// An Enter or Space in the running menu that names no row: it runs the row the pointer lit, or with none lit only closes
+/// the menu, as a native menu does.
+pub(super) fn run_lit(ctx: &Context, level: &MenuLevel) {
+    if let Some(row) = level.active_enabled() {
+        level.run(row);
+    } else if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
+        crate::runtime::focus::return_from_pick(ctx, crate::runtime::focus::PickedIn::Menus(menu));
+        crate::runtime::overlay::request_close(ctx, menu, crate::runtime::overlay::CloseReason::Requested);
+    }
+}
+
 /// Registers the row `id` named `label` with its menu level for this pass: the level gives it its mnemonic (`own`, or
 /// its pick from the label) and runs it on a typed letter. Every row the level counts registers through here, in the
 /// measuring run of the menu body and in its real run.
@@ -133,16 +144,7 @@ impl RowInput {
         let lit = level.active_enabled();
         let withheld = started && by_key && opened && lit != Some(id);
         if withheld {
-            match lit {
-                Some(row) => level.run(row),
-                None => {
-                    let ctx = &cx.core.ctx;
-                    if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
-                        crate::runtime::focus::return_from_pick(ctx, crate::runtime::focus::PickedIn::Menus(menu));
-                        crate::runtime::overlay::request_close(ctx, menu, crate::runtime::overlay::CloseReason::Requested);
-                    }
-                }
-            }
+            run_lit(&cx.core.ctx, level);
         }
         RowInput { moving, hovered, focused, withheld, keyboard, gained, started }
     }

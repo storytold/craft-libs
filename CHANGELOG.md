@@ -6,12 +6,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-contract, craft-ui-widgets: a menu of disabled rows takes the keys while it is open
 
-- A menu none of whose rows can take the focus takes it itself as it opens. The focus used to stay on the control below,
-  so over a dialog, a popover, a panel or the app's own canvas the menu stayed open on Escape and the Escape went to that
-  control or to the app, which could close the dialog. Escape now closes the menu, also a submenu of such rows that the
-  pointer opened, and the arrows, letters and Tab no longer reach the control below.
-- Once the menu closes, the focus is back where it was: on a submenu's row, on the button whose press opened the menu, and
-  otherwise on the control that had it. A text field keeps its uncommitted typing meanwhile.
+- A menu none of whose rows can take the focus takes it in their place as it opens, and behaves as a menu with an enabled
+  row does. The focus used to stay on the control below, so over a dialog, a popover, a panel or the app's own canvas
+  the menu stayed open on Escape and the Escape went to that control or to the app, which could close the dialog. Escape
+  now closes the menu, also a submenu of such rows that the pointer opened, and the arrows, letters and Tab no longer
+  reach the control below.
+- As with every menu, a text field's typing is committed when the menu takes the focus, and the focus goes to the
+  control the menu was opened on when it closes.
 - A screen reader reads the menu's name when it opens. A menu in a popup window of its own, dropdown lists and menus with
   a row that can take the focus are as before. No public item changes.
 

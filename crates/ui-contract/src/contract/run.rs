@@ -1480,9 +1480,6 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
             None => group,
         };
         focus::register_group(ctx, group);
-        if facts.role == Role::MENU {
-            focus::note_menu(ctx, id);
-        }
     }
 }
 
