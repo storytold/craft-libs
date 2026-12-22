@@ -887,31 +887,41 @@ fn a_note_reference_inside_a_note_is_left_out_of_the_saved_file() {
     }
 }
 
-/// A comment may cite a note, so a save writes that note even when the only other reference to it is
-/// inside a note, where it is left out. Notes are collected as their references are written: with the
-/// comments written after the notes, `comments.xml` cited a footnote the file didn't have.
+/// A comment may cite a note, so a save writes the notes a comment cites: one that another note cites
+/// too, where the reference is left out, and one that nothing else cites (#4394). Notes are collected as
+/// their references are written: with the comments written after the notes, `comments.xml` cited
+/// footnotes the file didn't have.
 #[test]
 fn a_note_that_a_comment_cites_is_saved() {
-    let citing = |text: &str, id: u32| {
+    let citing = |text: &str, ids: &[u32]| {
         let mut p = Paragraph::with_text(text, CharProps::default());
-        let end = p.len();
-        p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() }, &CharProps::default()).unwrap();
+        for &id in ids {
+            let end = p.len();
+            p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() }, &CharProps::default()).unwrap();
+        }
         vec![para_block(p)]
     };
     let mut d = Document::new();
-    let cited = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("Cited note.", CharProps::default()))]);
-    let outer = d.add_part(PartKind::Footnote, citing("Outer note.", cited));
-    let part = d.add_part(PartKind::Comment, citing("See", cited));
+    let in_a_note_too = d.add_part(PartKind::Footnote, citing("Cited in a note too.", &[]));
+    let only_here = d.add_part(PartKind::Footnote, citing("Cited only in the comment.", &[]));
+    let outer = d.add_part(PartKind::Footnote, citing("Outer note.", &[in_a_note_too]));
+    let part = d.add_part(PartKind::Comment, citing("See", &[in_a_note_too, only_here]));
     d.comments.insert(0, Comment { author: "Ann".into(), part, ..Default::default() });
-    d.body = citing("Text", outer);
+    d.body = citing("Text", &[outer]);
 
     let bytes = craft_docx::write(&d).expect("write");
     let comments = part_xml(&bytes, "word/comments.xml");
-    let (_, rest) = comments.split_once(r#"<w:footnoteReference w:id=""#).expect("the comment cites the note");
-    let (id, _) = rest.split_once('"').unwrap();
     let footnotes = part_xml(&bytes, "word/footnotes.xml");
-    let note = footnotes.split("</w:footnote>").find(|n| n.contains(&format!(r#"<w:footnote w:id="{id}">"#)));
-    assert!(note.is_some_and(|n| n.contains("Cited note.")), "comments.xml cites footnote {id}: {footnotes}");
+    let ids: Vec<&str> = comments.split(r#"<w:footnoteReference w:id=""#).skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert_eq!(ids.len(), 2, "the comment cites both notes: {comments}");
+    let mut missing = Vec::new();
+    for (id, text) in ids.iter().zip(["Cited in a note too.", "Cited only in the comment."]) {
+        let start = format!(r#"<w:footnote w:id="{id}">"#);
+        if !footnotes.split("</w:footnote>").any(|n| n.contains(&start) && n.contains(text)) {
+            missing.push(text);
+        }
+    }
+    assert!(missing.is_empty(), "comments.xml cites footnotes the file doesn't have: {missing:?}: {footnotes}");
 }
 
 /// The TOC is a `Contents` paragraph ending in an empty `TOC` field, followed by TOC-styled entries.
