@@ -1,7 +1,7 @@
 //! The hosted Save PDF dialog on a `DialogHost`: the fields automation lists and sets, Alt-Reset and the Summary text.
 //! The unhosted one: what an app adds to it with a `PdfExportHost`.
 
-use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, Standard};
+use craft_pdf::settings::{Compatibility, PdfPreset, PdfSettings, ProfileInclusion, Standard};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::dialog::{DialogHost, DialogId};
@@ -792,6 +792,21 @@ fn a_setting_an_app_leaves_out_keeps_its_value_through_presets_and_reset() {
     let mut wanted = press.settings;
     (wanted.marks.trim, wanted.bleed.left) = (kept.marks.trim, 4.0);
     assert_eq!(shown.borrow().settings, wanted, "with a standard");
+}
+
+/// A preset whose settings the ones left out agree with applies as it is, also one with a standard and profiles of its
+/// own, which picking the standard in its row puts back to the default.
+#[trial]
+fn a_preset_that_agrees_with_the_settings_left_out_applies_unchanged() {
+    let mut start = Shown::new(Own { leaves_out: &["thumbnails"], ..Own::default() });
+    let mut press = PdfPreset { name: "Press".to_owned(), ..mine() };
+    (press.settings.standard, press.settings.compatibility) = (Standard::PdfX4, Standard::PdfX4.version());
+    press.settings.output.profiles = Some(ProfileInclusion::All);
+    start.saved.push(press.clone());
+    let (shown, mut fixture) = start.open();
+    pick_preset(&mut fixture, "Press");
+    assert_eq!(shown.borrow().settings, press.settings);
+    assert!(painted(&fixture, "Press") && !painted(&fixture, "Press (modified)"), "{:?}", fixture.texts());
 }
 
 /// A setting the app leaves out is nowhere in the dialog: not drawn, nor its group when that has no row left, not in the

@@ -177,10 +177,11 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
 }
 
 /// What the preset's `settings` become when they are applied over `held`: the ones at the `hidden` paths, which the app
-/// leaves out, keep the value they have there, as far as the standard allows it.
+/// leaves out, keep the value they have there, as far as the standard allows it. Where that value is the preset's own,
+/// the preset applies as it is.
 fn applied(hidden: &[&str], held: &PdfSettings, settings: PdfSettings) -> PdfSettings {
-    let mut applied = keep_hidden(hidden, held, settings);
-    if !hidden.is_empty() {
+    let mut applied = keep_hidden(hidden, held, settings.clone());
+    if applied != settings {
         apply_standard(&mut applied);
     }
     applied

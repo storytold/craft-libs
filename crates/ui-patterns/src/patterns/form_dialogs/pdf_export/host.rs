@@ -87,8 +87,10 @@ pub trait PdfExportHost {
     /// Whether the setting at `path`, named as for [`replaces`](Self::replaces), is the dialog's. One it leaves out has no
     /// row, but for the app's own [`replacement`](Self::replacement), is not in the Summary and doesn't mark the preset as
     /// modified. It keeps its value when a preset is applied and at Reset. A standard still changes it to what its files
-    /// can have: the version, editing data, PDF layers, profiles and passwords. A group with no row left is left out.
-    /// Leaving out `"marks"` leaves out every setting of marks and bleeds. The parts beside the settings:
+    /// can have: the version, editing data, PDF layers, profiles and passwords. That value then stays, also when a preset
+    /// without a standard follows, so an app that wants its own back writes it after
+    /// [`preset_applied`](Self::preset_applied). A group with no row left is left out. Leaving out `"marks"` leaves out
+    /// every setting of marks and bleeds. The parts beside the settings:
     ///
     /// - `"artboards"`: without it the typed range checks nothing and the answer names every artboard.
     /// - `"preset.manage"`: New, Rename and Delete in the preset row, and the "(built-in)" after a preset's name.
