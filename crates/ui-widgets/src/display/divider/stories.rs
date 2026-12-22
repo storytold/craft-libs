@@ -1,8 +1,9 @@
 //! Stories of `Divider`.
 
-use super::Divider;
-use crate::contract::Show as _;
+use super::{Divider, DividerRoom};
+use crate::contract::{Show as _, ShowContainer as _};
 use crate::display::Text;
+use crate::layout_components::Stack;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -19,4 +20,16 @@ fn divider_vertical(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
     .inner
     .into()
+}
+
+/// A break between two sections: the line keeps a separator's room above and below it.
+#[story(Divider, covers = [], drive = Drive::Never, title = "Section break")]
+fn divider_section_break(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            Text::new("Storage").show(ui);
+            Divider::horizontal().room(DividerRoom::Separator).show(ui);
+            Text::new("Network").show(ui);
+        })
+        .into()
 }
