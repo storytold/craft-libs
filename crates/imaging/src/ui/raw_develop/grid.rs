@@ -524,7 +524,7 @@ pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
             if offered.is_empty() {
                 continue;
             }
-            let entries: Vec<Entry<Option<String>>> = std::iter::once(Entry::new(None, words.filter_any.clone()))
+            let entries: Vec<Entry<Option<String>>> = std::iter::once(Entry::new(None, words.filter_any.clone()).closed_label(name.clone()))
                 .chain(offered.into_iter().map(|v| Entry::new(Some(v.clone()), v)))
                 .collect();
             if let Some(picked) = Select::new(name, Bind::given(held.clone()), &entries).sizing(Sizing::Content).show(ui).value() {
