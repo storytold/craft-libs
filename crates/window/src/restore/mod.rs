@@ -1,11 +1,10 @@
 //! Window restore: the file that remembers where each window was. The core has no egui.
 //!
-//! - [`place`](craft_behavior::placement::place) (in craft-behavior, which floating dock windows share): saved
-//!   [`Placement`](craft_behavior::placement::Placement) + connected [`Monitor`](craft_behavior::Monitor)s + app
-//!   [`Defaults`](craft_behavior::placement::Defaults) → the geometry to open with.
+//! - [`place`] (in craft-behavior, which floating dock windows share): saved [`Placement`] + connected
+//!   [`Monitor`]s + app [`Defaults`] → the geometry to open with.
 //! - [`Store`]: `window.json` beside the app's `config.toml` on desktop (open it with
 //!   `Store::for_settings` and the app's settings type), memory on the web (the
-//!   browser owns the tab's size, so nothing is written), one [`Placement`](craft_behavior::placement::Placement) per window key
+//!   browser owns the tab's size, so nothing is written), one [`Placement`] per window key
 //!   (`"main"` for the first window).
 //! - `legacy` (desktop only): readers for what apps stored before, such as eframe's `"window"`
 //!   entry in `app.ron`.
