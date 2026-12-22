@@ -583,10 +583,12 @@ fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
     });
 }
 
-/// GIF and PNG-8 with Transparency: the Transparency Dither list and, for Diffusion, its amount.
+/// GIF and PNG-8 with Transparency: the Transparency Dither list and its amount, which only Diffusion can edit. With no
+/// dither the amount reads 0 and the stored one is kept.
 fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
     let entries = [
         Entry::new(Dither::None, words.no_transparency_dither.clone()),
+        Entry::separator(),
         Entry::new(Dither::Diffusion, words.diffusion.clone()),
         Entry::new(Dither::Pattern, words.pattern.clone()),
         Entry::new(Dither::Noise, words.noise.clone()),
@@ -597,9 +599,10 @@ fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut 
             options.transparency_dither = dither;
         }
     });
-    if options.transparency_dither == Dither::Diffusion
-        && let Some(amount) = slider(ui, &words.transparency_amount, "transparency-amount", options.transparency_dither_amount, PERCENT, true)
-    {
+    let shown = if options.transparency_dither == Dither::None { 0 } else { options.transparency_dither_amount };
+    let editable = options.transparency_dither == Dither::Diffusion;
+    let picked = ui.add_enabled_ui(editable, |ui| slider(ui, &words.transparency_amount, "transparency-amount", shown, PERCENT, true)).inner;
+    if let Some(amount) = picked {
         options.transparency_dither_amount = amount;
     }
 }

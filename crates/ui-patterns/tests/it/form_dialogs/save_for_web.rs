@@ -463,8 +463,8 @@ fn slices_and_palette_edits_follow_the_settings() {
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
 }
 
-/// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
-/// before the list existed read as no transparency dither at 100 %.
+/// GIF and PNG-8 with Transparency show the Transparency Dither list and its amount, greyed unless Diffusion; settings
+/// saved before the list existed read as no transparency dither at 100 %.
 #[trial]
 fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     let mut start = gif(8);
@@ -472,14 +472,22 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
     assert_eq!((current(&host).transparency_dither, current(&host).transparency_dither_amount), (Dither::None, 100), "no dither by default");
     assert!(fixture.by_label("Transparency Dither").is_some(), "GIF with Transparency shows the list");
-    assert!(fixture.by_label("Transparency Amount").is_none(), "no amount without Diffusion");
+    let amount = fixture.by_label("Transparency Amount").expect("the amount shows without Diffusion");
+    assert!(fixture.tree().is_disabled_key(amount.node), "and is greyed");
+    assert!(fixture.tree().value_of(amount.node).is_some_and(|value| value.starts_with('0')), "and reads 0");
 
     let select = fixture.by_label("Transparency Dither").expect("the Transparency Dither list");
     fixture.click(&select).settle();
-    let entry = fixture.by_label("Diffusion").expect("the Diffusion entry");
-    fixture.click(&entry).settle();
+    let none = fixture.by_label("No Transparency Dither").expect("the no dither entry").rect.center().y;
+    let diffusion = fixture.by_label("Diffusion").expect("the Diffusion entry");
+    let pattern = fixture.by_label("Pattern").expect("the Pattern entry").rect.center().y;
+    let y = diffusion.rect.center().y;
+    assert!(y - none > pattern - y + 0.5, "a separator follows the first entry");
+    fixture.click(&diffusion).settle();
     assert_eq!(current(&host).transparency_dither, Dither::Diffusion, "the pick is the setting");
-    assert!(fixture.by_label("Transparency Amount").is_some(), "Diffusion shows its amount");
+    let amount = fixture.by_label("Transparency Amount").expect("Diffusion shows its amount");
+    assert!(!fixture.tree().is_disabled_key(amount.node), "Diffusion can edit the amount");
+    assert!(fixture.tree().value_of(amount.node).is_some_and(|value| value.starts_with("100")), "the stored amount is back");
 
     let transparency = fixture.by_label("Transparency").expect("the Transparency check box");
     fixture.click(&transparency).settle();
