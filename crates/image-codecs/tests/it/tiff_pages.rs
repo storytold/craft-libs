@@ -103,6 +103,42 @@ fn tiles_with_padding_in_both_planar_configurations() {
     }
 }
 
+/// Tiles of one color each, where a single LZW code stands for more pixels than a tile at the
+/// right edge shows: every pixel is there and nothing is reported missing. The `tiff` crate loses
+/// such a tile only when a code ends exactly at the end of a row near the end of the tile, so
+/// this tries every width.
+#[test]
+fn flat_lzw_tiles_cut_by_the_image_edge_are_complete() {
+    const TILE: usize = 32;
+    // Less than one tile, a tile and a bit, and whole tiles.
+    for (w, h) in (1..=2 * TILE).map(|w| (w, TILE + 5)) {
+        let across = w.div_ceil(TILE);
+        let value = |x: usize, y: usize| 40 + 50 * (y / TILE * across + x / TILE) as u8;
+        for (spp, planar) in [(1usize, false), (3, false), (3, true)] {
+            let want: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| vec![value(x, y); spp])).collect();
+            let (planes, per_tile) = if planar { (spp, 1) } else { (1, spp) };
+            let tiles = (0..h).step_by(TILE).flat_map(|y| (0..w).step_by(TILE).map(move |x| lzw_run(value(x, y), TILE * TILE * per_tile)));
+            let tiles: Vec<Vec<u8>> = tiles.collect();
+            for (little, big) in [ORDERS[0], ORDERS[3]] {
+                let mut d = Dir {
+                    entries: base(w as u32, h as u32, 8, spp as u16, if spp == 1 { 1 } else { 2 }),
+                    chunks: (0..planes).flat_map(|_| tiles.clone()).collect(),
+                    tiled: true,
+                }
+                .tag(322, SHORT, &[TILE as u64])
+                .tag(323, SHORT, &[TILE as u64])
+                .tag(284, SHORT, &[if planar { 2 } else { 1 }]);
+                for e in d.entries.iter_mut().filter(|e| e.0 == 259) {
+                    e.2 = vec![V::N(5)];
+                }
+                let img = decode_ok(&build(little, big, &[d], &[0]).bytes);
+                assert_eq!(img.data(), &want[..], "{w}x{h}, {spp} samples, planar {planar}, little {little}, big {big}");
+                assert_eq!(img.warnings, []);
+            }
+        }
+    }
+}
+
 #[test]
 fn planar_strips_at_every_depth() {
     let (w, h) = (11usize, 9usize);
@@ -472,8 +508,27 @@ fn palette_images_open_as_rgb() {
 /// TIFF LZW (MSB-first, 9-bit codes) of `data` as literals only; valid while the table stays
 /// under 512 entries.
 fn lzw_literals(data: &[u8]) -> Vec<u8> {
+    lzw_codes(data.iter().map(|&b| u32::from(b)))
+}
+
+/// TIFF LZW of `n` bytes of `value`, each code one byte longer than the one before; valid while
+/// the table stays under 512 entries.
+fn lzw_run(value: u8, n: usize) -> Vec<u8> {
+    let (mut codes, mut left, mut len) = (Vec::new(), n, 1);
+    while left > 0 {
+        let take = len.min(left);
+        // The code after the clear code (256) and end code (257) stands for two bytes.
+        codes.push(if take == 1 { u32::from(value) } else { 256 + take as u32 });
+        left -= take;
+        len += 1;
+    }
+    lzw_codes(codes.into_iter())
+}
+
+/// `codes` at 9 bits, after a clear code and before the end code.
+fn lzw_codes(codes: impl Iterator<Item = u32>) -> Vec<u8> {
     let (mut out, mut acc, mut nbits) = (Vec::new(), 0u32, 0u32);
-    for code in std::iter::once(256u32).chain(data.iter().map(|&b| u32::from(b))).chain(std::iter::once(257)) {
+    for code in std::iter::once(256u32).chain(codes).chain(std::iter::once(257)) {
         acc = acc << 9 | code;
         nbits += 9;
         while nbits >= 8 {

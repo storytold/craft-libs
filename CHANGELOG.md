@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: LZW TIFF tiles at the right edge
+
+- A tiled LZW TIFF keeps the tiles that its right edge cuts. A flat area in such a tile, such as white paper or a map's
+  empty border, could make the whole tile open empty, with a warning that the file is cut off.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

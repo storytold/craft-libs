@@ -434,6 +434,8 @@ pub(super) struct Layout {
     pub(super) planes: usize,
     /// Tile width (a strip is `w` wide).
     pub(super) cw: usize,
+    /// Tiles at the right edge are decoded at their full width, wider than the image.
+    pub(super) padded: bool,
     pub(super) across: usize,
     pub(super) chunks_per_plane: usize,
     /// WhiteIsZero: invert the gray channel.
@@ -466,7 +468,7 @@ impl Layout {
     }
     /// A chunky strip already in the output's layout: decoded in place.
     pub(super) fn direct(&self) -> bool {
-        self.copyable() && self.across == 1
+        self.copyable() && self.across == 1 && !self.padded
     }
     /// Chunk rows are output rows: copied without conversion.
     pub(super) fn copyable(&self) -> bool {
@@ -554,6 +556,25 @@ fn check_chunk_tables(f: &File<'_>, dir: &Ifd, (w, h): (u32, u32), spp: u64, pla
     Ok((cw, ch, expected))
 }
 
+/// The low `len` bytes (at most 8) of `v` in the file's byte order.
+fn encode_uint(f: &File<'_>, v: u64, len: usize) -> Vec<u8> {
+    let b = if f.le { v.to_le_bytes() } else { v.to_be_bytes() };
+    let part = if f.le { b.get(..len) } else { b.get(8_usize.saturating_sub(len)..) };
+    part.map(<[u8]>::to_vec).unwrap_or_default()
+}
+
+/// The patch that shows the `tiff` crate an image `width` pixels wide. `None` when the directory
+/// stores the width in a type that cannot hold it.
+fn width_patch(f: &File<'_>, dir: &Ifd, width: u64) -> Option<(u64, Vec<u8>)> {
+    let e = dir.get(ifd::TAG_WIDTH).filter(|e| e.count == 1)?;
+    let len = match e.ty {
+        3 if width <= u64::from(u16::MAX) => 2,
+        4 if width <= u64::from(u32::MAX) => 4,
+        _ => return None,
+    };
+    Some((e.value_at, encode_uint(f, width, len)))
+}
+
 /// Byte patches the `tiff` crate reads through: the directory is seen as the last of its chain,
 /// and PhotometricInterpretation is handed over as black-is-zero (or RGB for Lab) when asked to.
 fn header_patches(
@@ -564,15 +585,11 @@ fn header_patches(
     lab_only: bool,
 ) -> Result<Vec<(u64, Vec<u8>)>, CodecError> {
     let mut patches: Vec<(u64, Vec<u8>)> = Vec::new();
-    let encode_u = |v: u64, len: usize| -> Vec<u8> {
-        let b = if f.le { v.to_le_bytes() } else { v.to_be_bytes() };
-        if f.le { b.get(..len).map(<[u8]>::to_vec).unwrap_or_default() } else { b.get(8 - len..).map(<[u8]>::to_vec).unwrap_or_default() }
-    };
     if f.big {
-        patches.push((8, encode_u(dir.at, 8)));
+        patches.push((8, encode_uint(f, dir.at, 8)));
     } else {
         let at = u32::try_from(dir.at).map_err(|_| err("directory offset out of range"))?;
-        patches.push((4, encode_u(u64::from(at), 4)));
+        patches.push((4, encode_uint(f, u64::from(at), 4)));
     }
     // The directory is seen as the last of its chain: the chain was walked already, and a
     // cycle through it must not fail this page.
@@ -584,7 +601,7 @@ fn header_patches(
             4 if e.count == 1 => 4,
             _ => return Err(err("malformed PhotometricInterpretation")),
         };
-        patches.push((e.value_at, encode_u(if lab_only { 2 } else { 1 }, len)));
+        patches.push((e.value_at, encode_uint(f, if lab_only { 2 } else { 1 }, len)));
     }
     Ok(patches)
 }
@@ -752,7 +769,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     // asked (photometric patched to black-is-zero below); gray already comes back as multiband.
     let unused = !extra.is_empty() && (spp as usize) > color.saturating_add(usize::from(alpha_at.is_some()));
     let all_samples = palette.is_none() && matches!(photometric, 2 | 5 | 8 | 9) && (alpha_at.is_some_and(|a| a > 0) || (!planar && unused));
-    let patches = header_patches(f, dir, photometric_entry, invert || palette.is_some() || all_samples || lab, lab && !all_samples)?;
+    let mut patches = header_patches(f, dir, photometric_entry, invert || palette.is_some() || all_samples || lab, lab && !all_samples)?;
 
     let tl = {
         let mut l = tiff::decoder::Limits::default();
@@ -876,8 +893,22 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     // which can be more than the clipped image bytes above.
     let scratch_bytes = cw.saturating_mul(ch).saturating_mul(chunk_spp).saturating_mul(src.bytes());
     let (extra_at, extras_over_limit) = extra_sample_indices(spp as usize, color, alpha_at, out_layout.has_alpha());
+    // The `tiff` crate reads a tile that the right edge of the image cuts row by row, and its LZW
+    // decoder then takes a run longer than the row for the end of the data. It is shown an image
+    // of whole tiles instead: it reads each tile at once, and the rows are cut to the image here.
+    let mut padded = false;
+    if tiled
+        && compression == 5
+        && !wu.is_multiple_of(cw)
+        && scratch_bytes <= scratch_cap
+        && let Some(patch) = across.checked_mul(cw).and_then(|full| width_patch(f, dir, full as u64))
+    {
+        patches.push(patch);
+        padded = true;
+    }
     let mut lay = Layout {
         w: wu,
+        padded,
         src,
         out,
         out_layout,
