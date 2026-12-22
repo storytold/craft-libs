@@ -399,17 +399,12 @@ pub(super) fn prepare(
 ) -> Result<Prepared, FlattenError> {
     let line_dpi = settings.cut.raster_dpi;
     let gradient_dpi = settings.gradient().unwrap_or(line_dpi);
-<<<<<<< HEAD
     let mut cut = Cut {
         blending: settings.blending,
-        gradients_apart: gradient_dpi != line_dpi,
+        smooth_apart: gradient_dpi != line_dpi,
         spots_apart: settings.spot_overlaps == SpotOverlaps::ToProcess,
         ..Cut::new(*limits, notes)
     };
-=======
-    let mut cut =
-        Cut { smooth_apart: gradient_dpi != line_dpi, spots_apart: settings.spot_overlaps == SpotOverlaps::ToProcess, ..Cut::new(*limits, notes) };
->>>>>>> prepress-flatten-policy
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.leaf.is_smooth() { gradient_dpi } else { line_dpi };
