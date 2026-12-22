@@ -1382,7 +1382,7 @@ fn a_standard_prompt_can_preserve_its_button_order_without_moving_its_default() 
     }
 }
 
-/// A prompt that keeps its button order still answers Cancel to Escape, and in a room too narrow for one row its
+/// A prompt that keeps its button order still answers Cancel to Escape, and in a window too narrow for one row its
 /// wrapped buttons read in the declared order, line by line.
 #[trial]
 fn a_prompt_that_keeps_its_button_order_cancels_on_escape_and_wraps_in_order() {
@@ -1402,7 +1402,7 @@ fn a_prompt_that_keeps_its_button_order_cancels_on_escape_and_wraps_in_order() {
                 received.set(Some(output.choice));
             }
         });
-        fixture.os(os).room(vec2(300.0, 600.0)).settle();
+        fixture.os(os).window(vec2(360.0, 600.0)).settle();
         let mut shown = wanted.map(|name| (fixture.by_label(name).expect("the button shows").rect, name));
         shown.sort_by(|(a, _), (b, _)| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
         assert!(shown[2].0.top() >= shown[0].0.bottom(), "{os:?}: the buttons take more than one line: {shown:?}");
