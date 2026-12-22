@@ -130,14 +130,14 @@ fn options_no_reader_takes_are_refused() {
 #[test]
 fn a_resolution_is_never_zero() {
     let img = [pattern(16, 16, ChannelLayout::Gray, SampleType::U8)];
-    let tags = |x: f64, y: f64| {
+    let stored = |x: f64, y: f64| {
         let bytes = encode_tx(&img, &TxEncodeOptions { dpi: Some((x, y)), ..Default::default() }).unwrap();
         let ifd = Tiff::parse(&bytes).unwrap().ifds.remove(0);
-        [282, 283, 296].map(|t| ifd.contains(t))
+        [282, 283, 296].map(|t| ifd.value(t).and_then(|v| v.get_f64(0)))
     };
-    assert_eq!(tags(300.0, 72.0), [true; 3]);
-    for (x, y) in [(0.001, 72.0), (72.0, 0.001), (0.0, 72.0), (f64::NAN, 72.0), (72.0, f64::INFINITY)] {
-        assert_eq!(tags(x, y), [false; 3], "{x} × {y}");
+    assert_eq!(stored(300.0, 72.5), [Some(300.0), Some(72.5), Some(2.0)], "x, y and the unit, inches");
+    for (x, y) in [(0.004, 72.0), (72.0, 0.004), (0.0, 72.0), (f64::NAN, 72.0), (72.0, f64::INFINITY)] {
+        assert_eq!(stored(x, y), [None; 3], "{x} × {y}");
     }
 }
 
