@@ -295,6 +295,9 @@ pub(crate) struct State {
     /// The widget that held the keyboard when the release applied: the running pass lets it go at its end, after it has
     /// taken its keys and committed, unless the pass moved the focus elsewhere (a command that focuses its view).
     release_at_end: Option<Id>,
+    /// The widget whose focus a hidden run of the running pass dropped and `HiddenRun` gave back: the pass's end
+    /// takes it again when nothing drew the widget for real.
+    given_back: Option<Id>,
     /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
     /// last one between passes.
     drafts: Vec<Id>,
@@ -337,6 +340,46 @@ pub(crate) fn apply(ctx: &Context, acts: Vec<Act>) {
             }
             Act::Surrender(id) => egui_focus::surrender(ctx, id),
         }
+    }
+}
+
+/// Keeps key focus over a run that draws hidden to measure (a measuring run, a `measure_slot`), until it is dropped.
+/// egui drops the focus of a widget such a run draws, since its `Ui` is disabled. A component registers no widget in it,
+/// so this is for the app's own widgets. The run sees none of the pass's events, so the focused widget acts on them only
+/// where it shows. `None` with nothing focused, in a measuring run, whose outermost run keeps the focus, and outside the
+/// runtime's pass, whose end takes the focus from a widget only a hidden run drew.
+pub(crate) fn keep_over_hidden_run(ctx: &Context) -> Option<HiddenRun> {
+    if crate::runtime::measure::active(ctx) || !with(ctx, |state| state.in_pass) {
+        return None;
+    }
+    egui_focus::hold_aside(ctx).map(|held| HiddenRun { ctx: ctx.clone(), held: Some(held) })
+}
+
+/// Gives the focus its hidden run dropped back to the widget that held it, under the press rule it had, when the run
+/// ends, by a panic too. A widget the pass then draws disabled loses it as any disabled widget does, and one it draws
+/// nowhere else loses it at the pass's end.
+pub(crate) struct HiddenRun {
+    ctx: Context,
+    held: Option<egui_focus::Held>,
+}
+
+impl Drop for HiddenRun {
+    fn drop(&mut self) {
+        let Some(held) = self.held.take() else { return };
+        let ctx = &self.ctx;
+        let runtimes = |id| with(ctx, |state| state.given == Some(id) || state.held_canvas == Some(id));
+        if let Some(id) = egui_focus::give_back(ctx, held, runtimes) {
+            with(ctx, |state| state.given_back = Some(id));
+        }
+    }
+}
+
+/// Takes the focus `HiddenRun` gave back in the pass from a widget only hidden runs drew: a page that is
+/// measured beside the shown one keeps no focus. A pass that runs again leaves it to the next one.
+fn drop_hidden_focus(ctx: &Context, id: Id) {
+    let hidden = egui_focus::drawn_widget(ctx, id).is_none_or(|widget| !widget.enabled);
+    if hidden && !crate::runtime::frame::will_rerun(ctx) {
+        egui_focus::surrender(ctx, id);
     }
 }
 
@@ -1690,7 +1733,13 @@ fn settle_given(ctx: &Context, app_widget: impl Fn(Id) -> bool) {
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
     let viewport = viewport(ctx);
-    with(ctx, |state| state.in_pass = false);
+    let given_back = with(ctx, |state| {
+        state.in_pass = false;
+        state.given_back.take()
+    });
+    if let Some(id) = given_back {
+        drop_hidden_focus(ctx, id);
+    }
     take_app_widgets(ctx, None);
     report_undrawn_canvases(ctx);
     // A field held a pass for the scope it sits in lets go now, unless that scope is going away with focus in the field:
