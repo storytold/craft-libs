@@ -19,7 +19,9 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
 /// vertex (3 or more; within 3 screen points of it on both axes, a 7 x 7 square, smaller for an outline under 12
 /// points across so its corners stay vertices), on a click at the last, on Enter or a double-click, and on a Cmd-click
-/// once it has two vertices (the click's point becomes the last vertex). Enter or a double-click with only two vertices
+/// once it has two vertices (the click's point becomes the last vertex). A Cmd-click on a lone first vertex ends the
+/// outline and adds none: a New one deselects, as a click that draws nothing does, and Add, Subtract and Intersect
+/// leave the selection alone. Enter or a double-click with only two vertices
 /// commits them as a line that selects nothing (the app warns for New); with one it cancels. Backspace, Delete or a
 /// secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an
 /// outline is open, so the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
@@ -170,7 +172,8 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
 
     /// A secondary press retracts the last vertex (`ToolAction::Done`: no drag follows). Inside the selection with no
     /// outline open: an outline drag (plain, New) or a pixel drag (Cmd). Otherwise the click goes to the draft (the first latches the operation); a
-    /// double-click closes, and so does a Cmd-click on an outline of two or more vertices (adding its point first).
+    /// double-click closes, and so does a Cmd-click on an outline of two or more vertices (adding its point first); on a
+    /// lone first vertex the Cmd-click ends the outline, which deselects when it is New.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
@@ -186,9 +189,15 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         if pointer.mods.cmd && !open {
             return ToolAction::Ignored;
         }
-        let event = if open && pointer.clicks >= 2 {
+        let event = if open && pointer.mods.cmd && tool.draft.points().len() < 2 {
+            // One vertex and the click's point enclose nothing (photocraft#21652).
+            if tool.operation == SelectionOperation::New && probe.has_selection() {
+                tool.report.push(SelectEvent::Deselect);
+            }
+            tool.draft.cancel()
+        } else if open && pointer.clicks >= 2 {
             tool.draft.close()
-        } else if open && pointer.mods.cmd && tool.draft.points().len() >= 2 {
+        } else if open && pointer.mods.cmd {
             tool.draft.close_at(sample(pointer, &place))
         } else {
             tool.draft.press(sample(pointer, &place), probe.has_selection())

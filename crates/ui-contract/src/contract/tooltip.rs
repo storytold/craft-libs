@@ -1,9 +1,10 @@
 //! `contract::tooltip`: the one step-16 function that shows every tooltip (3.4, 15.5).
 //!
 //! A tooltip shows after one delay while the pointer rests on the component, or on keyboard focus after the same
-//! delay, and at once while a neighbour's tooltip was hiding a moment ago. A press, a menu that owns keys and a
-//! running drag hide it. A press on the component keeps its tooltip hidden until the pointer leaves it, so what the
-//! press opens (a popover under a swatch) is not covered.
+//! delay, and at once while a neighbour's tooltip was hiding a moment ago. A press, a menu that owns keys, a popup the
+//! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
+//! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
+//! swatch, a select's list) is not covered.
 //!
 //! A component with no tooltip shows its own label as the tooltip when its type declares `Component::SHOWS_LABEL`
 //! false (or an instance does, through `Component::shows_label`): no text paints that name, inside a field or not. A
@@ -14,13 +15,16 @@
 //! component that declares parts shows none of the text it would only imply. A face (`PaintUi::face`) whose text the
 //! paint cut shows that text whole as the tooltip of its part, on a rest or with the keyboard on the part, when neither
 //! the part nor the component has a tooltip: a select narrower than its picked entry.
+//! A field (a container with a side label) shows its tooltip while it is hovered. A control inside that takes the
+//! pointer covers it, so such a control with no text of its own to show (no tooltip, command hint, unpainted label or
+//! cut text) shows the field's, as it does with the keyboard on it.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
 use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 use crate::primitives::sensing::PartDecl;
 use crate::primitives::{TextRun, Wrap};
-use crate::runtime::access::scope::LabelPatch;
+use crate::runtime::access::scope::{self, LabelPatch};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
@@ -28,6 +32,7 @@ use crate::runtime::env::Env;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::motion;
 use crate::runtime::pass_state;
+use crate::runtime::tip::note_hint;
 use crate::runtime::{drag, frame, pointer};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::PartRef;
@@ -78,6 +83,8 @@ fn spec_text(ctx: &egui::Context, env: &crate::runtime::env::EnvView<'_>, spec: 
     count_text(ctx);
     resolve_spec(env, spec, enabled)
 }
+
+pub use crate::runtime::tip::hovered_hint;
 
 /// Counts a tooltip text built in this pass.
 fn count_text(ctx: &egui::Context) {
@@ -243,25 +250,45 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     let part = part.filter(|_| cut.is_none());
     let member_pressed =
         core.member_tip.as_ref().filter(|member| part.as_ref().is_some_and(|tip| tip.part == member.part)).map(|member| member.pressed);
-    let (spec, rect, hovered, subject) = match (&part, &cut) {
-        (Some(part), _) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part)),
-        (None, Some(cut)) => (None, cut.rect, cut.hovered || keyboard, Some(cut.part)),
+    let (spec, rect, hovered, subject, pointer_on) = match (&part, &cut) {
+        (Some(part), _) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part), part.hovered),
+        (None, Some(cut)) => (None, cut.rect, cut.hovered || keyboard, Some(cut.part), cut.hovered),
         // (a disabled root reports itself hovered by nothing, as egui's rule says, but it still explains itself: the
         // pointer over it counts for the tooltip, by the arena's hover of the root)
-        (None, None) => (
-            core.resolved.tooltip.map(Tooltip::spec),
-            core.rect,
-            core.response.hovered() || (!core.response.enabled() && crate::runtime::pointer::hovers(&core.ctx, core.id)) || keyboard,
-            None,
-        ),
+        (None, None) => {
+            let on = core.response.hovered() || (!core.response.enabled() && crate::runtime::pointer::hovers(&core.ctx, core.id));
+            (core.resolved.tooltip.map(Tooltip::spec), core.rect, on || keyboard, None, on)
+        }
     };
     let (shows_label, canvas_control, message) = (input.shows_label, input.canvas_control, input.message.as_deref());
     // With only the keyboard on the root of a component with parts, the root implies nothing: its rect is every part's,
     // so a label hung under it names nothing the user points at.
     let implies = input.parts.parts().is_empty() || core.response.hovered();
-    let text = || match &part {
-        Some(part) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
-        None => text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str())),
+    let own = || text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str()));
+    // A field's tooltip stands in where the component shows nothing of its own and the field, which shows it under the
+    // pointer, is not hovered: the pointer is on a control that takes it, or only the keyboard is on the component.
+    // That is asked only while the pointer or the keyboard is on the component or its tooltip is still up.
+    let up = || hovered || store::exists::<TipState>(&core.ctx, sub(core.id, "tip_state"));
+    let bare = part.is_none() && core.resolved.tooltip.is_none() && input.rich.is_none();
+    let field = (bare && up())
+        .then(|| scope::field_tooltip(&core.ctx))
+        .flatten()
+        .filter(|(field, _)| !core.ctx.read_response(*field).is_some_and(|response| response.hovered()))
+        .filter(|_| own().is_none())
+        .map(|(_, tooltip)| tooltip);
+    let spec = spec.or(field.as_ref().map(Tooltip::spec));
+    let text = || match (&part, &field) {
+        (Some(part), _) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
+        (None, Some(field)) => Some(spec_text(&core.ctx, &core.env, field.spec(), core.resolved.enabled)),
+        (None, None) => own(),
+    };
+    // A part's tooltip is dismissed by a press on that part. The component's own tooltip is dismissed by a press on the
+    // component or on any of its parts: a select's face is a part, and the press on it opens the list.
+    let pressed = match subject {
+        Some(part) => member_pressed
+            .or_else(|| core.results.get(&(part.key, part.index)).map(|result| result.press.phase.is_press()))
+            .unwrap_or_else(|| core.press.phase.is_press()),
+        None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
     };
     let call = TipCall {
         ctx: &core.ctx,
@@ -275,9 +302,11 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         spec,
         at_pointer: false,
         wants_input: hovered,
-        pressed: member_pressed
-            .or_else(|| subject.and_then(|part| core.results.get(&(part.key, part.index))).map(|result| result.press.phase.is_press()))
-            .unwrap_or_else(|| core.press.phase.is_press()),
+        pointer_on,
+        pressed,
+        // A list, menu or panel the component opened hangs where its tooltip would, so none of its tooltips shows over it,
+        // however it was opened.
+        opened: core.state.flags.contains(Flags::OPEN),
         subject,
         describes: subject.is_none().then_some(core.id),
     };
@@ -304,7 +333,9 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         spec: Some(spec),
         at_pointer: false,
         wants_input: response.hovered() || response.has_focus(),
+        pointer_on: response.hovered(),
         pressed: crate::runtime::egui::response::is_pressed(response),
+        opened: false,
         subject: None,
         describes: Some(response.id),
     };
@@ -333,7 +364,9 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         spec,
         at_pointer: true,
         wants_input: at.is_some(),
+        pointer_on: at.is_some(),
         pressed,
+        opened: false,
         subject: None,
         describes: Some(owner),
     };
@@ -360,20 +393,48 @@ struct TipCall<'a> {
     at_pointer: bool,
     /// The pointer rests on the subject or the keyboard is on it.
     wants_input: bool,
+    /// The pointer rests on the subject: its text is the frame's hovered hint ([`hovered_hint`]). Keyboard focus alone
+    /// writes none.
+    pointer_on: bool,
     pressed: bool,
+    /// A popup or container the owner opened shows: the tooltip hides while it does.
+    opened: bool,
     subject: Option<PartRef>,
     /// The node the tooltip describes; `None` for a part's tooltip.
     describes: Option<egui::Id>,
 }
 
 fn show_tip(call: TipCall<'_>) {
-    let TipCall { ctx, owner, id, env, layer: rect_layer, rect, text: build, rich, spec, at_pointer, wants_input, pressed, subject, describes } =
-        call;
-    // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
-    let wants_input = wants_input && env.tooltips;
-    let state_id = sub(id, "tip_state");
+    let TipCall {
+        ctx,
+        owner,
+        id,
+        env,
+        layer: rect_layer,
+        rect,
+        text: build,
+        rich,
+        spec,
+        at_pointer,
+        wants_input,
+        pointer_on,
+        pressed,
+        opened,
+        subject,
+        describes,
+    } = call;
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
+    // The hovered hint is the same text whether or not popups show, so it is written before the tooltips gate.
+    // A pointer tip's own id names no shape: the pointer is on its owner.
+    if pointer_on && let Some(hint) = text() {
+        note_hint(ctx, if at_pointer { owner } else { id }, hint);
+    }
+    // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves, except
+    // rich content the tooltip spec shows independently of them.
+    let independent = rich.is_some() && spec.is_some_and(|spec| spec.independent_rich_content);
+    let wants_input = wants_input && (env.tooltips || independent);
+    let state_id = sub(id, "tip_state");
     let wants = wants_input && (rich.is_some() || text().is_some());
     // A component no pointer or keyboard wants a tooltip of, with no timer or fading layer left from before, has
     // nothing to advance.
@@ -395,7 +456,8 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed = pressed || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    let suppressed =
+        pressed || opened || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
     if wants {
         state.since.get_or_insert(now);
     } else {
@@ -448,6 +510,9 @@ fn show_tip(call: TipCall<'_>) {
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
         Some(content) => content(ui),
+        // A rich tip that shows with plain tooltips off fades out empty once its host has none: the plain text the
+        // control takes back must not show in its layer.
+        None if !env.tooltips => {}
         None => {
             if let Some(text) = text() {
                 let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);

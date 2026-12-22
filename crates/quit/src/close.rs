@@ -276,6 +276,32 @@ mod guard_tests {
         assert_eq!(guard.answer(CloseAnswer::Save), GuardStep::Save(2));
         assert_eq!(guard.saved(), GuardStep::Ask(3));
     }
+
+    #[test]
+    fn a_document_forgotten_during_a_failed_save_is_asked_about_again_until_forgotten_again() {
+        let mut guard = CloseGuard::new(CloseScope::Close, [1, 2]);
+        assert_eq!(guard.answer(CloseAnswer::Save), GuardStep::Save(1));
+        guard.forget(&1);
+        assert_eq!(guard.current(), Some(&2));
+        assert_eq!(guard.retry_after_failure(), GuardStep::Ask(1));
+        assert_eq!(guard.current(), Some(&1));
+        assert_eq!(guard.remaining(), 2);
+        // 1 closed elsewhere: the app forgets it again and asks about the next document.
+        guard.forget(&1);
+        assert_eq!(guard.current(), Some(&2));
+        assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(2));
+        assert_eq!(guard.discarded(), GuardStep::Finished);
+
+        let mut guard = CloseGuard::new(CloseScope::Quit, [5]);
+        assert_eq!(guard.answer(CloseAnswer::Save), GuardStep::Save(5));
+        guard.forget(&5);
+        assert_eq!(guard.current(), None);
+        assert!(!guard.is_finished(), "the save of 5 is still running");
+        assert_eq!(guard.retry_after_failure(), GuardStep::Ask(5));
+        guard.forget(&5);
+        assert!(guard.is_finished() && !guard.is_cancelled());
+        assert_eq!(guard.current(), None);
+    }
 }
 
 #[cfg(all(test, feature = "ui"))]

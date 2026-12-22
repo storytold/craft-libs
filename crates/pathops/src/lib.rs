@@ -16,6 +16,7 @@ mod fit;
 mod offset;
 mod pathfinder;
 mod planar;
+mod scanline;
 mod sweep_axis;
 mod thickness;
 mod trap;
@@ -28,7 +29,7 @@ pub use edit::{
     AverageAxis, MAX_GRID_CELLS, SIMPLIFY_LEVEL, SMOOTH_AUTO_LEVEL, START_SNAP, SimplifiedPart, SimplifyOptions, add_anchor_points,
     auto_simplify_level, average, join, refitted_key_anchor, refitted_key_anchor_where, remove_anchor, remove_anchors, remove_redundant_points,
     simplify, simplify_level_tolerance, simplify_part, simplify_with, simplify_with_origin, smooth, smooth_level, smooth_level_with_origin,
-    smooth_options, split_into_grid, start_nearest, start_nearest_with_anchors,
+    smooth_options, smooth_part, split_into_grid, start_nearest, start_nearest_with_anchors,
 };
 pub use fit::{fit_cubics, fit_cubics_through};
 pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path};
@@ -37,9 +38,11 @@ pub use pathfinder::{
     try_pathfinder_with,
 };
 pub use planar::{
-    Adjacency, BuilderArrangement, MapEdge, MapFace, MapOutline, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES, SHAPE_BUILDER_MAX_SEGMENTS,
-    TooManyPieces, adjacency, cut_out, encloses_area, find_gaps, has_open_path, interior_point, live_paint, live_paint_with_gaps, run_around,
-    shape_builder, shape_builder_with_gap, try_live_paint, try_live_paint_with_gaps,
+    Adjacency, BuilderArrangement, GapSearchReport, MapEdge, MapFace, MapOutline, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES,
+    SHAPE_BUILDER_MAX_SEGMENTS, TooManyPieces, adjacency, cut_out, encloses_area, find_gaps, find_gaps_with_report, has_open_path, interior_point,
+    live_paint, live_paint_with_gaps, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report,
+    shape_builder_with_mixed_lines, try_find_gaps, try_live_paint, try_live_paint_with_gaps, try_shape_builder_with_gap_report,
+    try_shape_builder_with_mixed_lines,
 };
 pub use thickness::{MAX_DOCUMENT_THICKNESS_WORK, MAX_THICKNESS_PIECES, ThicknessBudget, thinner_than, thinner_than_within};
 pub use trap::{TRAP_HEIGHT_WIDTH_RANGE, TRAP_MAX_WIDTH, TRAP_MIN_WIDTH, trap_band};

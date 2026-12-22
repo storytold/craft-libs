@@ -1,12 +1,14 @@
 //! What the panel's parts share in one pass: the tree, the settings, the thumbnails and the words.
 
 use craft_ui::contract::{DropAt, DropKind, DropPlace, Show};
-use craft_ui::list::{List, ListRow, ListWords};
+use craft_ui::list::{LabelLeast, List, ListRow, ListWords};
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use egui::Id;
 
+use craft_theme::LabelColor;
+
 use super::events::LayerPosition;
-use super::{LayerRowLook, LayersPanelWords};
+use super::{EyeAlt, LayerRowLook, LayersPanelWords, RenameOn, TrailingFit};
 use crate::ui::options::LayersOptions;
 use crate::ui::thumbs::LayerThumb;
 use crate::ui::tree::{LayerInfo, LayerRowKey, LayerSelection, LayerTree};
@@ -27,10 +29,12 @@ impl<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static> Clone for ThumbHo
 
 impl<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static> Copy for ThumbHost<'_, Id> {}
 
-/// The host's component at each layer row's trailing end (`LayersPanel::trailing`), with its output handed back.
+/// The host's component at the trailing end of each layer row and sub-row (`LayersPanel::trailing`), with its output
+/// handed back.
 pub(super) trait TrailingCell<Id> {
-    /// Adds the cell of the layer `id` to its row.
-    fn add<'r>(&'r self, row: ListRow<'r>, id: &Id, info: &LayerInfo) -> ListRow<'r>;
+    /// Adds the cell of the row `key`, whose layer shows `info`, to its row, kept or dropped first for the name as
+    /// `fit` says; a row the host builds no cell for is left as it is.
+    fn add<'r>(&'r self, row: ListRow<'r>, key: &LayerRowKey<Id>, info: &LayerInfo, fit: TrailingFit) -> ListRow<'r>;
 }
 
 /// A [`TrailingCell`] of the host's `build` and `output`.
@@ -40,10 +44,20 @@ pub(super) struct HostCell<C, B, O> {
     pub(super) component: PhantomData<fn() -> C>,
 }
 
-impl<Id: Clone + 'static, C: Show, B: Fn(&Id, &LayerInfo) -> C, O: FnMut(&Id, C::Output)> TrailingCell<Id> for HostCell<C, B, O> {
-    fn add<'r>(&'r self, row: ListRow<'r>, id: &Id, info: &LayerInfo) -> ListRow<'r> {
-        let layer = id.clone();
-        row.trailing_field((self.build)(id, info), move |shown| (self.output.borrow_mut())(&layer, shown))
+impl<Id: Clone + 'static, C: Show, B: Fn(&LayerRowKey<Id>, &LayerInfo) -> Option<C>, O: FnMut(&LayerRowKey<Id>, C::Output)> TrailingCell<Id>
+    for HostCell<C, B, O>
+{
+    fn add<'r>(&'r self, row: ListRow<'r>, key: &LayerRowKey<Id>, info: &LayerInfo, fit: TrailingFit) -> ListRow<'r> {
+        let Some(cell) = (self.build)(key, info) else { return row };
+        // An item of a sub-row group (an effect) is there for its cell (an effect's inline blend mode and opacity): the
+        // cell stays whole and the name elides first.
+        let row = if key.sub_row().is_some_and(|(_, index)| index.is_some()) { row.label_least(LabelLeast::Short) } else { row };
+        let key = key.clone();
+        let output = move |shown: C::Output| (self.output.borrow_mut())(&key, shown);
+        match fit {
+            TrailingFit::Kept => row.trailing_field(cell, output),
+            TrailingFit::DropsFirst => row.optional_field(cell, output),
+        }
     }
 }
 
@@ -91,12 +105,26 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) lock_column: bool,
     /// The app's key that flips the selected layers' eyes.
     pub(super) visibility_key: Option<craft_keymap::Chord>,
-    /// The host's component at each layer row's trailing end.
+    /// The host's component at the trailing end of each row.
     pub(super) trailing: Option<&'a (dyn TrailingCell<T::Id> + 'a)>,
+    /// Whether the host's component drops before the name gets narrower than its least width.
+    pub(super) trailing_fit: TrailingFit,
+    /// Rows of layers with effects show the `fx` badge and the effects disclosure.
+    pub(super) effects_parts: bool,
+    /// What Alt and Alt+Shift on an eye do.
+    pub(super) eye_alt: EyeAlt,
+    /// Where a double click renames a row.
+    pub(super) rename_on: RenameOn,
+    /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
+    pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.
     pub(super) held: craft_keymap::Mods,
     /// How the rows are drawn.
     pub(super) look: LayerRowLook,
+    /// The host's tint of the hovered and highlighted row; `None` keeps the theme's hover fill.
+    pub(super) hover_tint: Option<craft_ui::style::DataColor>,
+    /// The host's tint over the selected rows' fill; `None` keeps the theme's selection fill.
+    pub(super) selected_tint: Option<craft_ui::style::DataColor>,
     /// Delete and Backspace in the rows are reported.
     pub(super) deletable: bool,
     /// The rows take keyboard focus from a pointer press.

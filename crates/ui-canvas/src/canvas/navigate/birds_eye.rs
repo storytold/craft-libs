@@ -18,6 +18,10 @@ pub struct BirdsEyeView {
 impl BirdsEyeView {
     /// Starts only above Fit, with finite, nonempty geometry.
     pub fn new(original: CanvasView, fitted: CanvasView, press: Pos2) -> Option<Self> {
+        Self::with_below_fit(original, fitted, press, false)
+    }
+
+    pub(crate) fn with_below_fit(original: CanvasView, fitted: CanvasView, press: Pos2, below_fit_enabled: bool) -> Option<Self> {
         let valid = |v: CanvasView| {
             v.zoom.is_finite()
                 && v.zoom > 0.0
@@ -30,17 +34,27 @@ impl BirdsEyeView {
                 && v.rect.width() > 0.0
                 && v.rect.height() > 0.0
         };
-        if !valid(original) || !valid(fitted) || !press.is_finite() || original.zoom <= fitted.zoom * (1.0 + 1e-9) {
+        if !valid(original) || !valid(fitted) || !press.is_finite() {
+            return None;
+        }
+        // With below-Fit enabled, a Fit zoom read back through f32 still pans on either side of rounding.
+        let fit_epsilon = if below_fit_enabled { f64::from(f32::EPSILON) } else { 1e-9 };
+        let above_fit = original.zoom > fitted.zoom * (1.0 + fit_epsilon);
+        let below_fit = original.zoom < fitted.zoom * (1.0 - fit_epsilon);
+        if !(above_fit || below_fit_enabled && below_fit) {
             return None;
         }
         let half = DocVec::new(
             f64::from(original.rect.width()) / (2.0 * original.zoom * original.aspect),
             f64::from(original.rect.height()) / (2.0 * original.zoom),
         );
-        let offset = press - original.rect.center();
-        // Preserve the pointer's fractional location inside the old-zoom frame, including a mirrored view.
-        let doc_offset = DocVec::new(f64::from(offset.x) / (original.zoom * original.aspect), f64::from(offset.y) / original.zoom);
-        let origin = fitted.to_screen(original.center) + offset - fitted.map_vec(doc_offset);
+        let mut origin = fitted.to_screen(original.center);
+        if above_fit {
+            let offset = press - original.rect.center();
+            // Preserve the pointer's fractional location inside the old-zoom frame, including a mirrored view.
+            let doc_offset = DocVec::new(f64::from(offset.x) / (original.zoom * original.aspect), f64::from(offset.y) / original.zoom);
+            origin = origin + offset - fitted.map_vec(doc_offset);
+        }
         if !origin.is_finite() || !half.x.is_finite() || !half.y.is_finite() {
             return None;
         }
@@ -76,7 +90,12 @@ impl BirdsEyeView {
         center.x.is_finite() && center.y.is_finite() && self.frame().iter().all(|point| point.is_finite())
     }
 
-    /// The four corners of the rotated frame, in screen points.
+    /// Whether to draw the frame. A temporary overview entered below Fit has no visible frame.
+    pub fn shows_frame(&self) -> bool {
+        self.original.zoom > self.fitted.zoom
+    }
+
+    /// The four corners of the rotated frame, in screen points. Draw them only when [`Self::shows_frame`] is true.
     pub fn frame(&self) -> [Pos2; 4] {
         let center = self.fitted.to_doc(self.center);
         [DocVec::new(-self.half.x, -self.half.y), DocVec::new(self.half.x, -self.half.y), self.half, DocVec::new(-self.half.x, self.half.y)]

@@ -18,8 +18,8 @@
   },
   "shape": null,
   "light": {
+    "accent.indicator": "#378ef0",
     "accent.soft": "#d0d0d0",
-    "accent.solid": "#378ef0",
     "accent.text": "#004296",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
@@ -38,12 +38,15 @@
     "text.faint": "#3d3d3d",
     "text.muted": "#2e2e2e",
     "text.normal": "#141414",
-    "text.on_accent": "#ffffff"
+    "text.on_accent_indicator": "#ffffff"
   },
   "apps": {
     "photocraft": {
       "light": {
-        "overlay.cursor": "#ffffff"
+        "line.focus": "#0054b3",
+        "overlay.cursor": "#ffffff",
+        "surface.canvas": "#6c6c6c",
+        "surface.page": "#a0a0a0"
       }
     },
     "vectorcraft": {
