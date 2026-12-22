@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use craft_behavior::Mixed;
+use craft_behavior::{EditEvent, Mixed};
 use craft_theme::variant::Tone;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _};
@@ -421,8 +421,13 @@ fn size_field(
     if let Some(kind) = out.unit.value().copied() {
         *unit = kind;
     }
+    // An intentionally committed Custom zero clears a positive coupled side even when it displays as 0.
+    // An untouched rounded value or a mere focus change still keeps the original precision.
+    let explicit_zero = fractional_zero
+        && shown > 0.0
+        && out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { after: Some(0.0), .. } | EditEvent::Set { after: Some(0.0), .. }));
     if let Some(value) = out.edit.value().copied().flatten()
-        && shown_places(value, *unit) != shown_places(shown, *unit)
+        && (shown_places(value, *unit) != shown_places(shown, *unit) || (value == 0.0 && explicit_zero))
     {
         set_size(document, axis, *unit, size, value);
         let side = if axis == 0 { &mut size.0 } else { &mut size.1 };

@@ -845,6 +845,36 @@ fn custom_click_typed_range_alert_and_escape_use_the_host_dialog_path() {
     assert_eq!(host.borrow_mut().take::<CreateShapeDialog>(), Some(DialogResult::Cancel));
 }
 
+/// An untouched fraction survives a rounded display, but explicitly typing zero makes it empty.
+#[trial]
+fn custom_click_typing_zero_replaces_a_displayed_zero_fraction() {
+    for (native_width, native_height, edit_axis, field_name) in [(3.0, 1.0, "width", "Height"), (1.0, 3.0, "height", "Width")] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::Vec2::new(1200.0, 900.0));
+        let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(native_width, native_height);
+        let id = host.borrow_mut().open(CreateShapeDialog::new(options));
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "preserveProportions", json!(true)).unwrap();
+        host.borrow_mut().set_json_field(fixture.ctx(), id, edit_axis, json!(1)).unwrap();
+        let size = || host.borrow().get::<CreateShapeDialog>().expect("open").options().size;
+        let before = size();
+        assert!(before.0 > 0.0 && before.1 > 0.0 && before.0.min(before.1) < 0.5);
+        fixture.settle();
+        let field =
+            fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(field_name)).expect("size field");
+        fixture.click(&field).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(size(), before, "focus alone must preserve the fraction");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("0");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(size(), (0.0, 0.0), "an explicit zero clears both coupled sides");
+        let shape = confirm(&mut host.borrow_mut(), fixture.ctx()).expect("zero is an accepted empty answer");
+        assert!(shape.empty);
+    }
+}
+
 /// Invalid values in the public aspect field use the documented square fallback on either edit,
 /// rather than silently leaving the other dimension at an unrelated previous value.
 #[trial]
