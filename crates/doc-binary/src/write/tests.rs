@@ -564,6 +564,38 @@ fn a_heavy_dash_underline_round_trips_at_its_weight() {
     assert_eq!(q.props_at(5).underline, Some(Underline::DashHeavy), "{:?}", q.props_at(5).underline);
 }
 
+/// Outlined and shadowed text, the underline's own colour and the background of the text, on a run
+/// and through a paragraph style.
+#[test]
+fn outline_shadow_underline_colour_and_background_round_trip() {
+    let (blue, yellow) = (Rgb(0x12, 0x34, 0xEE), Rgb(0xFF, 0xF2, 0xCC));
+    let mut p = para("out shd ulc bgd none");
+    p.format(0, 3, &|c| c.outline = Some(true)).unwrap();
+    p.format(4, 7, &|c| c.shadow = Some(true)).unwrap();
+    p.format(8, 11, &|c| {
+        c.underline = Some(Underline::Single);
+        c.underline_color = Some(blue);
+    })
+    .unwrap();
+    p.format(12, 15, &|c| c.shading = Some(yellow)).unwrap();
+    let mut d = doc_of(vec![p]);
+    let mut style = d.styles.styles.iter().find(|s| s.id == "Heading1").unwrap().clone();
+    style.id = "Shaded".into();
+    style.name = "Shaded".into();
+    style.chr.shading = Some(yellow);
+    std::sync::Arc::make_mut(&mut d.styles).styles.push(style);
+    let r = round(&d);
+    let q = r.body[0].as_para().unwrap();
+    assert_eq!((q.props_at(1).outline, q.props_at(1).shadow), (Some(true), None));
+    assert_eq!((q.props_at(5).outline, q.props_at(5).shadow), (None, Some(true)));
+    assert_eq!(q.props_at(9).underline_color, Some(blue));
+    assert_eq!(q.props_at(13).shading, Some(yellow));
+    let plain = q.props_at(17);
+    assert_eq!((plain.outline, plain.shadow, plain.underline_color, plain.shading), (None, None, None, None));
+    let shaded = r.styles.styles.iter().find(|s| s.name == "Shaded").unwrap();
+    assert_eq!(shaded.chr.shading, Some(yellow));
+}
+
 /// Double strikethrough, emboss and the double-wave underline. The reader reads them once
 /// craft-libs#1969 is fixed.
 #[test]

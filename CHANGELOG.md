@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-doc-binary: outline, shadow, underline colour and text background
+
+- Opening a Word `.doc` keeps outlined and shadowed text, the colour of an underline and the background colour of text, set on the text or in a style. They were dropped, though saving to `.doc` writes them.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

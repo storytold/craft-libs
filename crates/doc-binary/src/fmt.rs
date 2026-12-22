@@ -12,11 +12,17 @@ use crate::sprm::{self, Prl, Toggle};
 const C_BOLD: u16 = 0x0835;
 const C_ITALIC: u16 = 0x0836;
 const C_STRIKE: u16 = 0x0837;
+const C_OUTLINE: u16 = 0x0838;
+const C_SHADOW: u16 = 0x0839;
 const C_SMALL_CAPS: u16 = 0x083A;
 const C_CAPS: u16 = 0x083B;
 const C_HIDDEN: u16 = 0x083C; // sprmCFVanish
 const C_KUL: u16 = 0x2A3E; // underline style (Kul)
+const C_CV_UL: u16 = 0x6877; // underline colour, a COLORREF
 const C_ICO: u16 = 0x2A42; // palette colour
+// The background of the text: the Word 97 Shd80 and the newer SHDOperand.
+const C_SHD80: u16 = 0x4866;
+const C_SHD: u16 = 0xCA71;
 // One border around the run ([MS-DOC] §2.6.1): the Word 97 Brc80 and the newer BrcOperand.
 const C_BRC80: u16 = 0x6865; // sprmCBrc80
 const C_BRC: u16 = 0xCA72; // sprmCBrc
@@ -219,6 +225,8 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
         C_BOLD => set(&mut p.bold, sprm::toggle(prl), base.bold.unwrap_or(false)),
         C_ITALIC => set(&mut p.italic, sprm::toggle(prl), base.italic.unwrap_or(false)),
         C_STRIKE => set(&mut p.strike, sprm::toggle(prl), base.strike.unwrap_or(false)),
+        C_OUTLINE => set(&mut p.outline, sprm::toggle(prl), base.outline.unwrap_or(false)),
+        C_SHADOW => set(&mut p.shadow, sprm::toggle(prl), base.shadow.unwrap_or(false)),
         C_SMALL_CAPS => set(&mut p.small_caps, sprm::toggle(prl), base.small_caps.unwrap_or(false)),
         C_CAPS => set(&mut p.caps, sprm::toggle(prl), base.caps.unwrap_or(false)),
         C_HIDDEN => set(&mut p.hidden, sprm::toggle(prl), base.hidden.unwrap_or(false)),
@@ -242,6 +250,17 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
                 0x1B => Some(Underline::DoubleWave),
                 _ => Some(Underline::Single),
             };
+        }
+        C_CV_UL => {
+            // The automatic colour is the text's own, which the model has as none.
+            if let [r, g, b, auto, ..] = *prl.operand {
+                p.underline_color = (auto == 0).then_some(Rgb(r, g, b));
+            }
+        }
+        C_SHD80 | C_SHD => {
+            if let Some(fill) = if op == C_SHD80 { shading80(prl.operand) } else { shading(prl.operand) } {
+                p.shading = fill;
+            }
         }
         C_ICO => {
             if let Some(rgb) = ICO.get(prl.operand.first().copied().unwrap_or(0) as usize) {
@@ -377,10 +396,10 @@ fn change_tabs(p: &mut ParaProps, prl: &Prl) {
     p.tabs = Some(tabs);
 }
 
-/// A paragraph SHDOperand ([MS-DOC] §2.9.249). The outer `None` means an
+/// The SHDOperand of a paragraph or of text ([MS-DOC] §2.9.249). The outer `None` means an
 /// invalid or unsupported operand, not an automatic fill. The model keeps a flat colour:
 /// solid uses the foreground, other supported patterns the background, as for table fills.
-fn paragraph_shading(op: &[u8]) -> Option<Option<Rgb>> {
+fn shading(op: &[u8]) -> Option<Option<Rgb>> {
     let [10, r, g, b, auto, br, bg, bb, back_auto, lo, hi] = op else { return None };
     let color = |r, g, b, auto| match auto {
         0 => Some(Some(Rgb(r, g, b))),
@@ -404,9 +423,9 @@ fn automatic_only_if_clear(color: Option<Rgb>, ipat: u16) -> Option<Option<Rgb>>
     (color.is_some() || ipat == 0).then_some(color)
 }
 
-/// The older two-byte paragraph Shd80 ([MS-DOC] §2.9.248). All bits set is the
+/// The older two-byte Shd80 of a paragraph or of text ([MS-DOC] §2.9.248). All bits set is the
 /// specified Shd80Nil; other reserved palette or pattern values leave formatting alone.
-fn paragraph_shading80(op: &[u8]) -> Option<Option<Rgb>> {
+fn shading80(op: &[u8]) -> Option<Option<Rgb>> {
     let [lo, hi] = op else { return None };
     let v = u16::from_le_bytes([*lo, *hi]);
     if v == 0xFFFF {
@@ -508,7 +527,7 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
             }
         }
         P_SHD80 | P_SHD => {
-            let fill = if prl.op == P_SHD80 { paragraph_shading80(prl.operand) } else { paragraph_shading(prl.operand) };
+            let fill = if prl.op == P_SHD80 { shading80(prl.operand) } else { shading(prl.operand) };
             if let Some(fill) = fill {
                 p.shading = fill;
                 p.shading_auto = fill.is_none();
