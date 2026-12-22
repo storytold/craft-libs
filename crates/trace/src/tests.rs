@@ -2904,7 +2904,9 @@ fn ignore_background_traces_a_color_within_the_box_of_its_remaining_areas() {
     assert_eq!(counts, vec![w * h - 32, 32]);
     assert_eq!(boxes, vec![Some((22, 12, 24, 14)), Some((20, 10, 26, 16))]);
     // Without Ignore Color, the boxes are those of every pixel.
-    assert_eq!(label_extents(&labels, &labels, w, 2).1, vec![Some((0, 0, w, h)), Some((20, 10, 26, 16))]);
+    let (same_counts, same_boxes) = label_extents(&labels, &labels, w, 2);
+    assert_eq!(same_counts, counts);
+    assert_eq!(same_boxes, vec![Some((0, 0, w, h)), Some((20, 10, 26, 16))]);
 }
 
 #[test]

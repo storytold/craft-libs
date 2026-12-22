@@ -20,6 +20,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(target_os = "macos", test))]
+mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
@@ -106,6 +108,24 @@ pub struct PrinterPaper {
     pub width: f64,
     /// The height the driver lists, in points.
     pub height: f64,
+}
+
+/// The user's macOS Manage Custom Sizes entries, with dimensions in points. Missing, malformed
+/// or oversized preferences add nothing. This reads only the preferences file; it neither changes
+/// printer settings nor queries a device. Other platforms return no entries.
+/// At most 400 distinct name/size entries are returned, sorted by name, with names capped at
+/// 128 characters and positive, finite sides no greater than 200 inches (14,400 points).
+pub fn mac_custom_papers() -> Vec<PrinterPaper> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(folder) = std::env::var_os("HOME") else { return Vec::new() };
+        let path = std::path::PathBuf::from(folder).join("Library/Preferences/com.apple.print.custompapers.plist");
+        mac_custom_papers::read(&path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
 }
 
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
@@ -452,11 +472,15 @@ pub struct PrinterOption {
     pub key: String,
     /// What the driver calls it (`Paper tray`); the keyword when it gives no name.
     pub label: String,
-    /// The driver's group (`Paper Handling`); empty outside a group.
+    /// The driver's group (`Paper Handling`); empty outside a group and for an option
+    /// listed by `lpoptions`, which names no groups.
     pub group: String,
     /// The choices: keyword and label (`Tray2`, `Tray 2`).
     pub choices: Vec<(String, String)>,
-    /// The choice the printer uses when a job doesn't say.
+    /// The choice the printer uses when a job doesn't say. For options listed by the `lpoptions`
+    /// fallback, this is empty when a custom value is starred. For PPD-supplied options, the PPD
+    /// default is retained when the current value is not among the choices. It is also empty for
+    /// the macOS tray's [`AUTO_SELECT`] (see [`apply_queue_defaults`]).
     pub default: String,
 }
 
@@ -613,9 +637,11 @@ fn local_ppd(printer: &str) -> Option<String> {
     Some(ppd_text(&bytes))
 }
 
-/// The driver's job options for a CUPS queue or saved instance, from its PPD or client listing;
-/// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
-/// when the user asks, not every frame.
+/// The driver's job options for a CUPS queue or saved instance, without the ones Craft sets itself
+/// ([`HANDLED_OPTIONS`]). They come from the queue's local PPD or, when that gives none
+/// of them (a remote server's queue, a sandbox that hides `/etc`), from `lpoptions -p NAME -l`, which
+/// lists the choices too. Empty when neither gives any or on other platforms. Reads files and runs
+/// `lpoptions`, so call it when the user asks, not every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
@@ -992,8 +1018,8 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
 /// The papers `printer`'s driver offers, read for that one printer. On Windows they are the
 /// `PageMediaSize` options of its PrintCapabilities, listed once each, with sizes under 1 inch or
 /// over 200 inches left out; empty when no queue has that name or the driver can't be read. It can
-/// wait on the device, so ask off the UI thread. Elsewhere empty: a CUPS queue's papers are in the
-/// options of its PPD ([`printer_options`]).
+/// wait on the device, so ask off the UI thread. Elsewhere empty: `cups::media_catalog`
+/// lists a CUPS queue's papers.
 pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
     #[cfg(windows)]
     {

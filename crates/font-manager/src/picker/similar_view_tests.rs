@@ -24,12 +24,17 @@ const COLLAPSE: &str = "Collapse Class and Tag List";
 /// An open library picker on Inter (two styles, so its row can open) with Hack beside it, the filters bound and
 /// readable through the returned cell.
 fn open(layout: FilterLayout) -> (Fixture, Rc<RefCell<FontFilters>>) {
+    open_with(layout, FontFilters::default())
+}
+
+/// [`open`], with `filters` set before the list first opens.
+fn open_with(layout: FilterLayout, filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     for face in [INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR] {
         assert!(catalog.add_bytes(face.to_vec(), Source::Bundled, &Limits::default()).is_ok(), "the face loads");
     }
     catalog.rescan();
-    let held = Rc::new(RefCell::new(FontFilters::default()));
+    let held = Rc::new(RefCell::new(filters));
     let bound = Rc::clone(&held);
     let mut family = "Inter".to_owned();
     let mut settings = FontPickerSettings::default();
@@ -144,4 +149,23 @@ fn the_reference_line_still_names_the_other_filters() {
     fixture.settle();
     toggle_similar(&mut fixture);
     assert!(painted(&fixture, "Similar to Inter… Filtering Favorites"), "one line names the reference, then the other filters");
+}
+
+/// The width of the Hack row.
+fn hack_width(fixture: &Fixture) -> f32 {
+    let hack = fixture.by_label("Hack");
+    assert!(hack.is_some(), "the list shows Hack");
+    hack.map_or(0.0, |hack| hack.rect.width())
+}
+
+#[trial]
+fn the_list_takes_the_class_column_room_however_the_view_began() {
+    let (mut toggled, _) = open(FilterLayout::Toolbar);
+    let outside = hack_width(&toggled);
+    toggle_similar(&mut toggled);
+    let after_toggle = hack_width(&toggled);
+    assert!(after_toggle > outside, "the rows widen into the collapsed column's room");
+    let (started, _) = open_with(FilterLayout::Toolbar, FontFilters { similar: Some("Inter".to_owned()), ..FontFilters::default() });
+    let from_start = hack_width(&started);
+    assert!((from_start - after_toggle).abs() < 0.5, "a list opened in the view is as wide as one switched into it: {from_start} vs {after_toggle}");
 }

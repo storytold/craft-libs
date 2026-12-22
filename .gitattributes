@@ -1,3 +1,9 @@
+# Tests compare their fixtures byte for byte: neither a checkout nor `git add` may convert the line endings of any
+# crate's test files, text or binary. Rust sources keep Git's default. The last matching line wins, so the rules below
+# these two override them.
+crates/*/tests/** -text
+crates/*/tests/**/*.rs !text
+
 # Font-build test fixtures are compared byte for byte: a checkout must not convert them.
 crates/fonts-build/tests/fixture/** -text
 
@@ -26,6 +32,10 @@ docs/components-index.md text eol=lf
 # token dumps with the dump writer's (craft-theme dumps test): a Windows checkout must not convert their line endings.
 crates/theme/sizes/*.json text eol=lf
 crates/theme/tests/dumps/** text eol=lf
+
+# The dry-run transcripts are compared byte for byte with the LF text the cutter drivers write (craft-machine golden
+# test): a Windows checkout must not convert their line endings.
+crates/machine/tests/golden/*.txt text eol=lf
 
 # The facade's [features] table is compared with the table the craft features test writes, with LF (craft test
 # integration::features): a Windows checkout must not convert its line endings.

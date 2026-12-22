@@ -1,7 +1,7 @@
 //! The header: Show (a select, or tabs with `Options::area_tabs`), Filter, Search with Search by key, the
 //! keyboard pane's toggle, and Hold Shortcuts when the app gives its hold setting.
 
-use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Switch};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
@@ -14,7 +14,7 @@ use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
 
 use crate::shortcuts::recorder::ChordRecorder;
-use crate::shortcuts::rows::{AreaId, Filter};
+use crate::shortcuts::rows::{self, AreaId, Filter};
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::{recording_text, tab_strip};
 
@@ -119,15 +119,23 @@ fn filter_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
 }
 
+/// The search field's placeholder for the shown entry, when it has one.
+pub(super) fn search_hint(env: &Env<'_>, state: &DialogState) -> Option<String> {
+    rows::app_area(env.options, &state.area).and_then(|area| area.search_hint).map(|hint| env.text.segment(hint).into_owned())
+}
+
 /// Search, and Search by key: while it is on, the chord pressed becomes the query.
-fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+pub(in crate::shortcuts) fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let label = words.search.clone();
     let mut query = state.query.clone();
     let key = env.part_key("search");
     let mut edited = false;
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        let field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        let mut field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").tooltip(words.search_hint.clone());
+        if let Some(hint) = search_hint(env, state) {
+            field = field.placeholder(hint);
+        }
         let out = match key.clone() {
             Some(key) => field.automation_key(key).show(ui),
             None => field.show(ui),
@@ -171,6 +179,20 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
         if on != state.match_case {
             state.set_match_case(on);
         }
+    }
+}
+
+/// Reset All in the shortcuts page's header band, keyed `<key>.resetAll`: it asks nothing first, since the page
+/// reports the reset and the host applies it. It can be pressed while an editable keymap has an override to reset.
+pub(in crate::shortcuts) fn reset_all(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    let enabled = env.options.editable && !env.keymap.overrides().is_empty();
+    let button = Button::new(env.text.words().reset_all.clone()).id_salt("resetAll").enabled(enabled);
+    let button = match env.part_key("resetAll") {
+        Some(key) => button.automation_key(key),
+        None => button,
+    };
+    if clicked(&button.show(ui)) {
+        state.reset_all(env);
     }
 }
 

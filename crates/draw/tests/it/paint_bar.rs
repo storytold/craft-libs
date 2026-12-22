@@ -276,6 +276,41 @@ fn an_expression_draft_untouched_by_a_step_reports_nothing() {
     assert!(host.alerts.is_empty(), "and it commits nothing: {:?}", host.alerts);
 }
 
+/// photocraft#13163: Pulled String Mode never catches up, so while it is on the two catch-up options are disabled with
+/// their check marks kept, and a click on them changes nothing; turning it off enables them again.
+#[trial]
+fn pulled_string_mode_disables_the_catch_up_options() {
+    let catch_up = [("Stroke Catch-up", true), ("Catch-up on Stroke End", false)];
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
+        v.smoothing.amount = 0.5;
+        v.smoothing.catch_up = true;
+    });
+    page_to_end(&mut fixture);
+    let gear = fixture.by_label("Smoothing options").expect("the bar shows the smoothing gear");
+    fixture.click(&gear);
+    fixture.idle(3);
+    for pulled in [true, false] {
+        let mode = fixture.by_label("Pulled String Mode").expect("the popover shows Pulled String Mode");
+        fixture.click(&mode);
+        fixture.idle(3);
+        assert_eq!(host.borrow().values.smoothing.pulled_string, pulled);
+        for (label, checked) in catch_up {
+            assert_eq!(disabled(&fixture, label), pulled, "pulled string {pulled}: {label}");
+            let option = fixture.by_label(label).expect("the popover keeps the option");
+            assert_eq!(fixture.tree().toggled_of(option.node), Some(Mixed::Same(checked)), "pulled string {pulled}: {label}");
+            if pulled {
+                fixture.click(&option);
+                fixture.idle(3);
+            }
+        }
+        for label in ["Pulled String Mode", "Adjust for Zoom"] {
+            assert!(!disabled(&fixture, label), "pulled string {pulled}: {label} stays enabled");
+        }
+        let smoothing = host.borrow().values.smoothing;
+        assert_eq!((smoothing.catch_up, smoothing.catch_up_on_end), (true, false), "the options keep their values");
+    }
+}
+
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field
 /// gesture, and one `Set` for a combinations pick.
 #[trial]
@@ -301,7 +336,7 @@ fn paint_bar_rules() {
     for (amount, expect_disabled) in [(0.0, true), (0.1, false)] {
         let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
             v.smoothing.amount = amount;
-            v.smoothing.pulled_string = true;
+            v.smoothing.catch_up = true;
             v.smoothing.adjust_for_zoom = true;
         });
         page_to_end(&mut fixture);
@@ -312,7 +347,7 @@ fn paint_bar_rules() {
             assert_eq!(disabled(&fixture, label), expect_disabled, "amount {amount}: {label}");
         }
         let host = host.borrow();
-        assert!(host.values.smoothing.pulled_string && host.values.smoothing.adjust_for_zoom, "the options keep their values");
+        assert!(host.values.smoothing.catch_up && host.values.smoothing.adjust_for_zoom, "the options keep their values");
         assert!(host.edits.is_empty());
     }
 
@@ -800,6 +835,38 @@ fn brush_opacity_and_flow_keep_a_clicked_caret_and_select_on_double_click_or_tab
     let focused = fixture.focused().expect("Tab focuses Flow");
     let (anchor, focus) = fixture.tree().text_selection(focused).expect("Tab brings a selection to Flow");
     assert!(anchor.1.abs_diff(focus.1) >= 3, "Tab still selects the number");
+}
+
+/// The Eraser's bar has the brush tip's Angle between the smoothing gear and Erase to History (photocraft#25423), read
+/// as the Brush's: a value past the range keeps the closest end, a fraction its whole part. The Pencil eraser keeps the
+/// field open; the Block eraser, which has no brush tip, closes and empties it and keeps the stored angle.
+#[trial]
+fn the_eraser_has_an_angle_field_before_erase_to_history() {
+    let (fixture, _) = harness(PaintTool::Eraser, EraserMode::Brush, |_| {});
+    let left = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the Eraser's bar shows {label}")).rect.left();
+    let order = ["Smoothing options", "Angle", "Erase to History", "Pressure controls size"].map(left);
+    assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
+
+    for mode in [EraserMode::Brush, EraserMode::Pencil] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (local("45.5"), 45.0, 0, 1)] {
+            let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
+            page_to_end(&mut fixture);
+            type_into(&mut fixture, "Angle", &typed);
+            let host = host.borrow();
+            assert_eq!(host.values.angle, kept, "{mode:?}: {typed} keeps {kept}");
+            assert_eq!((host.alerts.len(), host.invalid.len()), (alerts, invalid), "{mode:?}: {typed}");
+        }
+    }
+
+    let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Block, |v| v.angle = 30.0);
+    page_to_end(&mut fixture);
+    assert!(disabled(&fixture, "Angle"), "the Block eraser closes the Angle");
+    // Painted text outside the clip is dropped, so the field has to be in view for the empty check to mean anything.
+    let angle = control(&fixture, "Angle");
+    assert_eq!(fixture.visible(&angle).map(|seen| seen.rect), Some(angle.rect), "the Angle is wholly in view");
+    assert!(!shows_digits(&fixture, "Angle"), "and shows no number");
+    let host = host.borrow();
+    assert!(host.values.angle == 30.0 && host.edits.is_empty(), "the stored angle stays");
 }
 
 /// The Angle's glyph occupies the leading scrub handle for the Brush and Pencil (photocraft#21520).

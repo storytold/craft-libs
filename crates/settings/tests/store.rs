@@ -13,6 +13,34 @@ use crate::testing::MemoryFiles;
 use crate::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
 use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn named_pipes_are_rejected_as_settings_and_lock_files() {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let lock_path = dir.path().join(".config.toml.lock");
+    for path in [&path, &lock_path] {
+        assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+    }
+    let config_reader = open(&path, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).unwrap();
+    let writer = open(&path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()).unwrap();
+    drop(config_reader);
+    let reader = open(&lock_path, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let read_path = path.clone();
+    let read = std::thread::spawn(move || {
+        let _ = send.send(crate::DiskFiles.read_bytes(&read_path));
+    });
+    let result = receive.recv_timeout(Duration::from_secs(2)).expect("settings read waited on the named pipe");
+    read.join().unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    drop(writer);
+    assert!(crate::DiskFiles.lock(&path).is_none());
+    drop(reader);
+}
+
 #[test]
 fn comments_unknown_keys_and_order_survive_a_save() {
     let tmp = tempfile::tempdir().unwrap();
