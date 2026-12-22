@@ -157,7 +157,7 @@ pub struct PageRegions {
     ///   painted in process color from the start. An overprinting spot replaces all four process
     ///   inks in it.
     ///
-    /// The list has every overprinting shape that touches converted art, or any art when it converts
+    /// The list has every other overprinting shape that touches converted art, or any art when it converts
     /// itself, except for solid colors that name only process inks, each at 100%, such as black
     /// text: those print right. In the last case it has every overprinting shape that touches the
     /// picture. Boxes are compared, with a point to spare, so it can name art that prints right.

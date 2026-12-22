@@ -19,7 +19,7 @@ use craft_pdf::write::backend::surface::Surface;
 use craft_pdf::write::backend::{GroupColorSpace, SerializeSettings};
 use craft_pdf::write::{Metadata, Writer};
 use craft_plate_test::structure;
-use craft_prepress::flatten::kurbo::{Affine, BezPath, Point, Rect, Shape};
+use craft_prepress::flatten::kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use craft_prepress::flatten::write::{WriteError, draw};
 use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenDocumentError, FlattenDocumentReport, FlattenOptions, FlattenPagesOptions, FlattenSettings,
@@ -36,6 +36,8 @@ const SCENE: usize = 6;
 const PLACE: usize = 8;
 /// Scenes on a side of the page.
 const ACROSS: usize = 3;
+/// Cases on a side of the page of overprinting items.
+const ROW: usize = 8;
 const PAINTS: usize = 5;
 
 fn alternate(spot: usize) -> [f32; 4] {
@@ -688,6 +690,32 @@ fn masked(kind: MaskKind, items: Vec<Item>, child: Item) -> Item {
     Item::Group(GroupItem { mask: Some(Box::new(mask)), children: vec![child], ..group })
 }
 
+/// `item` moved by `by` points.
+fn moved(item: &Item, by: Vec2) -> Item {
+    let to = Affine::translate(by);
+    let list = |items: &[Item]| items.iter().map(|i| moved(i, by)).collect::<Vec<_>>();
+    match item {
+        Item::Fill(f) => {
+            let paint = match f.paint.clone() {
+                Paint::Gradient { stops, geometry: GradientGeometry::Axial { start, end, extend, transform } } => {
+                    Paint::Gradient { stops, geometry: GradientGeometry::Axial { start, end, extend, transform: to * transform } }
+                }
+                other => other,
+            };
+            Item::Fill(FillItem { path: to * f.path.clone(), paint, ..f.clone() })
+        }
+        Item::Image(im) => Item::Image(ImageItem { transform: to * im.transform, ..im.clone() }),
+        Item::Group(g) => {
+            let mask = g
+                .mask
+                .as_ref()
+                .map(|m| Box::new(Mask { group: GroupItem { children: list(&m.group.children), ..m.group.clone() }, ..(**m).clone() }));
+            Item::Group(GroupItem { clip: g.clip.clone().map(|c| to * c), mask, children: list(&g.children), ..g.clone() })
+        }
+        Item::Text(_) => panic!("no test moves text"),
+    }
+}
+
 /// What an overprinting item does over converted art.
 #[derive(Clone, Copy, PartialEq)]
 enum Over {
@@ -767,19 +795,40 @@ fn an_overprinting_item_prints_right_or_is_listed() {
     let check = |(cause, art, options, version): &(&str, Vec<Item>, FlattenSettings, PdfVersion)| {
         let mut wrong = Vec::new();
         let page = |item: Item| [panel()].into_iter().chain(art.iter().cloned()).chain([item]).collect::<Vec<Item>>();
-        let pages: Vec<Vec<Item>> = over.iter().flat_map(|(_, make, _)| places.iter().map(|at| page(make(at.clone())))).collect();
-        let source = drawn(&inks, &pages);
-        let plain = flattened(&source, settings()).0;
+        // Every case has 100 points of one page.
+        let cases: Vec<Vec<Item>> = over.iter().flat_map(|(_, make, _)| places.iter().map(|at| page(make(at.clone())))).collect();
+        let corner = |case: usize| (100 * (case % ROW) as u32, 100 * (case / ROW) as u32);
+        let items: Vec<Item> = cases
+            .iter()
+            .enumerate()
+            .flat_map(|(case, items)| {
+                let (x, y) = corner(case);
+                items.iter().map(move |i| moved(i, Vec2::new(x.into(), y.into())))
+            })
+            .collect();
+        let cms = CmsConversion::fogra39();
+        let source = document((100 * ROW) as f32, &[items], |s, items| draw(s, &inks, items, &cms, PdfVersion::Pdf17).unwrap());
+        let read = |pdf: &[u8]| -> Vec<[Vec<u8>; 4]> {
+            let films = plates(pdf, 0, 36.0, &Options::default()).unwrap();
+            let tint = |ink: &Ink, x: u32, y: u32| films.inks.lookup(ink.name()).and_then(|id| films.tint(id, x / 2, y / 2)).unwrap_or(0);
+            (0..cases.len())
+                .map(|case| points.map(|(x, y)| inks.iter().map(|(_, ink)| tint(ink, corner(case).0 + x, corner(case).1 + y)).collect()))
+                .collect()
+        };
+        let plain = read(&flattened(&source, settings()).0);
         for clip_regions in [true, false] {
             let (out, lists) = listed(&source, FlattenSettings { clip_regions, ..options.clone() }, *version);
-            for (page, boxes) in lists.iter().enumerate() {
-                let ((name, make, kind), place) = (&over[page / 3], page % 3);
+            for (case, got) in read(&out).iter().enumerate() {
+                let ((name, make, kind), place) = (&over[case / 3], case % 3);
+                let (x0, y0) = corner(case);
+                let area = Rect::new(x0.into(), y0.into(), (x0 + 100).into(), (y0 + 100).into());
+                let boxes: Vec<Rect> = lists[0].iter().copied().filter(|b| area.contains(b.center())).collect();
                 let at = format!("{name} at place {place}, {cause}, clipped {clip_regions}");
                 if boxes.is_empty() == (*kind == Over::Listed && place == 0) {
                     wrong.push(format!("{at}: listed {boxes:?}"));
                 }
                 let unit = |v: &Vec<u8>| v.iter().map(|v| f32::from(*v) / 255.0).collect::<Vec<f32>>();
-                let (spots, got) = (values(&plain, page, &inks, points).each_ref().map(unit), values(&out, page, &inks, points));
+                let spots = plain[case].each_ref().map(unit);
                 let art = converted(&spots[3]);
                 for (i, (got, (x, y))) in got.iter().zip(points).enumerate() {
                     let is = |want: &[f32]| got.iter().zip(want).all(|(got, want)| (f32::from(*got) - want * 255.0).abs() <= 4.0);
@@ -796,7 +845,7 @@ fn an_overprinting_item_prints_right_or_is_listed() {
                         (0 | 3, _) => is(&art),
                         _ => is(&spots[i]),
                     };
-                    if !right && !boxes.iter().any(|b| b.contains(Point::new(x.into(), y.into()))) {
+                    if !right && !boxes.iter().any(|b| b.contains(Point::new((x0 + x).into(), (y0 + y).into()))) {
                         wrong.push(format!("{at}: {got:?} at ({x}, {y}), in spots {:?}", spots[i]));
                     }
                 }
@@ -861,15 +910,19 @@ fn overprints_the_plates_cannot_tell_are_listed_wherever_they_are() {
     ];
     let source = drawn(&inks, &pages);
     let both = FlattenSettings { over_limit: OverLimit::ToProcess, ..overlaps_to_process() };
-    let (_, lists) = listed(&source, both, PdfVersion::Pdf14);
+    let lists = |settings, version| -> Vec<Vec<Rect>> {
+        let opts = FlattenPagesOptions { settings, version, ..FlattenPagesOptions::default() };
+        let report = analyze_pages(&source, &opts, &mut |_, _| {}).unwrap();
+        report.regions.iter().map(|(_, r)| r.overprints.iter().map(|o| o.rect).collect()).collect()
+    };
+    let kept = lists(settings(), PdfVersion::Pdf17);
+    let lists = lists(both, PdfVersion::Pdf14);
     let center = Point::new(50.0, 50.0);
     let found: Vec<bool> = lists.iter().map(|boxes| boxes.iter().any(|b| b.contains(center) && b.height() < 25.0)).collect();
     assert_eq!(found, [true, true, true, true, true, true, false, false], "{lists:?}");
     assert!(lists[6].is_empty() && lists[7].is_empty(), "{lists:?}");
     // The settings that keep spots list nothing.
-    let opts = FlattenPagesOptions { settings: settings(), ..FlattenPagesOptions::default() };
-    let kept = analyze_pages(&source, &opts, &mut |_, _| {}).unwrap();
-    assert!(kept.regions.iter().all(|(_, r)| r.overprints.is_empty()));
+    assert!(kept.iter().all(Vec::is_empty));
 }
 
 #[test]
