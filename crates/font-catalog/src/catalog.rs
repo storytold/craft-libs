@@ -830,8 +830,8 @@ pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
     faces.into_iter().map(|face| face.info).collect()
 }
 
-/// Opens the font file at `path` for reading only the parts a caller needs. On systems with a known
-/// nonblocking flag, opening a named pipe does not wait. The opened file must be a regular file.
+/// Opens the font file at `path` for reading only the parts a caller needs. On Unix, opening a named pipe
+/// does not wait for a writer. The opened file must be a regular file.
 /// It isn't checked against confined folders: [`FaceInfo::open_file`] opens a cataloged face's file with that check.
 pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
     let file = scan::open_nonblocking(path)?;

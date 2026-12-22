@@ -854,33 +854,13 @@ fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
     assert_eq!(cat.styles("Draft Sans").len(), 1, "the added face stays");
     let added = cat.add_file(&file, Source::Document, &Limits::default());
     assert!(matches!(added, Err(FontFileError::NotAFont)), "add_file refuses a FIFO as not a font");
-    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer, on the targets whose
-    // `O_NONBLOCK` the open sets.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "haiku"
-    ))]
+    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer.
     assert!(read_faces(&file, Source::Document).is_empty());
 }
 
 /// Loading a face whose file is now a FIFO does not wait for a writer: bytes still held are used, as for a removed
 /// file, and with none held the load fails.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "haiku"
-))]
+#[cfg(unix)]
 #[test]
 fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     use std::sync::atomic::AtomicBool;
@@ -917,17 +897,20 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
+/// Every Unix system opens a font file with its own `O_NONBLOCK`: without it, opening a FIFO waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_font_file_is_opened_without_blocking() {
+    let root = temp("open-nonblocking");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    let flags = rustix::fs::fcntl_getfl(open_font_file(&file).unwrap()).unwrap();
+    assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "{flags:?}");
+}
+
 /// A FIFO without a writer holds up a plain open for as long as the test runs.
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "haiku"
-))]
+#[cfg(unix)]
 #[test]
 fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
     let root = temp("open-font-file");
