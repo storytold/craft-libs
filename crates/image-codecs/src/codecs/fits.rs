@@ -73,19 +73,23 @@ struct Card {
 }
 
 /// Return the recovered value and whether the quoted string was malformed.
-fn parse_value(field: &str) -> (Value, bool) {
+/// The display text maps each input byte to one ASCII character. Check the
+/// original value bytes before using recovered text as an array identity.
+fn parse_value(field: &str, raw: &[u8]) -> (Value, bool) {
     let t = field.trim_start();
     if let Some(rest) = t.strip_prefix('\'') {
         let mut s = String::new();
-        let mut chars = rest.chars().peekable();
-        while let Some(c) = chars.next() {
+        let mut chars = rest.char_indices().peekable();
+        while let Some((pos, c)) = chars.next() {
             if c == '\'' {
-                if chars.peek() == Some(&'\'') {
+                if matches!(chars.peek(), Some((_, '\''))) {
                     chars.next();
                     s.push('\'');
                 } else {
                     // FITS 4.0 §4.1.2 allows only spaces or a slash-delimited comment after the value.
-                    let malformed = chars.find(|&c| c != ' ').is_some_and(|c| c != '/');
+                    let end = field.len() - rest.len() + pos;
+                    let lossy = raw.iter().take(end).any(|b| !(32..=126).contains(b));
+                    let malformed = lossy || chars.find(|&(_, c)| c != ' ').is_some_and(|(_, c)| c != '/');
                     return (Value::Str(s.trim_end().to_string()), malformed);
                 }
             } else {
@@ -105,12 +109,12 @@ fn parse_card(raw: &[u8]) -> Card {
     if key_field == "HIERARCH" {
         let rest = s.get(9..).unwrap_or("");
         if let Some((k, v)) = rest.split_once('=') {
-            let (value, malformed_string) = parse_value(v);
+            let (value, malformed_string) = parse_value(v, &raw[s.len() - v.len()..]);
             return Card { key: k.trim().to_string(), value: Some(value), text: String::new(), hierarch: true, malformed_string };
         }
     }
     if s.get(8..10) == Some("= ") {
-        let (value, malformed_string) = parse_value(s.get(10..).unwrap_or(""));
+        let (value, malformed_string) = parse_value(&s[10..], &raw[10..]);
         return Card { key: key_field, value: Some(value), text: String::new(), hierarch: false, malformed_string };
     }
     Card { key: key_field, value: None, text: s.get(8..).unwrap_or("").trim_end().to_string(), hierarch: false, malformed_string: false }
@@ -181,7 +185,7 @@ fn parse_header(b: &[u8], start: usize) -> Result<Header, CodecError> {
             && s.ends_with('&')
             && card.key == "CONTINUE"
             && card.text.starts_with("  ")
-            && let (Value::Str(more), malformed_part) = parse_value(&card.text)
+            && let (Value::Str(more), malformed_part) = parse_value(&card.text, &raw[8..])
         {
             *malformed_string |= malformed_part;
             s.pop();

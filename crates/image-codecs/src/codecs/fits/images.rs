@@ -128,7 +128,11 @@ fn validate(h: &Header, primary: bool) -> Result<(), CodecError> {
             }
             k if is_naxis(k) => matches!(&card.value, Some(Value::Raw(v)) if v.parse::<u64>().is_ok()),
             "SIMPLE" | "ZIMAGE" | "GROUPS" => matches!(&card.value, Some(Value::Raw(v)) if v == "T" || v == "F"),
-            "XTENSION" | "EXTNAME" => !card.malformed_string && matches!(&card.value, Some(Value::Str(_))),
+            "XTENSION" | "EXTNAME" => {
+                // An undefined optional name is absent, unlike a quoted empty name.
+                let undefined = key == "EXTNAME" && matches!(&card.value, Some(Value::Raw(v)) if v.is_empty());
+                undefined || (!card.malformed_string && matches!(&card.value, Some(Value::Str(_))))
+            }
             "BUNIT" => !card.malformed_string,
             "BSCALE" | "BZERO" => h.float(key).is_some(),
             _ => continue,
@@ -174,7 +178,10 @@ pub fn fits_images<'a>(bytes: &'a [u8], limits: &Limits) -> Result<FitsImages<'a
             return Err(err("invalid or missing PCOUNT/GCOUNT"));
         }
         let ax = axes(&h)?;
-        let size = usize::try_from(data_len(&h, bitpix)?).map_err(|_| err("data size overflows"))?;
+        // FITS 4.0 §4.4.1.1: any zero axis makes the image empty, even
+        // when a prefix of its dimensions would overflow. Tables may have a heap.
+        let bytes_in_unit = if image && ax.contains(&0) { 0 } else { data_len(&h, bitpix)? };
+        let size = usize::try_from(bytes_in_unit).map_err(|_| err("data size overflows"))?;
         let padded = size.div_ceil(BLOCK).checked_mul(BLOCK).ok_or_else(|| err("padding overflows"))?;
         let next = h.data_start.checked_add(padded).filter(|&n| n <= bytes.len()).ok_or_else(|| err("truncated HDU"))?;
         if image && holds_pixels(&ax) {

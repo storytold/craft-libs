@@ -210,3 +210,72 @@ fn skips_empty_axes_but_never_wraps_a_large_array_into_the_next_header() {
         }
     }
 }
+
+#[test]
+fn treats_an_undefined_extension_name_as_absent() {
+    let mut b = header(&["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 0", "EXTEND  = T"]);
+    append(
+        &mut b,
+        &[
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  = 8",
+            "NAXIS   = 2",
+            "NAXIS1  = 1",
+            "NAXIS2  = 1",
+            "PCOUNT  = 0",
+            "GCOUNT  = 1",
+            "EXTNAME = / not assigned",
+        ],
+        &[3],
+    );
+    extension(&mut b, "SCI", 1, &[4]);
+    let file = fits_images(&b, &Limits::default()).unwrap();
+    assert!(file.images()[0].name.is_none());
+    assert!(file.named("", 1).is_none());
+    assert_eq!(file.named("SCI", 1).unwrap().hdu, 2);
+}
+
+#[test]
+fn a_late_zero_axis_makes_an_image_empty_before_any_product() {
+    let mut b = header(&[
+        "SIMPLE  = T",
+        "BITPIX  = 8",
+        "NAXIS   = 4",
+        "NAXIS1  = 2",
+        "NAXIS2  = 2",
+        "NAXIS3  = 9223372036854775807",
+        "NAXIS4  = 0",
+        "EXTEND  = T",
+    ]);
+    extension(&mut b, "SCI", 1, &[8]);
+    let file = fits_images(&b, &Limits::default()).unwrap();
+    assert_eq!(file.named("SCI", 1).unwrap().plane(&[]).unwrap().stored(), &[8]);
+}
+
+#[test]
+fn does_not_match_lossy_extension_names_as_literal_question_marks() {
+    for name in ["D?", "D&"] {
+        let mut b = header(&["SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 0", "EXTEND  = T"]);
+        let cards = [
+            "XTENSION= 'IMAGE   '",
+            "BITPIX  = 8",
+            "NAXIS   = 2",
+            "NAXIS1  = 1",
+            "NAXIS2  = 1",
+            "PCOUNT  = 0",
+            "GCOUNT  = 1",
+            "EXTNAME = 'D&'",
+            "CONTINUE  '?'",
+        ];
+        if name == "D?" {
+            extension(&mut b, name, 1, &[7]);
+        } else {
+            append(&mut b, &cards, &[7]);
+        }
+        let file = fits_images(&b, &Limits::default()).unwrap();
+        assert_eq!(file.named("D?", 1).unwrap().hdu, 1);
+        let pos = b.iter().position(|&v| v == b'?').unwrap();
+        b[pos] = 0xff;
+        assert!(fits_images(&b, &Limits::default()).is_err());
+    }
+}
