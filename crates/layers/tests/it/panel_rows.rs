@@ -25,12 +25,14 @@ const PANEL: Vec2 = Vec2::new(420.0, 560.0);
 const SMART: u32 = 2;
 
 /// The app around the panel: the tree it shows, what it reported, the layer it last called hovered and the row it asks
-/// the panel to rename, kept until the panel takes the request.
+/// the panel to rename, kept until the panel takes the request. With `stacks`, the app edits a stack ([`apply_stack`]) and
+/// the rows take Delete.
 struct App {
     tree: Tracked<FakeLayers>,
     events: Vec<LayersEvent<u32>>,
     hovered: Option<u32>,
     rename: Option<LayerRowKey<u32>>,
+    stacks: bool,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -68,6 +70,33 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
     }
 }
 
+/// Applies events as an app that edits a stack of mask effects does: it leads its selected items from the one clicked and
+/// lists those an extending pick adds beside it, and the selection stays on the same items when they move.
+fn apply_stack(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
+    if let LayersEvent::Select(select) = event
+        && select.mods.shift
+        && let (Some(LayerRowKey::MaskEffects(layer, Some(from))), Some(LayerRowKey::MaskEffects(_, Some(to)))) =
+            (&tree.selection.sub_row, &select.row)
+    {
+        let (layer, from, to) = (*layer, *from, *to);
+        let added = (from.min(to)..=from.max(to)).filter(|&at| at != from);
+        tree.selection.sub_rows = added.map(|at| LayerRowKey::MaskEffects(layer, Some(at))).collect();
+        return;
+    }
+    let LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) = event else { return apply(tree, event) };
+    let items = &mut tree.layer_mut(mv.layer).mask_effects.as_mut().expect("the mask's effects").items;
+    // The items' old places, in their new order.
+    let mut order: Vec<usize> = (0..items.len()).filter(|at| !mv.rows.contains(at)).collect();
+    order.splice(mv.to..mv.to, mv.rows.iter().copied());
+    *items = order.iter().map(|&at| items[at].clone()).collect();
+    let selection = &mut tree.selection;
+    for row in selection.sub_row.iter_mut().chain(&mut selection.sub_rows) {
+        if let LayerRowKey::MaskEffects(_, Some(at)) = row {
+            *at = order.iter().position(|old| old == at).expect("an item of the stack");
+        }
+    }
+}
+
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
     rig_with(tree, None, None)
 }
@@ -75,12 +104,12 @@ fn rig(tree: FakeLayers) -> (Fixture, Shared) {
 /// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows, and the panel's saved
 /// `settings`, when given.
 fn rig_with(tree: FakeLayers, tint: Option<DataColor>, settings: Option<LayersSettings>) -> (Fixture, Shared) {
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None, rename: None }));
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None, rename: None, stacks: false }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
-        let App { tree, events, hovered, rename } = &mut *app;
-        let mut panel = LayersPanel::new(tree);
+        let App { tree, events, hovered, rename, stacks } = &mut *app;
+        let mut panel = LayersPanel::new(tree).deletable(*stacks);
         if let Some(row) = rename.clone() {
             panel = panel.start_rename(row);
         }
@@ -95,7 +124,11 @@ fn rig_with(tree: FakeLayers, tint: Option<DataColor>, settings: Option<LayersSe
             *rename = None;
         }
         for event in &out.events {
-            apply(tree, event);
+            if *stacks {
+                apply_stack(tree, event);
+            } else {
+                apply(tree, event);
+            }
         }
         events.extend(out.events);
         *hovered = out.hovered;
@@ -797,6 +830,86 @@ fn sub_rows_selected_together_drag_as_one_set() {
         fixture.drag_hold_at(start, end - start).release_at(end).idle(2);
         assert_eq!(moved_rows(&take(&app)), Vec::from_iter(expected), "{lead} and {others:?} selected, {from} dropped on {onto}");
     }
+
+    // Alt copies every item of a group with no header row, which leaves none of its rows to mark the group's place.
+    let (mut fixture, app) = rig(several(0, &[1, 2]).0);
+    let (start, target) = (node(&fixture, "Edge Wear").center(), node(&fixture, "Invert").rect);
+    let end = Pos2::new(target.center().x, target.top() + target.height() * 0.8);
+    take(&app);
+    fixture.hold(Modifiers::ALT).drag_hold_at(start, end - start).release_at(end).idle(2);
+    let copies: Vec<_> = take(&app)
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::SubRows(mv), .. }) => Some((mv.rows.clone(), mv.to, mv.copy)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies, [(vec![0, 1, 2], 0, true)], "Alt-drag of the whole stack");
+}
+
+/// The rows each Delete among `events` names.
+fn deleted_rows(events: &[LayersEvent<u32>]) -> Vec<Vec<LayerRowKey<u32>>> {
+    events.iter().filter_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None }).collect()
+}
+
+/// Sub-row keys are positions, so once the app applies a move, the next stacking key or Delete still acts on the items
+/// selected, not on the one now in the lead's old place: for a set and for a single item.
+#[trial]
+fn stacking_keys_and_delete_stay_on_the_items_they_moved() {
+    let (tree, rust) = several(1, &[]);
+    let (mut fixture, app) = rig(tree);
+    app.borrow_mut().stacks = true;
+    let item = |at| LayerRowKey::MaskEffects(rust, Some(at));
+    // The app's `sub_row` stays on the clicked item, and a second Shift+Down still goes on from where the first one went.
+    fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+    take(&app);
+    for at in [1, 2] {
+        fixture.key(Key::ArrowDown, Modifiers::SHIFT).idle(2);
+        assert_eq!(picked_rows(&take(&app)), [Some(item(at))], "Shift+Down extends one item further");
+    }
+
+    fixture.click(&node(&fixture, "Noise")).idle(2);
+    fixture.key(Key::ArrowUp, Modifiers::SHIFT).idle(2);
+    take(&app);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+    assert_eq!(moved_rows(&take(&app)), [(vec![0, 1], 1)], "Send Backward moves both items one down");
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+    assert!(moved_rows(&take(&app)).is_empty(), "the set is at the bottom, so nothing moves");
+    fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+    assert_eq!(deleted_rows(&take(&app)), [vec![item(1), item(2)]], "Delete names both moved items");
+
+    let (tree, _) = headless();
+    let (mut fixture, app) = rig(tree);
+    app.borrow_mut().stacks = true;
+    fixture.click(&node(&fixture, "Edge Wear")).idle(2);
+    take(&app);
+    for expected in [(vec![0], 1), (vec![1], 2)] {
+        fixture.key(Key::OpenBracket, Modifiers::COMMAND).idle(2);
+        assert_eq!(moved_rows(&take(&app)), [expected], "Send Backward takes the same item further down");
+    }
+}
+
+/// The lead also goes back to the app's selected item after a drag of another one, which leaves the selection alone,
+/// and when the app changes its selection of items itself.
+#[trial]
+fn delete_names_the_selected_item_after_another_is_dragged_or_the_app_changes_the_selection() {
+    let (tree, rust) = headless();
+    let (mut fixture, app) = rig(tree);
+    app.borrow_mut().stacks = true;
+    let item = |at| LayerRowKey::MaskEffects(rust, Some(at));
+    fixture.click(&node(&fixture, "Invert")).idle(2);
+    let (start, target) = (node(&fixture, "Edge Wear").center(), node(&fixture, "Noise").rect);
+    let end = Pos2::new(target.center().x, target.top() + target.height() * 0.8);
+    take(&app);
+    fixture.drag_hold_at(start, end - start).release_at(end).idle(2);
+    assert_eq!(moved_rows(&take(&app)), [(vec![0], 1)], "the item that is not selected moves");
+    fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+    assert_eq!(deleted_rows(&take(&app)), [vec![item(2)]], "Delete names the selected item");
+
+    app.borrow_mut().tree.selection.sub_row = Some(item(0));
+    fixture.settle();
+    fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+    assert_eq!(deleted_rows(&take(&app)), [vec![item(0)]], "Delete names the item the app selected");
 }
 
 /// In a group of which several items may be selected, a pick that extends or toggles, by the pointer or the keys, names
@@ -930,7 +1043,7 @@ fn a_panel_without_a_hover_tint_keeps_the_theme_hover_fill() {
 fn selected_fills(tint: Option<DataColor>) -> (Vec<Color32>, Vec<Color32>) {
     let mut selected = tree();
     selected.selection = LayerSelection::new(vec![BACKGROUND], Some(BACKGROUND), LayerPart::Pixels);
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(selected), events: Vec::new(), hovered: None, rename: None }));
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(selected), events: Vec::new(), hovered: None, rename: None, stacks: false }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
