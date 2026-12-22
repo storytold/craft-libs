@@ -465,7 +465,8 @@ fn a_served_family_lists_without_a_sample_and_is_reported_rested_once() {
 /// Duplicate served and favorite names keep one row per family, in the same ranking order.
 #[trial]
 fn duplicate_served_names_keep_one_row_and_its_favorite() {
-    let settings = FontPickerSettings { favorites: vec!["Inter".into(), "Gotham".into(), "Gotham".into()], ..FontPickerSettings::default() };
+    let mut settings = FontPickerSettings::default();
+    settings.favorites = vec!["Inter".into(), "Gotham".into(), "Gotham".into()];
     let served: Vec<_> = ["Inter", "Gotham", "Gotham", "Zulu"].into_iter().map(str::to_owned).collect();
     for only_favorites in [false, true] {
         let mut filters = FontFilters::default();
