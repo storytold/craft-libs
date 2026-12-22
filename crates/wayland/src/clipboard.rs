@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -442,13 +442,19 @@ impl SeatEntry {
     }
 }
 
+#[derive(Default)]
+struct PendingOffer {
+    mimes: Vec<String>,
+    overflowed: bool,
+}
+
 struct State {
     qh: QueueHandle<Self>,
     globals: Vec<(u32, String, u32)>,
     manager: Option<WlDataDeviceManager>,
     seats: HashMap<u32, SeatEntry>,
     latest_seat: Option<u32>,
-    pending_offers: HashMap<ObjectId, Vec<String>>,
+    pending_offers: HashMap<ObjectId, PendingOffer>,
     sources: HashMap<u64, SourceEntry>,
     next_source_id: u64,
     outgoing: Vec<OutgoingWrite>,
@@ -1215,7 +1221,7 @@ impl Dispatch<WlDataDevice, u32> for State {
     fn event(state: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_data_device::Event::DataOffer { id } => {
-                state.pending_offers.insert(id.id(), Vec::new());
+                state.pending_offers.insert(id.id(), PendingOffer::default());
             }
             wl_data_device::Event::Selection { id } => {
                 let Some(entry) = state.seats.get_mut(&seat_name) else {
@@ -1225,7 +1231,7 @@ impl Dispatch<WlDataDevice, u32> for State {
                     }
                     return;
                 };
-                let mimes = id.as_ref().map(|offer| state.pending_offers.remove(&offer.id()).unwrap_or_default());
+                let pending = id.as_ref().map(|offer| state.pending_offers.remove(&offer.id()).unwrap_or_default());
                 let refocus = entry.refocus_until.take().is_some_and(|sync| state.last_sync_done < sync);
                 // The compositor can echo our own selection before the write's sync. After it,
                 // follow the new selection (including a clear) even if cancellation is delayed.
@@ -1233,10 +1239,12 @@ impl Dispatch<WlDataDevice, u32> for State {
                 let mut own_echo = false;
                 if let Some(source) = entry.published_source.and_then(|id| state.sources.get_mut(&id)) {
                     // Each list holds a type once, so this compares them as sets: our formats and our source's marker.
-                    let own_formats = mimes.as_ref().is_some_and(|mimes| {
-                        mimes.len() == source.payload.len() + 1
-                            && mimes.contains(&source.marker)
-                            && source.payload.iter().all(|(mime, _)| mimes.contains(mime))
+                    // An offer that overflowed MAX_RECORDED_OFFER_MIMES has extra formats we dropped, so it is not ours.
+                    let own_formats = pending.as_ref().is_some_and(|pending| {
+                        !pending.overflowed
+                            && pending.mimes.len() == source.payload.len() + 1
+                            && pending.mimes.contains(&source.marker)
+                            && source.payload.iter().all(|(mime, _)| pending.mimes.contains(mime))
                     });
                     if source.local_read_sync.is_some_and(|sync| state.last_sync_done < sync) {
                         source.published |= own_formats;
@@ -1256,8 +1264,8 @@ impl Dispatch<WlDataDevice, u32> for State {
                 if let Some(old) = entry.selection.take() {
                     old.offer.destroy();
                 }
-                if let (Some(offer), Some(mimes)) = (id, mimes) {
-                    entry.selection = Some(CurrentOffer { offer, mimes, expired: false, own_echo });
+                if let (Some(offer), Some(pending)) = (id, pending) {
+                    entry.selection = Some(CurrentOffer { offer, mimes: pending.mimes, expired: false, own_echo });
                 }
             }
             wl_data_device::Event::Enter { id: Some(offer), .. } => {
@@ -1286,11 +1294,14 @@ impl Dispatch<WlDataDevice, u32> for State {
 impl Dispatch<WlDataOffer, ()> for State {
     fn event(state: &mut Self, offer: &WlDataOffer, event: wl_data_offer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_data_offer::Event::Offer { mime_type } = event
-            && let Some(mimes) = state.pending_offers.get_mut(&offer.id())
-            && mimes.len() < MAX_RECORDED_OFFER_MIMES
-            && !mimes.iter().any(|existing| existing == &mime_type)
+            && let Some(pending) = state.pending_offers.get_mut(&offer.id())
+            && !pending.mimes.iter().any(|existing| existing == &mime_type)
         {
-            mimes.push(mime_type);
+            if pending.mimes.len() < MAX_RECORDED_OFFER_MIMES {
+                pending.mimes.push(mime_type);
+            } else {
+                pending.overflowed = true;
+            }
         }
     }
 }
@@ -1373,6 +1384,8 @@ mod tests {
 
         #[derive(Clone, Default)]
         pub(super) struct Shared {
+            pub(super) capture_from_client: bool,
+            pub(super) offered_from_client: Arc<Mutex<Vec<String>>>,
             pub(super) received_from_client: Arc<Mutex<OfferItems>>,
             pub(super) client_set_selection_count: Arc<Mutex<usize>>,
             pub(super) external_offer: Arc<Mutex<OfferItems>>,
@@ -1607,27 +1620,30 @@ mod tests {
                                 .data::<SourceData>()
                                 .map(|d| d.mimes.lock().unwrap_or_else(PoisonError::into_inner).clone())
                                 .unwrap_or_default();
-                            // Ask the client to send each offered MIME over a pipe to verify multi-MIME serving.
-                            let mut captured = Vec::new();
-                            for mime in &mimes {
-                                if let Ok((r, w)) = pipe_with(PipeFlags::CLOEXEC) {
-                                    source.send(mime.clone(), w.as_fd());
-                                    drop(w);
-                                    captured.push((mime.clone(), r));
+                            *state.shared.offered_from_client.lock().unwrap_or_else(PoisonError::into_inner) = mimes.clone();
+                            if state.shared.capture_from_client {
+                                // Ask the client to send each offered MIME over a pipe to verify multi-MIME serving.
+                                let mut captured = Vec::new();
+                                for mime in &mimes {
+                                    if let Ok((r, w)) = pipe_with(PipeFlags::CLOEXEC) {
+                                        source.send(mime.clone(), w.as_fd());
+                                        drop(w);
+                                        captured.push((mime.clone(), r));
+                                    }
                                 }
+                                let sink = Arc::clone(&state.shared.received_from_client);
+                                std::thread::spawn(move || {
+                                    use std::io::Read;
+                                    let mut results = Vec::new();
+                                    for (mime, fd) in captured {
+                                        let mut file = std::fs::File::from(fd);
+                                        let mut bytes = Vec::new();
+                                        let _ = file.read_to_end(&mut bytes);
+                                        results.push((mime, bytes));
+                                    }
+                                    *sink.lock().unwrap_or_else(PoisonError::into_inner) = results;
+                                });
                             }
-                            let sink = Arc::clone(&state.shared.received_from_client);
-                            std::thread::spawn(move || {
-                                use std::io::Read;
-                                let mut results = Vec::new();
-                                for (mime, fd) in captured {
-                                    let mut file = std::fs::File::from(fd);
-                                    let mut bytes = Vec::new();
-                                    let _ = file.read_to_end(&mut bytes);
-                                    results.push((mime, bytes));
-                                }
-                                *sink.lock().unwrap_or_else(PoisonError::into_inner) = results;
-                            });
                             if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, Vec::new()) {
                                 device.data_offer(&offer);
                                 for mime in &mimes {
@@ -1887,7 +1903,7 @@ mod tests {
     #[test]
     fn reads_external_offer_writes_multi_mime_checks_ownership_and_stops_cleanly() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
-        let shared = server::Shared::default();
+        let shared = server::Shared { capture_from_client: true, ..Default::default() };
         *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
             vec![("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()), ("text/html".to_owned(), b"<b>from compositor</b>".to_vec())];
         let stop = Arc::new(AtomicBool::new(false));
@@ -1978,7 +1994,7 @@ mod tests {
             ("application/x-craft-wayland-source-custom".to_owned(), b"tok2".to_vec()),
         ]);
         assert!(matches!(rejected, Err(WriteError::Failed(_))), "{rejected:?}");
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"kept".to_vec()));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"kept".to_vec()));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
         assert_eq!(clip.owns("application/x-craft-wayland-source-custom", b"tok2").unwrap(), Some(false));
 
@@ -2241,15 +2257,15 @@ mod tests {
             let offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
             shared.send_leave.store(true, Ordering::SeqCst);
             // The read stops returning the other program's bytes once the client has the leave.
-            let mut read = clip.read(mime, 1024);
+            let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
             for _ in 0..100 {
                 if read != Ok(Some(external.clone())) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
-                read = clip.read(mime, 1024);
+                read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
             }
-            let token = clip.read(marker, 1024);
+            let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
             let owns = clip.owns(marker, b"token");
             drop(clip);
             stop.store(true, Ordering::SeqCst);
@@ -2392,6 +2408,86 @@ mod tests {
         }
 
         assert_eq!(outcomes, expected);
+    }
+
+    // An external offer that carries all MAX_OFFER_MIMES of our formats plus our source marker, followed by extra
+    // distinct formats beyond MAX_RECORDED_OFFER_MIMES, overflows recording and must not be accepted as our echo.
+    #[test]
+    fn an_overflowed_offer_carrying_our_marker_is_not_our_echo() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let shared = server::Shared {
+            withhold_cancel: true,
+            selection_on_enter: server::SelectionOnEnter::After,
+            offer_destroyed: Some(done),
+            ..Default::default()
+        };
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        let external = b"external".to_vec();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-overflowed-offer", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let mut offer = vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())];
+        offer.extend((2..MAX_OFFER_MIMES).map(|i| (format!("application/x-craft-test-{i}"), b"x".to_vec())));
+        clip.write(offer).unwrap();
+        for _ in 0..200 {
+            if shared.offered_from_client.lock().unwrap_or_else(PoisonError::into_inner).len() == MAX_RECORDED_OFFER_MIMES {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let source_marker = shared
+            .offered_from_client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find_map(|m| is_source_marker(m).then(|| m.clone()))
+            .expect("source marker must be offered");
+
+        shared.send_leave.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            if !shared.send_leave.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let mut forwarded = vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())];
+        forwarded.extend((2..MAX_OFFER_MIMES).map(|i| (format!("application/x-craft-test-{i}"), b"x".to_vec())));
+        forwarded.push((source_marker, Vec::new()));
+        forwarded.push(("application/x-craft-test-extra".to_owned(), b"extra".to_vec()));
+        *shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner) = Some(forwarded);
+        for _ in 0..100 {
+            if shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        shared.send_enter.store(true, Ordering::SeqCst);
+        let offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+        shared.send_leave.store(true, Ordering::SeqCst);
+        let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
+        for _ in 0..100 {
+            if read != Ok(Some(external.clone())) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
+        }
+        let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
+        let owns = clip.owns(marker, b"token");
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        assert!(offered_again, "the overflowed offer must have reached the client");
+        assert!(
+            read != Ok(Some(b"own".to_vec())) && token != Ok(Some(b"token".to_vec())) && owns != Ok(Some(true)),
+            "unfocused, the overflowed offer was treated as our echo: {read:?}, marker {token:?}, owns {owns:?}"
+        );
     }
 
     #[test]
