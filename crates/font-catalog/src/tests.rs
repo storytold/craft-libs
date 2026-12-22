@@ -1750,6 +1750,39 @@ fn a_folder_swapped_for_a_link_after_the_scan_gives_no_font_from_outside() {
     assert!(cat.load_family("Inside Face").is_empty(), "load_family");
 }
 
+/// A suitcase font keeps its bytes in the file's resource fork, which is read apart from the file's data.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_suitcase_in_a_confined_folder_loads_until_a_link_takes_the_folders_place() {
+    let root = temp("confined-suitcase");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let suitcase = |file: &Path, family: &'static str| {
+        let bytes = font(&spec(family, "Regular", 400));
+        write(file, Vec::new());
+        std::fs::write(file.join("..namedfork/rsrc"), crate::suitcase::tests::fork_of(std::slice::from_ref(&bytes))).unwrap();
+        bytes
+    };
+    let inside = suitcase(&picked.join("sub/Suitcase"), "Inside Face");
+    suitcase(&elsewhere.join("Suitcase"), "Outside Face");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    assert_eq!(&*cat.load(&face).unwrap().bytes, inside);
+    assert_eq!(&*cat.load_single(&face).unwrap().bytes, inside);
+
+    std::fs::remove_dir_all(picked.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, picked.join("sub")).unwrap();
+    fn refused<T>(read: Result<T, FontFileError>) -> bool {
+        matches!(read, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    assert!(refused(cat.load(&face)), "load");
+    assert!(refused(cat.load_single(&face)), "load_single");
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
 /// The confined folder is the one its path led to when it was set, for the scans after it too.
 #[cfg(unix)]
 #[test]
