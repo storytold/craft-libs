@@ -363,9 +363,9 @@ fn page_sides(size: (f32, f32), page_box: &Rect, user_unit: f32, turned: bool) -
 ///
 /// A side that is really a little short of a whole number is taken for whole once the error is as
 /// large as what is missing. At 300 dpi and without a `/UserUnit` the error is at most 0.003 pixels
-/// for a box within 1000 pt of the origin and 0.04 within 14,400 pt. From half a pixel on, `f32` can't tell the fraction,
-/// and the side is rounded to the nearest number: a side of about 1.7 million pixels, or a short
-/// one about 4 million pixels from the origin.
+/// for a box within 1000 pt of the origin and 0.04 within 14,400 pt. From half a pixel on, `f32`
+/// can't tell the fraction, and the side is rounded to the nearest number: a side of about 1.7
+/// million pixels, or a short one about 4 million pixels from the origin.
 ///
 /// The scale functions keep the page's exact area within `max_pixels`. Whole numbers past that
 /// were not the page's true size, so both sides are then rounded down.
