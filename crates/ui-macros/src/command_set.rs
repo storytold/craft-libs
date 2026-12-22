@@ -1,6 +1,7 @@
 //! `#[derive(CommandSet)]` with `#[command(prefix = "..", scope = "..", typing, story)]` on the enum and
 //! `#[command(label = "..", icon = "..", kind = "..", group = "..", modal = "..", edit = "..", holds = "..", default = "..", path = "..", alias = "..")]`
 //! on variants.
+//! `id = "prefix.segment"` gives a variant the id it answers to, where its name would make another (`prefix.variant_name`).
 //! `edit = ".."` links the command to the `EditCommand` a focused component takes it as.
 //! `holds = ".."` on a `kind = "momentary"` command names the scope whose keys work while the command's key is held.
 //! `typing` on the enum makes the set's scope a typing scope: a text component's own keys, which work while it types.
@@ -21,6 +22,7 @@ struct SetAttrs {
 
 #[derive(Default)]
 struct VariantAttrs {
+    id: Option<LitStr>,
     label: Option<LitStr>,
     icon: Option<LitStr>,
     kind: Option<LitStr>,
@@ -99,6 +101,20 @@ fn check_prefix(prefix: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
+/// A variant's own id (`id = ".."`), for a command that answers to an id its name does not make (an engine command's
+/// `pianoRoll.addNote`): the set's prefix, a dot and one more segment, so the prefix still names the set's type.
+fn checked_id(prefix: &LitStr, id: &LitStr) -> syn::Result<String> {
+    let value = id.value();
+    let rest = value.strip_prefix(&prefix.value()).and_then(|rest| rest.strip_prefix('.'));
+    match rest {
+        Some(rest) if !rest.is_empty() && !rest.contains('.') && !rest.chars().any(|c| c.is_whitespace() || c.is_control()) => Ok(value),
+        _ => Err(syn::Error::new(
+            id.span(),
+            format!("a command's `id` is `{}.` and one more segment, such as `{}.addNote`", prefix.value(), prefix.value()),
+        )),
+    }
+}
+
 fn platform_tokens(k: &TokenStream, platform: &LitStr) -> syn::Result<TokenStream> {
     Ok(match platform.value().as_str() {
         "mac" => quote!(#k::runtime::commands::Platform::Mac),
@@ -146,6 +162,7 @@ fn variant(variant: &Variant) -> syn::Result<VariantAttrs> {
     command_attrs(&variant.attrs, |meta| {
         let value = |meta: &syn::meta::ParseNestedMeta<'_>| meta.value()?.parse::<LitStr>();
         match () {
+            () if meta.path.is_ident("id") => attrs.id = Some(value(meta)?),
             () if meta.path.is_ident("label") => attrs.label = Some(value(meta)?),
             () if meta.path.is_ident("icon") => attrs.icon = Some(value(meta)?),
             () if meta.path.is_ident("kind") => attrs.kind = Some(value(meta)?),
@@ -202,18 +219,10 @@ fn command_chain(k: &TokenStream, attrs: &VariantAttrs) -> syn::Result<TokenStre
     Ok(chain)
 }
 
-pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
-    let k = ui_crate();
-    let input: DeriveInput = syn::parse2(input)?;
-    let ident = &input.ident;
-    let Data::Enum(data) = &input.data else {
-        return Err(syn::Error::new_spanned(ident, "`#[derive(CommandSet)]` needs an enum of unit variants"));
-    };
-    if !input.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(&input.generics, "a command set has no generic parameters"));
-    }
+/// The enum's own `#[command(..)]` options.
+fn set_attrs(attrs: &[Attribute]) -> syn::Result<SetAttrs> {
     let mut set = SetAttrs::default();
-    command_attrs(&input.attrs, |meta| {
+    command_attrs(attrs, |meta| {
         if meta.path.is_ident("prefix") {
             set.prefix = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("scope") {
@@ -227,26 +236,116 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         }
         Ok(true)
     })?;
-    let register = if set.story {
-        let helper = quote::format_ident!("__registry_command_{}", snake(&ident.to_string()));
-        quote! {
-            pub(crate) fn #helper() -> #k::runtime::commands::SetEntry {
-                #k::runtime::commands::SetEntry::new(
-                    ::std::any::type_name::<#ident>,
-                    <#ident as #k::runtime::commands::CommandSet>::defs,
-                    <#ident as #k::runtime::commands::CommandSet>::no_default_on,
-                    <#ident as #k::runtime::commands::CommandSet>::edits,
-                    <#ident as #k::runtime::commands::CommandSet>::holds,
-                    if <#ident as #k::runtime::commands::CommandSet>::TYPING {
-                        Some(<#ident as #k::runtime::commands::CommandSet>::SCOPE)
-                    } else { None },
-                    <#ident as #k::runtime::commands::CommandSet>::platform_defaults,
-                )
-            }
+    Ok(set)
+}
+
+/// How the set reaches the registry: a story set gives its story a helper to call, any other set registers itself.
+fn registration(k: &TokenStream, ident: &syn::Ident, story: bool) -> TokenStream {
+    if !story {
+        return quote!(#k::__register_command_set!(#ident););
+    }
+    let helper = quote::format_ident!("__registry_command_{}", snake(&ident.to_string()));
+    quote! {
+        pub(crate) fn #helper() -> #k::runtime::commands::SetEntry {
+            #k::runtime::commands::SetEntry::new(
+                ::std::any::type_name::<#ident>,
+                <#ident as #k::runtime::commands::CommandSet>::defs,
+                <#ident as #k::runtime::commands::CommandSet>::no_default_on,
+                <#ident as #k::runtime::commands::CommandSet>::edits,
+                <#ident as #k::runtime::commands::CommandSet>::holds,
+                if <#ident as #k::runtime::commands::CommandSet>::TYPING {
+                    Some(<#ident as #k::runtime::commands::CommandSet>::SCOPE)
+                } else { None },
+                <#ident as #k::runtime::commands::CommandSet>::platform_defaults,
+            )
         }
-    } else {
-        quote!(#k::__register_command_set!(#ident);)
+    }
+}
+
+/// The per-variant pieces of the generated impl: each table gets its variants' entries in order.
+#[derive(Default)]
+struct Tables {
+    ids: Vec<String>,
+    arms: Vec<TokenStream>,
+    defs: Vec<TokenStream>,
+    bare: Vec<TokenStream>,
+    per_platform: Vec<TokenStream>,
+    edits: Vec<TokenStream>,
+    holds: Vec<TokenStream>,
+}
+
+impl Tables {
+    fn push(&mut self, k: &TokenStream, prefix: &LitStr, v: &Variant) -> syn::Result<()> {
+        let attrs = variant(v)?;
+        let name = &v.ident;
+        let id = match &attrs.id {
+            Some(id) => checked_id(prefix, id)?,
+            None => format!("{}.{}", prefix.value(), snake(&name.to_string())),
+        };
+        if self.ids.contains(&id) {
+            return Err(syn::Error::new_spanned(v, format!("two variants make the command id `{id}`")));
+        }
+        let chain = command_chain(k, &attrs)?;
+        let label = attrs.label.as_ref().ok_or_else(|| syn::Error::new_spanned(v, "a command has a label: `#[command(label = \"..\")]`"))?;
+        let defaults: Vec<_> = attrs
+            .defaults
+            .iter()
+            .map(|text| {
+                quote! {
+                    def = def.with_default(#k::runtime::commands::Binding::parse(#text).map_err(|error| #k::runtime::commands::CommandDefError::binding(#id, error))?);
+                }
+            })
+            .collect();
+        for platform in &attrs.no_default_on {
+            let platform = platform_tokens(k, platform)?;
+            self.bare.push(quote!((#id, #platform)));
+        }
+        for (platform, text) in &attrs.platform_defaults {
+            let platform = platform_tokens(k, platform)?;
+            self.per_platform.push(quote! {
+                out.push((#id, #platform, #k::runtime::commands::Binding::parse(#text).map_err(|error| #k::runtime::commands::CommandDefError::binding(#id, error))?));
+            });
+        }
+        if let Some(edit) = &attrs.edit {
+            let edit = edit_tokens(k, edit)?;
+            self.edits.push(quote!((#id, #edit)));
+        }
+        if let Some(held) = &attrs.holds {
+            if attrs.kind.as_ref().is_none_or(|kind| kind.value() != "momentary") {
+                return Err(syn::Error::new(held.span(), "`holds` belongs to `kind = \"momentary\"`"));
+            }
+            check_scope(held)?;
+            self.holds.push(quote!((#id, #k::runtime::commands::CommandScope::new(#held))));
+        }
+        self.arms.push(quote!(#id => ::core::option::Option::Some(Self::#name)));
+        // One non-capturing closure per variant, collected in a table of function pointers: `defs`
+        // loops over the table, so its frame does not grow with the number of variants (a closure's
+        // frame is released when it returns) and the push code exists once.
+        self.defs.push(quote! {
+            || {
+                let scope = Self::SCOPE.scope().ok_or_else(|| #k::runtime::commands::CommandDefError::scope(#id))?;
+                let mut def = #k::runtime::commands::CommandDef::new(#k::runtime::commands::CommandRef::new(#id), #label, scope) #chain;
+                #(#defaults)*
+                ::core::result::Result::Ok(def)
+            }
+        });
+        self.ids.push(id);
+        Ok(())
+    }
+}
+
+pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
+    let k = ui_crate();
+    let input: DeriveInput = syn::parse2(input)?;
+    let ident = &input.ident;
+    let Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new_spanned(ident, "`#[derive(CommandSet)]` needs an enum of unit variants"));
     };
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(&input.generics, "a command set has no generic parameters"));
+    }
+    let set = set_attrs(&input.attrs)?;
+    let register = registration(&k, ident, set.story);
     let prefix = set.prefix.ok_or_else(|| syn::Error::new_spanned(ident, "a command set names its id prefix: `#[command(prefix = \"..\")]`"))?;
     check_prefix(&prefix)?;
     if let Some(scope) = &set.scope {
@@ -260,58 +359,11 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         Some(scope) => quote!(#k::runtime::commands::CommandScope::new(#scope)),
         None => quote!(#k::runtime::commands::CommandScope::APP),
     };
-    let (mut ids, mut arms, mut defs, mut bare, mut per_platform, mut edits, mut holds) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut tables = Tables::default();
     for v in &data.variants {
-        let attrs = variant(v)?;
-        let name = &v.ident;
-        let id = format!("{}.{}", prefix.value(), snake(&name.to_string()));
-        if ids.contains(&id) {
-            return Err(syn::Error::new_spanned(v, format!("two variants make the command id `{id}`")));
-        }
-        let chain = command_chain(&k, &attrs)?;
-        let label = attrs.label.ok_or_else(|| syn::Error::new_spanned(v, "a command has a label: `#[command(label = \"..\")]`"))?;
-        let mut defaults = Vec::new();
-        for text in &attrs.defaults {
-            defaults.push(quote! {
-                def = def.with_default(#k::runtime::commands::Binding::parse(#text).map_err(|error| #k::runtime::commands::CommandDefError::binding(#id, error))?);
-            });
-        }
-        for platform in &attrs.no_default_on {
-            let platform = platform_tokens(&k, platform)?;
-            bare.push(quote!((#id, #platform)));
-        }
-        for (platform, text) in &attrs.platform_defaults {
-            let platform = platform_tokens(&k, platform)?;
-            per_platform.push(quote! {
-                out.push((#id, #platform, #k::runtime::commands::Binding::parse(#text).map_err(|error| #k::runtime::commands::CommandDefError::binding(#id, error))?));
-            });
-        }
-        if let Some(edit) = &attrs.edit {
-            let edit = edit_tokens(&k, edit)?;
-            edits.push(quote!((#id, #edit)));
-        }
-        if let Some(held) = &attrs.holds {
-            if attrs.kind.as_ref().is_none_or(|kind| kind.value() != "momentary") {
-                return Err(syn::Error::new(held.span(), "`holds` belongs to `kind = \"momentary\"`"));
-            }
-            check_scope(held)?;
-            holds.push(quote!((#id, #k::runtime::commands::CommandScope::new(#held))));
-        }
-        arms.push(quote!(#id => ::core::option::Option::Some(Self::#name)));
-        // One non-capturing closure per variant, collected in a table of function pointers: `defs`
-        // loops over the table, so its frame does not grow with the number of variants (a closure's
-        // frame is released when it returns) and the push code exists once.
-        defs.push(quote! {
-            || {
-                let scope = Self::SCOPE.scope().ok_or_else(|| #k::runtime::commands::CommandDefError::scope(#id))?;
-                let mut def = #k::runtime::commands::CommandDef::new(#k::runtime::commands::CommandRef::new(#id), #label, scope) #chain;
-                #(#defaults)*
-                ::core::result::Result::Ok(def)
-            }
-        });
-        ids.push(id);
+        tables.push(&k, &prefix, v)?;
     }
+    let Tables { ids, arms, defs, bare, per_platform, edits, holds } = tables;
     let names: Vec<_> = data.variants.iter().map(|v| &v.ident).collect();
     Ok(quote! {
         impl #k::runtime::commands::CommandSet for #ident {

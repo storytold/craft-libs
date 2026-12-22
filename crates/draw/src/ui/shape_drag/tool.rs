@@ -15,7 +15,7 @@ use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
 use super::{BoxConstraint, ShapeDragEvent, ShapeDragOptions, ShapeDragRules, ShapeFrame, ShapeKind};
-use crate::geometry::shape::{BoxRule, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag, equilateral_in, line_drag};
+use crate::geometry::shape::{BoxPixels, BoxRule, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag, equilateral_in, line_drag};
 use crate::ui::shape::VectorMode;
 
 /// The flattening tolerance of the outline being drawn, in screen points.
@@ -35,6 +35,8 @@ const OUTLINE_TOLERANCE: f32 = 0.25;
 /// - ⇧ makes a square or circle from the drag's shorter side (a Line: onto the axis within 30° of it, keeping the
 ///   offset along it, else onto the diagonal at the shorter offset); ⌥ draws from the centre.
 ///   Both may go down or up mid-drag; the shape follows the modifiers held now.
+/// - The modifiers held at the press stay with the gesture: [`press_mods`](Self::press_mods) reads them back after the
+///   commit, for an app that decides what a committed drag adds to from the press.
 /// - The options' [`BoxConstraints`](super::BoxConstraints) (the Rectangle tool's gear) keep a box drag square, at a
 ///   fixed size at the release, or at a ratio, and From Center draws from the press as the centre; with Square or
 ///   From Center on, ⇧ or ⌥ turns it off.
@@ -60,11 +62,15 @@ pub struct ShapeDragTool {
     /// What the press and the pointer snap to.
     snap: SnapKinds,
     preview: bool,
+    /// How a box drag lands on the pixel grid.
+    box_pixels: BoxPixels,
     path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
     /// The id the next gesture takes.
     next: GestureId,
+    /// The modifiers held at the press of the current or most recent gesture.
+    press_mods: Mods,
 }
 
 impl Default for ShapeDragTool {
@@ -74,10 +80,12 @@ impl Default for ShapeDragTool {
             rules: ShapeDragRules::default(),
             snap: SnapKinds::ALL,
             preview: true,
+            box_pixels: BoxPixels::default(),
             path_options: None,
             events: Vec::new(),
             drag: None,
             next: GestureId::default(),
+            press_mods: Mods::default(),
         }
     }
 }
@@ -144,6 +152,14 @@ impl ShapeDragTool {
         self
     }
 
+    /// How a box drag (every kind but a Line and the radial frame) lands on the pixel grid while the options'
+    /// `whole_pixels` (Align Edges) is on; [`BoxPixels::Nearest`] by default. With it off the box keeps its fractions.
+    /// The preview, the W/H readout and the commit all take the box it gives.
+    pub fn box_pixels(&mut self, pixels: BoxPixels) -> &mut Self {
+        self.box_pixels = pixels;
+        self
+    }
+
     /// Optional line styling for the live outline only. None preserves the themed default;
     /// this never changes geometry, drag rules or emitted events. Hosts may update it during a drag.
     pub fn path_options(&mut self, options: Option<PathOptionsSettings>) -> &mut Self {
@@ -159,6 +175,15 @@ impl ShapeDragTool {
     /// The shape of the last `Update` while a drag has begun; `None` otherwise.
     pub fn shape(&self) -> Option<&ShapeGeometry> {
         self.drag.as_ref().filter(|drag| drag.began).and_then(|drag| drag.shape.as_ref())
+    }
+
+    /// The modifiers held when the button went down for the current gesture, or for the most recent
+    /// one that ended: read it in `drain` beside the events of that gesture. The drag's shape follows
+    /// the modifiers held during the drag, so this answers a different question: what the press itself
+    /// asked for. None held before the first press.
+    #[must_use]
+    pub fn press_mods(&self) -> Mods {
+        self.press_mods
     }
 
     /// The events since the last call, in order.
@@ -177,7 +202,7 @@ impl ShapeDragTool {
     /// `corner_radius` > 0, Rounded Rectangle always with them, Triangle filling the box (⇧: the equilateral
     /// triangle in the square's circle) with its corners rounded by `corner_radius`, Polygon and
     /// Star with the options' sides and ratio, Custom a `Custom` box keeping proportions with ⇧),
-    /// [`line_drag`] for a Line (weight at least 1, ⇧ snapping the end by [`line_shift`]), and
+    /// [`line_drag`] for a Line (weight at least 0, ⇧ snapping the end by [`line_shift`]), and
     /// [`RadialFrame::drag`] in the radial frame.
     fn shape_of(&self, drag: &Drag, mods: Mods) -> Option<ShapeGeometry> {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:50-82 `shape_geometry`.
@@ -188,7 +213,7 @@ impl ShapeDragTool {
             // The drag's own length decides whether a line is drawn, before ⇧ shortens a diagonal.
             line_drag(drag.start, drag.at)?;
             let to = if mods.shift { line_shift(drag.start, drag.at) } else { drag.at };
-            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(1.0) });
+            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(0.0) });
         }
         if self.radial(o.kind) {
             let frame = RadialFrame::drag(drag.start, drag.at, mods.shift)?;
@@ -212,6 +237,8 @@ impl ShapeDragTool {
             from_centre: mods.alt != c.from_center,
             fixed: (c.constraint == BoxConstraint::FixedSize).then(|| pair(c.fixed)).flatten(),
             ratio: (c.constraint == BoxConstraint::Proportional).then(|| pair(c.ratio)).flatten(),
+            // Align Edges off keeps the drag's fractions whatever the host's grid rule.
+            pixels: if o.whole_pixels { self.box_pixels } else { BoxPixels::Exact },
         };
         let rect = box_drag(drag.start, drag.at, rule)?;
         Some(match o.kind {
@@ -298,6 +325,8 @@ impl CanvasTool for ShapeDragTool {
         // pc: crates/ui-egui/src/canvas/gesture.rs:84 (a shape drag that stays inside
         // `shape_dialog::is_click` opens the dialog).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
+        // The press's modifiers stay with the tool: the shape follows the ones held during the drag.
+        self.press_mods = pointer.mods;
         let options = self.options;
         let origin = cx.snap_to(space.view.to_doc(pointer.pos), self.snap);
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).

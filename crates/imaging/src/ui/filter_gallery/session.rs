@@ -10,7 +10,7 @@ use super::catalog::FilterCatalog;
 /// a host can follow a layer across edits. The default is no session's id: a layer read from saved fields has it until
 /// a session takes the layer in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct LayerId(u64);
+pub struct LayerId(pub(super) u64);
 
 /// One effect layer: a filter, its fields (the catalog's parameters) and its eye. It serialises as
 /// `{filter, params, visible}`, with a choice by its option's name, as the engine's effects do. Two layers are equal
