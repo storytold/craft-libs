@@ -115,7 +115,13 @@ impl Precision {
     pub const GAMMA8: Precision = Precision { bytes: 1, float: false, linear: false };
 
     /// The precision a header's code means in a file of `version` (the codes changed twice).
+    /// Rejects perceptual float because this type cannot distinguish it from profile encoding.
+    /// Use [`Xcf::parse_with_source_precision`] to retain the transfer information.
     pub fn from_header(version: u32, code: u32) -> Result<Precision> {
+        Self::decode_header(version, code, false)
+    }
+
+    fn decode_header(version: u32, code: u32, allow_perceptual: bool) -> Result<Precision> {
         let p = |bytes, float, linear| Ok(Precision { bytes, float, linear });
         match version {
             0..=3 => Ok(Self::GAMMA8),
@@ -152,7 +158,7 @@ impl Precision {
                 600 => p(4, true, true),
                 650 => p(4, true, false),
                 // Only this version/code pair has a recorded perceptual float fixture (PROVENANCE.md).
-                675 if version == 12 => p(4, true, false),
+                675 if allow_perceptual && version == 12 => p(4, true, false),
                 700 => p(8, true, true),
                 750 => p(8, true, false),
                 c => Err(invalid(format!("unknown precision {c}"))),
@@ -716,11 +722,7 @@ impl<'a> Xcf<'a> {
             return Err(invalid("the canvas exceeds the 1 GiB pixel limit"));
         }
         let precision_code = if version >= 4 { c.u32()? } else { 150 };
-        // Legacy callers interpret non-linear float samples using the profile curve.
-        if !allow_perceptual && (version, precision_code) == (12, 675) {
-            return Err(invalid("unknown precision 675"));
-        }
-        let precision = Precision::from_header(version, precision_code)?;
+        let precision = Precision::decode_header(version, precision_code, allow_perceptual)?;
         let base_type = match base_type {
             0 => BaseType::Rgb,
             1 => BaseType::Gray,
