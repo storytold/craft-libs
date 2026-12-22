@@ -6,7 +6,9 @@ use std::rc::Rc;
 use craft_behavior::{EditEvent, Mixed};
 use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, FadeSnap, TimelineLook, TimelineTool, TimelineView};
 use craft_timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, FrameRate, SnapTargets, Tick, TimeFormat, TimeRange, TimeView, TrackId};
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
@@ -364,4 +366,51 @@ fn the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_i
 
     assert!(keyed(&fixture, "timeline.clip.2").is_some(), "premise: the narrow clip is shown");
     assert!(keyed(&fixture, "timeline.clip.2.menu").is_none(), "a clip too narrow for the arrow has none");
+}
+
+/// A host's clip commands, scoped around the lane and bound to arrow chords.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "trialHost", scope = "trial.timeline")]
+#[non_exhaustive]
+pub enum ArrowCommand {
+    #[command(label = "Step Forward", default = "Right")]
+    Step,
+    #[command(label = "Nudge Right", default = "Cmd+Right")]
+    Nudge,
+    #[command(label = "Nudge Up", default = "Alt+Up")]
+    NudgeUp,
+}
+
+/// A focused clip acts on no arrow, so a command bound to an arrow chord around the lane runs.
+#[trial]
+fn a_focused_clip_leaves_arrow_chords_to_the_commands_around_it() {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let taken = ran.clone();
+    let clips = [clip(1, "Verse", 1.0, 5.0), clip(2, "Hit", 6.0, 8.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.max_rect();
+        Stack::new().sizing(Sizing::Fill).command_scope(<ArrowCommand as CommandSet>::SCOPE).show_at(ui, room, |ui, cx| {
+            while let Some((command, _)) = cx.take_command::<ArrowCommand>() {
+                taken.borrow_mut().push(command);
+            }
+            let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+            TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+                .strip()
+                .show(ui, |ui, _| ClipLane::new(&clips).panel_key(Some("timeline")).show(ui));
+        });
+    });
+    fixture.room(ROOM).settle();
+    let body = keyed(&fixture, "timeline.clip.1").expect("the clip is shown");
+    fixture.click(&body);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some_and(|(_, part)| part.is_some()), "premise: the click focuses the clip");
+    for (key, modifiers, command) in [
+        (Key::ArrowRight, Modifiers::NONE, ArrowCommand::Step),
+        (Key::ArrowRight, Modifiers::COMMAND, ArrowCommand::Nudge),
+        (Key::ArrowUp, Modifiers::ALT, ArrowCommand::NudgeUp),
+    ] {
+        fixture.key(key, modifiers);
+        fixture.settle();
+        assert_eq!(std::mem::take(&mut *ran.borrow_mut()), vec![command], "{key:?} with {modifiers:?} ran the command bound to it");
+    }
 }

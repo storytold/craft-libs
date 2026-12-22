@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a focused clip leaves the arrow keys to the app's commands
+
+- A clip that had keyboard focus took every arrow chord and did nothing with it, so frame steps, nudges and slips bound
+  to arrows stopped working after a click on a clip.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
