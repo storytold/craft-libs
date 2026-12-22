@@ -7,7 +7,8 @@ use craft_imaging::ui::warp::{
     WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
 };
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
+use craft_ui::menu::Menu;
 use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
@@ -1070,7 +1071,8 @@ fn enters_reaching_the_tool(act: impl FnOnce(&mut Fixture, &dyn Fn(usize) -> Pos
             if let Some(space) = canvas_space(&body.env) {
                 shown_view.set(Some(space.view));
             }
-            WarpGrid::new("Warp", Bind::bound(&mut *shown_mesh.borrow_mut()), RECT).show_at(ui, body.rect);
+            let shown = WarpGrid::new("Warp", Bind::bound(&mut *shown_mesh.borrow_mut()), RECT).show_at(ui, body.rect);
+            let _ = Menu::context("Warp menu", &shown.mesh.response).pick(ui, &[Entry::new((), "A row")]);
         },
     );
     canvas.fixture().settle();
@@ -1107,6 +1109,16 @@ fn enter_after_a_pointer_pick_reaches_the_canvas_tool() {
         fixture.hold(Modifiers::NONE);
     });
     assert_eq!(marquee, 1, "after a selection rectangle");
+    let menu = enters_reaching_the_tool(|fixture, at| {
+        let to = at(33) + shift(20.0, 10.0);
+        drag_frames(fixture, at(33), to);
+        fixture.frame(vec![pointer::secondary(to, true)]);
+        fixture.frame(vec![pointer::secondary(to, false)]).settle();
+        assert!(fixture.by_label("A row").is_some(), "the menu is open");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_label("A row").is_none(), "the menu is closed");
+    });
+    assert_eq!(menu, 1, "after a drag and a context menu closed with Escape");
 }
 
 /// An anchor reached by keyboard still takes Enter for the selection, also when the pointer picked the one before it.
@@ -1119,4 +1131,15 @@ fn enter_on_an_anchor_reached_by_keyboard_stays_with_the_grid() {
         }
     });
     assert_eq!(reached, 0);
+    // The middle button picks no point, so a press of it changes nothing.
+    let middle = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(0));
+        for _ in 0..3 {
+            fixture.key(Key::PageDown, Modifiers::NONE);
+        }
+        fixture.frame(vec![pointer::moved(at(3))]);
+        fixture.frame(vec![pointer::middle(at(3), true)]);
+        fixture.frame(vec![pointer::middle(at(3), false)]).settle();
+    });
+    assert_eq!(middle, 0, "after a middle press on it");
 }

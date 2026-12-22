@@ -169,8 +169,9 @@ impl Default for Press {
 #[derive(Clone, Default)]
 struct Slot {
     picked: Option<usize>,
-    /// The point the pointer pressed last, until the keys leave it, and whether it has become the active part (that
-    /// follows a pass after the press). Its Enter is the canvas tool's, which applies the warp.
+    /// The point the primary button pressed last, until the keys move to another point, and whether it has become the
+    /// active part (that follows a pass after the press). Its Enter is the canvas tool's, which applies the warp. It
+    /// outlives a loss of focus: a context menu that closes gives the focus back to the point.
     pressed: Option<(usize, bool)>,
     selected_anchors: Vec<usize>,
     knots: (Vec<f64>, Vec<f64>),
@@ -321,7 +322,7 @@ impl<'a> WarpGrid<'a> {
     /// One press phase of a point part (`point`) or of the surface (`None`).
     fn run_press(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, point: Option<usize>, press: PressState) {
         let view = &space.view;
-        if matches!(press.phase, PressPhase::Down { .. })
+        if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary)
             && let Some(index) = point
         {
             cx.memory::<Slot>().pressed = Some((index, false));
