@@ -331,14 +331,7 @@ impl Reader<'_> {
             "w:separator" | "w:continuationSeparator" if self.in_note_sep => {
                 self.emit_obj(sc, pb, InlineObject::note_separator(k.name == "w:continuationSeparator"), props);
             }
-            "w:commentReference" => {
-                if let Some(cid) = k.attr("w:id").and_then(|i| self.comment_id(i))
-                    && !self.comments_ended.contains(&cid)
-                {
-                    self.comments_ended.insert(cid);
-                    pb.push_obj(InlineObject::CommentEnd { id: cid }, props);
-                }
-            }
+            "w:commentReference" => self.comment_reference(pb, k, props),
             "w:pgNum" => self.emit_obj(
                 sc,
                 pb,
@@ -357,6 +350,17 @@ impl Reader<'_> {
             }
             _ => {}
         }
+    }
+
+    /// `w:commentReference` (ECMA-376 §17.13.4.5): the end of a comment whose range hasn't ended.
+    /// A comment on a point has no range at all (LibreOffice writes one so): an empty one here
+    /// gives it its place. A reply is placed by the comment it answers.
+    fn comment_reference(&mut self, pb: &mut PB, k: &El, props: &CharProps) {
+        let Some(id) = k.attr("w:id").and_then(|i| self.comment_id(i)).filter(|id| self.comments_ended.insert(*id)) else { return };
+        if self.doc.comments.get(&id).is_some_and(|c| c.parent.is_none()) && self.comments_started.insert(id) {
+            pb.push_obj(InlineObject::CommentStart { id }, props);
+        }
+        pb.push_obj(InlineObject::CommentEnd { id }, props);
     }
 
     /// `w:ruby` (ECMA-376 §17.3.3.25): ruby text (`w:rt`) over base text (`w:rubyBase`), kept as

@@ -95,3 +95,54 @@ fn comment_ranges_inside_notes_are_kept() {
         assert_eq!(p.plain_text(), text);
     }
 }
+
+/// A document of one paragraph `body`, with comment 5 by Ann and its reply 6 by Bob.
+fn commented(body: &str) -> Document {
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>"#;
+    let doc = format!(r#"<w:document {W_NS}><w:body><w:p>{body}</w:p></w:body></w:document>"#);
+    let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+    let comments = format!(
+        r#"<w:comments {W_NS} {w14}><w:comment w:id="5" w:author="Ann"><w:p w14:paraId="00000001"><w:r><w:t>Why?</w:t></w:r></w:p></w:comment><w:comment w:id="6" w:author="Bob"><w:p w14:paraId="00000002"><w:r><w:t>Because</w:t></w:r></w:p></w:comment></w:comments>"#
+    );
+    let extended = r#"<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="00000001" w15:done="0"/><w15:commentEx w15:paraId="00000002" w15:paraIdParent="00000001" w15:done="0"/></w15:commentsEx>"#;
+    let bytes = zip(&[
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+        ("word/commentsExtended.xml", extended.as_bytes()),
+    ]);
+    craft_docx::read(&bytes).unwrap()
+}
+
+/// The marks of the first paragraph as text, "(" and ")" for a comment's start and end with the
+/// first letter of its author.
+fn marks(d: &Document) -> String {
+    let p = d.body[0].as_para().unwrap();
+    let mut objects = p.objects.iter();
+    let author = |id: &u32| d.comments.get(id).unwrap().author.chars().next().unwrap();
+    p.text
+        .chars()
+        .map(|c| match (c == OBJ).then(|| objects.next().unwrap()) {
+            None => c.to_string(),
+            Some(InlineObject::CommentStart { id }) => format!("({}", author(id)),
+            Some(InlineObject::CommentEnd { id }) => format!("{})", author(id)),
+            Some(o) => panic!("{o:?}"),
+        })
+        .collect()
+}
+
+/// LibreOffice writes a comment on a point as a reference with no range around it.
+#[test]
+fn a_comment_without_a_range_is_at_its_reference() {
+    let run = |s: &str| format!(r#"<w:r><w:t>{s}</w:t></w:r>"#);
+    let reference = |id: u32| format!(r#"<w:r><w:commentReference w:id="{id}"/></w:r>"#);
+    let start = r#"<w:commentRangeStart w:id="5"/>"#;
+    let d = commented(&[run("a"), reference(5), run("b")].concat());
+    assert_eq!(marks(&d), "a(AA)b");
+    assert_eq!(marks(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap()), "a(AA)b", "saved and opened again");
+    // Its reply gets no range of its own: it is placed by the comment.
+    assert_eq!(marks(&commented(&[run("a"), reference(5), reference(6), run("b")].concat())), "a(AA)B)b");
+    // A range that starts and isn't ended ends at the reference, as before.
+    assert_eq!(marks(&commented(&[run("a"), start.into(), run("b"), reference(5)].concat())), "a(AbA)");
+}

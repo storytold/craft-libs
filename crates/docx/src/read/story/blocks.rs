@@ -171,7 +171,11 @@ impl Reader<'_> {
                 .cloned()
                 .or_else(|| e.attr("w:name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 256).map(str::to_string))
                 .map(|name| InlineObject::BookmarkEnd { name }),
-            "w:commentRangeStart" => self.comment_id(&id).map(|id| InlineObject::CommentStart { id }),
+            "w:commentRangeStart" => {
+                let cid = self.comment_id(&id)?;
+                self.comments_started.insert(cid);
+                Some(InlineObject::CommentStart { id: cid })
+            }
             "w:permStart" => {
                 // Bounded: a hostile file can't grow the map without end.
                 if self.perms.len() >= 100_000 {

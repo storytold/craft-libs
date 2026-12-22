@@ -92,6 +92,8 @@ pub(crate) struct Reader<'p> {
     /// and `w:continuationSeparator` run elements belong).
     in_note_sep: bool,
     pub comment_map: HashMap<String, u32>,
+    /// Comments whose range has started, and those whose range has ended.
+    pub comments_started: HashSet<u32>,
     pub comments_ended: HashSet<u32>,
     pub bookmarks: HashMap<String, String>,
     /// Restrict Editing exception ranges (`w:permStart`): the file's id → ours.
@@ -190,6 +192,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         current_note: None,
         in_note_sep: false,
         comment_map: HashMap::new(),
+        comments_started: HashSet::new(),
         comments_ended: HashSet::new(),
         bookmarks: HashMap::new(),
         perms: HashMap::new(),
