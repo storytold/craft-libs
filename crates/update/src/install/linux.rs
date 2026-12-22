@@ -283,7 +283,7 @@ pub fn migrate_bundle_to_oci(app: &App, installed: &Installed, expected: &super:
 
 /// [`migrate_bundle_to_oci`] for the per-user install of `id`, known to come from a bundle.
 pub fn migrate_user_bundle(app: &App, id: &str, expected: &super::version::Version, stop: &Stop) -> Result<bool, String> {
-    if !app.repo.starts_with("storytold/") {
+    if !app.repo.starts_with("storytold/") || !crate::repo::allowed("flatpak") {
         return Ok(false);
     }
     let scope = "--user";
@@ -400,7 +400,9 @@ pub fn update_system_flatpak(
             system_tool("flatpak").ok_or("this system has no flatpak to install a bundle with")?,
         )
     };
-    let script = system_flatpak_args(sandbox, &flatpak, installation, reference.trim(), &version.to_string(), bundle, id);
+    // An empty version makes the script install the bundle without trying the remote.
+    let version = if crate::repo::allowed("flatpak") { version.to_string() } else { String::new() };
+    let script = system_flatpak_args(sandbox, &flatpak, installation, reference.trim(), &version, bundle, id);
     let run = || {
         log::info!("{id}: moving the {installation} install onto the ArtCraft remote, or else installing {}", bundle.display());
         let output = process::command(&program).args(&script).output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;

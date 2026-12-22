@@ -38,7 +38,8 @@ artcraft_migrate() {
     [ "$("$flatpak" "$scope" info --show-origin "$id")" = "$remote" ]
 }
 
-if artcraft_migrate; then
+# An empty version: the move is switched off, so the bundle goes in without trying the remote.
+if [ -n "$version" ] && artcraft_migrate; then
     echo ARTCRAFT-MIGRATED
     exit 0
 fi

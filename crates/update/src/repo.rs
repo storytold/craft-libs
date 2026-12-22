@@ -11,7 +11,61 @@
 //! The descriptors and the release key are built in, from `src/repo/` (see its README): nothing
 //! a repository setup trusts is fetched at install time.
 
+use std::sync::RwLock;
+
 use crate::platform::PackageKind;
+
+/// Which formats may move onto the repositories: the signed catalog's optional
+/// `[linux_repositories]` table. Everything is allowed unless it says otherwise, so the moves can
+/// be stopped server-side, without a release: `move = false` stops them all, and `deb`, `rpm`,
+/// `arch` or `flatpak = false` one format. Installs already moved stay as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Switch {
+    /// All formats; `false` stops every move.
+    #[serde(default, rename = "move")]
+    pub all: Option<bool>,
+    /// APT; `false` stops this format's moves.
+    #[serde(default)]
+    pub deb: Option<bool>,
+    /// dnf and zypper; `false` stops this format's moves.
+    #[serde(default)]
+    pub rpm: Option<bool>,
+    /// pacman; `false` stops this format's moves.
+    #[serde(default)]
+    pub arch: Option<bool>,
+    /// the Flatpak remote; `false` stops this format's moves.
+    #[serde(default)]
+    pub flatpak: Option<bool>,
+}
+
+impl Switch {
+    /// Whether `format` (`deb`, `rpm`, `arch` or `flatpak`) may move.
+    pub fn allows(&self, format: &str) -> bool {
+        let one = match format {
+            "deb" => self.deb,
+            "rpm" => self.rpm,
+            "arch" => self.arch,
+            "flatpak" => self.flatpak,
+            _ => None,
+        };
+        self.all != Some(false) && one != Some(false)
+    }
+}
+
+static SWITCH: RwLock<Switch> = RwLock::new(Switch { all: None, deb: None, rpm: None, arch: None, flatpak: None });
+
+/// Sets the switch from a verified catalog. [`SignedCatalog::fetch`](crate::catalog::SignedCatalog::fetch)
+/// does this; a caller that reads the signed catalog some other way calls it itself.
+pub fn set_switch(switch: Switch) {
+    if let Ok(mut current) = SWITCH.write() {
+        *current = switch;
+    }
+}
+
+/// Whether installs of `format` may move onto its repository now.
+pub fn allowed(format: &str) -> bool {
+    SWITCH.read().map_or(true, |switch| switch.allows(format))
+}
 
 /// The ArtCraft Linux Release Signing Key, which signs every repository's metadata and packages.
 pub const FINGERPRINT: &str = "2B76741B414AAD6CD33E631213A005C0B9D7C3ED";
@@ -57,7 +111,7 @@ pub fn format(kind: PackageKind) -> Option<&'static str> {
 /// adding `kind`'s repository once it succeeds, in the same root call so it asks for the
 /// password once. A kind with no repository gets `command` back unchanged.
 pub fn wrap(kind: PackageKind, command: Vec<String>) -> Vec<String> {
-    match format(kind) {
+    match format(kind).filter(|format| allowed(format)) {
         Some(format) => ["/bin/sh", "-c", SETUP_SCRIPT, "sh", format].into_iter().map(String::from).chain(command).collect(),
         None => command,
     }
@@ -141,6 +195,19 @@ pub(crate) mod tests {
         ] {
             assert!(!file.contains('\''), "{file}");
         }
+    }
+
+    #[trial]
+    fn the_catalog_switch_stops_all_moves_or_one_format() {
+        let parse = |text: &str| toml::from_str::<Switch>(text).unwrap();
+        let on = Switch::default();
+        assert!(["deb", "rpm", "arch", "flatpak"].iter().all(|f| on.allows(f)));
+        let off = parse("move = false");
+        assert!(["deb", "rpm", "arch", "flatpak"].iter().all(|f| !off.allows(f)));
+        let no_arch = parse("arch = false");
+        assert!(!no_arch.allows("arch") && no_arch.allows("deb") && no_arch.allows("flatpak"));
+        // An explicit `move = true` doesn't override a format turned off.
+        assert!(!parse("move = true\nrpm = false").allows("rpm"));
     }
 
     #[trial]

@@ -1481,3 +1481,19 @@ fn the_system_flatpak_step_runs_as_root_on_the_host() {
     assert_eq!(args[..6], ["/bin/sh", "-c", crate::repo::SYSTEM_FLATPAK_SCRIPT, "sh", crate::repo::SYSTEM_FLATPAK_SCRIPT, "/usr/bin/flatpak"]);
     assert_eq!(args[6], "--installation=extra");
 }
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn with_the_move_switched_off_a_system_bundle_goes_in_without_touching_remotes() {
+    let dir = tempfile::tempdir().unwrap();
+    let flatpak = fake_system_flatpak(dir.path(), "", "app/ai.storyteller.texturecraft/x86_64/stable\\t0.7.4\\n", false);
+    let flatpak = flatpak.to_string_lossy();
+    let script = crate::repo::SYSTEM_FLATPAK_SCRIPT;
+    let (code, out) = run_repo_script(
+        script,
+        &[script, &flatpak, "--system", "app/ai.storyteller.texturecraft/x86_64/stable", "", "/x.flatpak", "ai.storyteller.texturecraft"],
+    );
+    assert_eq!((code, out.trim()), (Some(0), "ARTCRAFT-BUNDLE"));
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["--system install -y --noninteractive --reinstall --bundle /x.flatpak"]);
+}
