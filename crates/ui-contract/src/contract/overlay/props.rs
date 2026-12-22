@@ -146,7 +146,9 @@ impl Dismiss {
     }
 
     /// Chooses what an untaken Escape at a popup's explicit registered opener does, independently of traversal
-    /// and the usual restoration policy. Only that exact root stop qualifies, never another stop of its parent.
+    /// and the usual restoration policy. Only that exact root stop qualifies, never another stop of its parent. A
+    /// popup a component shows for its parts ([`OverlayUi::show_container`](super::OverlayUi::show_container)) has no
+    /// registered opener: any stop of that component qualifies.
     pub const fn opener_escape(mut self, policy: OpenerEscape) -> Self {
         self.opener_escape = policy;
         self

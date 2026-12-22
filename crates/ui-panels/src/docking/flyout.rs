@@ -1,6 +1,6 @@
 //! `Flyout`: the panel an icon of an iconic column opens beside the column.
 
-use crate::contract::overlay::{Anchor, Dismiss, FloatPlace, Outside, Place, PlacementChange, ResizeEdges};
+use crate::contract::overlay::{Anchor, Dismiss, FloatPlace, OpenerEscape, Outside, Place, PlacementChange, ResizeEdges};
 use crate::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, OverlayUi, Pad, PaintUi, PopupHandle, Role,
     SizeLimits, Sizing,
@@ -158,6 +158,9 @@ impl Flyout {
                 Dismiss::new()
                     .outside(if self.auto_collapse { Outside::Absorb } else { Outside::Keep })
                     .focus_left(self.auto_collapse)
+                    // With nothing to focus in it, or opened by a pointer that leaves the focus, the focus stays on the
+                    // column's icon. In a floating window that icon is in the window's layer, not in none.
+                    .opener_escape(OpenerEscape::Close)
                     .commands(false),
             )
             .body_scroll(false)

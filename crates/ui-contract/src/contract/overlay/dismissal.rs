@@ -3,6 +3,7 @@
 use super::host::{Layer, LayerMemory};
 use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, Place};
+use super::popups;
 use super::props::{OpenerEscape, Outside, UnfocusedEscape};
 use crate::contract::{Component, Cx};
 use crate::runtime::commands::FireSource;
@@ -194,11 +195,19 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
         || (layer.overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer && focus::focused_rec(ctx).is_none());
     // An opt-in opener rule is an Escape eligibility decision, not focus-scope membership. Match only the
     // actual registered root of the explicit active opener, not a mutable scope-restoration opener or parent.
+    // A popup a component shows for its parts (`cx.popup`) records no opener: any stop of that component qualifies.
     let opener = if layer.overlay.rank == Rank::Popup && layer.overlay.dismiss.opener_escape != OpenerEscape::Default {
-        layer.overlay.opener.as_ref().and_then(|first| {
-            let (opener, _) = first.active(ctx, None);
-            opener.enabled.then(|| focus::stop_rec(ctx, (opener.id, None))).flatten().filter(|rec| focus::focused_stop(ctx) == Some(rec.stop.key()))
-        })
+        match layer.overlay.opener.as_ref() {
+            Some(first) => {
+                let (opener, _) = first.active(ctx, None);
+                opener
+                    .enabled
+                    .then(|| focus::stop_rec(ctx, (opener.id, None)))
+                    .flatten()
+                    .filter(|rec| focus::focused_stop(ctx) == Some(rec.stop.key()))
+            }
+            None => focus::focused_stop(ctx).filter(|(owner, _)| popups::registers(ctx, *owner, layer.id)).and_then(|key| focus::stop_rec(ctx, key)),
+        }
     } else {
         None
     };

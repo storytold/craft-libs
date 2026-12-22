@@ -7,10 +7,11 @@ use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use crate::display::Text;
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
-    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
+    DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FloatingGroup, FlyoutHeight, FlyoutResize,
+    GroupAt, GroupDrag, GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles, WindowColumn,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -392,6 +393,53 @@ impl StackDialog for StopPopover {
             Button::new(STOP_TEXT).show(ui);
         });
         shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// Escape closes the flyout of a column in the dock and of one in a floating window while the focus stays on the icon
+/// that opened it: the flyout's panel has nothing to focus, or a pointer that opens it leaves the focus.
+#[trial]
+fn escape_at_its_icon_closes_a_flyout_that_took_no_focus() {
+    let window = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 160.0));
+    for (floating, keeps) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("floating {floating}, a pointer keeps the focus {keeps}");
+        let open = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&open);
+        let strip_size = Vec2::new(RAIL, 120.0);
+        let strip = WindowColumn::collapsed(DockEdge::Start, strip_size, (RAIL, window.width()));
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            let mut icons = |ui: &mut egui::Ui| {
+                IconicColumn::new("Panels", global("iconic column", "escape"), &column, Bind::bound(&mut now), &spec)
+                    .within(screen())
+                    .pointer_keeps_focus(keeps)
+                    .show_flyouts(ui, |_, at, ui, _| {
+                        let GroupAt::Show(rect) = at else { return None };
+                        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                            Text::new("Two colours").show(ui);
+                            if keeps {
+                                Button::new("Add").show(ui);
+                            }
+                        });
+                        None
+                    });
+            };
+            if floating {
+                FloatingGroup::new("Window", window).column(strip).show_group(ui, |ui, _| icons(ui));
+            } else {
+                ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, strip_size)), icons);
+            }
+            seen.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        let icon = fixture.by_label("Swatches").expect("the Swatches icon");
+        fixture.click_at(icon.rect.center()).settle();
+        assert!(open.get() == Some(1) && fixture.by_label("Two colours").is_some(), "{case}: the icon shows its flyout");
+        assert_eq!(fixture.tree().focused_key(), icon.node, "{case}: the flyout leaves the focus on the icon");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(open.get(), None, "{case}: Escape closes the flyout");
+        assert_eq!(fixture.tree().focused_key(), icon.node, "{case}: the focus is still on the icon");
     }
 }
 

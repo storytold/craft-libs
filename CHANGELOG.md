@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: Escape closes a floating window's flyout
+
+- Escape at the icon that opened a collapsed column's flyout closes it in a floating window too, as in a dock column,
+  when the flyout has nothing to focus or `pointer_keeps_focus` leaves the focus on the icon.
+- craft-ui-contract: `Dismiss::opener_escape` also takes an Escape at a component that shows a popup for its parts. Such a
+  popup has no registered opener, so the option had no effect on it.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

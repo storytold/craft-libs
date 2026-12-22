@@ -189,6 +189,15 @@ fn registered_by(ctx: &Context, owner: Id) -> Vec<Id> {
     })
 }
 
+/// Whether `owner` registered `popup` in this pass.
+pub(super) fn registers(ctx: &Context, owner: Id, popup: Id) -> bool {
+    with_popups(ctx, |popups| {
+        let registered = popups.owners.get(&owner).map_or(&[][..], |owned| &owned.registered);
+        popups.visits.add(registered.len());
+        registered.contains(&popup)
+    })
+}
+
 /// Notes how a toggle of `popup` in this pass went: `pointed` when a pointer press or click on the toggling part opened
 /// it; a toggle that closes it, or opens it by key or accessibility action, notes false.
 pub(super) fn note_pointed(ctx: &Context, popup: Id, pointed: bool) {
