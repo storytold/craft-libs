@@ -302,6 +302,8 @@ fn check(seed: u64, settings: FlattenSettings, version: PdfVersion, spots: usize
         let must = top.transparent() && has_spot && ((overlaps && with_ink > 1) || (limit && named > max));
         let may = must || (overlaps && with_ink > 1) || (limit && could.len() > max) || regions.iter().filter(picture).any(|r| r.to_process);
         let listed = report.regions[0].1.overprints.iter().any(|o| o.rect.contains(center));
+        // What an opaque paint hides under itself is no excuse.
+        let listed = listed && shown.iter().any(|p| p.overprint);
         let ok = listed || (!must && prints(&plain)) || (may && alternatives.iter().any(|c| prints(c)));
         assert!(
             ok,
@@ -679,85 +681,152 @@ fn several(inks: &InkSet, first: usize, count: usize, tint: f32) -> Paint {
     Paint::Solid(InkColor::Tints(inks.iter().skip(first).take(count).map(|(id, _)| (id, tint)).collect()))
 }
 
+/// A mask whose content is `items`.
+fn masked(kind: MaskKind, items: Vec<Item>, child: Item) -> Item {
+    let Item::Group(group) = group(1.0, false, items) else { panic!("not a group") };
+    let mask = Mask { kind, group: GroupItem { isolated: true, ..group.clone() }, backdrop: None, transfer: None };
+    Item::Group(GroupItem { mask: Some(Box::new(mask)), children: vec![child], ..group })
+}
+
+/// What an overprinting item does over converted art.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    /// It may print a wrong amount and is listed.
+    Listed,
+    /// It prints right as it is.
+    Right,
+    /// It is transparent, so it is part of the flattened art and prints right.
+    Cut,
+}
+
 /// Every kind of overprinting item over each kind of art that converts, beside it, and over
-/// nothing: it is in the list or prints the right amounts, and beside the art it does both.
+/// nothing: it is in the list or prints the right amounts, and it isn't listed away from that art.
 #[test]
 fn an_overprinting_item_prints_right_or_is_listed() {
-    type Make<'a> = Box<dyn Fn(f64, f64, f64, f64) -> Item + 'a>;
+    type Make<'a> = Box<dyn Fn(BezPath) -> Item + Sync + 'a>;
     let inks = inks(6);
     let id = |i: usize| inks.iter().nth(i).unwrap().0;
-    let flat = |ink: usize, tint: f32| -> Make<'_> {
-        let paint = solid(&inks, ink, tint);
-        Box::new(move |x0, y0, x1, y1| fill(square(x0, y0, x1, y1), paint.clone(), true))
+    let flat = |paint: Paint, nonzero: bool| -> Make<'_> {
+        let overprint = Overprint { fill: true, stroke: true, nonzero };
+        Box::new(move |path| Item::Fill(FillItem { path, rule: FillRule::NonZero, paint: paint.clone(), overprint }))
     };
+    let tint = |ink: usize, tint: f32| flat(solid(&inks, ink, tint), false);
     let picture = |space: ImageSpace, pixel: Vec<u8>| -> Make<'_> {
-        Box::new(move |x0, y0, x1, y1| image(space.clone(), &pixel, (x0, y0), (x1 - x0, y1 - y0)))
+        Box::new(move |path| {
+            let r = path.bounding_box();
+            image(space.clone(), &pixel, (r.x0, r.y0), (r.width(), r.height()))
+        })
     };
-    let shade = gradient(&inks, 4);
-    // Whether it can print a wrong amount over converted art.
-    let over: Vec<(&str, Make<'_>, bool)> = vec![
-        ("a tint of a process ink", flat(2, 0.2), true),
-        ("no tint of a process ink", flat(2, 0.0), true),
-        ("all of a process ink", flat(3, 1.0), false),
-        ("a tint of the same spot", flat(4, 0.2), true),
-        ("no tint of the same spot", flat(4, 0.0), true),
-        ("another spot", flat(9, 0.6), false),
-        ("no tint of another spot", flat(9, 0.0), false),
-        ("a gradient of the spot", Box::new(move |x0, y0, x1, y1| fill(square(x0, y0, x1, y1), shade.clone(), true)), true),
-        ("a CMYK image", picture(ImageSpace::Cmyk, vec![0, 51, 0, 0]), true),
-        ("a gray image", picture(ImageSpace::Gray, vec![200]), true),
-        ("an image of the spot", picture(ImageSpace::Inks(vec![id(4)]), vec![51]), true),
+    let black = || InkColor::Tints(Process::ALL.map(|p| (InkId::process(p), if p == Process::Black { 1.0 } else { 0.0 })).to_vec());
+    let Paint::Gradient { geometry, .. } = gradient(&inks, 4) else { panic!("not a gradient") };
+    let spot = |path| fill(path, solid(&inks, 4, 0.2), true);
+    let over: Vec<(&str, Make<'_>, Over)> = vec![
+        ("a tint of a process ink", tint(2, 0.2), Over::Listed),
+        ("no tint of a process ink", tint(2, 0.0), Over::Listed),
+        ("all of a process ink", tint(3, 1.0), Over::Right),
+        ("black in DeviceCMYK", flat(Paint::Solid(black()), false), Over::Listed),
+        ("black in DeviceCMYK with OPM 1", flat(Paint::Solid(black()), true), Over::Right),
+        ("a black gradient with OPM 1", flat(Paint::Gradient { stops: vec![(0.0, black()), (1.0, black())], geometry }, true), Over::Listed),
+        ("a tint of the same spot", tint(4, 0.2), Over::Listed),
+        ("no tint of the same spot", tint(4, 0.0), Over::Listed),
+        ("another spot", tint(9, 0.6), Over::Listed),
+        ("no tint of another spot", tint(9, 0.0), Over::Listed),
+        ("a gradient of the spot", flat(gradient(&inks, 4), false), Over::Listed),
+        ("a CMYK image", picture(ImageSpace::Cmyk, vec![0, 51, 0, 0]), Over::Listed),
+        ("a gray image", picture(ImageSpace::Gray, vec![200]), Over::Listed),
+        ("an image of the spot", picture(ImageSpace::Inks(vec![id(4)]), vec![51]), Over::Listed),
+        ("the spot at an opacity", Box::new(|path| group(0.5, false, vec![spot(path)])), Over::Cut),
+        ("the spot in Multiply", Box::new(|path| group(1.0, true, vec![spot(path)])), Over::Cut),
+        ("black at an opacity", Box::new(|path| group(0.5, false, vec![fill(path, solid(&inks, 3, 1.0), true)])), Over::Cut),
+        ("the spot in groups in Multiply", Box::new(|path| group(1.0, true, vec![group(1.0, false, vec![spot(path)])])), Over::Cut),
+        (
+            "the spot under a soft mask",
+            Box::new(|path| masked(MaskKind::Luminosity, vec![fill(square(0.0, 0.0, 100.0, 100.0), solid(&inks, 3, 0.4), false)], spot(path))),
+            Over::Cut,
+        ),
     ];
     let panel = || fill(square(10.0, 10.0, 48.0, 70.0), solid(&inks, 4, 1.0), false);
     let right = || square(52.0, 10.0, 90.0, 70.0);
-    let veil = |ink| group(0.5, false, vec![fill(right(), solid(&inks, ink, 1.0), false)]);
+    let below = || fill(right(), solid(&inks, 4, 1.0), false);
+    let veil = |paint| group(0.5, false, vec![fill(right(), paint, false)]);
+    let Item::Group(difference) = group(1.0, false, vec![fill(right(), solid(&inks, 1, 1.0), false)]) else { panic!("not a group") };
+    let difference = Item::Group(GroupItem { blend: BlendMode::Difference, ..difference });
+    let shadow = masked(MaskKind::Luminosity, vec![fill(right(), gradient(&inks, 3), false)], fill(right(), solid(&inks, 0, 1.0), false));
     // The right half converts, the panel in the left one doesn't.
-    let causes: [(&str, Vec<Item>, FlattenSettings, PdfVersion); 3] = [
-        ("an overlap", vec![panel(), fill(right(), solid(&inks, 4, 1.0), false), veil(0)], overlaps_to_process(), PdfVersion::Pdf17),
-        ("a region past the limit", vec![panel(), fill(right(), several(&inks, 1, 8, 0.3), false), veil(0)], limited(), PdfVersion::Pdf14),
-        ("a kept color past the limit", vec![panel(), fill(right(), several(&inks, 0, 9, 0.3), false)], limited(), PdfVersion::Pdf14),
+    let causes: [(&str, Vec<Item>, FlattenSettings, PdfVersion); 6] = [
+        ("an overlap", vec![below(), veil(solid(&inks, 0, 1.0))], overlaps_to_process(), PdfVersion::Pdf17),
+        ("a gradient over a spot", vec![below(), veil(gradient(&inks, 0))], overlaps_to_process(), PdfVersion::Pdf17),
+        ("a Difference blend", vec![below(), difference], overlaps_to_process(), PdfVersion::Pdf17),
+        ("a soft mask", vec![below(), shadow], overlaps_to_process(), PdfVersion::Pdf17),
+        ("a region past the limit", vec![fill(right(), several(&inks, 1, 8, 0.3), false), veil(solid(&inks, 0, 1.0))], limited(), PdfVersion::Pdf14),
+        ("a kept color past the limit", vec![fill(right(), several(&inks, 0, 9, 0.3), false)], limited(), PdfVersion::Pdf14),
     ];
     // Over converted art, over the panel, and over nothing; a point in each, and one of the art.
-    let places = [(60.0, 30.0, 80.0, 50.0), (20.0, 30.0, 40.0, 50.0), (60.0, 78.0, 80.0, 92.0)];
+    let places = [square(60.0, 30.0, 80.0, 50.0), square(20.0, 30.0, 40.0, 50.0), square(60.0, 78.0, 80.0, 92.0)];
     let points = [(70, 40), (30, 40), (70, 85), (70, 20)];
-    let mut wrong = Vec::new();
-    for (cause, below, options, version) in &causes {
-        let pages: Vec<Vec<Item>> = over
-            .iter()
-            .flat_map(|(_, make, _)| places.map(|(x0, y0, x1, y1)| below.iter().cloned().chain([make(x0, y0, x1, y1)]).collect()))
-            .collect();
+    let check = |(cause, art, options, version): &(&str, Vec<Item>, FlattenSettings, PdfVersion)| {
+        let mut wrong = Vec::new();
+        let page = |item: Item| [panel()].into_iter().chain(art.iter().cloned()).chain([item]).collect::<Vec<Item>>();
+        let pages: Vec<Vec<Item>> = over.iter().flat_map(|(_, make, _)| places.iter().map(|at| page(make(at.clone())))).collect();
         let source = drawn(&inks, &pages);
         let plain = flattened(&source, settings()).0;
         for clip_regions in [true, false] {
             let (out, lists) = listed(&source, FlattenSettings { clip_regions, ..options.clone() }, *version);
             for (page, boxes) in lists.iter().enumerate() {
-                let ((name, make, changes), place) = (&over[page / 3], page % 3);
+                let ((name, make, kind), place) = (&over[page / 3], page % 3);
                 let at = format!("{name} at place {place}, {cause}, clipped {clip_regions}");
-                if boxes.is_empty() == (*changes && place == 0) {
+                if boxes.is_empty() == (*kind == Over::Listed && place == 0) {
                     wrong.push(format!("{at}: listed {boxes:?}"));
                 }
-                let (spots, got) = (values(&plain, page, &inks, points), values(&out, page, &inks, points));
-                let unit = |v: &[u8]| v.iter().map(|v| f32::from(*v) / 255.0).collect::<Vec<f32>>();
-                // Over converted art the item puts its inks on the plates as they are there.
-                let mut want = [unit(&spots[0]), unit(&spots[1]), unit(&spots[2]), converted(&unit(&spots[3]))];
-                if place == 0 {
-                    let Item::Fill(FillItem { paint: Paint::Solid(InkColor::Tints(named)), .. }) = make(0.0, 0.0, 1.0, 1.0) else { continue };
-                    want[0] = want[3].clone();
-                    named.iter().for_each(|(id, t)| want[0][id.index()] = *t);
-                } else {
-                    want[0] = want[3].clone();
-                }
-                for ((want, got), point) in want.iter().zip(&got).zip(points) {
-                    if !boxes.iter().any(|b| b.contains(Point::new(point.0.into(), point.1.into())))
-                        && got.iter().zip(want).any(|(got, want)| (f32::from(*got) - want * 255.0).abs() > 4.0)
-                    {
-                        wrong.push(format!("{at}: {got:?} at {point:?}, expected {want:?}"));
+                let unit = |v: &Vec<u8>| v.iter().map(|v| f32::from(*v) / 255.0).collect::<Vec<f32>>();
+                let (spots, got) = (values(&plain, page, &inks, points).each_ref().map(unit), values(&out, page, &inks, points));
+                let art = converted(&spots[3]);
+                for (i, (got, (x, y))) in got.iter().zip(points).enumerate() {
+                    let is = |want: &[f32]| got.iter().zip(want).all(|(got, want)| (f32::from(*got) - want * 255.0).abs() <= 4.0);
+                    let right = match (i, kind) {
+                        // Transparent art over other art can make it convert.
+                        (0..3, Over::Cut) => is(&spots[i]) || is(&converted(&spots[i])),
+                        // An item over converted art puts its inks on the plates as they are there.
+                        (0, Over::Right) if place == 0 => {
+                            let Item::Fill(FillItem { paint: Paint::Solid(InkColor::Tints(named)), .. }) = make(right()) else { panic!("{name}") };
+                            let mut want = art.clone();
+                            named.iter().filter(|(_, t)| *t > 0.0).for_each(|(id, t)| want[id.index()] = *t);
+                            is(&want)
+                        }
+                        (0 | 3, _) => is(&art),
+                        _ => is(&spots[i]),
+                    };
+                    if !right && !boxes.iter().any(|b| b.contains(Point::new(x.into(), y.into()))) {
+                        wrong.push(format!("{at}: {got:?} at ({x}, {y}), in spots {:?}", spots[i]));
                     }
                 }
             }
         }
-    }
+        wrong
+    };
+    let wrong: Vec<String> = std::thread::scope(|threads| {
+        let all: Vec<_> = causes.iter().map(|cause| threads.spawn(|| check(cause))).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_overprinting_stroke_that_only_reaches_converted_art_with_its_width_is_listed() {
+    let inks = inks(1);
+    let art = || square(10.0, 38.0, 90.0, 90.0);
+    let below = [fill(art(), solid(&inks, 4, 1.0), false), group(0.5, false, vec![fill(art(), solid(&inks, 0, 1.0), false)])];
+    // From 30 to 40, around a line at 35.
+    let line = |y| Painted { overprint: true, ..paint(Kind::Stroke(false), [2, y, 8, y + 1], &[(4, 0.2)], 1.0, &inks) };
+    let cms = CmsConversion::fogra39();
+    let source = document(100.0, &[line(3), line(1)], |s, line| {
+        draw(s, &inks, &below, &cms, PdfVersion::Pdf17).unwrap();
+        line.draw(s, &inks, &cms);
+    });
+    for keep_strokes in [true, false] {
+        let lists = listed(&source, FlattenSettings { keep_strokes, ..overlaps_to_process() }, PdfVersion::Pdf17).1;
+        assert_eq!(lists.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0], "{lists:?}");
+    }
 }
 
 /// Art in the same clip, of a color that converts itself, in groups, and in a picture with more
@@ -776,12 +845,16 @@ fn overprints_the_plates_cannot_tell_are_listed_wherever_they_are() {
     let mut many: Vec<Item> = (4..40).map(|i| fill(all(), solid(&inks, i, 0.1), true)).collect();
     many.push(strip(solid(&inks, 4, 0.2)));
     many.push(group(0.5, false, vec![fill(all(), gradient(&inks, 0), false)]));
+    // The mask names more spots than are separated, the art names one.
+    let spots = (4..40).map(|i| fill(all(), solid(&inks, i, 0.1), false)).collect();
+    let shadow = masked(MaskKind::Luminosity, spots, group(1.0, true, vec![fill(all(), solid(&inks, 0, 0.5), false)]));
     let pages = [
         vec![clipped(vec![past(), strip(solid(&inks, 4, 0.1))])],
         vec![past(), clipped(vec![clipped(vec![strip(solid(&inks, 4, 0.1))])])],
         overlap().into_iter().chain([strip(several(&inks, 5, 9, 0.1))]).collect(),
         vec![fill(all(), solid(&inks, 0, 1.0), false), strip(several(&inks, 5, 9, 0.1))],
         many,
+        vec![fill(all(), solid(&inks, 4, 0.5), false), strip(solid(&inks, 4, 0.2)), shadow],
         // Nothing converts under the first, and nothing is under the second.
         vec![fill(all(), solid(&inks, 4, 1.0), false), strip(solid(&inks, 4, 0.1))],
         vec![strip(several(&inks, 5, 9, 0.1))],
@@ -791,8 +864,8 @@ fn overprints_the_plates_cannot_tell_are_listed_wherever_they_are() {
     let (_, lists) = listed(&source, both, PdfVersion::Pdf14);
     let center = Point::new(50.0, 50.0);
     let found: Vec<bool> = lists.iter().map(|boxes| boxes.iter().any(|b| b.contains(center) && b.height() < 25.0)).collect();
-    assert_eq!(found, [true, true, true, true, true, false, false], "{lists:?}");
-    assert!(lists[5].is_empty() && lists[6].is_empty(), "{lists:?}");
+    assert_eq!(found, [true, true, true, true, true, true, false, false], "{lists:?}");
+    assert!(lists[6].is_empty() && lists[7].is_empty(), "{lists:?}");
     // The settings that keep spots list nothing.
     let opts = FlattenPagesOptions { settings: settings(), ..FlattenPagesOptions::default() };
     let kept = analyze_pages(&source, &opts, &mut |_, _| {}).unwrap();
