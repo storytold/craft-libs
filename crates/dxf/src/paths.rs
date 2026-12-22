@@ -15,7 +15,7 @@ pub const MAX_PATH_ELEMENTS: usize = 2_000_000;
 pub enum Error {
     #[error("DXF parse failed: {0}")]
     Parse(#[from] crate::DxfError),
-    #[error("DXF contains more than {MAX_PATHS} paths")]
+    #[error("DXF contains more than {MAX_PATHS} paths, or block inserts that repeat too much content")]
     TooManyPaths,
     #[error("DXF curve exceeds the subdivision limit")]
     TooManySegments,
@@ -35,13 +35,17 @@ pub struct Imported {
 
 /// Parse bounded DXF input and extract visible planar linework.
 pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
+    import_within(bytes, MAX_INSERT_TAGS)
+}
+
+fn import_within(bytes: &[u8], insert_tags: usize) -> Result<Imported, Error> {
     let tags = crate::parse_with_limit(bytes, crate::max_tags())?;
     let drawing = crate::model::Document::read(&tags);
     let unit_to_mm = units_to_mm(drawing.header.insunits(), drawing.header.measurement());
     let layer_visibility: std::collections::HashMap<_, _> =
         drawing.layers().into_iter().map(|layer| (layer.name, layer.on && !layer.frozen)).collect();
     let blocks: std::collections::HashMap<&str, &crate::model::Block<'_>> = drawing.blocks.iter().map(|b| (b.name, b)).collect();
-    let mut state = State { paths: Vec::new(), unsupported: 0, elements: 0, layers: &layer_visibility, blocks: &blocks };
+    let mut state = State { paths: Vec::new(), unsupported: 0, elements: 0, insert_tags, layers: &layer_visibility, blocks: &blocks };
     let mut warnings = Vec::new();
     for record in &drawing.entities {
         if record.paper_space() {
@@ -64,11 +68,16 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
 pub const MAX_INSERT_DEPTH: usize = 16;
 /// The most copies one arrayed insert makes.
 const MAX_INSERT_COPIES: i64 = 10_000;
+/// The most tags all block inserts together read, counting a block's tags once per copy. The limits on paths and their
+/// elements don't stop copies that draw nothing, such as those of a block that only inserts itself.
+const MAX_INSERT_TAGS: usize = 50_000_000;
 
 struct State<'s, 'a> {
     paths: Vec<BezPath>,
     unsupported: usize,
     elements: usize,
+    /// What is left of the tags block inserts may read, [`MAX_INSERT_TAGS`] at first.
+    insert_tags: usize,
     layers: &'s std::collections::HashMap<String, bool>,
     blocks: &'s std::collections::HashMap<&'a str, &'s crate::model::Block<'a>>,
 }
@@ -92,9 +101,13 @@ fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, t
         let [ix, iy, _] = insert.insert;
         let [sx, sy, _] = insert.scale;
         let (columns, rows) = (insert.columns.max(1), insert.rows.max(1));
-        if columns.saturating_mul(rows) > MAX_INSERT_COPIES {
+        let copies = columns.saturating_mul(rows);
+        if copies > MAX_INSERT_COPIES {
             return Err(Error::TooManyPaths);
         }
+        let tags_per_copy: usize = block.entities.iter().map(|e| e.tags.len() + e.followers.iter().map(|f| f.tags.len()).sum::<usize>()).sum();
+        let repeated = tags_per_copy.max(1).saturating_mul(copies as usize);
+        state.insert_tags = state.insert_tags.checked_sub(repeated).ok_or(Error::TooManyPaths)?;
         let all_finite = [bx, by, ix, iy, sx, sy, insert.rotation, insert.column_spacing, insert.row_spacing].iter().all(|v| v.is_finite());
         if !all_finite {
             return Err(Error::NonFinite);
@@ -1060,5 +1073,19 @@ mod insert_tests {
             &[("0", "INSERT"), ("8", "0"), ("2", "SEG"), ("10", "0"), ("20", "0"), ("30", "0"), ("70", "100000"), ("71", "100000")],
         );
         assert!(import(&huge).is_err());
+    }
+
+    #[test]
+    fn copies_that_draw_nothing_use_up_the_insert_budget() {
+        let arrayed = |name: &'static str| {
+            [("0", "INSERT"), ("8", "0"), ("2", name), ("10", "0"), ("20", "0"), ("30", "0"), ("70", "3"), ("71", "3"), ("44", "1"), ("45", "1")]
+        };
+        let mut blocks = block("SEG", "0", "0", "1");
+        blocks.extend([("0", "BLOCK"), ("8", "0"), ("2", "LOOP")]);
+        blocks.extend(arrayed("LOOP"));
+        blocks.push(("0", "ENDBLK"));
+        // 9 copies at each of the levels allowed: without a budget for all of them this never ends.
+        assert!(matches!(import_within(&dxf(&blocks, &arrayed("LOOP")), 10_000), Err(Error::TooManyPaths)));
+        assert_eq!(import_within(&dxf(&blocks, &arrayed("SEG")), 10_000).unwrap().paths.len(), 9);
     }
 }
