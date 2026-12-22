@@ -192,8 +192,9 @@ pub(super) struct Builder<'r> {
     marker: Option<Marker>,
     /// The last number given to a list ([`ListInfo::list`]).
     last_list: u32,
-    /// The number of each list, as numbered by one `lfo`, that `mso-list` named.
-    mso_lists: std::collections::HashMap<(u32, u32), u32>,
+    /// The number of each list, as numbered by one `lfo`, that `mso-list` named, and whether an
+    /// item of its first level has come.
+    mso_lists: std::collections::HashMap<(u32, u32), (u32, bool)>,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -765,17 +766,17 @@ impl<'r> Builder<'r> {
         // A marker that no label reads like stays as it is.
         let Some(mut item) = marker.item(written, level) else { return };
         if let Some(MsoList::Item { list, numbering, .. }) = named {
-            if let Some(number) = self.mso_lists.get(&(list, numbering)) {
+            if let Some((number, begun)) = self.mso_lists.get_mut(&(list, numbering)) {
                 item.list = *number;
                 // Where only deeper items came before the first level's first, they were under the
                 // number before its own: the count starts there.
-                if level == 0 {
+                if level == 0 && !std::mem::replace(begun, true) {
                     item.start = item.start.saturating_sub(1);
                 }
             } else {
                 self.last_list = self.last_list.saturating_add(1);
                 item.list = self.last_list;
-                self.mso_lists.insert((list, numbering), item.list);
+                self.mso_lists.insert((list, numbering), (item.list, level == 0));
             }
         }
         let p = self.start_para();

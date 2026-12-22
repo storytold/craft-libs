@@ -2,7 +2,7 @@ use craft_flow::{FBlock, Inline};
 use craft_wordmodel::numbering::Counters;
 use craft_wordmodel::{Block, Document, Paragraph};
 
-use crate::doc::{import, parse};
+use crate::doc::{export_flow, import, parse};
 
 /// A picture as far as the reader looks: a GIF's signature.
 const DOT: &str = "data:image/gif;base64,R0lGODlh";
@@ -92,6 +92,14 @@ fn levels_and_separate_lists_count_as_written() {
     let (other, again) = ("l1 level1 lfo2", "l0 level1 lfo3");
     let written = [(top, "1."), (top, "2."), (other, "1)"), (other, "2)"), (top, "3."), (again, "1."), (again, "2.")];
     assert_eq!(labels(&written), written.map(|(_, marker)| marker));
+}
+
+/// Written to HTML without a document between, a list that other text breaks goes on from the number it showed.
+#[test]
+fn an_item_after_other_text_starts_its_list_at_its_own_number() {
+    let number = |text| item("l0 level1 lfo1", &marker("Calibri", text), "x");
+    let html = export_flow(&parse(&[number("4."), "<p>between</p>".into(), number("5.")].concat()), "en");
+    assert!(html.contains("<ol start=\"4\">") && html.contains("<ol start=\"5\">"), "{html}");
 }
 
 /// Mail programs and browsers drop or rewrite parts of the markup; what is left still marks an item.
