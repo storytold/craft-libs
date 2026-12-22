@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: wires connect near a port at any zoom
+
+- `NodeGraph` connects a wire released within `size.hit.target` screen points of a port's centre to the nearest port
+  that can take it. The reach used to shrink with the graph, so at a distant zoom a release just outside a port ended
+  loose.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

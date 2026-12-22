@@ -201,6 +201,8 @@ struct Setup {
     route: Option<WireRoute>,
     /// The nodes shown dimmed (`Node::dimmed`).
     dimmed: Vec<u32>,
+    /// The nodes the source leaves out: the graph has their places and kinds and does not show them.
+    left_out: Vec<u32>,
     deletable: bool,
 }
 
@@ -220,6 +222,7 @@ impl Setup {
             kept_wires: false,
             route: None,
             dimmed: Vec::new(),
+            left_out: Vec::new(),
             deletable: false,
         }
     }
@@ -236,13 +239,13 @@ fn rig(setup: Setup) -> Rig {
     let read_only_in = read_only.clone();
     let colors = Rc::new(RefCell::new(None));
     let (events_in, wires_in, nodes_in, wired_in, colors_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone(), colors.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed, deletable } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed, left_out, deletable } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         *colors_in.borrow_mut() = Some(Env::of(ui).tokens.tokens().color);
         let pulled = {
             let shown: Vec<&dyn NodeKind> = kinds.iter().map(|kind| kind as &dyn NodeKind).collect();
-            let ids: Vec<NodeId> = (0..rects.len() as u32).map(NodeId::new).collect();
+            let ids: Vec<NodeId> = (0..rects.len() as u32).filter(|id| !left_out.contains(id)).map(NodeId::new).collect();
             let source = keyed(&ids, |id: &NodeId| *id);
             let (mut nodes, mut wired) = (nodes_in.borrow_mut(), wired_in.borrow_mut());
             let graph = NodeGraph::new(&rects, &shown, &wires)
@@ -474,6 +477,105 @@ fn a_wire_released_on_the_outer_half_of_a_port_connects() {
             assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "at {zoom}: a release {where_} connects: {:?}", graph.ended());
         }
     }
+}
+
+/// Zoomed far out, a wire released a few screen points past a port's handle connects to it, from either end of the
+/// wire, and one released well away from every port stays loose.
+#[trial]
+fn a_wire_released_near_a_port_connects_when_zoomed_out() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0)];
+    for zoom in [0.5, 0.25] {
+        let mut graph = rig(Setup { zoom, ..Setup::cards(kinds.clone(), places.clone()) });
+        let (output, input) = (graph.at("A out"), graph.at("B in"));
+        graph.drag(output, input - Vec2::new(6.0, 0.0));
+        assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "at {zoom}: from the output: {:?}", graph.ended());
+
+        graph.drag(input, output + Vec2::new(6.0, 0.0));
+        assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "at {zoom}: from the input: {:?}", graph.ended());
+
+        graph.drag(output, input - Vec2::new(30.0, 0.0));
+        assert!(graph.wired().is_empty(), "at {zoom}: a release in empty space connects nothing");
+        assert!(matches!(graph.ended().as_slice(), [(from, None, Some(_))] if *from == port(0, 1)), "at {zoom}: {:?}", graph.ended());
+    }
+}
+
+/// Where the reaches of two nodes' ports overlap on screen, the wire goes to the nearer port, whichever node is shown
+/// last.
+#[trial]
+fn a_wire_released_between_close_ports_takes_the_nearest() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+    // At a quarter of the size, B's and C's inputs lie 10 points apart, one above the other.
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0), Pos2::new(640.0, 80.0)];
+    let mut graph = rig(Setup { zoom: 0.25, ..Setup::cards(kinds, places) });
+    let (output, b, c) = (graph.at("A out"), graph.at("B in"), graph.at("C in"));
+    for (near, node) in [(b + Vec2::new(0.0, 4.0), 1), (c - Vec2::new(0.0, 4.0), 2)] {
+        graph.drag(output, near);
+        assert_eq!(graph.wired(), [(port(0, 1), port(node, 0), None)], "the nearer input takes the wire: {:?}", graph.ended());
+    }
+}
+
+/// A port under the pointer that refuses the wire does not pass it on to a neighbour within reach that would take it.
+#[trial]
+fn a_refusing_port_keeps_the_wire_from_a_compatible_port_beside_it() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+    // At a quarter of the size, C's output lies 5 points left of B's input.
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0), Pos2::new(620.0 - CARD.x, 40.0)];
+    let mut graph = rig(Setup { zoom: 0.25, ..Setup::cards(kinds, places) });
+    let (input, refusing, taking) = (graph.at("A in"), graph.at("B in"), graph.at("C out"));
+    graph.drag(input, taking + Vec2::new(0.0, 5.0));
+    assert_eq!(graph.wired(), [(port(2, 1), port(0, 0), None)], "the output takes the wire from beside it: {:?}", graph.ended());
+
+    graph.drag(input, refusing);
+    assert!(graph.wired().is_empty(), "an input refuses a wire from an input: {:?}", graph.wired());
+    assert_eq!(graph.refused(), [Some(port(1, 0))], "and names itself");
+}
+
+/// The drop comes a pass after the release. An app that moves the nodes in between does not send the wire to another
+/// node than the one it was released near: it goes to that node while its port is still in reach, else to none.
+#[trial]
+fn a_wire_released_near_a_port_goes_to_no_other_when_the_nodes_move() {
+    let place = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, y), CARD);
+    // At a quarter of the size, the wire is released 5 points below B's input: C's then lies there, with B's out of
+    // reach, or nearer than B's.
+    for (b, c, takes) in [((640.0, 400.0), (640.0, 40.0), false), ((640.0, 40.0), (640.0, 72.0), true)] {
+        let kinds = [Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+        let rects = Rc::new(RefCell::new(vec![place(40.0, 40.0), place(640.0, 40.0), place(640.0, 800.0)]));
+        let wired = Rc::new(RefCell::new(Vec::new()));
+        let (rects_in, wired_in) = (rects.clone(), wired.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let shown: Vec<&dyn NodeKind> = kinds.iter().map(|kind| kind as &dyn NodeKind).collect();
+            let ids: Vec<NodeId> = (0..3).map(NodeId::new).collect();
+            let source = keyed(&ids, |id: &NodeId| *id);
+            let rects = rects_in.borrow();
+            let graph = NodeGraph::new(&rects, &shown, &[]).label("Graph").zoom(CanvasTransform::new(0.25, Vec2::ZERO));
+            let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]));
+            wired_in.borrow_mut().extend(out.collection.events.iter().filter_map(|event| match event {
+                CollectionEvent::Item(_, NodeEvent::Wired { to, .. }) => Some(*to),
+                _ => None,
+            }));
+        });
+        fixture.room(Vec2::new(400.0, 300.0)).settle();
+        let center = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect.center();
+        let (from, to) = (center("A out"), center("B in") + Vec2::new(0.0, 5.0));
+        fixture.drag_hold_at(from, to - from).frame(vec![pointer::release(to)]);
+        assert!(wired.borrow().is_empty(), "the drop comes after the release");
+        rects.borrow_mut().splice(1.., [place(b.0, b.1), place(c.0, c.1)]);
+        fixture.settle();
+        assert_eq!(*wired.borrow(), if takes { vec![port(1, 0)] } else { Vec::new() }, "with B at {b:?} and C at {c:?}");
+    }
+}
+
+/// A node the source leaves out neither takes a wire released on its port nor keeps it from a shown port nearby.
+#[trial]
+fn a_wire_released_near_a_node_left_out_goes_to_the_shown_port() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"]), Kind::new("C", ["C in", "C out"])];
+    // At a quarter of the size, C's input lies 5 points below B's.
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(640.0, 40.0), Pos2::new(640.0, 60.0)];
+    let mut graph = rig(Setup { zoom: 0.25, left_out: vec![2], ..Setup::cards(kinds, places) });
+    let on_c = graph.at("B in") + Vec2::new(0.0, 5.0);
+    graph.drag(graph.at("A out"), on_c);
+    assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "the shown input takes the wire: {:?}", graph.ended());
 }
 
 /// A refusing port names itself only when its node is the topmost target under the release: a node shown over it
