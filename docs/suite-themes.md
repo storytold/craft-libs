@@ -95,7 +95,7 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 
 ### Built-in themes
 
-Nineteen themes with 31 mode variants. A theme with both modes is two variants.
+Twenty themes with 33 mode variants. A theme with both modes is two variants.
 
 | Theme | Id | Modes |
 |---|---|---|
@@ -103,6 +103,7 @@ Nineteen themes with 31 mode variants. A theme with both modes is two variants.
 | Legacy | `craft.legacy` | light, dark |
 | Pro | `craft.pro` | light, dark |
 | Pro Classic | `craft.pro-classic` | light |
+| Pro Medium Gray | `craft.pro-medium-gray` | light, dark |
 | Pro Light Gray | `craft.pro-light-gray` | light |
 | Graphite | `craft.graphite` | light, dark |
 | Studio | `craft.studio` | light, dark |
@@ -126,6 +127,10 @@ theme. `SUITE_DEFAULT` is `craft.artcraft`.
 `craft.artcraft` is the ArtCraft Launcher's look and `craft.legacy` the launcher's look before its
 redesign. Every app draws ArtCraft with the same palette: it has no per-app palette, only
 PhotoCraft's white pointer and VectorCraft's text selection.
+
+`craft.pro-medium-gray` is the mid-grey palette `craft.artcraft` had before it took the launcher's look, with
+the app palettes it carried. An app whose own chrome is that grey (`#535353` panels) names this id, not
+`craft.artcraft`.
 
 ## Contrast rules
 

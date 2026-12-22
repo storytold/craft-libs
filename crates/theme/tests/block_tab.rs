@@ -11,10 +11,11 @@ const BLOCK_TAB_MIN: f64 = 0.035;
 
 /// The built-in themes VectorCraft's Color Scheme and Brightness settings select, each with the modes it is shown
 /// in there. Each is checked at standard and high contrast.
-const BLOCK_TAB_THEMES: [(&str, &[Mode]); 5] = [
+const BLOCK_TAB_THEMES: [(&str, &[Mode]); 6] = [
     ("craft.pro", &[Mode::Light, Mode::Dark]),
     ("craft.pro-light-gray", &[Mode::Light]),
     ("craft.artcraft", &[Mode::Dark]),
+    ("craft.pro-medium-gray", &[Mode::Dark]),
     ("craft.vectorcraft-modern", &[Mode::Light, Mode::Dark]),
     ("craft.vectorcraft-modern-medium", &[Mode::Light, Mode::Dark]),
 ];

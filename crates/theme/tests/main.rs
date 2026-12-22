@@ -6,6 +6,7 @@ mod disabled_solid;
 mod dumps;
 mod fill_hover;
 mod house_contrast;
+mod medium_gray;
 mod primary;
 mod reset_black;
 mod selection;
