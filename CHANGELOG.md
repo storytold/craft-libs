@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xls: Conditional formats no longer multiply a small file's range list
+
+- A workbook's conditional formats hold at most 1,048,576 ranges in all, counting a range list once for each rule that uses it. The rules past that are skipped with `Warning::ConditionalFormattingSkipped`. A 1 MB file could take about 4 GB to open.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

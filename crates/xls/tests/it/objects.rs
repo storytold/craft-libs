@@ -163,6 +163,21 @@ fn unreadable_conditional_formats_are_skipped() {
     assert!(report.warnings.iter().any(|w| w.contains("data bars")), "{:?}", report.warnings);
 }
 
+/// Each rule keeps a copy of its CondFmt's ranges, so a small file must not repeat a long list without end. The rules
+/// that fit are kept with every range, and the skipped ones are reported.
+#[test]
+fn many_rules_over_a_long_range_list_do_not_multiply_without_end() {
+    let list: Vec<[u16; 4]> = (0..1000).map(|row| [row, row, 0, 0]).collect();
+    let rule = cf(2, 0, &relative(), &cat(&[&0u32.to_le_bytes(), &[0, 0]]));
+    let rules = 10_000;
+    let (wb, report) = book(&[], &cat(&[&condfmt([0, 999, 0, 0], &list), &rule.repeat(rules)]));
+    let kept = &wb.sheets[0].conditional_formats;
+    assert!(kept.len() > 3 && kept.iter().all(|cf| cf.ranges.len() == list.len()), "a rule keeps all its ranges or is skipped");
+    let sent = rules * list.len();
+    assert!(kept.iter().map(|cf| cf.ranges.len()).sum::<usize>() < sent / 4, "{} rules kept", kept.len());
+    assert!(report.warnings.iter().any(|w| w.contains("conditional formatting rules could not be read")), "{:?}", report.warnings);
+}
+
 fn od(vi: u16, ty: u16, body: &[u8]) -> Vec<u8> {
     cat(&[&vi.to_le_bytes(), &ty.to_le_bytes(), &(body.len() as u32).to_le_bytes(), body])
 }
