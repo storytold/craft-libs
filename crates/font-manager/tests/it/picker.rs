@@ -2858,7 +2858,7 @@ fn keyboard_preview_stays_visible_in_the_fitted_font_picker() {
                     .filters(Bind::bound(&mut filters))
                     .served(&served);
                 if resizable {
-                    picker = picker.remember_popup_size(SaveKey::new("font_picker_keyboard_viewport"));
+                    picker = picker.remember_popup_size(SaveKey::new("craft_font_manager_tests.font_picker_keyboard_viewport"));
                 }
                 let out = picker.show(ui);
                 match out.preview {
