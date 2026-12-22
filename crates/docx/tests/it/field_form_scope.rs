@@ -47,7 +47,7 @@ fn supplementary_font_coverage_follows_definition_presence_not_instruction_name(
                 assert_eq!(p.plain_text(), format!("\u{F041}{ordinary}"), "fixture text must be present");
                 let field = p.objects.iter().find(|o| matches!(o, InlineObject::Field { .. } | InlineObject::FieldStart { .. })).unwrap();
                 match field {
-                    InlineObject::Field { instr, locked, dirty, .. } | InlineObject::FieldStart { instr, locked, dirty } => {
+                    InlineObject::Field { instr, locked, dirty, .. } | InlineObject::FieldStart { instr, locked, dirty, .. } => {
                         assert_eq!(instr, instruction);
                         assert!(*locked && *dirty);
                     }

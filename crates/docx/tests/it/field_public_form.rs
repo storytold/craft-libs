@@ -33,7 +33,7 @@ fn field(p: &craft_wordmodel::Paragraph) -> &InlineObject {
 
 fn flags(field: &InlineObject) {
     match field {
-        InlineObject::Field { instr, locked, dirty, .. } | InlineObject::FieldStart { instr, locked, dirty } => {
+        InlineObject::Field { instr, locked, dirty, .. } | InlineObject::FieldStart { instr, locked, dirty, .. } => {
             assert_eq!(instr, "FORMTEXT");
             assert!(*locked && *dirty);
         }

@@ -43,7 +43,7 @@ fn observe(case: &str, ordinary: &str, symbol_first: Option<bool>) -> Vec<Observ
         let compact = matches!(paragraph.objects.as_slice(), [InlineObject::Field { .. }]);
         let field = paragraph.objects.iter().find(|o| matches!(o, InlineObject::Field { .. } | InlineObject::FieldStart { .. })).unwrap();
         match field {
-            InlineObject::Field { instr, locked, dirty, .. } | InlineObject::FieldStart { instr, locked, dirty } => {
+            InlineObject::Field { instr, locked, dirty, .. } | InlineObject::FieldStart { instr, locked, dirty, .. } => {
                 assert_eq!(instr, "FORMTEXT");
                 assert!(*locked && *dirty, "field flags survive in either representation");
             }
