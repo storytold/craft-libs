@@ -196,6 +196,8 @@ pub(super) struct Header {
     toggle: f32,
     cells: Vec<Cell>,
     events: Vec<ColumnEvent>,
+    /// The collection opens a menu when the header asks for one (`Collection::opens_header_menu`).
+    pub(super) opens_menu: bool,
     /// A header menu asked for in this pass.
     asked: bool,
     /// The hideable columns, shown or hidden.
@@ -445,7 +447,12 @@ impl Header {
         self.specs.iter().map(|spec| spec.key.clone()).zip(self.widths(room)).collect()
     }
 
-    /// Step 7: one focusable part per column, a resize grip at the end edge of each resizable one, and the group. The
+    /// Whether the header cell of `spec` does anything from the keyboard, and so is a focus stop.
+    fn acts(&self, spec: &ColumnSpec) -> bool {
+        self.opens_menu || spec.sortable || spec.movable || spec.resizable
+    }
+
+    /// Step 7: one part per column, focusable when the cell [acts](Self::acts), a resize grip at the end edge of each resizable one, and the group. The
     /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view.
     pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, lane: f32) {
         self.cells.clear();
@@ -475,12 +482,20 @@ impl Header {
             let hosted = self.hosted.contains(&spec.key);
             // A hosted cell is covered by its component, which takes every press and is the cell's keyboard stop (it
             // joins this group where it is shown): the cell's own part only hovers, so it has no pointer path to name.
-            let mut sense = if hosted { Sense::empty() } else { Sense::CLICK | Sense::FOCUS };
+            let mut sense = match (hosted, self.acts(spec)) {
+                (true, _) => Sense::empty(),
+                (false, true) => Sense::CLICK | Sense::FOCUS,
+                (false, false) => Sense::CLICK,
+            };
             if spec.movable && !hosted {
                 sense |= Sense::DRAG;
             }
             let part = pcx.part(HEADER.at(hash), shown(rect)).sense(sense);
-            let part = if hosted { part } else { part.focusable() };
+            let part = match (hosted, self.acts(spec)) {
+                (true, _) => part,
+                (false, true) => part.focusable(),
+                (false, false) => part.pointer_only("the cell does nothing; its press only stays off the rows"),
+            };
             let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
             // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
             if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
@@ -1025,6 +1040,7 @@ impl Header {
                 key_part: self.specs[cell.spec].key_part(),
                 name,
                 rect: cell.rect,
+                focusable: self.acts(&self.specs[cell.spec]),
                 clickable: self.specs[cell.spec].sortable && !self.hosted.contains(&self.specs[cell.spec].key),
                 active: focused == Some(at),
                 sort: self.sort_of(&self.specs[cell.spec].key),
@@ -1032,7 +1048,7 @@ impl Header {
             .collect();
         // The cells and remove controls show only in the header's view, as `paint` clips them.
         let clip = self.view.map_or(cx.clip, |view| cx.clip.intersect(view));
-        report_header(ctx, id, cx.resolved.automation_key, (cx.resolved.enabled, clip), &cells);
+        report_header(ctx, id, cx.resolved.automation_key, (cx.resolved.enabled, self.opens_menu, clip), &cells);
         for cell in &self.cells {
             let spec = &self.specs[cell.spec];
             if let Some(grip) = cell.grip {

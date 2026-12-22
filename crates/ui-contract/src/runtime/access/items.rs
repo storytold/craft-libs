@@ -14,6 +14,8 @@ pub(crate) struct HeaderCell<'a> {
     pub key_part: std::borrow::Cow<'a, str>,
     pub name: &'a str,
     pub rect: Rect,
+    /// The cell does something from the keyboard, so it is a focus stop.
+    pub focusable: bool,
     /// Activating the cell sorts.
     pub clickable: bool,
     /// The cell holds the collection's keyboard focus.
@@ -22,9 +24,9 @@ pub(crate) struct HeaderCell<'a> {
     pub sort: Option<bool>,
 }
 
-/// The `ColumnHeader` sub-nodes of the collection `owner`, clamped into `clip`. Every cell is a focus stop of the
-/// header's roving group.
-pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, (enabled, clip): (bool, Rect), cells: &[HeaderCell<'_>]) {
+/// The `ColumnHeader` sub-nodes of the collection `owner`, clamped into `clip`. The focusable cells are focus stops of
+/// the header's roving group. `menu`: a request for the header menu opens one.
+pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, (enabled, menu, clip): (bool, bool, Rect), cells: &[HeaderCell<'_>]) {
     for cell in cells {
         let mut node = SubNode::new(cell.part, Role::COLUMN_HEADER);
         if let Some(owner) = owner_key {
@@ -42,10 +44,10 @@ pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, (
                 rect: cell.rect,
                 clip,
                 enabled,
-                focusable: enabled,
+                focusable: enabled && cell.focusable,
                 clickable: enabled && cell.clickable,
                 // Every header cell asks for the header menu (`HeaderRow::update`).
-                context_menu: enabled,
+                context_menu: enabled && menu,
                 active: cell.active,
                 face: None,
                 label: cell.name,
