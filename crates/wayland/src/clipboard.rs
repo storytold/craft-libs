@@ -222,8 +222,17 @@ impl WaylandClipboard {
     /// transfer unfinished then is [`ReadError::Failed`]). A caller that reads several types gives each the same
     /// `end`, so a stalled owner costs the whole read once.
     pub fn read(&self, mime: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+        self.read_with_marker(mime, None, limit, end)
+    }
+
+    /// Read `mime` from an offer that also advertises `marker`, without switching offers between the two checks.
+    pub fn read_marked(&self, mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+        self.read_with_marker(mime, Some(marker), limit, end)
+    }
+
+    fn read_with_marker(&self, mime: &str, marker: Option<&str>, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_and_wake(Command::Read { mime: mime.to_owned(), limit, end, reply: reply_tx })
+        self.send_and_wake(Command::Read { mime: mime.to_owned(), marker: marker.map(str::to_owned), limit, end, reply: reply_tx })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
         match recv_bounded(&reply_rx, end.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
@@ -335,7 +344,7 @@ fn cleanup_parts<D>(mut parts: StartupParts<D>) {
 
 enum Command {
     Formats(Sender<Vec<String>>),
-    Read { mime: String, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
+    Read { mime: String, marker: Option<String>, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
     Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
     Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
     Stop,
@@ -667,9 +676,13 @@ fn handle_commands(
                 let owned = check_owns(queue, state, display, &owner_mime, &owner_token, stop);
                 let _ = reply.send(owned);
             }
-            Command::Read { mime, limit, end, reply } => {
+            Command::Read { mime, marker, limit, end, reply } => {
                 drain_events(queue, state);
-                let res = read_offer(queue, state, display, &mime, limit, end, stop);
+                let res = if marker.as_ref().is_none_or(|marker| state.current_formats().contains(marker)) {
+                    read_offer(queue, state, display, &mime, limit, end, stop)
+                } else {
+                    Ok(None)
+                };
                 let _ = reply.send(res);
             }
             Command::Write { offer, deadline, reply } => {
@@ -1845,6 +1858,11 @@ mod tests {
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"from compositor".to_vec()));
         assert_eq!(clip.read("text/html", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"<b>from compositor</b>".to_vec()));
         assert_eq!(clip.read("text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
+        assert_eq!(
+            clip.read_marked("text/html", "text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
+            Some(b"<b>from compositor</b>".to_vec())
+        );
+        assert_eq!(clip.read_marked("text/html", "text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
         assert_eq!(clip.read("text/plain;charset=utf-8", 4, Instant::now() + READ_TIMEOUT), Err(ReadError::TooLarge));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
 

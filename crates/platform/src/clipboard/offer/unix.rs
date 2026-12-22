@@ -511,6 +511,18 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
+/// The native data-device worker can take both types from one selection. The X11 and
+/// data-control readers do not have that guarantee.
+pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    #[cfg(target_os = "linux")]
+    if let Some(wl) = state.wayland_clipboard() {
+        state.begin_read();
+        return wl.read_marked(mime, marker, limit, state.read_deadline()).map_err(|error| wayland_read_error(error, limit));
+    }
+    let _ = (state, mime, marker, limit);
+    Ok(None)
+}
+
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
 /// passed, as on X11.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
