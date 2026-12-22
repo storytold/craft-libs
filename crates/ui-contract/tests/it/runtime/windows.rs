@@ -616,25 +616,32 @@ fn an_unanswered_restore_maximize_on_x11_ends_in_an_idle_app() {
     }
 }
 
-/// What the window reports while the X11 restore waits is not its normal place for a graceful restart either. An app
-/// that quits in full screen after such a start is told that the window was maximized, and no place, as after a start in
-/// which the system opened the window maximized.
+/// What the window reports while the X11 restore waits is not its state for a graceful restart either. An app that quits
+/// in full screen after such a start is told that the window was maximized, and no place, as after a start in which the
+/// system opened the window maximized. That holds whether the app entered full screen after the window manager's answer
+/// or before it, and for a second entry.
 #[trial]
 fn a_graceful_restart_takes_no_place_from_the_wait_of_an_x11_restore() {
-    let (windows, ..) = restored_x11_window();
-    let host = WindowHost::of(&windows.ctx);
     let window = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
     let contents = window.translate(Vec2::new(0.0, 20.0));
     let screen = Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0));
-    for (at, maximized) in [(window, false), (contents, false), (screen, true)] {
-        windows.root_info(reported_root(at, maximized, false));
-        windows.frame(vec![], vec![], |_| {});
-    }
-    windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
-    windows.ctx.on_exit();
-    let standard = host.standard_for_graceful_restart().expect("the window before full screen");
-    let place = standard.placement.map(|placement| placement.position_px);
-    assert_eq!((standard.maximized, place), (true, None), "maximized, with no place from the wait");
+    // The frames after the hidden first one: where the window reports itself, whether maximized and in full screen, and
+    // the full screen that the app sets in the frame.
+    let after = [(contents, false, false, None), (screen, true, false, None), (screen, true, false, Some(true))];
+    let before = [(contents, false, false, Some(true)), (screen, true, true, None), (screen, true, true, None)];
+    let again = [(contents, false, false, Some(true)), (screen, true, true, Some(false)), (screen, true, false, Some(true))];
+    let told = [after, before, again].map(|shown| {
+        let (windows, ..) = restored_x11_window();
+        let host = WindowHost::of(&windows.ctx);
+        for (at, maximized, fullscreen, set) in [(window, false, false, None)].into_iter().chain(shown) {
+            windows.root_info(reported_root(at, maximized, fullscreen));
+            windows.frame(vec![], vec![], |_| assert!(set.is_none_or(|on| host.act(ViewportId::ROOT, WindowAction::SetFullscreen(on)))));
+        }
+        windows.ctx.on_exit();
+        let standard = host.standard_for_graceful_restart().expect("the window before full screen");
+        (standard.maximized, standard.placement.map(|placement| placement.position_px))
+    });
+    assert_eq!(told, [(true, None); 3], "maximized, with no place from the wait");
 }
 
 /// A windowless root has no window to restore, and what is asked of it goes to a document window. A maximized root

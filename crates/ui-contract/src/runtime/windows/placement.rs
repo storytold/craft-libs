@@ -46,7 +46,7 @@ impl Restore {
 pub struct StandardRestart {
     /// Its most recent known unmaximized geometry. An app that launched maximized may have none.
     pub placement: Option<Placement>,
-    /// Whether it reported maximized in Standard before entering full screen.
+    /// Whether it reported maximized in Standard before entering full screen, or was still being restored maximized.
     pub maximized: bool,
 }
 
@@ -92,15 +92,20 @@ impl RootStandardRestart {
     }
 }
 
-/// The root's input for the running pass, including changes since its last rendered frame.
+/// The root's input for the running pass, including changes since its last rendered frame. While the X11 restore runs
+/// ([`Restore::Maximize`]) the window counts as maximized, as it was saved, with no normal place, whatever it reports.
 fn root_standard_facts(ctx: &Context) -> Option<(bool, Option<bool>, Option<Placement>)> {
     let zoom = ctx.zoom_factor();
     // Read before `ctx.input`, which holds the context while the closure runs.
     let monitors = monitors(ctx);
+    let restoring = shared(ctx, |shared| matches!(shared.restore, Some(Restore::Maximize { .. })));
     ctx.input(|input| {
         // A really minimized window has no rects. macOS keeps `minimized` set after a restore from the Dock, so the
         // flag alone does not drop a report that carries its inner rect.
         let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true) || info.inner_rect.is_some())?;
+        if restoring {
+            return Some((info.fullscreen?, Some(true), None));
+        }
         Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors)))
     })
 }
