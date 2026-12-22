@@ -48,6 +48,8 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// List: its number and start (see [`Builder::open_list`]).
+    list: (u32, u32),
 }
 
 struct TableB {
@@ -180,6 +182,10 @@ pub(super) struct Builder<'r> {
     para: Option<Para>,
     /// The current paragraph continues a list item (joins the previous paragraph).
     para_cont: bool,
+    /// The last number given to a list ([`ListInfo::list`]).
+    last_list: u32,
+    /// The kind (ordered?) and start of each level a list has had so far, by its number.
+    list_levels: std::collections::HashMap<u32, [Option<(bool, u32)>; 9]>,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
@@ -559,6 +565,9 @@ fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
     any.then_some(b)
 }
 
+/// The largest number an ordered list starts from, as in Word.
+const MAX_LIST_START: u32 = 32767;
+
 /// Most columns given widths in one table.
 const MAX_TABLE_COLS: usize = 63;
 
@@ -590,6 +599,8 @@ impl<'r> Builder<'r> {
             stack: Vec::new(),
             para: None,
             para_cont: false,
+            last_list: 0,
+            list_levels: Default::default(),
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
@@ -622,7 +633,7 @@ impl<'r> Builder<'r> {
     pub(super) fn start_para(&mut self) -> &mut Para {
         if self.para.is_none() {
             let mut p = Para::default();
-            let mut list_level: Option<(bool, usize)> = None;
+            let mut list_level: Option<(bool, (u32, u32))> = None;
             let mut li_at: Option<usize> = None;
             let mut lists = 0usize;
             let mut spaced = false;
@@ -658,7 +669,7 @@ impl<'r> Builder<'r> {
                     ElKind::Li if li_at.is_none() => li_at = Some(i),
                     ElKind::List(o) => {
                         if list_level.is_none() {
-                            list_level = Some((o, 0));
+                            list_level = Some((o, e.list));
                         }
                         lists += 1;
                     }
@@ -689,8 +700,8 @@ impl<'r> Builder<'r> {
             if self.page && !spaced {
                 p.spacing.line = Some(LineSpacing::Multiple(1.0));
             }
-            if let (Some((o, _)), Some(li)) = (list_level, li_at) {
-                p.list = Some(ListInfo { ordered: o, level: lists.saturating_sub(1).min(8) as u8, start: 1, ..Default::default() });
+            if let (Some((ordered, (list, start))), Some(li)) = (list_level, li_at) {
+                p.list = Some(ListInfo { ordered, level: lists.saturating_sub(1).min(8) as u8, start, list, ..Default::default() });
                 self.para_cont = self.stack.get(li).is_some_and(|e| e.used);
                 if let Some(e) = self.stack.get_mut(li) {
                     e.used = true;
@@ -1051,6 +1062,26 @@ impl<'r> Builder<'r> {
         if owns_rows && let Some(table) = self.tables.last_mut() {
             table.finish_row_group();
         }
+    }
+
+    /// The number and start of a list that opens. A list in an item has the number of the list
+    /// around it, so its items can move between the levels, unless that already has a list of
+    /// another kind or start at this level.
+    fn open_list(&mut self, ordered: bool, attrs: &[(String, String)]) -> (u32, u32) {
+        let start = attr(attrs, "start").and_then(|v| v.trim().parse::<u32>().ok()).filter(|_| ordered).unwrap_or(1).clamp(1, MAX_LIST_START);
+        let around =
+            self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).filter(|e| matches!(e.kind, ElKind::List(_)));
+        let (level, outer) = around.fold((0, None), |(n, _), e| (n + 1, Some(e.list.0)));
+        let level = level.min(8);
+        let same = |list: &u32| self.list_levels.get(list).and_then(|l| l.get(level).copied().flatten()).is_none_or(|had| had == (ordered, start));
+        let list = outer.filter(same).unwrap_or_else(|| {
+            self.last_list = self.last_list.saturating_add(1);
+            self.last_list
+        });
+        if let Some(slot) = self.list_levels.entry(list).or_default().get_mut(level) {
+            *slot = Some((ordered, start));
+        }
+        (list, start)
     }
 
     fn close_implicitly(&mut self, name: &str, is_table_part: bool) {
@@ -1418,6 +1449,7 @@ impl<'r> Builder<'r> {
         // The page's own margins (`body`, `html`) aren't its paragraphs'.
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
+        let list = if let ElKind::List(ordered) = kind { self.open_list(ordered, attrs) } else { (0, 1) };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
         self.stack.push(El {
             name: name.to_string(),
@@ -1431,6 +1463,7 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            list,
         });
     }
 

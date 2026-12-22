@@ -2771,3 +2771,40 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// An `<ol start>` opened counting from 1, and lists with nothing between them were one: the
+/// second counted on from the first, and a nested `<ol>` had the bullets of a `<ul>` before it.
+#[test]
+fn lists_keep_their_starts_and_stay_apart() {
+    let doc = import(
+        "<ol><li>one<ul><li>bullet</li></ul></li><li>two<ol><li>inner</li></ol></li></ol>\
+         <ol start=5><li>five</li><li>six<table><tr><td><ol><li>cell</li></ol></td></tr></table></li><li>seven</li></ol><p>text</p>\
+         <ol start=-1><li>other</li></ol><ol start=99999999999><li>last</li></ol>",
+    );
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    let mut labels = Vec::new();
+    let mut label = |p: &craft_wordmodel::Paragraph| {
+        if let Some(at) = p.props.numbering {
+            labels.push((p.plain_text(), counters.next_label(&doc.numbering, at.num, at.level).unwrap().0));
+        }
+    };
+    for b in &doc.body {
+        match &**b {
+            craft_wordmodel::Block::Para(p) => label(p),
+            craft_wordmodel::Block::Table(t) => t.rows[0].cells[0].blocks.iter().filter_map(|b| b.as_para()).for_each(&mut label),
+        }
+    }
+    let expected = [
+        ("one", "1."),
+        ("bullet", "○"),
+        ("two", "2."),
+        ("inner", "a."),
+        ("five", "5."),
+        ("six", "6."),
+        ("cell", "1."),
+        ("seven", "7."),
+        ("other", "1."),
+        ("last", "1."),
+    ];
+    assert_eq!(labels, expected.map(|(text, label)| (text.to_string(), label.to_string())));
+}

@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-html: lists keep their start numbers and stay apart
+
+- Import: `<ol start="5">` counted from 1. It now starts at 5.
+- Import: a list right after another one counted on from it, and an item after a table in its list started at 1 again. Each list now counts by itself.
+- Import: a nested `<ol>` after a nested `<ul>` in the same list had bullets.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
