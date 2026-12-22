@@ -337,7 +337,18 @@ fn random_scenes_with_spot_overlaps_in_process_color() {
 
 #[test]
 fn random_scenes_with_more_inks_than_pdf_1_4_takes() {
-    check(0x5EED_0006, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }, PdfVersion::Pdf14, 6, 14);
+    for seed in [0x5EED_0006, 0x7006, 0x700D] {
+        check(seed, FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() }, PdfVersion::Pdf14, 6, 14);
+    }
+}
+
+#[test]
+fn random_scenes_with_converted_overlaps_under_pictures_that_fill_their_rectangles() {
+    let both = FlattenSettings { over_limit: OverLimit::ToProcess, spot_overlaps: SpotOverlaps::ToProcess, ..settings() };
+    for seed in [0x700B, 0x700F] {
+        let settings = FlattenSettings { clip_regions: false, keep_strokes: true, gradient_dpi: Some(36.0), ..both.clone() };
+        check(seed, settings, PdfVersion::Pdf14, 6, 14);
+    }
 }
 
 #[test]
@@ -456,9 +467,9 @@ fn art_a_soft_mask_fades_gets_the_gradient_resolution() {
         })
     };
     let masked = |kind, mask: Vec<Item>, transfer: Option<Vec<u8>>, child: Item| {
-        let Item::Group(content) = group(1.0, false, mask) else { unreachable!() };
+        let Item::Group(content) = group(1.0, false, mask) else { panic!("not a group") };
         let mask = Mask { kind, group: GroupItem { isolated: true, ..content }, backdrop: None, transfer: transfer.map(Into::into) };
-        let Item::Group(outer) = group(1.0, false, vec![child]) else { unreachable!() };
+        let Item::Group(outer) = group(1.0, false, vec![child]) else { panic!("not a group") };
         Item::Group(GroupItem { mask: Some(Box::new(mask)), ..outer })
     };
     let half = Rect::new(20.0, 20.0, 50.0, 80.0);

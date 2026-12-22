@@ -380,6 +380,9 @@ pub(super) struct Picture {
     pub to_process: bool,
     /// The picture fills its region's rectangle, over other art: paper when nothing has ink.
     pub fills_rect: bool,
+    /// The only inks that show in the region, when the number of inks is limited: a picture also
+    /// has the art around its region.
+    pub only: Option<BTreeSet<InkId>>,
 }
 
 /// Flattens `list` by `settings` for an output of PDF `version`.
@@ -431,7 +434,8 @@ pub(super) fn prepare(
                 });
                 regions.push(FlatRegion { rect, kind, to_process });
             }
-            pictures.push(Picture { dpi: asked_ppi, to_process, fills_rect });
+            let only = (settings.over_limit == OverLimit::ToProcess && !to_process).then(|| from.leaf.inks.clone());
+            pictures.push(Picture { dpi: asked_ppi, to_process, fills_rect, only });
         }
         if let (Some(item), Some(ItemTrace::Fills(_))) = (flat.items.get(at), trace.items.get(at)) {
             let converted = fills.next().unwrap_or_default();
@@ -504,6 +508,17 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
     }
     let leaves = leaves(list, notes);
     let bounds: Vec<Option<Rect>> = flat.items.iter().map(compose::bounds).collect();
+    // Where the overlaps are among the region fills of each item, and among the regions so far.
+    let overlaps: Vec<Vec<Rect>> = flat
+        .items
+        .iter()
+        .zip(&trace.items)
+        .map(|(item, from)| match from {
+            ItemTrace::Fills(overlap) => fill_paths(item).iter().zip(overlap).filter(|(_, o)| **o).map(|(p, _)| p.bounding_box()).collect(),
+            ItemTrace::Kept => Vec::new(),
+        })
+        .collect();
+    let mut overlapping: Vec<Rect> = Vec::new();
     let mut covered = vec![false; flat.items.len()];
     let mut rects: Vec<Option<Rect>> = Vec::with_capacity(flat.complex.len());
     for (region, from) in flat.complex.iter_mut().zip(&mut trace.complex) {
@@ -531,6 +546,10 @@ fn unclip(list: &DisplayList, notes: &PageNotes, flat: &mut Flattened, trace: &m
         }
         *region = ComplexRegion { path: rect.to_path(0.1), items: items.into_iter().collect(), ..region.clone() };
         from.leaf = leaf;
+        from.overlap |= overlaps.iter().take(region.at).flatten().chain(&overlapping).any(|o| on_page(*o, rect).is_some());
+        if from.overlap {
+            overlapping.push(rect);
+        }
         rects.push(Some(rect));
     }
 
