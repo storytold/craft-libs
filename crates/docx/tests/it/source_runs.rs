@@ -161,3 +161,40 @@ fn a_positional_tab_keeps_the_ids_of_its_run() {
     let saved = craft_docx::write(&craft_docx::read(&docx(body)).unwrap()).unwrap();
     assert_eq!(runs(&saved), [run("00111111", "", "AV"), run("00222222", "00AAAAAA", ""), run("", "", "AR")]);
 }
+
+/// The children of the branch read from a run's `mc:AlternateContent` are pieces of that run, one
+/// at a time: the last of them may be the marker that ends the field holding the others.
+#[test]
+fn text_in_a_runs_alternate_content_keeps_the_runs_ids_when_the_same_branch_ends_its_field() {
+    const MC: &str = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+    let fld = |kind: &str| format!(r#"<w:fldChar w:fldCharType="{kind}"/>"#);
+    let body = format!(
+        r#"<w:p><w:r>{}<w:instrText xml:space="preserve"> HYPERLINK "https://example.com/" </w:instrText>{}</w:r><w:r w:rsidR="00111111"><w:t>AV</w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><mc:AlternateContent {MC}><mc:Choice Requires="unknown"><w:t>no</w:t></mc:Choice><mc:Fallback><w:t>AT</w:t>{}</mc:Fallback></mc:AlternateContent></w:r><w:r w:rsidR="00444444"><w:t>AR</w:t></w:r></w:p>"#,
+        fld("begin"),
+        fld("separate"),
+        fld("end")
+    );
+    let want = [run("00111111", "", "AV"), run("00222222", "00AAAAAA", "AT"), run("00444444", "", "AR")];
+    let once = craft_docx::write(&craft_docx::read(&docx(&body)).unwrap()).unwrap();
+    assert_eq!(runs(&once), want);
+    assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want);
+}
+
+/// Right-to-left text with no direction of its own is written with one the writer works out; the
+/// runs it is cut into at the source boundaries all carry it.
+#[test]
+fn right_to_left_text_keeps_its_run_boundaries_and_revision_ids() {
+    let body = r#"<w:p><w:r w:rsidR="00111111"><w:t>שלום </w:t></w:r><w:r w:rsidR="00222222" w:rsidRPr="00AAAAAA"><w:t>לכל </w:t></w:r><w:r><w:t>העולם</w:t></w:r></w:p>"#;
+    let want = [run("00111111", "", "שלום "), run("00222222", "00AAAAAA", "לכל "), run("", "", "העולם")];
+    let once = craft_docx::write(&craft_docx::read(&docx(body)).unwrap()).unwrap();
+    assert_eq!(runs(&once), want);
+    assert!(String::from_utf8_lossy(&document(&once)).matches("<w:rtl/>").count() >= 3, "each run is written right-to-left");
+    assert_eq!(runs(&craft_docx::write(&craft_docx::read(&once).unwrap()).unwrap()), want);
+}
+
+fn document(bytes: &[u8]) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = Vec::new();
+    zip.by_name("word/document.xml").unwrap().read_to_end(&mut xml).unwrap();
+    xml
+}

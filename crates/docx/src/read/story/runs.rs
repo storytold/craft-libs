@@ -11,6 +11,8 @@ use super::{
 struct OwnPieces {
     /// Where the text this run put straight into the paragraph starts.
     start: usize,
+    /// The buffering field and the paragraph's length when the last piece was noted.
+    before: (Option<(usize, usize)>, usize),
     /// The field whose buffered result this run's last piece went into, and that result's
     /// length then: the next piece joins it, as one source run.
     buffered: Option<(usize, usize)>,
@@ -25,10 +27,23 @@ fn revision_id(r: &El, name: &str) -> Option<String> {
 }
 
 impl OwnPieces {
-    /// A child of the run was read; `before` is the buffering field and the paragraph's length
-    /// before it.
-    fn note(&mut self, sc: &mut StoryCtx, pb: &mut PB, (was, len): (Option<(usize, usize)>, usize)) {
+    fn new(sc: &StoryCtx, pb: &PB, r: &El) -> Self {
+        let start = pb.text.len();
+        OwnPieces {
+            start,
+            before: (buffering(sc), start),
+            buffered: None,
+            formatting: revision_id(r, "w:rsidRPr"),
+            editing: revision_id(r, "w:rsidR"),
+        }
+    }
+
+    /// A piece of the run was read: what was read since the piece before it is that piece.
+    /// Noting twice with nothing read between changes nothing, so a child whose own children
+    /// were noted one by one can be noted again as a whole.
+    fn note(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
         let now = buffering(sc);
+        let (was, len) = std::mem::replace(&mut self.before, (now, pb.text.len()));
         // A piece of a field's result is buffered with the result: its ids follow the text to
         // wherever the result ends up. A marker that begins or ends a field changes which field
         // buffers; what an ended field hands to the one around it is not this run's.
@@ -187,7 +202,7 @@ impl Reader<'_> {
             // Some generators write a break directly under the paragraph instead of inside a run.
             "w:br" | "w:cr" => {
                 let props = self.run_props_none(ctx);
-                self.read_run_child(sc, pb, k, (&props, rels), &mut None, depth + 1);
+                self.read_run_child(sc, pb, k, (&props, rels), (&mut None, None), depth + 1);
             }
             _ => {}
         }
@@ -223,22 +238,19 @@ impl Reader<'_> {
             Some(p) => self.run_props(p, ctx),
             None => self.run_props_none(ctx),
         };
-        let mut own = OwnPieces { start: run_start, buffered: None, formatting: revision_id(r, "w:rsidRPr"), editing: revision_id(r, "w:rsidR") };
+        let mut own = OwnPieces::new(sc, pb, r);
         let mut note: Option<(NoteKind, u32, Option<String>)> = None;
         for k in r.els() {
             // A note reference read before this child is a piece of its own: the child after
             // it may be the marker that ends the field holding it.
-            let before = (buffering(sc), pb.text.len());
             self.emit_waiting_note(sc, pb, k, &props, &mut note);
-            own.note(sc, pb, before);
-            let before = (buffering(sc), pb.text.len());
-            self.read_run_child(sc, pb, k, (&props, rels), &mut note, depth + 1);
-            own.note(sc, pb, before);
+            own.note(sc, pb);
+            self.read_run_child(sc, pb, k, (&props, rels), (&mut note, Some(&mut own)), depth + 1);
+            own.note(sc, pb);
         }
         if let Some((kind, id, custom)) = note.take() {
-            let before = (buffering(sc), pb.text.len());
             self.emit_obj(sc, pb, InlineObject::NoteRef { kind, id, custom: custom.unwrap_or_default() }, &props);
-            own.note(sc, pb, before);
+            own.note(sc, pb);
         }
         // A bookmark/control before the first run has its own model offset.
         // Keep the run start too, otherwise its revision hint is discarded.
@@ -261,7 +273,7 @@ impl Reader<'_> {
         pb: &mut PB,
         k: &El,
         (props, rels): (&CharProps, &Rels),
-        note: &mut Option<(NoteKind, u32, Option<String>)>,
+        (note, own): (&mut Option<(NoteKind, u32, Option<String>)>, Option<&mut OwnPieces>),
         depth: usize,
     ) {
         if depth > crate::xml::MAX_DEPTH {
@@ -417,16 +429,35 @@ impl Reader<'_> {
                 props,
             ),
             "w:ruby" => self.read_ruby(sc, pb, k, props),
-            "mc:AlternateContent" => {
-                if let Some((o, link)) = self.read_alternate(sc, k, rels) {
-                    self.emit_linked_obj(sc, pb, o, props, link);
-                } else if let Some(c) = children_of_choice(k) {
-                    for x in c.els() {
-                        self.read_run_child(sc, pb, x, (props, rels), note, depth + 1);
-                    }
+            "mc:AlternateContent" => self.read_run_alternate(sc, pb, k, (props, rels), (note, own), depth),
+            _ => {}
+        }
+    }
+
+    /// `mc:AlternateContent` in a run: one object, or the children of the branch read. Each of
+    /// those is a piece of the run, as a child of the run is.
+    fn read_run_alternate(
+        &mut self,
+        sc: &mut StoryCtx,
+        pb: &mut PB,
+        k: &El,
+        (props, rels): (&CharProps, &Rels),
+        (note, mut own): (&mut Option<(NoteKind, u32, Option<String>)>, Option<&mut OwnPieces>),
+        depth: usize,
+    ) {
+        if let Some((o, link)) = self.read_alternate(sc, k, rels) {
+            self.emit_linked_obj(sc, pb, o, props, link);
+        } else if let Some(c) = children_of_choice(k) {
+            for x in c.els() {
+                if let Some(own) = own.as_deref_mut() {
+                    self.emit_waiting_note(sc, pb, x, props, note);
+                    own.note(sc, pb);
+                }
+                self.read_run_child(sc, pb, x, (props, rels), (note, own.as_deref_mut()), depth + 1);
+                if let Some(own) = own.as_deref_mut() {
+                    own.note(sc, pb);
                 }
             }
-            _ => {}
         }
     }
 

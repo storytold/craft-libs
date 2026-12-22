@@ -147,7 +147,7 @@ impl Writer<'_> {
         // The model merges adjacent runs with equal formatting; an unedited paragraph is written
         // with the runs the file had, since Word lays merged runs out differently (#3306).
         let mut source = SourcePieces::new(p);
-        let spans = source.split(formatted);
+        let spans = source.split(&formatted);
         for (range, props) in &spans {
             source.note(range.start, pieces.len());
             let props: &CharProps = props;
@@ -449,14 +449,15 @@ impl<'a> SourcePieces<'a> {
         !self.boundaries.is_empty() || !self.revisions.is_empty() || !self.edits.is_empty()
     }
 
-    /// Split the formatted spans at the source boundaries.
-    fn split<P: Clone>(&self, formatted: Vec<(std::ops::Range<usize>, P)>) -> Vec<(std::ops::Range<usize>, P)> {
+    /// Split the formatted spans at the source boundaries. The parts of a span share its
+    /// formatting: a span cut many times holds it once.
+    fn split<'p, P>(&self, formatted: &'p [(std::ops::Range<usize>, P)]) -> Vec<(std::ops::Range<usize>, &'p P)> {
         let mut spans = Vec::new();
         for (range, props) in formatted {
             let first = self.boundaries.partition_point(|&i| i <= range.start);
             let mut start = range.start;
             for &end in self.boundaries.get(first..).unwrap_or(&[]).iter().take_while(|&&i| i < range.end) {
-                spans.push((start..end, props.clone()));
+                spans.push((start..end, props));
                 start = end;
             }
             spans.push((start..range.end, props));
