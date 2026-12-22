@@ -488,14 +488,14 @@ fn slim_strips_are_thinner_and_hold_their_numbers() {
     }
 }
 
-/// An app's own sizes do not take the numbers out of a slim strip: a label line set taller than its glyphs, and a wide
-/// divider, which the strip grows by, so that it covers no number.
+/// An app's own sizes do not take the numbers out of a slim strip: a label line set taller than its glyphs, and wide
+/// strokes, which leave the strip's divider one physical pixel wide, so that it covers no number.
 #[trial]
 fn slim_strips_keep_their_numbers_under_an_apps_sizes() {
-    const DIVIDER: f32 = 8.0;
+    const STROKE: f32 = 8.0;
     let sizes = format!(
-        r#"{{ "compact": {{ "typography.caption.line_height": 40, "stroke.thin": {DIVIDER}, "stroke.medium": {DIVIDER},
-            "stroke.thick": {DIVIDER}, "stroke.heavy": {DIVIDER} }} }}"#
+        r#"{{ "compact": {{ "typography.caption.line_height": 40, "stroke.thin": {STROKE}, "stroke.medium": {STROKE},
+            "stroke.thick": {STROKE}, "stroke.heavy": {STROKE} }} }}"#
     );
     let sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("the sizes are in range"));
     let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
@@ -506,7 +506,7 @@ fn slim_strips_keep_their_numbers_under_an_apps_sizes() {
         fixture.root(root).root_value(RulerStrip::Slim);
     });
     drawn.assert_numbered_alike("an app's sizes");
-    drawn.assert_ink_inside("an app's sizes", DIVIDER);
+    drawn.assert_ink_inside("an app's sizes", craft_ui::style::RuleWidth::Hairline.points(1.0));
 }
 
 /// The shapes a settled frame of rulers draws, their zero point `locked` or not, under the app's `mark`.
