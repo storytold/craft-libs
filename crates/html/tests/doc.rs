@@ -10,7 +10,7 @@ fn equations(html: &str) -> Vec<(String, bool)> {
     for b in &parse(html).blocks {
         if let FBlock::Para(p) = b {
             for i in &p.inlines {
-                if let Inline::Equation { linear, display } = i {
+                if let Inline::Equation { linear, display, .. } = i {
                     out.push((linear.clone(), *display));
                 }
             }
@@ -22,7 +22,7 @@ fn equations(html: &str) -> Vec<(String, bool)> {
 #[test]
 fn html_export_round_trips_equations() {
     for (linear, display) in [("y=2x_s", false), ("x=(-b±√(b^2-4ac))/2a", true), ("∑_(k=1)^n▒k", false), ("■(a&b@c&d)", false)] {
-        let html = inlines_html(&[Inline::Equation { linear: linear.into(), display }]);
+        let html = inlines_html(&[Inline::Equation { linear: linear.into(), display, latex: None }]);
         assert!(html.starts_with("<math"), "{html}");
         assert_eq!(equations(&format!("<p>Before {html} after</p>")), vec![(linear.to_string(), display)], "{html}");
     }

@@ -46,7 +46,7 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                     if !b.in_head()
                         && let Some((linear, display)) = craft_math::mathml::read(&el)
                     {
-                        b.start_para().inlines.push(Inline::Equation { linear, display });
+                        b.start_para().inlines.push(Inline::Equation { linear, display, latex: None });
                     }
                     continue;
                 }

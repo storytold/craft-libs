@@ -139,7 +139,7 @@ impl Body<'_> {
                     self.note_place(kind, (w, h), &look, float.as_ref());
                     Some(Inline::Shape { kind, w, h, float: float.map(Box::new), blocks, look, path, link: None })
                 }
-                (None, Some((linear, display))) => Some(Inline::Equation { linear, display }),
+                (None, Some((linear, display))) => Some(Inline::Equation { linear, display, latex: None }),
                 (None, None) if let Some(spec) = chart => Some(Inline::Chart(model::Chart {
                     spec: std::sync::Arc::new(spec),
                     w: w.unwrap_or(360.0),
