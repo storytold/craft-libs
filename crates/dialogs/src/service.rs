@@ -676,7 +676,8 @@ impl FilePanels {
     }
 
     /// Puts the next native alert asked for in the dialog queue when the queue is empty: one alert at a time, never
-    /// beside a file dialog. Also counts the pump, so an alert whose asker stopped polling is closed.
+    /// beside a file dialog that is still wanted. Also counts the pump, so an alert whose asker stopped polling is
+    /// closed.
     ///
     /// Without an X11 parent (`unowned`) no alert shows: the box would be a window of its own, which in a GNOME
     /// session opened at the screen's centre whatever the app window's place and fell behind the app window at a
@@ -685,7 +686,16 @@ impl FilePanels {
     fn queue_alert(&mut self, unowned: bool) {
         let mut inner = lock(&self.inner);
         let mut answered = inner.alerts.pump(unowned);
+        // Latch expiry on the pump that first sees it, before a late poll can refresh the ticket.
+        let closing = self.alert.filter(|id| inner.alerts.abandoned(*id));
+        if let Some(id) = closing {
+            inner.alerts.closing(id);
+        }
+        drop(inner);
+        // Before the look at the queue: an Open panel nobody waits for is set aside, and the next alert shows beside it.
+        self.cancel_forgotten(closing);
         let idle = self.alert.is_none() && !self.dialogs.is_open() && self.dialogs.queued() == 0;
+        let mut inner = lock(&self.inner);
         if idle && let Some((id, alert)) = inner.alerts.next_to_show() {
             if let Some(message) = crate::alerts::message_for(&alert) {
                 drop(inner);
@@ -696,13 +706,7 @@ impl FilePanels {
             inner.alerts.answered(id, AlertAnswer::Unavailable);
             answered = true;
         }
-        // Latch expiry on the pump that first sees it, before a late poll can refresh the ticket.
-        let closing = self.alert.filter(|id| inner.alerts.abandoned(*id));
-        if let Some(id) = closing {
-            inner.alerts.closing(id);
-        }
         drop(inner);
-        self.cancel_forgotten(closing);
         // A prompt drawn before this pump sees its answer on the next pass. Queuing a box already wakes the app.
         if answered {
             self.dialogs.wake();
@@ -1527,6 +1531,25 @@ pub(crate) mod service_tests {
         assert_eq!(service.take_alert(expired), Some(AlertAnswer::Unavailable));
         assert_eq!(service.take_alert(expired), None, "once");
         assert_eq!(late, Some(AlertAnswer::Unavailable), "a late poll while the slot was still held");
+    }
+
+    /// An alert that waits behind an Open panel shows in the pump that sets the panel aside, as the next pick does. Its
+    /// prompt holds the window's input meanwhile and nothing asks for another pump, so a later one could be long in
+    /// coming.
+    #[trial]
+    fn an_alert_behind_a_forgotten_open_panel_shows_in_the_pump_that_sets_it_aside() {
+        let (service, mut panels, replies, _) = held_service();
+        let stale = service.pick(PickRequest::open("a"));
+        panels.pump(NONE);
+        let alert = service.alert(save_dont_save_cancel()).expect("a native alert");
+        panels.pump(NONE);
+        assert_eq!((service.take_alert(alert), replies.borrow().len()), (None, 1), "the alert waits behind the panel");
+        service.forget(stale);
+        panels.pump(NONE);
+        assert_eq!(replies.borrow().len(), 2, "the alert's box shows beside the panel set aside");
+        replies.borrow_mut().remove(1).send(Answer::Message(MessageResult::Custom("Save".into())));
+        panels.pump(NONE);
+        assert_eq!(service.take_alert(alert), Some(AlertAnswer::Button(0)), "and its answer reaches the prompt");
     }
 
     #[trial]
