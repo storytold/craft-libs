@@ -2,7 +2,7 @@
 //! read from tokens.
 
 use super::tokens::UiTokens;
-use craft_theme::{Rgba, Stateful, ensure_contrast, non_text_contrast_min, over};
+use craft_theme::{Rgba, Stateful, contrast_ratio, ensure_contrast, non_text_contrast_min, over, relative_luminance};
 use egui::Color32;
 
 use super::look::StyleColor;
@@ -269,20 +269,29 @@ fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
     Stateful::new(style_color(tokens.color.state.hover))
 }
 
-/// The thumb on a [`solid_track`]: as quiet at rest as the theme's non-text minimum allows, and stronger under the
-/// pointer and again while pressed. `line.control_edge` alone is close to the hover fill in most themes.
+/// How much more a solid bar's thumb shows on its track under the pointer than at rest, and pressed than under the
+/// pointer, as a factor of its contrast.
+const THUMB_STEP: f64 = 1.2;
+
+/// The thumb on a [`solid_track`] over a panel. At rest it is `line.control_edge`, moved in lightness until it reaches
+/// the theme's non-text minimum: most themes have it close to the hover fill. Under the pointer it is `text.faint` and
+/// pressed `text.muted`, where that shows a [`THUMB_STEP`] more than the state before on the same side of the track;
+/// otherwise the state before, moved that far. In a theme with no room left on that side the move goes to the other
+/// side, or stops at black or white.
 fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
     let c = &tokens.color;
     let track = over(c.state.hover, c.surface.panel);
-    let min = non_text_contrast_min(tokens.contrast());
-    let on_track = |ink: Rgba, least: f64| style_color(ensure_contrast(over(ink, track), track, least));
-    let rest = on_track(c.line.control_edge, min);
-    Stateful::new(rest).off(craft_theme::States::new(
-        rest,
-        on_track(c.text.faint, min * 1.2),
-        on_track(c.text.muted, min * 1.4),
-        style_color(c.state.disabled_fill),
-    ))
+    let shows = |ink: Rgba| contrast_ratio(ink, track);
+    let lighter = |ink: Rgba| relative_luminance(ink) > relative_luminance(track);
+    let stronger = |before: Rgba, ink: Rgba| {
+        let (ink, least) = (over(ink, track), shows(before) * THUMB_STEP);
+        if lighter(ink) == lighter(before) && shows(ink) >= least { ink } else { ensure_contrast(before, track, least) }
+    };
+    let rest = ensure_contrast(over(c.line.control_edge, track), track, non_text_contrast_min(tokens.contrast()));
+    let hover = stronger(rest, c.text.faint);
+    let pressed = stronger(hover, c.text.muted);
+    let rest = style_color(rest);
+    Stateful::new(rest).off(craft_theme::States::new(rest, style_color(hover), style_color(pressed), style_color(c.state.disabled_fill)))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
