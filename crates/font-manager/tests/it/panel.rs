@@ -2692,6 +2692,54 @@ fn canceling_a_waiting_install_leaves_the_others_queued() {
     assert_eq!(canceled_announcements(&rig.fx), 1);
 }
 
+/// Without a style left to show it, a failed removal is reported above the list.
+#[trial]
+fn a_failed_removal_that_leaves_no_files_is_reported_above_the_list() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("failed-removal-without-files", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    let dir = rig.store.installed_families()[0].dir.clone();
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+
+    rig.click("Remove");
+    rig.store.fail_next_removal_with(move || {
+        std::fs::remove_dir_all(dir).unwrap();
+        "The files are in a backup folder".into()
+    });
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.has_installed("Hack"));
+    let report = "Hack couldn't be removed: The files are in a backup folder";
+    assert!(rig.present(report));
+
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.fx.settle();
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present(report), "installing the family again retires the report");
+    assert!(!rig.present("Couldn't remove"));
+
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    rig.click("Remove");
+    rig.store.fail_next_removal_with(|| "The folder is locked".into());
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Couldn't remove"));
+
+    rig.fx.frame(vec![Event::WindowFocused(false)]);
+    std::fs::remove_dir_all(&rig.store.installed_families()[0].dir).unwrap();
+    rig.fx.frame(vec![Event::WindowFocused(true)]).settle();
+    assert!(rig.present("Hack couldn't be removed: The folder is locked"));
+}
+
 /// A whole-family preview appears only on the Browse card for that source.
 #[trial]
 fn a_same_name_preview_stays_on_its_browse_card() {

@@ -85,6 +85,7 @@ craft_ui::words! {
         system_fonts_failed: template "fontsPanel.systemFontsFailed" = "Your system's fonts folder couldn't be updated: {error}";
         system_font_named_families_failed: template "fontsPanel.systemFontNamedFamiliesFailed" = "The fonts for {families} couldn't be updated in your system's fonts folder. Open a family to see why.";
         system_font_families_more: template "fontsPanel.systemFontFamiliesMore" = "{list} and {n} more";
+        removal_failed: template "fontsPanel.removalFailed" = "{family} couldn't be removed: {error}";
         no_files_to_remove: "fontsPanel.noFilesToRemove" = "There are no font files to remove.";
         only_the_user: "fontsPanel.onlyTheUser" = "Only you can make this change, with your own click or key press. An automation client can't.";
         consent_title: template "fontsPanel.consentTitle" = "Download from {source}?";
@@ -316,10 +317,18 @@ impl FontsPanel {
         Some(Label::from(template.fill(&[("error", error.as_str())])))
     }
 
-    pub(crate) fn notice_labels(&self, ui: &Ui, words: &FontsPanelWords, detail_key: Option<&str>) -> [Option<(&'static str, Label)>; 2] {
+    pub(crate) fn notice_labels(&self, ui: &Ui, words: &FontsPanelWords, detail_key: Option<&str>) -> [Option<(&'static str, Label)>; 3] {
         let own = self.notice_label(words).map(|label| ("panel-problem", label));
+        let without_files: Vec<_> = self
+            .failed_removals
+            .iter()
+            // Catalogue cards also get their faces from these installed families.
+            .filter(|failed| failed.hidden_by.is_none() && !self.installed.iter().any(|family| failed.job.removes_any(&family.faces)))
+            .map(|failed| words.removal_failed.fill(&[("family", failed.job.family.as_str()), ("error", failed.failure.error.as_str())]))
+            .collect();
+        let removals = (!without_files.is_empty()).then(|| ("failed-removals", Label::from(without_files.join("\n"))));
         if self.system_font_issues.is_empty() && self.left_in_place.is_empty() {
-            return [own, None];
+            return [own, removals, None];
         }
         let env = Env::of(ui);
         let details = env.words::<DetailsWords>();
@@ -382,7 +391,7 @@ impl FontsPanel {
             lines.push(copies_left_in_place_text(&details, &leftovers));
         }
         let summary = (!lines.is_empty()).then(|| ("system-font-problem", Label::from(lines.join("\n"))));
-        [own, summary]
+        [own, removals, summary]
     }
 
     pub(crate) fn system_font_messages(&self, words: &DetailsWords, key: &str) -> [Option<String>; 2] {
@@ -404,6 +413,7 @@ pub(crate) struct Failure {
 struct FailedRemoval {
     job: Running,
     failure: Failure,
+    /// The pending job that hides it.
     hidden_by: Option<u64>,
 }
 
@@ -964,7 +974,7 @@ impl FontsPanel {
     fn prepare(&mut self, host: Option<&Arc<Host>>, window_active: bool, ctx: &Context, words: &FontsPanelWords) {
         self.load_settings(host);
         self.share_installed_at_start(host);
-        let changed = self.poll_jobs(ctx, words);
+        let (changed, finished_installs) = self.poll_jobs(ctx, words);
         let refocused = window_active && !self.window_active;
         if changed || refocused {
             self.check_left_in_place(host);
@@ -980,6 +990,10 @@ impl FontsPanel {
         }
         self.window_active = window_active;
         self.refresh_installed();
+        for (id, target) in finished_installs {
+            let faces = self.installs.store_faces(&target.source, &target.family);
+            self.failed_removals.retain(|failure| failure.job.id > id || !failure.job.removes_any(&faces));
+        }
         self.refresh_results();
     }
 
@@ -1004,8 +1018,9 @@ impl FontsPanel {
         }
     }
 
-    fn poll_jobs(&mut self, ctx: &Context, words: &FontsPanelWords) -> bool {
+    fn poll_jobs(&mut self, ctx: &Context, words: &FontsPanelWords) -> (bool, Vec<(u64, StoreKey)>) {
         let mut changed = false;
+        let mut finished_installs = Vec::new();
         for Completed { mut job, result, removed } in self.jobs.poll() {
             let restore = result.is_none() || matches!(result, Some(Ok(Finished::Canceled)));
             self.failed_removals.retain_mut(|failure| {
@@ -1030,7 +1045,7 @@ impl FontsPanel {
             let key = family_key(&job.source, &job.family);
             self.failed_removals.retain(|failure| !removed.iter().any(|removal| failure.job.removed_by(removal)));
             if job.kind == Kind::Install && !matches!(result, Ok(Finished::Canceled)) {
-                self.retire_removal_failures(&job.source, &job.family);
+                finished_installs.push((job.id, StoreKey { source: job.source.clone(), family: job.family.clone() }));
             }
             for removal in &removed {
                 if removal.whole {
@@ -1103,7 +1118,7 @@ impl FontsPanel {
         }
         self.poll_sources();
         self.poll_legal();
-        changed
+        (changed, finished_installs)
     }
 
     fn check_left_in_place(&mut self, host: Option<&Arc<Host>>) {
@@ -1150,11 +1165,6 @@ impl FontsPanel {
                 failure.hidden_by = Some(id);
             }
         }
-    }
-
-    fn retire_removal_failures(&mut self, source: &str, family: &str) {
-        let faces = self.installs.store_faces(source, family);
-        self.failed_removals.retain(|failure| !failure.job.removes_any(&faces));
     }
 
     fn retire_install_failures(&mut self, removal: &RemoveRequest) {
