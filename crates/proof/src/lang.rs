@@ -124,7 +124,8 @@ impl ProofLang {
     /// The proofing language of a BCP 47 tag (`pl-PL`, `en_GB`, `PL`…). The primary subtag
     /// counts, and for English and Spanish the region too (`ProofLang::english`,
     /// `ProofLang::spanish`), for Portuguese (Portugal and the regions CLDR gives `pt_PT` as
-    /// parent) and for German (`CH`, `LI`). No tag (or an empty one) is English, WordCraft's
+    /// parent) and for German (`CH`, `LI`). Norwegian `no`, `nor` and `nob` are Bokmål (`nb`) and
+    /// `nno` Nynorsk (`nn`), keeping their region. No tag (or an empty one) is English, WordCraft's
     /// default editing language. Any other valid language tag is [`ProofLang::Pack`] with its
     /// [`PackLocale`] (liturgical Latin, `la-x-liturgic`, is its own; other `la-x-…` tags are
     /// `la`); `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are [`ProofLang::Other`].
@@ -170,12 +171,24 @@ impl ProofLang {
             } else {
                 ProofLang::De
             }
+        } else if ["no", "nor", "nob"].iter().any(|c| primary.eq_ignore_ascii_case(c)) {
+            // Norwegian under the macrolanguage's tag (`no-NO`, older documents) or ISO 639-2 is
+            // Bokmål: the `nb` pack and the Norwegian rules ([`crate::no`]).
+            ProofLang::norwegian("nb", tag, primary)
+        } else if primary.eq_ignore_ascii_case("nno") {
+            ProofLang::norwegian("nn", tag, primary)
         } else if tag.split_once('@').is_some_and(|(_, m)| m.eq_ignore_ascii_case("latin")) {
             // POSIX `sr_RS@latin`: the Latin-script language (`sr-latn`).
             PackLocale::new(&format!("{primary}-latn")).map_or(ProofLang::Other, ProofLang::Pack)
         } else {
             PackLocale::new(tag).map_or(ProofLang::Other, ProofLang::Pack)
         }
+    }
+
+    /// `tag` with its primary subtag `primary` replaced by the Norwegian `code` (`no-NO` → `nb-no`).
+    fn norwegian(code: &str, tag: &str, primary: &str) -> ProofLang {
+        let rest = tag.get(primary.len()..).unwrap_or_default();
+        PackLocale::new(&format!("{code}{rest}")).map_or(ProofLang::Other, ProofLang::Pack)
     }
 
     /// The English of an English tag, by its [`region`]: Canada is [`ProofLang::EnCa`], Australia
