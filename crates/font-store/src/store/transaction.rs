@@ -1,5 +1,7 @@
 //! The font store's on-disk transaction: the lock, the manifest, staging and committing files.
 
+use super::folder::{BeforeMove, Folder, put_back};
+use super::own::is_link;
 use super::{
     AtomicU64, Error, Family, File, FontFile, FontStore, Index, InstalledFamily, InstalledFile, LOCK, MANIFEST, MAX_MANIFEST_BYTES, Manifest,
     Ordering, Path, PathBuf, STAGING, STALE, SystemTime, Write, io, read_limited, safe_dir, safe_file_name,
@@ -231,9 +233,6 @@ impl Drop for Stage {
     }
 }
 
-/// Moves a file: `std::fs::rename`, or a stand-in for it in tests.
-pub(super) type Rename<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
-
 /// Where the family's file `name` goes in `stage` as it is taken out: `<name>.old`, which no font
 /// scan picks up.
 pub(super) fn staged_out(stage: &Stage, name: impl AsRef<Path>) -> PathBuf {
@@ -243,22 +242,23 @@ pub(super) fn staged_out(stage: &Stage, name: impl AsRef<Path>) -> PathBuf {
 }
 
 /// Files moved out of a family folder, put back unless kept.
-pub(super) struct TakenOut {
+pub(super) struct TakenOut<'a> {
+    folder: &'a Folder,
     /// Where each file was, and where it went.
     moved: Vec<(PathBuf, PathBuf)>,
     kept: bool,
 }
 
-impl TakenOut {
-    /// Moves each file from the first path to the second with `rename`; one that isn't there is
+impl<'a> TakenOut<'a> {
+    /// Moves each file in `folder` from the first path to the second; one that isn't there is
     /// skipped. When one can't be moved, the ones moved before it go back.
-    pub(super) fn take(moving: &[(PathBuf, PathBuf)], rename: Rename<'_>) -> Result<Self, Error> {
-        let mut taken = Self { moved: Vec::new(), kept: false };
+    pub(super) fn take(folder: &'a Folder, moving: &[(PathBuf, PathBuf)], before: BeforeMove<'_>) -> Result<Self, Error> {
+        let mut taken = Self { folder, moved: Vec::new(), kept: false };
         for (from, to) in moving {
-            if std::fs::symlink_metadata(from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            if folder.find(from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
                 continue;
             }
-            rename(from, to).map_err(io(format!("removing {}", from.display())))?;
+            before(from, to).and_then(|()| folder.move_out(from, to)).map_err(io(format!("removing {}", from.display())))?;
             taken.moved.push((from.clone(), to.clone()));
         }
         Ok(taken)
@@ -269,11 +269,13 @@ impl TakenOut {
     }
 }
 
-impl Drop for TakenOut {
+impl Drop for TakenOut<'_> {
     fn drop(&mut self) {
         if !self.kept {
             for (from, to) in self.moved.iter().rev() {
-                let _ = std::fs::rename(to, from);
+                // A link never goes back over something that took its place.
+                let link = matches!(self.folder, Folder::ByPath(_)) && is_link(to);
+                let _ = if link { put_back(to, from) } else { self.folder.move_in(to, from) };
             }
         }
     }
@@ -281,7 +283,7 @@ impl Drop for TakenOut {
 
 /// Staged files moved into a family folder, undone unless kept.
 pub(super) struct Commit {
-    folder: PathBuf,
+    folder: Folder,
     created_folder: bool,
     /// Each file moved in, and where the file it replaced went.
     moved: Vec<(PathBuf, Option<PathBuf>)>,
@@ -289,22 +291,22 @@ pub(super) struct Commit {
 }
 
 impl Commit {
-    pub(super) fn apply(folder: &Path, stage: &Path, staged: &[(String, PathBuf)]) -> Result<Self, Error> {
-        let created_folder = !folder.is_dir();
-        let mut commit = Self { folder: folder.to_path_buf(), created_folder, moved: Vec::new(), kept: false };
-        std::fs::create_dir_all(folder).map_err(io("creating the family folder"))?;
+    pub(super) fn apply(mut folder: Folder, stage: &Path, staged: &[(String, PathBuf)], before: BeforeMove<'_>) -> Result<Self, Error> {
+        let created_folder = folder.create().map_err(io("creating the family folder"))?;
+        let mut commit = Self { folder, created_folder, moved: Vec::new(), kept: false };
         for (name, from) in staged {
-            let dest = folder.join(name);
-            let backup = if dest.exists() {
+            let dest = commit.folder.path().join(name);
+            before(from, &dest).map_err(io(format!("installing {name}")))?;
+            let backup = if commit.folder.find(&dest).is_ok() {
                 let b = stage.join(format!("{name}.old"));
-                std::fs::rename(&dest, &b).map_err(io(format!("replacing {name}")))?;
+                commit.folder.move_out(&dest, &b).map_err(io(format!("replacing {name}")))?;
                 Some(b)
             } else {
                 None
             };
-            if let Err(e) = std::fs::rename(from, &dest) {
+            if let Err(e) = commit.folder.move_in(from, &dest) {
                 if let Some(b) = &backup {
-                    let _ = std::fs::rename(b, &dest);
+                    let _ = commit.folder.move_in(b, &dest);
                 }
                 return Err(io(format!("installing {name}"))(e));
             }
@@ -313,11 +315,22 @@ impl Commit {
         Ok(commit)
     }
 
-    pub(super) fn keep(mut self) {
+    /// Whether the folder is still the one at its path, so that a reader finds the files.
+    pub(super) fn in_place(&self) -> bool {
+        self.folder.in_place()
+    }
+
+    /// Keeps the files, and gives the folder back.
+    pub(super) fn keep(mut self) -> Folder {
         self.kept = true;
+        self.take_folder()
     }
 
     pub(super) fn undo(self) {}
+
+    fn take_folder(&mut self) -> Folder {
+        std::mem::replace(&mut self.folder, Folder::ByPath(PathBuf::new()))
+    }
 }
 
 impl Drop for Commit {
@@ -326,13 +339,13 @@ impl Drop for Commit {
             return;
         }
         for (dest, backup) in self.moved.iter().rev() {
-            let _ = std::fs::remove_file(dest);
+            let _ = self.folder.remove_file(dest);
             if let Some(b) = backup {
-                let _ = std::fs::rename(b, dest);
+                let _ = self.folder.move_in(b, dest);
             }
         }
         if self.created_folder {
-            let _ = std::fs::remove_dir(&self.folder);
+            self.take_folder().remove_if_empty();
         }
     }
 }

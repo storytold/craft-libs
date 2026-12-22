@@ -15,6 +15,8 @@
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
+//! .set-aside/          something that took the place of an app family's folder while the family was
+//!                      removed, and couldn't be put back; never deleted
 //! .lock                held while the store changes
 //! ```
 
@@ -42,6 +44,8 @@ use crate::{Conflict, UserSource};
 
 pub(crate) mod archive;
 use archive::{Archives, Wanted};
+mod folder;
+use folder::{BeforeMove, Folder, go_on, put_back};
 mod follow;
 mod os_fonts;
 mod own;
@@ -53,7 +57,7 @@ pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, Rename, TakenOut, merge_entry, staged_out};
+use transaction::{Commit, TakenOut, merge_entry, staged_out};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -61,6 +65,9 @@ pub(crate) const INDEX_CACHE: &str = "indexes";
 const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
+/// Where a link in the place of an app family's folder goes while the family is removed. Unlike
+/// [`STAGING`], nothing sweeps it.
+const SET_ASIDE: &str = ".set-aside";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
@@ -510,7 +517,7 @@ impl FontStore {
         let result = {
             let _lock = self.lock()?;
             let mut manifest = self.read_manifest();
-            let commit = Commit::apply(&folder, &stage.dir, &staged)?;
+            let commit = Commit::apply(Folder::ByPath(folder), &stage.dir, &staged, &go_on)?;
             let entry = merge_entry(&mut manifest, index, family, &wanted);
             match self.write_manifest(&manifest) {
                 Ok(()) => {
@@ -670,7 +677,7 @@ impl FontStore {
     pub fn remove_family(&self, source: &str, name: &str) -> Result<(), Error> {
         if own::is_own_source(source) {
             // Windows moves a file an app has mapped, but not the folder it is in.
-            return self.remove_files_with(source, name, None, &|from, to| std::fs::rename(from, to));
+            return self.remove_files_with(source, name, None, &go_on);
         }
         let result = self.take_folder_out(source, name);
         self.rescan();
@@ -685,7 +692,8 @@ impl FontStore {
         let entry = manifest.families.remove(pos);
         let folder = self.dir.join(&entry.dir);
         let stage = Stage::new(&self.dir)?;
-        let taken = TakenOut::take(&[(folder, stage.dir.join("removed"))], &|from, to| std::fs::rename(from, to))?;
+        let store = Folder::ByPath(self.dir.clone());
+        let taken = TakenOut::take(&store, &[(folder, stage.dir.join("removed"))], &go_on)?;
         self.record_removal(&manifest, taken, source, name, None)
     }
 
@@ -730,17 +738,46 @@ impl FontStore {
     /// be moved out or a copy can't be withdrawn, the files moved so far go back and the family
     /// keeps them all.
     pub fn remove_files(&self, source: &str, name: &str, files: &[String]) -> Result<(), Error> {
-        self.remove_files_with(source, name, Some(files), &|from, to| std::fs::rename(from, to))
+        self.remove_files_with(source, name, Some(files), &go_on)
     }
 
-    /// [`FontStore::remove_files`], moving the files out with `rename`; every file without `files`.
-    fn remove_files_with(&self, source: &str, name: &str, files: Option<&[String]>, rename: Rename<'_>) -> Result<(), Error> {
-        let result = self.take_files_out(source, name, files, rename);
+    /// [`FontStore::remove_files`], running `before` before each file moves out; every file
+    /// without `files`.
+    fn remove_files_with(&self, source: &str, name: &str, files: Option<&[String]>, before: BeforeMove<'_>) -> Result<(), Error> {
+        let result = self.take_files_out(source, name, files, before);
         self.rescan();
         result
     }
 
-    fn take_files_out(&self, source: &str, name: &str, files: Option<&[String]>, rename: Rename<'_>) -> Result<(), Error> {
+    /// Removes a family an app made when a link is in the place of its folder: the link goes, and
+    /// `manifest` no longer lists the family. The link is moved aside and looked at there before it
+    /// is deleted. Anything else goes back, or stays in [`SET_ASIDE`] when it can't.
+    fn take_link_out(&self, manifest: &Manifest, link: PathBuf, source: &str, name: &str, before: BeforeMove<'_>) -> Result<(), Error> {
+        let aside = self.dir.join(SET_ASIDE);
+        let stage = Stage::in_dir(&aside)?.keep_for_recovery();
+        let moved = stage.dir.join("removed");
+        let store = Folder::ByPath(self.dir.clone());
+        let result = TakenOut::take(&store, &[(link.clone(), moved.clone())], before).and_then(|taken| {
+            let gone = store.find(&moved).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if gone || own::is_link(&moved) {
+                return self.record_removal(manifest, taken, source, name, None);
+            }
+            taken.keep();
+            Err(match before(&moved, &link).and_then(|()| put_back(&moved, &link)) {
+                Ok(()) => io(format!("removing {name}"))(std::io::Error::other("its folder changed meanwhile")),
+                Err(e) => io(format!("removing {name}: its folder changed meanwhile, and what took its place is now at {}", moved.display()))(e),
+            })
+        });
+        if own::is_link(&moved) {
+            // On Windows a link to a folder is deleted as a folder is.
+            let _ = std::fs::remove_file(&moved).or_else(|_| std::fs::remove_dir(&moved));
+        }
+        // Neither goes while it holds anything.
+        let _ = std::fs::remove_dir(&stage.dir).and_then(|()| std::fs::remove_dir(&aside));
+        result
+    }
+
+    fn take_files_out(&self, source: &str, name: &str, files: Option<&[String]>, before: BeforeMove<'_>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut manifest = self.read_manifest();
         let pos = manifest.families.iter().position(|f| f.is(source, name));
@@ -766,10 +803,17 @@ impl FontStore {
         if linked && !last {
             return Err(io(format!("removing {name}"))(std::io::Error::other("a link is in the place of its folder")));
         }
+        if linked {
+            manifest.families.remove(pos);
+            return self.take_link_out(&manifest, folder, source, name, before);
+        }
+        // Files move through the folder held here, also when a link takes its place later.
+        let own = own::is_own_source(source);
+        let held = if own { Folder::hold(&folder).map_err(io(format!("removing {name}")))? } else { Folder::ByPath(folder.clone()) };
         let stage = Stage::new(&self.dir)?;
         let taking = |n: &OsStr| (folder.join(n), staged_out(&stage, n));
         let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
-        if own::is_own_source(source) && !linked {
+        if own {
             // Earlier builds of an app's styles go too, whose files have other names.
             let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
             for old in own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))? {
@@ -789,20 +833,11 @@ impl FontStore {
             manifest.families.remove(pos);
         }
         // A folder with a file's name isn't the store's.
-        moving.retain(|(from, _)| !from.is_dir());
-        // Only the link goes.
-        let link = stage.dir.join("removed");
-        if linked {
-            moving = vec![(folder.clone(), link.clone())];
-        }
-        let taken = TakenOut::take(&moving, rename)?;
-        // A folder put back in the link's place meanwhile returns there, with all it holds.
-        if link.is_dir() && !own::is_link(&link) {
-            return Err(io(format!("removing {name}"))(std::io::Error::other("its folder changed meanwhile")));
-        }
+        moving.retain(|(from, _)| !held.has_folder(from));
+        let taken = TakenOut::take(&held, &moving, before)?;
         self.record_removal(&manifest, taken, source, name, copies)?;
         if last {
-            let _ = std::fs::remove_dir(&folder);
+            held.remove_if_empty();
         }
         Ok(())
     }

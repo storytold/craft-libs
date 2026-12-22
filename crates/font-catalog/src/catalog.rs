@@ -1721,16 +1721,23 @@ impl Catalog {
         // files.
         walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
         let mut store_dirs = Vec::new();
+        let mut store_confined = false;
         for (root, source) in &roots {
             let first = walk.dirs.len();
-            walk.dir(root, *source, 0, Found { named: false, held: *source == Source::App && held_app_dirs.contains(root) });
+            let confined = walk.dir(root, *source, 0, Found { named: false, held: *source == Source::App && held_app_dirs.contains(root) });
             if *source == Source::Store {
                 store_dirs.extend(walk.dirs.iter().skip(first).cloned());
+                store_confined = confined;
             }
         }
-        // After the store's folders were stamped: writing the manifest later changes the store's folder.
-        let listed = font_store_dir(&self.env)
-            .and_then(|dir| store_manifest_files(&dir, walk.confinement.as_ref().filter(|confinement| confinement.holds_dir(&dir))));
+        #[cfg(test)]
+        crate::confined::walked();
+        // After the store's folders were stamped: writing the manifest later changes the store's folder. A store that was
+        // confined during the walk stays so here: its path can lead elsewhere since.
+        let listed = font_store_dir(&self.env).and_then(|dir| {
+            let confinement = walk.confinement.as_ref().filter(|confinement| store_confined || confinement.holds_dir(&dir));
+            store_manifest_files(&dir, confinement)
+        });
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
@@ -1754,8 +1761,6 @@ impl Catalog {
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
-        #[cfg(test)]
-        crate::confined::walked();
         for WalkedFile { path, key, source, first, confined } in walked {
             let confinement = walk.confinement.as_ref().filter(|_| confined);
             let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -1928,29 +1933,30 @@ impl Walk {
 
     /// Walks `dir` and its subfolders. With [`Found::named`] (a folder a lister or the font service named) every file
     /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
-    /// folders already listed is listed again to mark its files.
-    fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) {
+    /// folders already listed is listed again to mark its files. Tells whether `dir` is a confined folder or in one.
+    fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) -> bool {
         let named = found.named;
         let real = real_path(dir);
+        let confined = self.confined(&real);
         // A link out of the confined folders, or a confined folder that a link has replaced.
-        if !self.confined(&real) && (found.held || self.given(dir)) {
+        if !confined && (found.held || self.given(dir)) {
             // An app folder is stamped, so a change check sees it come back.
             if depth == 0 {
                 self.dirs.push((dir.to_path_buf(), modified(dir)));
             }
-            return;
+            return true;
         }
         let key = self.key_of(&real);
         let new = self.seen_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
         if !new && !newly_named {
-            return;
+            return confined;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
         if new {
             self.dirs.push((dir.to_path_buf(), modified(dir)));
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else { return confined };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
             // Listing a folder again to mark its files counts nothing more toward the limit.
@@ -1977,6 +1983,7 @@ impl Walk {
                 self.file(path, source, false, found);
             }
         }
+        confined
     }
 
     /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; [`Found::named`] is

@@ -197,8 +197,9 @@ fn entries(dir: &Path) -> Vec<String> {
     v
 }
 
-fn in_use(_: &Path, _: &Path) -> std::io::Result<()> {
-    Err(std::io::ErrorKind::PermissionDenied.into())
+/// Stops the files that go out of a family's folder; a new one goes in.
+fn in_use(_: &Path, to: &Path) -> std::io::Result<()> {
+    if to.extension().is_some_and(|e| e == "old") { Err(std::io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
 }
 
 fn refusal(result: Result<InstalledFamily, OwnInstallError>) -> OwnFontError {
@@ -423,19 +424,6 @@ fn a_link_in_the_place_of_the_familys_folder_is_not_followed() {
     assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
     assert_eq!(entries(&elsewhere), outside);
 
-    // A folder that takes the link's place during the removal goes back whole.
-    let swap = |from: &Path, to: &Path| {
-        std::fs::remove_file(&folder).unwrap();
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("Mine.ttf"), b"mine").unwrap();
-        std::fs::rename(from, to)
-    };
-    assert!(matches!(f.store.remove_files_with(SOURCE, "My Sans", None, &swap), Err(Error::Io { .. })));
-    assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
-    assert_eq!(entries(&folder), ["Mine.ttf"]);
-    std::fs::remove_dir_all(&folder).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
-
     // The removal takes the link, and the family can be installed again.
     f.store.remove_family(SOURCE, "My Sans").unwrap();
     assert!(!is_link(&folder));
@@ -443,6 +431,91 @@ fn a_link_in_the_place_of_the_familys_folder_is_not_followed() {
     let again = f.install(&[&newer]);
     f.assert_holds(&again, &[]);
     assert_eq!(entries(&elsewhere), outside);
+}
+
+/// Whatever takes the place of the link just before the removal moves it is someone else's.
+#[cfg(unix)]
+#[test]
+fn what_takes_a_links_place_during_a_removal_is_never_deleted() {
+    let f = Fixture::new();
+    let family = f.install(&[&font("My Sans", "Regular", 500)]);
+    let (folder, elsewhere) = (f.folder(&family), f.root.join("elsewhere"));
+    std::fs::rename(&folder, &elsewhere).unwrap();
+    let aside = f.store.dir.join(super::super::SET_ASIDE);
+    let write = |a_folder: bool, text: &str| {
+        let file = if a_folder { folder.join("Mine.ttf") } else { folder.clone() };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let read = |a_folder: bool, at: &Path| std::fs::read_to_string(if a_folder { at.join("Mine.ttf") } else { at.to_path_buf() }).unwrap();
+    for (a_folder, taken_again) in [(true, false), (false, false), (true, true), (false, true)] {
+        std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+        let swap = |from: &Path, _: &Path| {
+            if from == folder {
+                std::fs::remove_file(&folder).unwrap();
+                write(a_folder, "first");
+            } else if taken_again {
+                write(a_folder, "second");
+            }
+            Ok(())
+        };
+        let Err(Error::Io { what, .. }) = f.store.remove_files_with(SOURCE, "My Sans", None, &swap) else { panic!("not refused") };
+        assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
+        if taken_again {
+            // Neither replaces the other, and the error tells where the first is.
+            assert_eq!(read(a_folder, &folder), "second");
+            let kept = aside.join(&entries(&aside)[0]).join("removed");
+            assert_eq!(read(a_folder, &kept), "first");
+            assert!(what.contains(kept.to_str().unwrap()), "{what}");
+            std::fs::remove_dir_all(&aside).unwrap();
+        } else {
+            assert_eq!(read(a_folder, &folder), "first");
+            assert!(!aside.exists());
+        }
+        let _ = std::fs::remove_file(&folder).or_else(|_| std::fs::remove_dir_all(&folder));
+    }
+}
+
+/// The folder was checked, and a link to a folder with files of the same names is in its place when the files move.
+#[cfg(unix)]
+#[test]
+fn a_link_that_takes_the_folders_place_meanwhile_is_not_followed() {
+    let f = Fixture::new();
+    let (regular, bold) = (font("My Sans", "Regular", 500), font("My Sans", "Bold", 500));
+    let family = f.install(&[&regular, &bold]);
+    let (folder, elsewhere, moved) = (f.folder(&family), f.root.join("elsewhere"), f.root.join("moved"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    for name in names(&family) {
+        std::fs::write(elsewhere.join(name), b"mine").unwrap();
+    }
+    let assert_untouched = || {
+        assert_eq!(entries(&elsewhere), names(&family));
+        assert!(names(&family).iter().all(|n| std::fs::read(elsewhere.join(n)).unwrap() == b"mine"));
+    };
+    let swap = |_: &Path, _: &Path| {
+        if !is_link(&folder) {
+            std::fs::rename(&folder, &moved).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+        }
+        Ok(())
+    };
+
+    // An install that repairs a file, and one that adds a build.
+    std::fs::write(folder.join(&family.files[0].name), b"damaged").unwrap();
+    let newer = font("My Sans", "Regular", 600);
+    for build in [vec![&regular[..], &bold[..]], vec![&newer[..]]] {
+        assert_eq!(refusal(f.store.install_own_with(APP, &build, &swap)), OwnFontError::InTheWay(folder.clone()));
+        assert_untouched();
+        assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&family));
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::rename(&moved, &folder).unwrap();
+        assert_eq!(entries(&folder), names(&family), "the folder has the files it had");
+    }
+
+    // A removal takes the store's own files.
+    f.store.remove_files_with(SOURCE, "My Sans", None, &swap).unwrap();
+    assert_untouched();
+    assert!(is_link(&folder) && entries(&moved).is_empty());
 }
 
 #[test]
@@ -469,8 +542,8 @@ fn a_removal_that_cant_move_every_file_keeps_the_family_whole() {
     // The last listed file, or one an earlier build left.
     for name in [family.files[1].name.as_str(), old_name] {
         let held = f.folder(&family).join(name);
-        let rename = |from: &Path, to: &Path| if from == held { in_use(from, to) } else { std::fs::rename(from, to) };
-        assert!(matches!(f.store.remove_files_with(SOURCE, "My Sans", None, &rename), Err(Error::Io { .. })), "{name}");
+        let before = |from: &Path, to: &Path| if from == held { in_use(from, to) } else { Ok(()) };
+        assert!(matches!(f.store.remove_files_with(SOURCE, "My Sans", None, &before), Err(Error::Io { .. })), "{name}");
         f.assert_holds(&family, &[old_name]);
         assert!(copies.iter().all(|p| p.is_file()));
     }

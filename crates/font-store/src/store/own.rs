@@ -17,9 +17,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use super::folder::{BeforeMove, Folder, go_on};
 use super::os_fonts::file_id;
-use super::transaction::{Rename, staged_out};
-use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, sha256_hex};
+use super::transaction::staged_out;
+use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, io, sha256_hex};
 use crate::index::MAX_FILE_BYTES;
 use crate::preflight::{FontBinaryFormat, FontPreflightError, inspect_font};
 use crate::source::{check_str, hashed_slug};
@@ -283,11 +284,11 @@ impl FontStore {
     /// build, the earlier copies stay, and [`FontStore::pending_files`] lists the new files. The
     /// first gives [`OwnInstallError::Copies`]. This call blocks, so call it off the UI thread.
     pub fn install_own_family(&self, app: &str, files: &[&[u8]]) -> Result<InstalledFamily, OwnInstallError> {
-        self.install_own_with(app, files, &|from, to| std::fs::rename(from, to))
+        self.install_own_with(app, files, &go_on)
     }
 
-    /// [`FontStore::install_own_family`], taking the old build's files out with `rename`.
-    fn install_own_with(&self, app: &str, files: &[&[u8]], rename: Rename<'_>) -> Result<InstalledFamily, OwnInstallError> {
+    /// [`FontStore::install_own_family`], running `before_move` before each file moves in or out.
+    fn install_own_with(&self, app: &str, files: &[&[u8]], before_move: BeforeMove<'_>) -> Result<InstalledFamily, OwnInstallError> {
         let source = own_source(app)?;
         let (family, files) = read_family(files)?;
         // One level, so that macOS copies stay side by side (`OsFontLayout::Flat`).
@@ -301,9 +302,11 @@ impl FontStore {
                 return Err(OwnFontError::NameInUse { family: other.family.clone(), installed_from: other.source.clone() }.into());
             }
             // The fonts stay in the store: none is written, replaced or deleted through a link.
-            if is_link(&folder) {
-                return Err(OwnFontError::InTheWay(folder).into());
-            }
+            // Files move through the folder held here, also when a link takes its place later.
+            let mut held = match Folder::hold(&folder) {
+                Err(_) if is_link(&folder) => return Err(OwnFontError::InTheWay(folder).into()),
+                held => held.map_err(io("opening the family folder"))?,
+            };
             let before = manifest.families.iter().position(|f| f.is(&source, &family)).map(|pos| manifest.families.remove(pos));
             let entry = InstalledFamily {
                 family: family.clone(),
@@ -334,12 +337,16 @@ impl FontStore {
                 }
                 manifest.families.push(entry.clone());
                 manifest.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
-                let commit = Commit::apply(&folder, &stage.dir, &staged)?;
+                let commit = Commit::apply(held, &stage.dir, &staged, before_move)?;
+                if !commit.in_place() {
+                    commit.undo();
+                    return Err(OwnFontError::InTheWay(folder).into());
+                }
                 if let Err(e) = self.write_manifest(&manifest) {
                     commit.undo();
                     return Err(e.into());
                 }
-                commit.keep();
+                held = commit.keep();
             }
             // The new build is in: an old file that can't be moved stays for the next call.
             let old = old_files(&folder, &entry.files, &before.map(|b| b.files).unwrap_or_default()).unwrap_or_default();
@@ -347,7 +354,8 @@ impl FontStore {
                 && let Ok(stage) = Stage::new(&self.dir)
             {
                 for OldFile { name, .. } in old.iter().filter(|f| f.checked.is_ok()) {
-                    let _ = rename(&folder.join(name), &staged_out(&stage, name));
+                    let (from, to) = (folder.join(name), staged_out(&stage, name));
+                    let _ = before_move(&from, &to).and_then(|()| held.move_out(&from, &to));
                 }
             }
             entry

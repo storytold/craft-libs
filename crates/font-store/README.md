@@ -162,6 +162,8 @@ store.remove_family(&own_source("my-app")?, &family.family)?;
 - a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
 - a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
 
+The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back, or leaves it under `.set-aside/` and names the path in the error.
+
 The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
 
 A crash between the steps, or a file that another program keeps Windows from moving, leaves a file the manifest doesn't list. The next `install_own_family` of the family (with the same build too), the removal of the family, or the removal of a newer build of that style, deletes it. Only files the app's last build listed, and files whose name holds the start of their own sha256, are deleted; any other file in the folder stays. Removing the family fails, and keeps it whole with its copies in the OS user font folder, while one of these files can't be moved or read.
@@ -202,6 +204,7 @@ previews/            preview subsets (WOFF2) the preview pool caches, at most 50
 language-packs/      installed Language packs, one folder per locale
 language-packs.json  which Language packs are installed
 .staging/            downloads being installed
+.set-aside/          what a removal moved out of an app family's place and couldn't put back
 .lock                held while the store changes
 ```
 
