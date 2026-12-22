@@ -125,6 +125,10 @@ pub fn canonical_language(tag: &str) -> Result<String, NameError> {
 /// names, with full Unicode records for names containing supplementary characters.
 /// English translations may be supplied in the default list; conflicting records return an error.
 pub fn write_name_table(defaults: &[DefaultName], localized: &[LocalizedName]) -> Result<Vec<u8>, NameError> {
+    let mut names = BTreeSet::new();
+    if defaults.iter().any(|row| !names.insert(row.name_id)) {
+        return Err(NameError::DuplicateName);
+    }
     write_records(defaults.iter().map(|row| (DefaultNameEncoding::for_windows(&row.text), row.name_id, row.text.as_str())), localized)
 }
 
@@ -323,6 +327,8 @@ mod tests {
 
     #[test]
     fn alias_collision_does_not_depend_on_encoding() {
+        let defaults = [DefaultName { name_id: 1, text: "A".into() }, DefaultName { name_id: 1, text: "B𐐨".into() }];
+        assert_eq!(write_name_table(&defaults, &[]), Err(NameError::DuplicateName));
         let other = LocalizedName { language: "ff-Latn-NG".into(), field: NameField::Family, text: "B𐐨".into() };
         assert_eq!(write_name_table(&english(), &[translation("ff-NG"), other]), Err(NameError::DuplicateName));
         let other = LocalizedName { language: "en-US".into(), field: NameField::Family, text: "B𐐨".into() };
