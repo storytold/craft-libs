@@ -272,7 +272,7 @@ pub fn remove(stops: &GradientStops, row: StopRow, i: usize, rules: &StopRules) 
         StopRow::Color => drop(out.color.remove(i)),
         StopRow::Opacity => drop(out.opacity.remove(i)),
     }
-    Some((out, i.min(len - 2)))
+    Some((out, i.min(len.saturating_sub(2))))
 }
 
 /// A copy of stop `i` of `row` at `location` (an Alt-drag), with its colour or opacity, midpoint

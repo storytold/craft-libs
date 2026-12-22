@@ -63,6 +63,8 @@ pub(super) struct Report {
     pub events: Vec<EditEvent<GradientStops>>,
     /// The selection the fields moved.
     pub select: Option<Option<StopRef>>,
+    /// The Delete button removed the row's last stop: the bar takes the focus.
+    pub emptied: bool,
     /// The colour stop whose colour the host is asked to edit, and the rect of what asked.
     pub color_requested: Option<(usize, Rect)>,
     pub screen_pick: Option<ScreenPickGesture>,
@@ -353,7 +355,8 @@ impl Row<'_, '_> {
             StopFields::Transparency => clicked(&Button::new(label(self.words.remove_stop.as_str())).enabled(enabled).show(ui)),
         };
         if pressed && let Some((out, j)) = stops::remove(now, row, i, self.rules) {
-            report.select = Some(Some(StopRef::stop(row, j)));
+            report.emptied = out.len(row) == 0;
+            report.select = Some((!report.emptied).then(|| StopRef::stop(row, j)));
             report.events.push(set_event(now, out, self.words.delete.as_str()));
         }
     }

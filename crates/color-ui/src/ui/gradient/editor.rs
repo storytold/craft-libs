@@ -97,7 +97,8 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// opacity or colour stop nearest the selected location; Left and Right move the selected stop or midpoint by 1 %,
 /// 10 % with Shift; Delete and Backspace remove the selected stop and select the one that takes its index; Insert and
 /// Cmd/Ctrl+Enter add a stop halfway in the selected row and select it; Enter and Space on a colour stop ask for its
-/// colour, on an opacity stop or a midpoint they ask for its fields.
+/// colour, on an opacity stop or a midpoint they ask for its fields. While the colour row is empty (`StopRules::min` of
+/// 0) the bar itself takes the focus and Insert adds a colour stop; under `Split`, Down reaches it from an opacity stop.
 ///
 /// Fields (on by default): the selected marker's fields under the bar. A colour stop has a "Color" well (a click asks
 /// for the colour, or opens the colour popover with `color_popover`) and, under `Combined`, an "Opacity"; an opacity
@@ -345,6 +346,10 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 (space, model) = (report.space, report.model);
                 if let Some(select) = report.select {
                     now_selected = select;
+                }
+                if report.emptied {
+                    let ramp = craft_ui::runtime::focus::FocusTarget::Part(edit.response.id, bar::RAMP.into());
+                    craft_ui::runtime::focus::request(ui.ctx(), ramp);
                 }
                 for event in report.events {
                     stops.reborrow().write(cx, &event);

@@ -504,3 +504,45 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
 }
+
+/// With no minimum, emptying the colour row by key, by tear-off or with the Delete button leaves a bar that takes the
+/// focus, and Insert adds a stop.
+#[trial]
+fn insert_adds_a_stop_to_an_emptied_colour_row() {
+    const ABOVE: f32 = 500.0;
+    let one = || GradientStops::new(vec![ColorStop::new(0.5, RED)]);
+    let rules = || StopRules::new(StopRows::Combined).stops(0, 8);
+    let refill = |rig: &mut Rig, way: &str| {
+        rig.fixture.idle(2);
+        assert!(rig.stops.borrow().color.is_empty(), "{way} empties the row");
+        rig.fixture.key(Key::Insert, Modifiers::NONE).idle(2);
+        assert_eq!(rig.stops.borrow().color.len(), 1, "Insert adds a stop after {way}");
+        rig.fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+        assert!(rig.stops.borrow().color.is_empty(), "the added stop has the focus after {way}");
+    };
+
+    let mut by_key = rig(one(), rules(), false);
+    let marker = by_key.marker("Color stop 1 of 1");
+    by_key.fixture.click(&marker).key(Key::Delete, Modifiers::NONE);
+    refill(&mut by_key, "the Delete key");
+
+    let mut torn = rig_below(one(), rules(), false, ABOVE);
+    let from = torn.marker("Color stop 1 of 1").center();
+    let by = vec2(0.0, torn.marker("Gradient").rect.height() * 4.0);
+    torn.fixture.drag_at(from, by);
+    refill(&mut torn, "a tear-off");
+
+    let mut by_button = rig(one(), rules(), true);
+    let delete = by_button.marker("Delete stop");
+    by_button.fixture.click(&delete);
+    refill(&mut by_button, "the Delete button");
+
+    // In a split bar the arrows leave the empty colour row for the opacity stops and come back to it.
+    let mut split = rig(one(), StopRules::new(StopRows::Split).stops(0, 8), false);
+    let marker = split.marker("Color stop 1 of 1");
+    split.fixture.click(&marker).key(Key::Delete, Modifiers::NONE).idle(2);
+    split.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(2);
+    assert_eq!(split.seen.borrow().selected, Some(StopRef::Opacity(0)), "Up selects an opacity stop");
+    split.fixture.key(Key::ArrowDown, Modifiers::NONE);
+    refill(&mut split, "Down from the opacity row");
+}
