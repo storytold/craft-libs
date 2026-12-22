@@ -1221,6 +1221,28 @@ fn native_x11_formats_and_grab_recovery() {
     native_concurrent_publication();
     native_late_answer_keeps_the_selection();
     native_owner_answers_timestamp_and_multiple();
+    native_marked_read_uses_one_owner_offer();
+}
+
+/// The marked read needs the marker in the same MULTIPLE response as the data.
+fn native_marked_read_uses_one_owner_offer() {
+    use crate::clipboard::{CRAFT_OBJECTS, ClipboardError, PNG};
+
+    let read = |limit| super::x11::read_marked(PNG, CRAFT_OBJECTS.mime, limit, Instant::now() + Duration::from_secs(2));
+    let offer = |data: Vec<u8>, marked| {
+        let mut formats = vec![(PNG, data)];
+        if marked {
+            formats.push((CRAFT_OBJECTS.mime, b"marker".to_vec()));
+        }
+        super::x11_write::NativeOffer::publish(formats).unwrap();
+    };
+    offer(b"marked".to_vec(), true);
+    assert_eq!(read(1024), Ok(Some(b"marked".to_vec())));
+    assert_eq!(read(4), Err(ClipboardError::TooLarge { limit: 4 }));
+    offer(b"new unmarked".to_vec(), false);
+    assert_eq!(read(1024), Ok(None), "a prior owner's marker does not apply to the replacement");
+    offer(vec![42; 256 * 1024], true);
+    assert_eq!(read(512 * 1024), Ok(None), "incremental data uses the ordinary fallback");
 }
 
 /// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between

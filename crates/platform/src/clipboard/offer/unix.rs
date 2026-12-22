@@ -511,9 +511,11 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
-/// Reads both types from the native data device when it is the established Wayland backend. Returns no marked flavor
-/// for X11, data-control, and an unprobed Wayland backend so the caller can fall back to an ordinary read.
+/// Reads a payload and its marker from the same native data-device offer. Returns no marked flavor
+/// for data-control or an unprobed Wayland backend. X11 uses one MULTIPLE request.
 pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = state;
     #[cfg(target_os = "linux")]
     if (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none())
         && let Some(wl) = state.wayland_clipboard()
@@ -523,8 +525,10 @@ pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u6
         state.end_read();
         return read.map_err(|error| wayland_read_error(error, limit));
     }
-    let _ = (state, mime, marker, limit);
-    Ok(None)
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(None);
+    }
+    x11::read_marked(mime, marker, limit, Instant::now() + x11::ANSWER_WAIT)
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
@@ -1753,6 +1757,47 @@ mod x11 {
             let _ = self.conn.destroy_window(self.window);
             let _ = self.conn.flush();
         }
+    }
+
+    /// Ask one owner for its offered targets and these bytes in a single conversion.
+    /// Use a fresh requestor so an incomplete answer cannot affect any fallback read.
+    pub(super) fn read_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let Some(mut reader) = Reader::new(end) else { return Ok(None) };
+        let intern = |name: &[u8]| atom(&reader.conn, name);
+        let (Some(multiple), Some(pair), Some(targets), Some(marker), Some(target), Some(list_property), Some(data_property)) = (
+            intern(b"MULTIPLE"),
+            intern(b"ATOM_PAIR"),
+            intern(b"TARGETS"),
+            intern(marker.as_bytes()),
+            intern(mime.as_bytes()),
+            intern(b"CRAFT_CLIPBOARD_MARKED_TARGETS"),
+            intern(b"CRAFT_CLIPBOARD_MARKED_PAYLOAD"),
+        ) else {
+            return Ok(None);
+        };
+        let expected = [targets, list_property, target, data_property];
+        if reader.conn.change_property32(PropMode::REPLACE, reader.window, reader.property, pair, &expected).is_err() {
+            return Ok(None);
+        }
+        let Some(reply) = reader.convert(multiple, size_of_val(&expected)) else { return Ok(None) };
+        if reply.type_ != pair || reply.bytes_after != 0 || !reply.value32().is_some_and(|pairs| pairs.eq(expected)) {
+            return Ok(None);
+        }
+        let get = |property, units| reader.conn.get_property(false, reader.window, property, AtomEnum::ANY, 0, units).ok()?.reply().ok();
+        let Some(list) = get(list_property, MAX_TARGETS) else { return Ok(None) };
+        if list.type_ != u32::from(AtomEnum::ATOM) || !list.value32().is_some_and(|mut types| types.any(|kind| kind == marker)) {
+            return Ok(None);
+        }
+        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+        let Some(data) = get(data_property, u32::try_from(cap / 4 + 1).unwrap_or(u32::MAX)) else { return Ok(None) };
+        // Incremental transfers use a different property type. Leave them to ordinary reads.
+        if Instant::now() >= end || data.type_ != target || data.format != 8 {
+            return Ok(None);
+        }
+        if !super::complete(data.value.len(), usize::try_from(data.bytes_after).unwrap_or(usize::MAX), cap) {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        Ok(Some(data.value))
     }
 
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
