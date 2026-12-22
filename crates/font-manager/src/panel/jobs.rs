@@ -107,8 +107,8 @@ pub enum Request {
     /// Copies the store families whose choice is the OS user font folder and that aren't all there yet: those
     /// installed before installs copied, or whose copy failed.
     ShareAtStart,
-    /// Removes other sources' families of the same name, then runs the install (a [`Request::Install`] or
-    /// [`Request::InstallFile`]), as one job: a failure of either ends it with that error.
+    /// Runs the install (a [`Request::Install`] or [`Request::InstallFile`]), then removes other sources' families of
+    /// the same name, as one job: a failure of either ends it with that error. A download that fails removes nothing.
     Replace(Vec<RemoveRequest>, Box<Request>),
 }
 
@@ -204,14 +204,19 @@ impl Jobs {
                 Request::Replace(removals, install) => (removals, *install),
                 request => (Vec::new(), request),
             };
-            let removed = removals.iter().try_for_each(|r| installer.remove(r));
-            let result = removed.and_then(|()| match request {
-                Request::Install(index, i, share) => {
-                    family(&index, i).and_then(|f| installer.install(&index, &f, &mut progress).and_then(|()| copy(&f.family, share)))
-                }
-                Request::InstallFile(index, i, path) => {
-                    family(&index, i).and_then(|f| installer.install_file(&index, &f, &path, &mut progress).and_then(|()| copy(&f.family, None)))
-                }
+            // Once the new family is there: the families it replaces are apart from it in the store until then. One that
+            // went meanwhile is left out, since a store may find a removal's family by name, which is now the new one's.
+            let replace = || {
+                let installed = installer.installed_families();
+                let there = |r: &&RemoveRequest| installed.iter().any(|f| r.files.iter().any(|path| path.starts_with(&f.dir)));
+                removals.iter().filter(there).try_for_each(|r| installer.remove(r))
+            };
+            let result = match request {
+                Request::Install(index, i, share) => family(&index, i)
+                    .and_then(|f| installer.install(&index, &f, &mut progress).and_then(|()| replace()).and_then(|()| copy(&f.family, share))),
+                Request::InstallFile(index, i, path) => family(&index, i).and_then(|f| {
+                    installer.install_file(&index, &f, &path, &mut progress).and_then(|()| replace()).and_then(|()| copy(&f.family, None))
+                }),
                 Request::Remove(r) => installer.remove(&r).map(|()| Finished::Removed),
                 Request::Preview(index, i) => family(&index, i).and_then(|f| installer.download(&index, &f, &mut progress)).map(Finished::Previewed),
                 Request::AvailableToAll(name, files, on) => installer.set_available_to_all_choice(&name, &files, on).and_then(|()| {
@@ -220,7 +225,7 @@ impl Jobs {
                 }),
                 Request::ShareAtStart => share_at_start(installer.as_ref()).map(Finished::SharedAtStart),
                 Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
-            });
+            };
             if !removals.is_empty() || matches!(result, Ok(Finished::Installed(_) | Finished::Removed)) {
                 catalog.rescan();
             }

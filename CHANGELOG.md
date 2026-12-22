@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: Replace keeps the installed family until the new one is there
+
+- Replacing a font family with another collection's family of the same name downloads and installs the new one first, then
+  removes the old one. A download that fails leaves the old family installed; it used to leave neither.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

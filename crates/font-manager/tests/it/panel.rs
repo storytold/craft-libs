@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::Index;
-use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _};
+use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _, RemoveRequest};
 use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
@@ -948,11 +948,47 @@ fn a_same_name_install_asks_and_replace_leaves_one() {
 
     rig.click("Install");
     rig.click("Replace");
-    assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert_eq!(rig.store.calls()[before..], [Call::Install("Hack".into()), Call::Remove("Hack".into()), Call::MakeAvailable("Hack".into())]);
     let families = rig.store.installed_families();
     assert_eq!(families.len(), 1, "one Hack is installed: {families:?}");
     assert_eq!(families[0].source, CRAFT_SOURCE);
     assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (1, google), "Google Fonts' Hack is gone");
+}
+
+/// Replace whose download fails keeps the family that is installed.
+#[trial]
+fn a_replace_that_fails_to_download_keeps_the_installed_family() {
+    let mut rig = two_source_rig("same-name-replace-offline");
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    let google = rig.installed_of("google/fonts");
+    rig.only(CRAFT_SOURCE);
+
+    rig.store.fail_next("the network is down");
+    rig.click("Install");
+    rig.click("Replace");
+    assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (0, google), "Google Fonts' Hack is still installed");
+    let families = rig.store.installed_families();
+    assert!(families.len() == 1 && families[0].source == "google/fonts", "{families:?}");
+}
+
+/// Replace installs the family also when the one it would replace went while the question was open.
+#[trial]
+fn a_replace_of_a_family_that_is_gone_keeps_the_new_one() {
+    let mut rig = two_source_rig("same-name-replace-gone");
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    let old = rig.store.installed_families().remove(0);
+    let removal = RemoveRequest::new(old.family, vec![old.dir], true);
+    rig.store.remove(&removal).unwrap();
+    rig.click("Replace");
+    let families = rig.store.installed_families();
+    assert!(families.len() == 1 && families[0].source == CRAFT_SOURCE, "{families:?}");
+    assert_eq!(rig.store.calls().iter().filter(|call| matches!(call, Call::Remove(_))).count(), 1, "the job removes nothing");
 }
 
 /// A family that shares a name with a font outside the font store is refused with the reason, and nothing is installed.

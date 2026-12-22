@@ -214,7 +214,7 @@ pub(crate) enum Pending {
     /// One file of a family, by its path in the index.
     InstallFile(usize, String),
     Preview(usize),
-    /// An install, after removing other sources' families of the same name.
+    /// An install that then removes other sources' families of the same name.
     Replace(Box<Pending>, Vec<RemoveRequest>),
 }
 
@@ -927,8 +927,8 @@ impl FontsPanel {
         }
     }
 
-    /// Answers the question about a family of the same name: with `replace`, removes the other sources' families and
-    /// installs, as one job (after the download consent, when downloads are off); otherwise installs nothing.
+    /// Answers the question about a family of the same name: with `replace`, installs and then removes the other
+    /// sources' families, as one job (after the download consent, when downloads are off); otherwise installs nothing.
     pub(crate) fn answer_same_name(&mut self, host: Option<&Arc<Host>>, replace: bool) {
         if !matches!(self.same_name, Some(SameName::Replace { .. })) {
             return;
