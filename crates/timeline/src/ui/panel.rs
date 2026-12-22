@@ -97,7 +97,8 @@ pub enum TimelineEdit {
         switch: TrackSwitch,
         /// The switch's new state.
         value: bool,
-        /// Alt was held: apply to every other track too.
+        /// Alt was held: apply to every other track of this kind too. Those are all in the pane of the pressed track,
+        /// whose tracks a cancelled press puts back.
         exclusive: bool,
         /// Shift was held: every track of this kind takes `value`.
         every: bool,
