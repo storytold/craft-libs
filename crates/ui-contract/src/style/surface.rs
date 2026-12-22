@@ -14,9 +14,36 @@ pub enum BandFill {
     Surface(SurfaceKind),
     /// A tone's tinted fill (`Tone::soft_fill`).
     Tone(Tone),
+    /// Midway between the window's background and the page surface: a property sheet's section bands, darker than the
+    /// panel they cross. It reaches over the regular padding on the container's two sides, between two hairlines, so
+    /// the container belongs in a body with that padding.
+    Deep,
     /// No paint: the band only lays the header across the container's top edge, on the container's own surface (a
     /// dialog's flat title, whose close square sits in the corner).
     Clear,
+}
+
+/// How far a [`BandFill::Deep`] band reaches past its header at each side, in points: the panel's regular padding by
+/// default. An app sets it (`with_env`) for rows it sets in further than that, so their bands still meet the panel's edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+pub struct BandReach(Option<f32>);
+
+impl BandReach {
+    /// A reach of `points`; a negative or non-finite one is none.
+    pub fn points(points: f32) -> Self {
+        BandReach(Some(if points.is_finite() { points.max(0.0) } else { 0.0 }))
+    }
+
+    /// The reach in points, under `tokens`.
+    pub(crate) fn of(self, tokens: &UiTokens) -> f32 {
+        self.0.unwrap_or(tokens.space.pad.regular)
+    }
+}
+
+impl crate::runtime::env::EnvValue for BandReach {
+    fn root() -> Self {
+        BandReach::default()
+    }
 }
 
 /// A surface's edge, resolved from the theme's edge style.
@@ -132,6 +159,7 @@ pub(crate) fn band_color(tokens: &UiTokens, fill: BandFill) -> Option<Color32> {
     match fill {
         BandFill::Surface(kind) => Some(surface_style(tokens, kind).fill),
         BandFill::Tone(tone) => Some(color(tone.soft_fill(tokens))),
+        BandFill::Deep => Some(craft_theme::Mix::mix(color(tokens.color.surface.background), color(tokens.color.surface.page), 0.5)),
         BandFill::Clear => None,
     }
 }

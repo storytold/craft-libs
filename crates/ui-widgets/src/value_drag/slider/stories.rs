@@ -242,3 +242,17 @@ fn slider_fallback_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .show(ui)
         .into()
 }
+
+/// The sliders of an app that sets `KnobLook::Ring` at its root: a hollow knob on a fine track, its fill faded while
+/// disabled.
+#[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Ring knob")]
+fn slider_ring_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let look = |overrides: &mut crate::runtime::env::Overrides| {
+        overrides.values.set(super::KnobLook::Ring).set(crate::style::TrackFill::Accent);
+    };
+    crate::runtime::env::with_env(ui, look, |ui| {
+        let shown = Slider::new(data.bind("value", 40.0), RANGE).label("Opacity").show(ui);
+        Slider::new(data.bind("disabled", 40.0), RANGE).label("Flow").enabled(false).show(ui);
+        shown.into()
+    })
+}

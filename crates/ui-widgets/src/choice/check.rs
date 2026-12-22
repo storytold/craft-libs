@@ -21,6 +21,8 @@ pub struct CheckboxStyle {
     /// The check mark and the dash.
     mark: Stateful<StyleColor>,
     side: f32,
+    /// The width the box takes, and the room after it before its label.
+    slot: [f32; 2],
 }
 
 /// The side of a quiet check box, against the icon side.
@@ -64,20 +66,22 @@ impl Component for Checkbox<'_> {
                 well: super::quiet_indicator(cx, egui::CornerRadius::same(QUIET_RADIUS)),
                 mark: super::quiet_mark(cx),
                 side: control.icon * QUIET_SIDE,
+                slot: [control.icon, 0.0],
             };
         }
         CheckboxStyle {
             // In a ribbon, the look's row height (`RibbonLook::row`), so check boxes stand at its buttons' pitch.
             metrics: Metrics::new().min_size(Vec2::new(0.0, crate::buttons::row_height(cx, control.height))),
             focus: cx.focus_look(),
-            well: super::indicator(cx, cx.surface(SurfaceKind::Well).radius),
+            well: super::indicator(cx, cx.env::<super::ChoiceLook>().corners().unwrap_or_else(|| cx.surface(SurfaceKind::Well).radius)),
             mark: super::mark(cx),
-            side: control.icon,
+            side: cx.env::<super::ChoiceLook>().side(cx, control.icon),
+            slot: cx.env::<super::ChoiceLook>().slot(cx, control.icon),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.icon())
+        Vec2::new(cx.style.slot.iter().sum(), cx.icon())
     }
 
     fn sense(&self) -> Sense {
@@ -100,7 +104,9 @@ impl Component for Checkbox<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let square = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.side));
+        // The room after the box is at its end, beside the label
+        let toward_start = if cx.env.direction().is_rtl() { cx.style.slot[1] } else { -cx.style.slot[1] } / 2.0;
+        let square = Rect::from_center_size(cx.rect.center() + Vec2::new(toward_start, 0.0), Vec2::splat(cx.style.side));
         let draw = ui.draw();
         draw.surface_look(square, &cx.style.well, cx.state());
         if cx.mixed {

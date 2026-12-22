@@ -17,4 +17,5 @@ pub(crate) mod panel_strip;
 pub(crate) mod reorderable;
 pub(crate) mod rhythm;
 pub(crate) mod section_key;
+pub(crate) mod sheet;
 pub(crate) mod stack;

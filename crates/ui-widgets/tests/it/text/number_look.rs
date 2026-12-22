@@ -89,16 +89,22 @@ fn boxed(fixture: &Fixture, rect: Rect) -> bool {
     fixture.shape_bounds().iter().any(|shape| shape.expand(1.0).contains_rect(rect) && rect.expand(1.0).contains_rect(*shape))
 }
 
-/// The plain look paints the value at the field's end with no box at rest; focus, an edit, shows the box.
+/// The plain looks paint the value at the field's end with no box at rest; focus, an edit, shows the box.
 #[trial]
 fn a_plain_field_shows_its_value_at_its_end_and_its_box_only_in_an_edit() {
+    for look in [NumberLook::Plain, NumberLook::PlainFlush, NumberLook::PlainStrong] {
+        plain_until_edited(look);
+    }
+}
+
+fn plain_until_edited(look: NumberLook) {
     let field = Rc::new(Cell::new((Id::NULL, Rect::NOTHING)));
     let f = field.clone();
     let mut fixture = Fixture::new(move |ui| {
         let out = NumberField::new("Scale", Bind::bound(&mut Some(0.5))).range(0.0..=1.0).id_salt("scale").show(ui);
         f.set((out.response.id, out.response.rect));
     });
-    fixture.root_value(NumberLook::Plain);
+    fixture.root_value(look);
     fixture.settle();
     let (_, rect) = field.get();
     let run = fixture.texts().iter().find(|run| run.text.starts_with("0")).map(|run| run.rect).unwrap_or(Rect::NOTHING);

@@ -42,6 +42,30 @@ pub fn extreme_ink(bgs: impl IntoIterator<Item = Rgba>) -> Rgba {
     if white >= black { Rgba::WHITE } else { Rgba::BLACK }
 }
 
+/// `ink` brought toward `ground` until its contrast there is [`DIM_INK_ROOM`] times the text minimum of `contrast`, for
+/// marks that say less than the text beside them. An `ink` already that close to `ground` stays as it is.
+pub fn dim_ink(ink: Rgba, ground: Rgba, contrast: Contrast) -> Rgba {
+    let least = text_contrast_min(contrast) * DIM_INK_ROOM;
+    let at = |share: f64| super::derive::mix(ink, ground, share);
+    if contrast_ratio(ink, ground) <= least {
+        return ink;
+    }
+    // Invariant: `near` keeps the contrast, `far` does not
+    let (mut near, mut far) = (0.0, 1.0);
+    for _ in 0..12 {
+        let mid = 0.5 * (near + far);
+        if contrast_ratio(at(mid), ground) >= least {
+            near = mid;
+        } else {
+            far = mid;
+        }
+    }
+    at(near)
+}
+
+/// How far over the text minimum [`dim_ink`] stays.
+const DIM_INK_ROOM: f64 = 1.21;
+
 /// Returns `fg` unchanged if it already has at least `min` contrast on `bg`. Otherwise moves its
 /// OKLCH lightness away from `bg`, keeping hue and chroma (re-gamut-mapped), and returns the
 /// closest colour that passes. If neither direction can reach `min`, returns the extreme

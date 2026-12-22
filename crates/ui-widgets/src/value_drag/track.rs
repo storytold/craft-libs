@@ -4,7 +4,7 @@
 use crate::contract::{PaintUi, Show};
 use crate::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, TextLook, TrackLook, TypeRole, UiTokens};
+use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, TextLook, TrackFill, TrackLook, TypeRole, UiTokens};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{Axis, Flow, PartKey, PartRef, PressPhase, PressState, ValueDrag, Wheel, wheel_step};
@@ -67,6 +67,37 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
     };
     let disabled = knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(edge).egui());
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
+}
+
+/// A hollow slider knob ([`KnobLook::Ring`](super::KnobLook)): the panel's fill in an outline of the normal ink, `lit`
+/// under the pointer and the disabled ink while disabled.
+pub(crate) fn ring(cx: &StyleCx<'_>, lit: Rgba) -> Stateful<SurfaceStyle> {
+    let colors = &cx.tokens.color;
+    let face = |edge: Rgba| SurfaceStyle {
+        fill: cx.color(colors.surface.panel).egui(),
+        radius: UiTokens::corner(cx.tokens.shape.radius.pill),
+        edge: SurfaceEdge::Border(Stroke::new(cx.tokens.stroke.medium, cx.color(edge).egui())),
+        shadow: None,
+    };
+    let (rest, lit, disabled) = (face(colors.text.normal), face(lit), face(colors.text.disabled));
+    Stateful::new(rest).off(States::new(rest, lit, lit, disabled))
+}
+
+/// The track under a hollow knob: a hairline finer than the standard groove. Disabled, the groove fades halfway into the
+/// panel and an accent fill halfway into that groove, so it keeps its hue rather than turning grey.
+pub(crate) fn fine(cx: &StyleCx<'_>) -> TrackLook {
+    let halfway = |from: StyleColor, to: StyleColor| cx.color(Rgba::from(craft_theme::Mix::mix(from.egui(), to.egui(), 0.5)));
+    let fading = |rest: StyleColor, off: StyleColor| Stateful::new(rest).off(States::new(rest, rest, rest, off));
+    let mut look = cx.track();
+    look.thickness = (look.thickness - cx.tokens.stroke.thin).max(cx.tokens.stroke.thin);
+    let groove = look.unfilled.off.rest;
+    let faded = halfway(groove, cx.color(cx.tokens.color.surface.panel));
+    look.unfilled = fading(groove, faded);
+    if cx.env::<TrackFill>() == TrackFill::Accent {
+        let accent = cx.color(cx.tokens.color.accent.indicator);
+        look.filled = fading(accent, halfway(accent, faded));
+    }
+    look
 }
 
 /// A slider's thumb over a picture: a round dot in the picture's ink (`text.on_picture`) with no edge or shadow. Disabled
@@ -864,6 +895,11 @@ impl ThumbRing {
             width: cx.tokens.stroke.thick,
             gap: cx.tokens.space.gap.tight,
         }
+    }
+
+    /// No ring, for a thumb whose own outline tells its state.
+    pub fn none(cx: &StyleCx<'_>) -> Self {
+        ThumbRing { color: Stateful::new(cx.color(Rgba::TRANSPARENT)), ..ThumbRing::new(cx) }
     }
 
     /// Paints the ring in `color` round a surface thumb over `rect` with `corner`, clear of its edge.

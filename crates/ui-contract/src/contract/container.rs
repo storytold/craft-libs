@@ -17,7 +17,7 @@ use craft_theme::variant::Tone;
 use egui::Rect;
 
 pub use crate::runtime::env::{InBar, PaneEdge, ThemeScope};
-pub use crate::style::BandFill;
+pub use crate::style::{BandFill, BandReach};
 
 /// Where a container lives.
 #[derive(Clone, Debug, Default, PartialEq)]

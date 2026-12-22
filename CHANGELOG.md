@@ -164,6 +164,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
 
+### craft-ui: property sheet looks
+
+Opt-in looks for a property sheet. Every default stays as it was.
+
+- `HeaderStrength::{Sheet, Capitals, CapitalsRow, Plain}` and `Section::ruled_header`: a section on a deep band across the
+  panel with its chevron at the end edge, two headings in capitals and a plain one. `BandFill::Deep` paints the band, as
+  far past the rows as `BandReach` says.
+- `DisclosureLook::Chevron` draws a `Disclosure` as a dropdown's arrow. `Disclosure::part` splits it into its button and
+  its arrow, for a header that shows them apart.
+- `KnobLook::Ring` draws a slider's knob as a hollow ring on a finer track with square ends.
+- `KnobLook::SmallRing` is the same ring at the size of the solid knob, in the middle of its row.
+- `NumberLook::{PlainFlush, PlainStrong}` end a value at the row's very end, the second in the emphasised body text, and
+  let an inline `SliderField` shrink, so its label stays beside it. `StackedSliderLook::Close` brings a stacked field's
+  slider up to its caption.
+- `SliderValueRoom` gives the flush values of a panel one room, so all its sliders end at one place.
+- `ChoiceLook::{Button, ButtonEdged, Outline}`: smaller check boxes and radio buttons, filled as a button, the same with
+  an edge, or outlined in a quiet ink.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
