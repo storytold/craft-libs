@@ -140,3 +140,33 @@ fn carriage_returns_cannot_create_dialogue_records() {
     assert_eq!(back.cues[0].text, "first\nsecond\nthird");
     assert_eq!(back.cues[0].speaker.as_deref(), Some("Ann Other"));
 }
+
+/// Characters that cue text keeps as entities, and tags ASS has no equal for, don't show as text in an ASS file.
+#[test]
+fn entities_and_foreign_tags_are_not_written_as_text() {
+    let text = |text: &str| {
+        let doc = Document { cues: vec![Cue { start: cs(100), end: cs(200), text: text.into(), ..Default::default() }], ..Default::default() };
+        let written = String::from_utf8(write(&doc, Format::Ass, WriteOptions::default())).unwrap();
+        written.trim_end().rsplit(",,").next().unwrap().to_string()
+    };
+    assert_eq!(text("1 &lt; 2 &amp; 3"), "1 < 2 & 3");
+    assert_eq!(text("<font color=\"#ff0000\">Red</font> <c.loud>and</c> <00:00:01.500>timed"), "Red and timed");
+    assert_eq!(text("<I>a</I> <i.loud>b</i>"), text("<i>a</i> <i>b</i>"));
+    for literal in ["a < b > c", "I <3 you > me", "a <b", "Q&A"] {
+        assert_eq!(text(literal), literal);
+    }
+}
+
+/// A `<` or `&` in an ASS line is text: it doesn't become a tag or an entity of the cue.
+#[test]
+fn brackets_and_ampersands_in_a_line_stay_text() {
+    for line in ["I <3 you > me", "press <b> to go", "write &amp; or &lt;", "Q&A", "{unclosed <i>"] {
+        let file = format!(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{line}\n"
+        );
+        let doc = parse(file.as_bytes(), Format::Ass).unwrap();
+        assert_eq!(craft_captions::plain_text(&doc.cues[0].text), line);
+        let back = parse(&write(&doc, Format::Ass, WriteOptions::default()), Format::Ass).unwrap();
+        assert_eq!(craft_captions::plain_text(&back.cues[0].text), line.replace('{', "\u{ff5b}"));
+    }
+}

@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-captions: ASS files show the caption's characters, not its markup
+
+- The ASS writer writes a stored entity (`&lt;`, `&amp;`) as its character and drops tags that ASS has no equal for, such
+  as `<font>` and `<c>`. Both were written as text, so players showed them.
+- The ASS reader keeps a literal `<`, and a `&` that would read as an entity, as text. "I <3 you > me" lost its middle when
+  it was shown or written to another format.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -167,9 +167,9 @@ recurse. Content style inheritance follows [W3C TTML1, second edition (2013)](ht
 
 ### Literal text and style markup
 
-Cue text combines style tags with character entities, as WebVTT does. The TTML and EBU STL
-readers keep a literal `<` as `&lt;` (and a literal `&` that would read as an entity as `&amp;`),
-so it never turns into a tag. The TTML and STL writers decode the eight entities `entity_at`
+Cue text combines style tags with character entities, as WebVTT does. The TTML, EBU STL
+and ASS readers keep a literal `<` as `&lt;` (and a literal `&` that would read as an entity as `&amp;`),
+so it never turns into a tag. The TTML, STL and ASS writers decode the eight entities `entity_at`
 knows: `&amp;`, `&lt;`, `&gt;`, `&nbsp;`, `&quot;`, `&apos;`, `&lrm;` and `&rlm;`; other named
 entities and numeric references stay literal. The SRT writer keeps stored entities next to real
 style tags, so a reimport does not turn a literal bracket into markup.

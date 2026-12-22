@@ -6,14 +6,16 @@
 //! the neutral model can show: `\N` and `\n` become a line break and a space, `\h` a no-break
 //! space, and the override tags `\i`, `\b` and `\u` become `<i>`, `<b>` and `<u>`. Every other
 //! override tag (colours, fonts, positions, karaoke, animation) is dropped, and a line that draws
-//! vector shapes (`\p1`) is skipped with a warning.
+//! vector shapes (`\p1`) is skipped with a warning. A literal `<`, and a literal `&` that would read
+//! as an entity, are kept as entities, as cue text has them.
 //!
 //! Writing gives a minimal ASS v4+ file: one `Default` style, one `Dialogue:` line per cue with
 //! times to the centisecond. Braces in the text, which ASS reads as override blocks, are written
-//! as the full-width `｛` and `｝`.
+//! as the full-width `｛` and `｝`. Entities are written as the characters they name, and tags other
+//! than `<i>`, `<b>` and `<u>`, which ASS has no equal for, are dropped.
 
 use crate::time::{TICKS_PER_SECOND, Tick};
-use crate::{Cue, Document, Error, Result};
+use crate::{Cue, Document, Error, Result, entity_at, parse_clock};
 
 const TICKS_PER_CS: i64 = TICKS_PER_SECOND / 100;
 
@@ -48,15 +50,27 @@ fn format_time(t: Tick) -> String {
     format!("{h}:{m:02}:{s:02}.{c:02}")
 }
 
+/// Adds `c` as cue text; `at` starts with it. A `<` becomes an entity so that it is not read as a tag, and so does a
+/// `&` that would read as an entity.
+fn push_char(out: &mut String, c: char, at: &str) {
+    match c {
+        '<' => out.push_str("&lt;"),
+        '&' if entity_at(at).is_some() => out.push_str("&amp;"),
+        c => out.push(c),
+    }
+}
+
 /// The Text field of a Dialogue line as cue text; `None` when the line draws shapes.
 fn convert_text(raw: &str) -> Option<String> {
     let mut out = String::new();
     // Open `<i>`, `<b>`, `<u>` in the order they were opened.
     let mut open: Vec<char> = Vec::new();
-    let mut chars = raw.chars().peekable();
+    let mut chars = raw.chars();
     let mut drawing = false;
     let mut dropped_drawing = false;
-    while let Some(c) = chars.next() {
+    loop {
+        let at = chars.as_str();
+        let Some(c) = chars.next() else { break };
         match c {
             '{' => {
                 let mut block = String::new();
@@ -71,7 +85,9 @@ fn convert_text(raw: &str) -> Option<String> {
                 if !closed {
                     // An unterminated block is literal text.
                     out.push('{');
-                    out.push_str(&block);
+                    for (i, b) in block.char_indices() {
+                        push_char(&mut out, b, block.get(i..).unwrap_or(""));
+                    }
                     continue;
                 }
                 for tag in block.split('\\').skip(1) {
@@ -104,7 +120,7 @@ fn convert_text(raw: &str) -> Option<String> {
                     }
                 }
             }
-            '\\' => match chars.peek() {
+            '\\' => match chars.as_str().chars().next() {
                 Some('N') => {
                     chars.next();
                     out.push('\n');
@@ -123,7 +139,7 @@ fn convert_text(raw: &str) -> Option<String> {
                 if drawing {
                     dropped_drawing = true;
                 } else {
-                    out.push(c);
+                    push_char(&mut out, c, at);
                 }
             }
         }
@@ -187,43 +203,57 @@ pub fn parse(text: &str) -> Result<Document> {
     Ok(doc)
 }
 
+/// What stands between the `<` and `>` of a tag at the start of `s`: a name, as in `</font>` and `<c.loud>`, or a
+/// WebVTT time stamp. In "a < b > c" and "I <3 you >" the brackets are text.
+fn tag_at(s: &str) -> Option<&str> {
+    /// Longer than any time stamp, so text full of `<1` is not searched to its end at each one.
+    const STAMP: usize = 24;
+    let tag = s.strip_prefix('<')?;
+    let first = tag.strip_prefix('/').unwrap_or(tag).chars().next()?;
+    if first.is_ascii_alphabetic() {
+        return tag.split_once('>').map(|(tag, _)| tag);
+    }
+    let end = tag.char_indices().take(STAMP).find(|(_, c)| *c == '>')?.0;
+    tag.get(..end).filter(|stamp| parse_clock(stamp).is_some())
+}
+
+/// The override tag for a cue text tag; `None` for one ASS has no equal for.
+fn override_for(tag: &str) -> Option<String> {
+    let (on, name) = tag.strip_prefix('/').map_or((1, tag), |name| (0, name));
+    let name = name.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+    matches!(name.as_str(), "i" | "b" | "u").then(|| format!("{{\\{name}{on}}}"))
+}
+
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("\r\n") {
-            out.push_str("\\N");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("<i>") {
-            out.push_str("{\\i1}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("</i>") {
-            out.push_str("{\\i0}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("<b>") {
-            out.push_str("{\\b1}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("</b>") {
-            out.push_str("{\\b0}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("<u>") {
-            out.push_str("{\\u1}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("</u>") {
-            out.push_str("{\\u0}");
-            rest = r;
-        } else if let Some(c) = rest.chars().next() {
-            match c {
-                '\n' | '\r' => out.push_str("\\N"),
-                // A no-op override separates a literal slash from N/n/h.
-                '\\' => out.push_str("\\{\\}"),
-                '{' => out.push('\u{ff5b}'),
-                '}' => out.push('\u{ff5d}'),
-                '\u{a0}' => out.push_str("\\h"),
-                c => out.push(c),
-            }
-            rest = &rest[c.len_utf8()..];
+    // A `<` after the last `>` starts no tag.
+    let mut closers = text.matches('>').count();
+    while let Some(c) = rest.chars().next() {
+        if c == '<'
+            && closers > 0
+            && let Some(tag) = tag_at(rest)
+        {
+            out.push_str(&override_for(tag).unwrap_or_default());
+            closers -= 1;
+            rest = rest.get(tag.len() + 2..).unwrap_or("");
+            continue;
         }
+        if c == '>' {
+            closers -= 1;
+        }
+        // A stored entity is the character it names.
+        let (c, len) = entity_at(rest).unwrap_or((c, if rest.starts_with("\r\n") { 2 } else { c.len_utf8() }));
+        match c {
+            '\n' | '\r' => out.push_str("\\N"),
+            // A no-op override separates a literal slash from N/n/h.
+            '\\' => out.push_str("\\{\\}"),
+            '{' => out.push('\u{ff5b}'),
+            '}' => out.push('\u{ff5d}'),
+            '\u{a0}' => out.push_str("\\h"),
+            c => out.push(c),
+        }
+        rest = rest.get(len..).unwrap_or("");
     }
     out
 }
