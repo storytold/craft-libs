@@ -44,7 +44,8 @@ charstrings); no GPL code was used. It covers what EPS files use:
   through CMaps, horizontal and vertical.
 
 Not covered: Level 2 binary tokens, CIDFontType 0 with Type 1 charstrings, CIDFontType 1 and
-the old composite FMapTypes other than 2 and 9.
+the old composite FMapTypes other than 2 and 9. Letters that can't be drawn are left out with a
+warning, once per font.
 
 ## Limits
 
