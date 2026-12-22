@@ -2844,6 +2844,54 @@ fn an_answer_that_waits_or_stays_open_keeps_the_prompt_drawn() {
     }
 }
 
+/// A prompt that says how Escape or its close action closes it draws itself: the platform's alert closes on both,
+/// whatever the prompt says, and gives its Cancel answer or its one button. A notice that Escape must leave open would
+/// go, and Escape on a prompt with no Cancel button, which cancels it, would answer Proceed.
+#[trial]
+fn a_prompt_with_a_closing_rule_of_its_own_stays_drawn() {
+    type Ask = Box<dyn Fn(&mut Ui)>;
+    let notice = || Alert::new("Import connection", "No device is available.");
+    let cases: [(&str, Ask); 4] = [
+        (
+            "closes any way",
+            Box::new(move |ui| {
+                notice().show(ui);
+            }),
+        ),
+        (
+            "Escape leaves it open",
+            Box::new(move |ui| {
+                notice().close_on_escape(false).show(ui);
+            }),
+        ),
+        (
+            "no close button",
+            Box::new(move |ui| {
+                notice().show_close_button(false).show(ui);
+            }),
+        ),
+        (
+            "Escape gives no answer of a button",
+            Box::new(|ui| {
+                StandardPrompt::custom("Switched to CPU.").button(PromptChoice::Proceed, "OK").show(ui);
+            }),
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (case, ask) in cases {
+        let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(0), usize::MAX));
+        let (fixture, _) = over_a_field(&service, ask);
+        seen.push((case, service.asks(), fixture.by_label("OK").is_some()));
+    }
+    let expected = [
+        ("closes any way", 1, false),
+        ("Escape leaves it open", 0, true),
+        ("no close button", 0, true),
+        ("Escape gives no answer of a button", 0, true),
+    ];
+    assert_eq!(seen, expected, "each prompt, the alerts it asked and whether it is drawn");
+}
+
 /// The platform's alert follows the prompt's bound open state. A closed prompt asks none; one the app closes while the
 /// alert waits takes the alert down in that pass, and the keys are back at the field that had them. Each opening asks
 /// anew, also after one that drew itself because its alert couldn't show.

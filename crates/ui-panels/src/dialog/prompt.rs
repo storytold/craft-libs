@@ -179,13 +179,14 @@ struct NativeState {
 /// and the BSDs, zenity's message box as a dialog of an X11 app window). `None` draws the prompt instead: the service
 /// shows no alert (none on this platform or none installed, no X11 app window, a scripted service, the web), a native
 /// alert cannot carry the prompt (a list of lines, a details section, the caller's own content such as Apply to All, an
-/// answer that is unavailable, waits or leaves the prompt open, an Escape answer other than Cancel, buttons it cannot
-/// place), or the alert could not show. The alert carries the title, the message, the tone line, paragraphs and note as
-/// text under it, and each answer on a button placed by its role: Enter's answer as the default, Cancel as the one
-/// Escape and closing give. While it waits the prompt draws nothing, but the window
+/// answer that is unavailable, waits or leaves the prompt open, an Escape or a close action that gives no answer or
+/// another than Cancel, buttons it cannot place), or the alert could not show. The alert carries the title, the message,
+/// the tone line, paragraphs and note as text under it, and each answer on a button placed by its role: Enter's answer
+/// as the default, Cancel as the one Escape and closing give. While it waits the prompt draws nothing, but the window
 /// takes no pointer or keys of its own: the box is another program's window, so a modal layer with no look
-/// ([`BlockingOverlay`]) holds the window's input as the drawn prompt would. `open` is the prompt's binding: a prompt
-/// that is closed has no alert, and an answer of the alert closes the prompt.
+/// ([`BlockingOverlay`]) holds the window's input as the drawn prompt would. `keys` are the answers of Escape, with the
+/// close action, and of Enter. `open` is the prompt's binding: a prompt that is closed has no alert, and an answer of the
+/// alert closes the prompt.
 fn native_alert(
     ui: &mut Ui,
     title: &Label,
@@ -197,7 +198,7 @@ fn native_alert(
 ) -> Option<PromptOutput> {
     let (escape_at, enter_at) = keys;
     let cancel_at = answers.iter().position(|answer| answer.role() == DialogRole::Cancel);
-    let unfit = answers.is_empty()
+    let unfit = escape_at.is_none()
         || answers.iter().any(|answer| !answer.live(0.0) || !answer.closes())
         || (answers.len() > 1 && escape_at != cancel_at)
         || !extras.lines.is_empty()
@@ -552,9 +553,11 @@ impl<'a> Prompt<'a> {
         let escape_at = escape_answer(&answers, escape);
         let enter_at = if no_default { None } else { default_answer(&answers) };
         // The platform's own alert, where the app's file service shows one and it can carry the prompt; drawn below
-        // everywhere else, and always for a job's progress window.
+        // everywhere else, and always for a job's progress window. The alert always closes on Escape and by its window,
+        // and gives an answer either way: a prompt that says otherwise hands it no Escape answer, and is drawn.
+        let alert_escape_at = escape_at.filter(|_| close_on_escape && show_close_button && !dismiss);
         if layer_role != LayerRole::Progress
-            && let Some(output) = native_alert(ui, &title, &message, &answers, &extras, (escape_at, enter_at), open.as_mut())
+            && let Some(output) = native_alert(ui, &title, &message, &answers, &extras, (alert_escape_at, enter_at), open.as_mut())
         {
             return output;
         }
