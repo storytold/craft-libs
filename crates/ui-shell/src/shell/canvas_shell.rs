@@ -28,7 +28,7 @@ use crate::primitives::{CheckerArea, paint_surround};
 use crate::runtime::env::{BodyMode, Env, ShellEntry};
 use crate::style::{SurfaceKind, SurroundLook};
 use crate::tabs::{DocumentTabHeight, DocumentTabLook};
-use egui::{CornerRadius, Rect, Response, Ui};
+use egui::{CornerRadius, Rect, Response, Ui, UiBuilder};
 
 /// The slot keys of the preset.
 pub mod slots {
@@ -120,16 +120,13 @@ impl<'a> CanvasPanel<'a> {
         let tabs_shown = shell.as_ref().is_none_or(|shell| shell.tabs_visible()) || (opening && normal);
 
         let mut tabs_rect = None;
+        let mut document_room = None;
         if let (Some(mut add), true) = (tabs.map(|RegionBody(add)| add), tabs_shown) {
             let compact = !large_tabs && height_setting == DocumentTabHeight::Compact;
             let height = if large_tabs { env.tokens.size.bar.tab_large } else { height_setting.resolve(&env.tokens, env.get::<DocumentTabLook>()) };
-            let room = ui.available_rect_before_wrap();
+            let mut room = ui.available_rect_before_wrap();
             let pane = ShellPane::new("document_tabs").edge(PaneEdge::Top);
             let pane = if compact { pane.at_content_extent(room) } else { pane.extent(height) };
-            let spacing = ui.spacing().item_spacing.y;
-            if compact {
-                ui.spacing_mut().item_spacing.y = 0.0;
-            }
             let tab_region = scope.with(egui::IdSalt::new("document_tabs"));
             let out =
                 ShellRegion::pane(pane).surface(SurfaceKind::Background).id(tab_region).label(words.document_tabs.clone()).show(ui, |ui, cx| {
@@ -138,21 +135,26 @@ impl<'a> CanvasPanel<'a> {
                         ui.set_min_height(height);
                     }
                 });
+            let rect = if compact { out.response.rect.intersect(room) } else { out.response.rect };
             if compact {
-                ui.spacing_mut().item_spacing.y = spacing;
+                room.set_top(rect.bottom());
+                document_room = Some(room);
             }
-            tabs_rect = Some(if compact { out.response.rect.intersect(room) } else { out.response.rect });
+            tabs_rect = Some(rect);
         }
         let mut empty_double = false;
         let document_region = scope.with(egui::IdSalt::new("document"));
-        let out =
+        let mut show_document = |ui: &mut Ui| {
             ShellRegion::pane(ShellPane::new("document")).id(document_region).label(words.document.clone()).senses_surface().show(ui, |ui, cx| {
                 // Painted first, so a document the closure shows covers it.
                 let look = SurroundLook::of(&env.tokens).shown(cx.env.canvas_pattern());
                 paint_surround(ui.painter(), CheckerArea::Rect(cx.rect, CornerRadius::ZERO), &look);
                 empty_double |= cx.surface_double_pressed();
                 document(ui, cx);
-            });
+            })
+        };
+        let out =
+            if let Some(room) = document_room { ui.scope_builder(UiBuilder::new().max_rect(room), show_document).inner } else { show_document(ui) };
         CanvasPanelOutput { document: out.response.rect, response: out.output.response, tabs: tabs_rect, empty_double }
     }
 }
