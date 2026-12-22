@@ -1,7 +1,7 @@
 //! The Summary's list of options that differ from the chosen preset, and the artboard range.
 
 use super::PdfSection;
-use super::host::{HostLines, PdfExportHost};
+use super::host::{HostLines, NoHost, PdfExportHost, PdfHostDifference};
 use super::words::PdfExportWords;
 use crate::runtime::env::Label;
 use craft_pdf::settings::{Choice, ImageCompression, PdfSettings, ProfileCatalog, UNSET_CHOICE};
@@ -20,17 +20,22 @@ enum Shown {
     },
 }
 
-/// The warnings of `settings` against `catalog` that `host` leaves in, worded, then the host's own `lines`: what the
-/// Summary shows and Save Summary… writes.
-pub(super) fn warning_lines(
+/// The warnings of `settings` against `catalog`, worded, then the host's: what the Summary shows and Save Summary…
+/// writes.
+pub(super) fn warning_lines(words: &PdfExportWords, settings: &PdfSettings, catalog: &dyn ProfileCatalog, host: &[String]) -> Vec<String> {
+    hosted_warning_lines(words, settings, catalog, &NoHost, host)
+}
+
+/// [`warning_lines`] without the kinds `app` leaves out.
+pub(super) fn hosted_warning_lines(
     words: &PdfExportWords,
     settings: &PdfSettings,
     catalog: &dyn ProfileCatalog,
-    host: &dyn PdfExportHost,
-    lines: &[String],
+    app: &dyn PdfExportHost,
+    host: &[String],
 ) -> Vec<String> {
-    let warnings = settings.warnings(catalog);
-    warnings.iter().filter(|warning| host.shows_warning(warning.id)).map(|warning| words.warning_text(warning)).chain(lines.iter().cloned()).collect()
+    let warnings = settings.warnings(catalog).into_iter().filter(|warning| app.shows_warning(warning.id));
+    warnings.map(|warning| words.warning_text(&warning)).chain(host.iter().cloned()).collect()
 }
 
 /// The Summary's lines for `settings` against `base`, then the `warnings`, with LF line breaks (CR and CRLF in values
@@ -39,17 +44,17 @@ pub fn summary_text(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSe
     hosted_summary_text(words, settings, base, &HostLines::default(), warnings)
 }
 
-/// [`summary_text`] with the host's lines: its settings first, its differences among the settings'.
+/// [`summary_text`] with the app's lines: its settings first, its differences among the settings'.
 pub(super) fn hosted_summary_text(
     words: &PdfExportWords,
     settings: &PdfSettings,
     base: &PdfSettings,
-    host: &HostLines,
+    app: &HostLines,
     warnings: &[String],
 ) -> String {
-    let own = host.settings.iter().map(|(label, value)| words.difference.fill(&[("setting", label.as_str()), ("value", value.as_str())]));
+    let own = app.settings.iter().map(|line| words.difference.fill(&[("setting", line.label.as_str()), ("value", line.value.as_str())]));
     let mut text = String::new();
-    for line in own.chain(difference_lines(words, settings, base, host)).chain(warnings.iter().cloned()) {
+    for line in own.chain(hosted_differences(words, settings, base, &app.differences)).chain(warnings.iter().cloned()) {
         text.push_str(&line.replace("\r\n", "\n").replace('\r', "\n"));
         text.push('\n');
     }
@@ -278,40 +283,36 @@ fn value_text(words: &PdfExportWords, shown: &Shown) -> String {
 /// One "Section › Setting: value" line for every setting of `settings` that differs from `base`, in the order of the
 /// sections. Passwords are never part of the comparison.
 pub fn differences(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings) -> Vec<String> {
-    difference_lines(words, settings, base, &HostLines::default())
+    hosted_differences(words, settings, base, &[])
 }
 
-/// [`differences`] without the settings the host leaves out, and with its own after the settings' of each section.
-pub(super) fn difference_lines(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, host: &HostLines) -> Vec<String> {
-    let own = changed(settings, base).into_iter().filter(|(path, _)| !host.hidden.contains(path));
-    let own = own.map(|(path, shown)| (section_of(path), option_label(words, path), value_text(words, &shown)));
-    let hosted = host.differences.iter().map(|line| {
-        let setting = [line.section.title(words).as_str(), line.label.as_str()].join(words.path_separator.as_str());
-        (line.section, setting, line.value.clone())
-    });
-    let mut lines: Vec<(PdfSection, String, String)> = own.chain(hosted).collect();
-    lines.sort_by_key(|(section, ..)| *section);
-    lines.iter().map(|(_, setting, value)| words.difference.fill(&[("setting", setting.as_str()), ("value", value.as_str())])).collect()
-}
-
-/// The settings that differ between `settings` and `base`, by path, with their value in `settings`.
-fn changed(settings: &PdfSettings, base: &PdfSettings) -> Vec<(&'static str, Shown)> {
+/// [`differences`] with the app's `own` after the settings' of each section.
+pub(super) fn hosted_differences(words: &PdfExportWords, settings: &PdfSettings, base: &PdfSettings, own: &[PdfHostDifference]) -> Vec<String> {
     let base = leaves(base);
-    leaves(settings).into_iter().filter(|(path, shown)| base.iter().find(|(other, _)| other == path).is_none_or(|(_, held)| held != shown)).collect()
+    let diff: Vec<(&'static str, Shown)> = leaves(settings)
+        .into_iter()
+        .filter(|(path, shown)| base.iter().find(|(other, _)| other == path).is_none_or(|(_, held)| held != shown))
+        .collect();
+    let mut lines: Vec<(PdfSection, String)> = diff
+        .iter()
+        .map(|(path, shown)| {
+            (
+                section_of(path),
+                words.difference.fill(&[("setting", option_label(words, path).as_str()), ("value", value_text(words, shown).as_str())]),
+            )
+        })
+        .collect();
+    lines.extend(own.iter().map(|line| {
+        let setting = [line.section.title(words).as_str(), line.label.as_str()].join(words.path_separator.as_str());
+        (line.section, words.difference.fill(&[("setting", setting.as_str()), ("value", line.value.as_str())]))
+    }));
+    lines.sort_by_key(|(section, _)| *section);
+    lines.into_iter().map(|(_, line)| line).collect()
 }
 
-/// A setting with a row that the Summary doesn't list.
-const LONG_PAGES: &str = "longPagesInPoints";
-
-/// The path of every setting with a row, passwords apart.
+/// The path of every setting with a row, passwords apart. The Summary doesn't list `longPagesInPoints`.
 pub(super) fn setting_paths() -> Vec<&'static str> {
-    leaves(&PdfSettings::default()).into_iter().map(|(path, _)| path).chain(std::iter::once(LONG_PAGES)).collect()
-}
-
-/// The paths of [`setting_paths`] whose settings differ between `settings` and `base`.
-pub(super) fn changed_paths(settings: &PdfSettings, base: &PdfSettings) -> Vec<&'static str> {
-    let long_pages = (settings.long_pages_in_points != base.long_pages_in_points).then_some(LONG_PAGES);
-    changed(settings, base).into_iter().map(|(path, _)| path).chain(long_pages).collect()
+    leaves(&PdfSettings::default()).into_iter().map(|(path, _)| path).chain(["longPagesInPoints"]).collect()
 }
 
 /// Why an artboard range was refused.

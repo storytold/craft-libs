@@ -1,6 +1,6 @@
 //! The seven sections of Save PDF and the rows they share.
 
-use super::host::{PdfExportHost, RowState, drawn, draws_any, own_state, row};
+use super::host::{PdfExportHost, PdfHostSetting, RowState, drawn, draws_any, own_state, row};
 use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
@@ -32,9 +32,6 @@ const MAX_LENGTH: f64 = 72.0;
 const PPI: RangeInclusive<f64> = 9.0..=2400.0;
 /// The range of the font subset threshold, in percent.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
-
-/// The settings of the four bleed sides, which one row edits.
-pub(super) const SIDES: [&str; 4] = ["bleed.top", "bleed.bottom", "bleed.left", "bleed.right"];
 
 /// The settings the All printer's marks box stands for.
 const MARKS: [&str; 4] = ["marks.trim", "marks.registration", "marks.colorBars", "marks.pageInfo"];
@@ -114,7 +111,7 @@ pub(super) struct Sections<'a> {
     /// The app's rows and its say over the dialog's.
     pub host: &'a mut dyn PdfExportHost,
     /// The app's own settings the Summary shows.
-    pub setting_lines: &'a [(Label, String)],
+    pub setting_lines: &'a [PdfHostSetting],
 }
 
 impl Sections<'_> {
@@ -122,18 +119,22 @@ impl Sections<'_> {
         // Every group of the section lines its controls up at one edge.
         FieldGroup::new(section.title(self.words).clone()).show(ui, |ui, _| {
             self.host.before(ui, section, self.work);
-            match section {
-                PdfSection::General => self.general(ui),
-                PdfSection::Compression => self.compression(ui),
-                PdfSection::Marks if self.host.replaces("marks") => self.host.replacement(ui, "marks", self.work),
-                PdfSection::Marks => self.marks_and_bleeds(ui),
-                PdfSection::Output => self.output(ui),
-                PdfSection::Advanced => self.advanced(ui),
-                PdfSection::Security => self.security(ui),
-                PdfSection::Summary => self.summary(ui),
-            }
+            self.rows(ui, section);
             self.host.after(ui, section, self.work);
         });
+    }
+
+    fn rows(&mut self, ui: &mut Ui, section: PdfSection) {
+        match section {
+            PdfSection::General => self.general(ui),
+            PdfSection::Compression => self.compression(ui),
+            PdfSection::Marks if self.host.replaces("marks") => self.host.replacement(ui, "marks", self.work),
+            PdfSection::Marks => self.marks_and_bleeds(ui),
+            PdfSection::Output => self.output(ui),
+            PdfSection::Advanced => self.advanced(ui),
+            PdfSection::Security => self.security(ui),
+            PdfSection::Summary => self.summary(ui),
+        }
     }
 
     fn general(&mut self, ui: &mut Ui) {
@@ -143,20 +144,16 @@ impl Sections<'_> {
         let long_pages = enabled(self.work, "longPagesInPoints");
         let (host, work) = (&mut *self.host, &mut *self.work);
         group_of(ui, draws_any(host, &OPTIONS), "options", &words.options, |ui| {
-            row(host, ui, "preserveEditing", plain, work, |ui, work, state| {
-                flag(ui, "preserve", &words.preserve_editing, &mut work.preserve_editing, state)
+            row(host, ui, "preserveEditing", plain, work, |ui, s, on| flag(ui, "preserve", &words.preserve_editing, &mut s.preserve_editing, on));
+            row(host, ui, "thumbnails", true, work, |ui, s, on| flag(ui, "thumbnails", &words.thumbnails, &mut s.thumbnails, on));
+            row(host, ui, "fastWebView", true, work, |ui, s, on| flag(ui, "fast", &words.fast_web_view, &mut s.fast_web_view, on));
+            row(host, ui, "viewAfterSaving", true, work, |ui, s, on| flag(ui, "view", &words.view_after_saving, &mut s.view_after_saving, on));
+            row(host, ui, "createLayers", layers, work, |ui, s, on| flag(ui, "layers", &words.create_layers, &mut s.create_layers, on));
+            row(host, ui, "includeNonPrinting", true, work, |ui, s, on| {
+                flag(ui, "nonprinting", &words.include_non_printing, &mut s.include_non_printing, on);
             });
-            row(host, ui, "thumbnails", true, work, |ui, work, state| flag(ui, "thumbnails", &words.thumbnails, &mut work.thumbnails, state));
-            row(host, ui, "fastWebView", true, work, |ui, work, state| flag(ui, "fast", &words.fast_web_view, &mut work.fast_web_view, state));
-            row(host, ui, "viewAfterSaving", true, work, |ui, work, state| {
-                flag(ui, "view", &words.view_after_saving, &mut work.view_after_saving, state)
-            });
-            row(host, ui, "createLayers", layers, work, |ui, work, state| flag(ui, "layers", &words.create_layers, &mut work.create_layers, state));
-            row(host, ui, "includeNonPrinting", true, work, |ui, work, state| {
-                flag(ui, "nonprinting", &words.include_non_printing, &mut work.include_non_printing, state)
-            });
-            row(host, ui, "longPagesInPoints", long_pages, work, |ui, work, state| {
-                flag(ui, "longPages", &words.long_pages, &mut work.long_pages_in_points, state)
+            row(host, ui, "longPagesInPoints", long_pages, work, |ui, s, on| {
+                flag(ui, "longPages", &words.long_pages, &mut s.long_pages_in_points, on);
             });
         });
         if let Some(draft) = self.draft.as_deref_mut() {
@@ -168,14 +165,7 @@ impl Sections<'_> {
             });
             return;
         }
-        if self.art_bounds {
-            return;
-        }
-        if self.host.replaces("artboards") {
-            self.host.replacement(ui, "artboards", self.work);
-            return;
-        }
-        if !self.host.shows("artboards") {
+        if self.art_bounds || drawn(host, ui, "artboards", true, work).is_none() {
             return;
         }
         let artboards = &mut *self.artboards;
@@ -213,13 +203,13 @@ impl Sections<'_> {
         }
         group_of(ui, draws_any(host, &image_paths("mono")), "mono", &words.mono_images, |ui| {
             resample_rows(host, ui, words, work, "mono");
-            row(host, ui, "compression.mono.compression", true, work, |ui, work, state| {
-                pick(ui, "codec", "monoCodec", &words.compression, words, &mut work.compression.mono.compression, state);
+            row(host, ui, "compression.mono.compression", true, work, |ui, s, on| {
+                pick(ui, "codec", "monoCodec", &words.compression, words, &mut s.compression.mono.compression, on);
             });
         });
         group_of(ui, draws_any(host, &["compression.compressText"]), "text", &words.compress_text, |ui| {
-            row(host, ui, "compression.compressText", true, work, |ui, work, state| {
-                flag(ui, "compress", &words.compress_text, &mut work.compression.compress_text, state);
+            row(host, ui, "compression.compressText", true, work, |ui, s, on| {
+                flag(ui, "compress", &words.compress_text, &mut s.compression.compress_text, on);
             });
         });
     }
@@ -229,52 +219,57 @@ impl Sections<'_> {
         let (host, work) = (&mut *self.host, &mut *self.work);
         group_of(ui, draws_any(host, &MARK_ROWS), "marks", &words.marks, |ui| {
             all_marks_row(host, ui, words, work);
-            row(host, ui, "marks.trim", true, work, |ui, work, state| flag(ui, "trim", &words.trim_marks, &mut work.marks.trim, state));
-            row(host, ui, "marks.registration", true, work, |ui, work, state| {
-                flag(ui, "registration", &words.registration_marks, &mut work.marks.registration, state);
+            row(host, ui, "marks.trim", true, work, |ui, s, on| flag(ui, "trim", &words.trim_marks, &mut s.marks.trim, on));
+            row(host, ui, "marks.registration", true, work, |ui, s, on| {
+                flag(ui, "registration", &words.registration_marks, &mut s.marks.registration, on);
             });
-            row(host, ui, "marks.colorBars", true, work, |ui, work, state| flag(ui, "bars", &words.color_bars, &mut work.marks.color_bars, state));
-            row(host, ui, "marks.pageInfo", true, work, |ui, work, state| {
-                flag(ui, "info", &words.page_information, &mut work.marks.page_info, state)
+            row(host, ui, "marks.colorBars", true, work, |ui, s, on| flag(ui, "bars", &words.color_bars, &mut s.marks.color_bars, on));
+            row(host, ui, "marks.pageInfo", true, work, |ui, s, on| flag(ui, "info", &words.page_information, &mut s.marks.page_info, on));
+            row(host, ui, "marks.kind", true, work, |ui, s, on| pick(ui, "kind", "markKind", &words.mark_type, words, &mut s.marks.kind, on));
+            let marks = &work.marks;
+            let mut weights: Vec<f64> = WEIGHTS.to_vec();
+            if !weights.iter().any(|weight| (weight - marks.weight).abs() < f64::EPSILON) {
+                weights.push(marks.weight);
+            }
+            let entries: Vec<Entry<usize>> =
+                weights.iter().enumerate().map(|(at, weight)| Entry::new(at, Label::from(units.show(UnitKind::Points, *weight)))).collect();
+            let current = weights.iter().position(|weight| (weight - marks.weight).abs() < f64::EPSILON).unwrap_or_default();
+            row(host, ui, "marks.weight", true, work, |ui, s, on| {
+                field(ui, "weight", &words.mark_weight, on, |ui| {
+                    let chosen = Select::new(words.mark_weight.clone(), Bind::given(current), &entries).show(ui);
+                    if let Some(at) = chosen.value().cloned().and_then(|at| weights.get(at).copied()) {
+                        s.marks.weight = at;
+                    }
+                });
             });
-            row(host, ui, "marks.kind", true, work, |ui, work, state| {
-                pick(ui, "kind", "markKind", &words.mark_type, words, &mut work.marks.kind, state);
-            });
-            row(host, ui, "marks.weight", true, work, |ui, work, state| weight_row(ui, words, units, &mut work.marks.weight, state));
-            row(host, ui, "marks.offset", true, work, |ui, work, state| {
-                length_row(ui, "offset", &words.mark_offset, &mut work.marks.offset, length, state);
-            });
+            row(host, ui, "marks.offset", true, work, |ui, s, on| length_row(ui, "offset", &words.mark_offset, &mut s.marks.offset, length, on));
         });
         let document = self.document_bleed;
         let linked = &mut *self.bleed_linked;
         // A unit that needs the document's resolution shows in points.
         let shown_unit = if length.per_inch(UnitKind::POINTS_PER_INCH).is_some() { length } else { UnitKind::Points };
         group_of(ui, draws_any(host, &["bleed.useDocument", "bleed.top"]), "bleeds", &words.bleeds, |ui| {
-            row(host, ui, "bleed.useDocument", true, work, |ui, work, state| {
-                flag(ui, "document", &words.use_document_bleed, &mut work.bleed.use_document, state);
+            row(host, ui, "bleed.useDocument", true, work, |ui, s, on| {
+                flag(ui, "document", &words.use_document_bleed, &mut s.bleed.use_document, on);
             });
             // With the document's bleed the fields show it.
             let use_document = work.bleed.use_document;
-            row(host, ui, "bleed.top", !use_document, work, |ui, work, state| {
-                let bleed = &mut work.bleed;
-                let shown = if use_document { document } else { bleed.values() };
-                let sides = LinkedFields::<4>::new(
-                    words.bleeds.clone(),
-                    Bind::given(shown.map(|points| Mixed::Same(Some(points)))),
-                    Bind::bound(&mut *linked),
-                )
-                .mode(LinkMode::Equal)
-                .captions([&words.top, &words.bottom, &words.left, &words.right].map(Clone::clone))
-                .range(0.0..=MAX_LENGTH)
-                .lengths(LengthUnits::new(UnitKind::Points, shown_unit, UnitKind::POINTS_PER_INCH));
-                let sides = stated(sides, &state).show(ui);
-                if let Some([Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))]) =
-                    sides.edit.value().copied()
-                    && state.enabled
-                {
-                    (bleed.top, bleed.bottom, bleed.left, bleed.right) = (top, bottom, left, right);
-                }
-            });
+            let Some(on) = drawn(host, ui, "bleed.top", !use_document, work) else { return };
+            let bleed = &mut work.bleed;
+            let shown = if use_document { document } else { bleed.values() };
+            let sides =
+                LinkedFields::<4>::new(words.bleeds.clone(), Bind::given(shown.map(|points| Mixed::Same(Some(points)))), Bind::bound(&mut *linked))
+                    .mode(LinkMode::Equal)
+                    .captions([&words.top, &words.bottom, &words.left, &words.right].map(Clone::clone))
+                    .range(0.0..=MAX_LENGTH)
+                    .lengths(LengthUnits::new(UnitKind::Points, shown_unit, UnitKind::POINTS_PER_INCH));
+            let sides = stated(sides, &on).show(ui);
+            if let Some([Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))]) =
+                sides.edit.value().copied()
+                && on.enabled
+            {
+                (bleed.top, bleed.bottom, bleed.left, bleed.right) = (top, bottom, left, right);
+            }
         });
     }
 
@@ -285,18 +280,18 @@ impl Sections<'_> {
         let (host, work) = (&mut *self.host, &mut *self.work);
         let cmyk_only = standard.cmyk_only();
         group_of(ui, draws_any(host, &COLOR), "color", &words.color, |ui| {
-            row(host, ui, "output.conversion", true, work, |ui, work, state| {
-                pick(ui, "conversion", "colorConversion", &words.color_conversion, words, &mut work.output.conversion, state);
+            row(host, ui, "output.conversion", true, work, |ui, s, on| {
+                pick(ui, "conversion", "colorConversion", &words.color_conversion, words, &mut s.output.conversion, on);
             });
             let converting = enabled(work, "output.destination");
             let mut destinations = vec![(String::new(), words.document_profile.clone()), (DOCUMENT_CMYK.to_owned(), Label::from(DOCUMENT_CMYK))];
             destinations.extend(profiles.iter().map(|name| (name.clone(), Label::from(name.clone()))));
-            row(host, ui, "output.destination", converting, work, |ui, work, state| {
-                name_row(ui, "destination", &words.destination, &mut work.output.destination, destinations, state);
+            row(host, ui, "output.destination", converting, work, |ui, s, on| {
+                name_row(ui, "destination", &words.destination, &mut s.output.destination, destinations, on);
             });
             // A standard decides whether colours are tagged.
-            row(host, ui, "output.profiles", profiles_on, work, |ui, work, state| {
-                pick_or_unset(ui, "profiles", "profileInclusion", &words.profile_inclusion, words, &mut work.output.profiles, state);
+            row(host, ui, "output.profiles", profiles_on, work, |ui, s, on| {
+                pick_or_unset(ui, "profiles", "profileInclusion", &words.profile_inclusion, words, &mut s.output.profiles, on);
             });
             if cmyk_only {
                 note(ui, &words.note_cmyk_only);
@@ -309,21 +304,17 @@ impl Sections<'_> {
         group_of(ui, draws_any(host, &INTENT), "intent", &words.output_intent, |ui| {
             let mut intents = vec![(String::new(), blank.clone())];
             intents.extend(profiles.iter().map(|name| (name.clone(), Label::from(name.clone()))));
-            row(host, ui, "output.outputIntent", own, work, |ui, work, state| {
-                name_row(ui, "profile", &words.intent_profile, &mut work.output.output_intent, intents, state);
+            row(host, ui, "output.outputIntent", own, work, |ui, s, on| {
+                name_row(ui, "profile", &words.intent_profile, &mut s.output.output_intent, intents, on);
             });
-            row(host, ui, "output.outputCondition", own, work, |ui, work, state| {
-                text_row(ui, "condition", &words.output_condition, &mut work.output.output_condition, state);
+            row(host, ui, "output.outputCondition", own, work, |ui, s, on| {
+                text_row(ui, "condition", &words.output_condition, &mut s.output.output_condition, on);
             });
-            row(host, ui, "output.outputConditionId", own, work, |ui, work, state| {
-                text_row(ui, "conditionId", &words.condition_identifier, &mut work.output.output_condition_id, state);
+            row(host, ui, "output.outputConditionId", own, work, |ui, s, on| {
+                text_row(ui, "conditionId", &words.condition_identifier, &mut s.output.output_condition_id, on);
             });
-            row(host, ui, "output.registry", own, work, |ui, work, state| {
-                text_row(ui, "registry", &words.registry_name, &mut work.output.registry, state);
-            });
-            row(host, ui, "output.trapped", own, work, |ui, work, state| {
-                flag(ui, "trapped", &words.trapped, &mut work.output.trapped, state);
-            });
+            row(host, ui, "output.registry", own, work, |ui, s, on| text_row(ui, "registry", &words.registry_name, &mut s.output.registry, on));
+            row(host, ui, "output.trapped", own, work, |ui, s, on| flag(ui, "trapped", &words.trapped, &mut s.output.trapped, on));
             if !own {
                 note(ui, &words.note_pdfa_intent);
             }
@@ -338,30 +329,24 @@ impl Sections<'_> {
         let subset_on = enabled(self.work, "advanced.fontSubsetPercent");
         let (host, work) = (&mut *self.host, &mut *self.work);
         group_of(ui, draws_any(host, &FONTS), "fonts", &words.fonts, |ui| {
-            row(host, ui, "advanced.fontSubsetPercent", subset_on, work, |ui, work, state| {
-                field(ui, "subset", &words.subset_below, state, |ui| {
+            row(host, ui, "advanced.fontSubsetPercent", subset_on, work, |ui, s, on| {
+                field(ui, "subset", &words.subset_below, on, |ui| {
                     Row::new().show(ui, |ui, _| {
-                        let subset = &mut work.advanced.font_subset_percent;
+                        let subset = &mut s.advanced.font_subset_percent;
                         number(ui, &words.subset_below, subset, UnitKind::Percent, &PERCENT);
                         note(ui, &words.of_characters);
                     });
                 });
             });
-            row(host, ui, "advanced.outlineText", true, work, |ui, work, state| {
-                flag(ui, "outline", &words.outline_text, &mut work.advanced.outline_text, state);
+            row(host, ui, "advanced.outlineText", true, work, |ui, s, on| {
+                flag(ui, "outline", &words.outline_text, &mut s.advanced.outline_text, on);
             });
         });
-        // Without an Overprint row the group is the flattener's alone, and the other way round.
-        let title = match OVERPRINT.map(|path| draws_any(host, &[path])) {
-            [false, _] => &words.flattener_preset,
-            [_, false] => &words.overprint,
-            _ => &words.overprint_flattener,
-        };
-        group_of(ui, draws_any(host, &OVERPRINT), "overprint", title, |ui| {
-            row(host, ui, "advanced.overprint", true, work, |ui, work, state| {
-                pick(ui, "overprint", "overprint", &words.overprint, words, &mut work.advanced.overprint, state);
+        group_of(ui, draws_any(host, &OVERPRINT), "overprint", &words.overprint_flattener, |ui| {
+            row(host, ui, "advanced.overprint", true, work, |ui, s, on| {
+                pick(ui, "overprint", "overprint", &words.overprint, words, &mut s.advanced.overprint, on);
             });
-            let Some(state) = drawn(host, ui, "flattenerPreset", flat, work) else { return };
+            let Some(on) = drawn(host, ui, "flattenerPreset", flat, work) else { return };
             let mut presets = vec![
                 ("High Resolution".to_owned(), words.flatten_high.clone()),
                 ("Medium Resolution".to_owned(), words.flatten_medium.clone()),
@@ -381,8 +366,8 @@ impl Sections<'_> {
             };
             let before = current.clone();
             Row::new().show(ui, |ui, _| {
-                name_row(ui, "flattener", &words.flattener_preset, &mut current, presets.clone(), state.clone());
-                if !editor && clicked(&stated(Button::new(words.custom.clone()).id_salt("custom"), &state).show(ui)) {
+                name_row(ui, "flattener", &words.flattener_preset, &mut current, presets.clone(), on.clone());
+                if !editor && clicked(&stated(Button::new(words.custom.clone()).id_salt("custom"), &on).show(ui)) {
                     pressed.custom = true;
                 }
             });
@@ -410,39 +395,37 @@ impl Sections<'_> {
             note(ui, &words.note_standard_password);
         }
         group_of(ui, open_there, "open", &words.open_password_heading, |ui| {
-            row(host, ui, "security.openPassword", plain, work, |ui, work, state| {
-                let password = &mut work.security.open_password;
-                open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, state.clone());
-                password_row(ui, "open-password", &words.open_password, password, state.only_if(open));
+            row(host, ui, "security.openPassword", plain, work, |ui, s, on| {
+                let password = &mut s.security.open_password;
+                open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, on.clone());
+                password_row(ui, "open-password", &words.open_password, password, on.only_if(open));
             });
         });
         group_of(ui, permissions_there, "permissions", &words.permissions, |ui| {
-            row(host, ui, "security.permissionsPassword", plain, work, |ui, work, state| {
-                let password = &mut work.security.permissions_password;
-                restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, state.clone());
-                password_row(ui, "permissions-password", &words.permissions_password, password, state.only_if(restrict));
+            row(host, ui, "security.permissionsPassword", plain, work, |ui, s, on| {
+                let password = &mut s.security.permissions_password;
+                restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, on.clone());
+                password_row(ui, "permissions-password", &words.permissions_password, password, on.only_if(restrict));
             });
-            row(host, ui, "security.printing", restrict, work, |ui, work, state| {
-                pick(ui, "printing", "printing", &words.printing_allowed, words, &mut work.security.printing, state);
+            row(host, ui, "security.printing", restrict, work, |ui, s, on| {
+                pick(ui, "printing", "printing", &words.printing_allowed, words, &mut s.security.printing, on);
             });
-            row(host, ui, "security.changes", restrict, work, |ui, work, state| {
-                pick(ui, "changes", "changes", &words.changes_allowed, words, &mut work.security.changes, state);
+            row(host, ui, "security.changes", restrict, work, |ui, s, on| {
+                pick(ui, "changes", "changes", &words.changes_allowed, words, &mut s.security.changes, on);
             });
-            row(host, ui, "security.copy", restrict, work, |ui, work, state| {
-                flag(ui, "copy", &words.allow_copy, &mut work.security.copy, state);
-            });
+            row(host, ui, "security.copy", restrict, work, |ui, s, on| flag(ui, "copy", &words.allow_copy, &mut s.security.copy, on));
             // What can be copied can be read out.
             let copy = work.security.copy;
-            row(host, ui, "security.screenReader", restrict && !copy, work, |ui, work, state| {
-                let mut reader = work.security.screen_reader || copy;
-                flag(ui, "reader", &words.allow_reader, &mut reader, state);
+            row(host, ui, "security.screenReader", restrict && !copy, work, |ui, s, on| {
+                let mut reader = s.security.screen_reader || copy;
+                flag(ui, "reader", &words.allow_reader, &mut reader, on);
                 if !copy {
-                    work.security.screen_reader = reader;
+                    s.security.screen_reader = reader;
                 }
             });
             let plaintext_ok = (open || restrict) && plaintext_rule;
-            row(host, ui, "security.plaintextMetadata", plaintext_ok, work, |ui, work, state| {
-                flag(ui, "plaintext", &words.plaintext_metadata, &mut work.security.plaintext_metadata, state);
+            row(host, ui, "security.plaintextMetadata", plaintext_ok, work, |ui, s, on| {
+                flag(ui, "plaintext", &words.plaintext_metadata, &mut s.security.plaintext_metadata, on);
             });
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
@@ -475,8 +458,8 @@ impl Sections<'_> {
                 value_row(ui, "compatibility", &words.compatibility, &compatibility);
             }
             value_row(ui, "encryption", &words.encryption, &encryption);
-            for (at, (label, value)) in self.setting_lines.iter().enumerate() {
-                value_row(ui, ("host", at), label, &Label::from(value.clone()));
+            for (at, line) in self.setting_lines.iter().enumerate() {
+                value_row(ui, ("host", at), &line.label, &Label::from(line.value.clone()));
             }
         });
         Section::fixed(words.summary_changes.clone()).strength(HeaderStrength::Caption).id_salt("changes").show(ui, |ui, _| {
@@ -563,18 +546,28 @@ pub(super) fn enabled(settings: &PdfSettings, path: &str) -> bool {
 /// The settings of one kind of image: downsampling, resolution, compression and, for lossy codecs, quality.
 fn image_rows(host: &mut dyn PdfExportHost, ui: &mut Ui, words: &PdfExportWords, work: &mut PdfSettings, kind: &str) {
     resample_rows(host, ui, words, work, kind);
-    row(host, ui, &format!("compression.{kind}.compression"), true, work, |ui, work, state| {
-        pick(ui, "codec", "imageCodec", &words.compression, words, &mut image_of(work, kind).compression, state);
+    row(host, ui, &format!("compression.{kind}.compression"), true, work, |ui, s, on| {
+        pick(ui, "codec", "imageCodec", &words.compression, words, &mut image_of(s, kind).compression, on);
     });
     let lossy = is_lossy(image_of(work, kind).compression);
-    row(host, ui, &format!("compression.{kind}.quality"), lossy, work, |ui, work, state| {
-        pick(ui, "quality", "jpegQuality", &words.quality, words, &mut image_of(work, kind).quality, state);
+    row(host, ui, &format!("compression.{kind}.quality"), lossy, work, |ui, s, on| {
+        pick(ui, "quality", "jpegQuality", &words.quality, words, &mut image_of(s, kind).quality, on);
     });
 }
 
 /// The settings of the colour or the greyscale images.
 fn image_of<'a>(work: &'a mut PdfSettings, kind: &str) -> &'a mut ImageCompression {
     if kind == "color" { &mut work.compression.color } else { &mut work.compression.gray }
+}
+
+/// The downsampling, the resolution and the threshold of one kind of image.
+fn resampling<'a>(work: &'a mut PdfSettings, kind: &str) -> (&'a mut Downsample, &'a mut f64, &'a mut f64) {
+    if kind == "mono" {
+        let mono = &mut work.compression.mono;
+        return (&mut mono.downsample, &mut mono.ppi, &mut mono.above_ppi);
+    }
+    let image = image_of(work, kind);
+    (&mut image.downsample, &mut image.ppi, &mut image.above_ppi)
 }
 
 /// The paths of the settings of one kind of image.
@@ -585,67 +578,38 @@ fn image_paths(kind: &str) -> Vec<String> {
 
 /// Downsampling, to and above rows of one kind of image.
 fn resample_rows(host: &mut dyn PdfExportHost, ui: &mut Ui, words: &PdfExportWords, work: &mut PdfSettings, kind: &str) {
-    /// The downsampling, resolution and threshold of `kind`.
-    fn values<'a>(work: &'a mut PdfSettings, kind: &str) -> (&'a mut Downsample, &'a mut f64, &'a mut f64) {
-        if kind == "mono" {
-            let mono = &mut work.compression.mono;
-            return (&mut mono.downsample, &mut mono.ppi, &mut mono.above_ppi);
-        }
-        let image = image_of(work, kind);
-        (&mut image.downsample, &mut image.ppi, &mut image.above_ppi)
-    }
-    row(host, ui, &format!("compression.{kind}.downsample"), true, work, |ui, work, state| {
-        pick(ui, "downsample", "downsample", &words.downsampling, words, values(work, kind).0, state);
+    row(host, ui, &format!("compression.{kind}.downsample"), true, work, |ui, s, on| {
+        pick(ui, "downsample", "downsample", &words.downsampling, words, resampling(s, kind).0, on);
     });
-    let enabled = resamples(*values(work, kind).0);
-    row(host, ui, &format!("compression.{kind}.ppi"), enabled, work, |ui, work, state| {
-        number_row(ui, "ppi", &words.to, values(work, kind).1, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, state });
+    let enabled = resamples(*resampling(work, kind).0);
+    row(host, ui, &format!("compression.{kind}.ppi"), enabled, work, |ui, s, enabled| {
+        number_row(ui, "ppi", &words.to, resampling(s, kind).1, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, enabled });
     });
-    row(host, ui, &format!("compression.{kind}.abovePpi"), enabled, work, |ui, work, state| {
-        number_row(ui, "above", &words.above, values(work, kind).2, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, state });
+    row(host, ui, &format!("compression.{kind}.abovePpi"), enabled, work, |ui, s, enabled| {
+        number_row(ui, "above", &words.above, resampling(s, kind).2, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, enabled });
     });
 }
 
-/// The All printer's marks box. It stands for the marks whose own rows take input, or for all four while none does.
+/// The All printer's marks box. It stands for the marks whose own rows take input, or for every row there is while none
+/// does.
 fn all_marks_row(host: &dyn PdfExportHost, ui: &mut Ui, words: &PdfExportWords, work: &mut PdfSettings) {
     let states = MARKS.map(|path| own_state(host, path, true, work));
     let Some(first) = states.iter().flatten().next() else { return };
-    let takes = states.each_ref().map(|state| state.as_ref().is_some_and(|state| state.enabled));
-    let any = takes.contains(&true);
-    let covered = takes.map(|takes| takes || !any);
+    let any = states.iter().flatten().any(|state| state.enabled);
     let marks = &mut work.marks;
-    let count =
-        [marks.trim, marks.registration, marks.color_bars, marks.page_info].iter().zip(covered).filter(|(on, covered)| **on && *covered).count();
-    let all = match count {
+    let values = [&mut marks.trim, &mut marks.registration, &mut marks.color_bars, &mut marks.page_info];
+    let covered = values.into_iter().zip(&states).filter(|(_, state)| matches!(state, Some(state) if state.enabled || !any));
+    let mut covered: Vec<&mut bool> = covered.map(|(value, _)| value).collect();
+    let all = match covered.iter().filter(|on| ***on).count() {
         0 => Mixed::Same(false),
-        count if count == covered.iter().filter(|covered| **covered).count() => Mixed::Same(true),
+        count if count == covered.len() => Mixed::Same(true),
         _ => Mixed::Mixed,
     };
     let state = if any { RowState::from(true) } else { first.clone() };
     let all_marks = stated(Checkbox::new(Bind::given(all)).label(words.all_marks.clone()).id_salt("all"), &state).show(ui);
     if let Some(on) = all_marks.value().cloned() {
-        let values = [&mut marks.trim, &mut marks.registration, &mut marks.color_bars, &mut marks.page_info];
-        for (value, _) in values.into_iter().zip(covered).filter(|(_, covered)| *covered) {
-            *value = on;
-        }
+        covered.iter_mut().for_each(|value| **value = on);
     }
-}
-
-/// The list of trim mark weights, with the current one when it is another.
-fn weight_row(ui: &mut Ui, words: &PdfExportWords, units: &Units, value: &mut f64, state: RowState) {
-    let mut weights: Vec<f64> = WEIGHTS.to_vec();
-    if !weights.iter().any(|weight| (weight - *value).abs() < f64::EPSILON) {
-        weights.push(*value);
-    }
-    let entries: Vec<Entry<usize>> =
-        weights.iter().enumerate().map(|(at, weight)| Entry::new(at, Label::from(units.show(UnitKind::Points, *weight)))).collect();
-    let current = weights.iter().position(|weight| (weight - *value).abs() < f64::EPSILON).unwrap_or_default();
-    field(ui, "weight", &words.mark_weight, state, |ui| {
-        let chosen = Select::new(words.mark_weight.clone(), Bind::given(current), &entries).show(ui);
-        if let Some(at) = chosen.value().cloned().and_then(|at| weights.get(at).copied()) {
-            *value = at;
-        }
-    });
 }
 
 /// `control` in the state of its row: greyed while it takes no input, with the app's reason as its description and its
@@ -672,9 +636,9 @@ fn group(ui: &mut Ui, id: &'static str, title: &Label, mut rows: impl FnMut(&mut
     });
 }
 
-/// `body` in a field named `label`, in the state of its row.
-pub(super) fn field(ui: &mut Ui, id: impl AsIdSalt, label: &Label, state: impl Into<RowState>, mut body: impl FnMut(&mut Ui)) {
-    stated(Field::new(label.clone()).id_salt(id), &state.into()).show(ui, |ui, _| body(ui));
+/// `body` in a field named `label`, greyed while not `enabled`.
+pub(super) fn field(ui: &mut Ui, id: impl AsIdSalt, label: &Label, enabled: impl Into<RowState>, mut body: impl FnMut(&mut Ui)) {
+    stated(Field::new(label.clone()).id_salt(id), &enabled.into()).show(ui, |ui, _| body(ui));
 }
 
 /// A muted note under the rows.
@@ -686,9 +650,9 @@ fn note_text(ui: &mut Ui, text: String) {
     Text::new(Label::from(text)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
 }
 
-/// A check box row.
-fn flag(ui: &mut Ui, id: &'static str, label: &Label, value: &mut bool, state: RowState) {
-    let shown = stated(Checkbox::new(Bind::given(*value)).label(label.clone()).id_salt(id), &state).show(ui);
+/// A check box row; `enabled` off greys it.
+fn flag(ui: &mut Ui, id: &'static str, label: &Label, value: &mut bool, enabled: RowState) {
+    let shown = stated(Checkbox::new(Bind::given(*value)).label(label.clone()).id_salt(id), &enabled).show(ui);
     if let Some(on) = shown.value().cloned() {
         *value = on;
     }
@@ -712,10 +676,10 @@ fn pick<T: Choice + Copy + PartialEq + Send + Sync>(
     label: &Label,
     words: &PdfExportWords,
     value: &mut T,
-    state: RowState,
+    enabled: RowState,
 ) {
     let entries: Vec<Entry<T>> = entries::<T>(kind, words).into_iter().map(|(choice, text)| Entry::new(choice, text)).collect();
-    field(ui, id, label, state, |ui| {
+    field(ui, id, label, enabled, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(*value), &entries).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *value = next;
@@ -732,11 +696,11 @@ fn pick_or_unset<T: Choice + Copy + PartialEq + Send + Sync>(
     label: &Label,
     words: &PdfExportWords,
     value: &mut Option<T>,
-    state: RowState,
+    enabled: RowState,
 ) {
     let mut options = vec![Entry::new(None, words.profile_default.clone())];
     options.extend(entries::<T>(kind, words).into_iter().map(|(choice, text)| Entry::new(Some(choice), text)));
-    field(ui, id, label, state, |ui| {
+    field(ui, id, label, enabled, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(*value), &options).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *value = next;
@@ -745,12 +709,12 @@ fn pick_or_unset<T: Choice + Copy + PartialEq + Send + Sync>(
 }
 
 /// A list of names (`value`, `label`); a current value that is not among them is added.
-fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, mut names: Vec<(String, Label)>, state: RowState) {
+fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, mut names: Vec<(String, Label)>, enabled: RowState) {
     if !names.iter().any(|(value, _)| value == current) {
         names.push((current.clone(), Label::from(current.clone())));
     }
     let entries: Vec<Entry<String>> = names.into_iter().map(|(value, text)| Entry::new(value, text)).collect();
-    field(ui, id, label, state, |ui| {
+    field(ui, id, label, enabled, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(current.clone()), &entries).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *current = next;
@@ -758,8 +722,8 @@ fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, 
     });
 }
 
-fn text_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String, state: RowState) {
-    field(ui, id, label, state, |ui| {
+fn text_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String, enabled: RowState) {
+    field(ui, id, label, enabled, |ui| {
         let typed = TextField::new(label.clone(), Bind::given(value.clone())).show(ui);
         if let Some(text) = typed.value().cloned() {
             *value = text;
@@ -767,8 +731,8 @@ fn text_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String, st
     });
 }
 
-fn password_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String, state: RowState) {
-    field(ui, id, label, state, |ui| {
+fn password_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String, enabled: RowState) {
+    field(ui, id, label, enabled, |ui| {
         let typed = TextField::new(label.clone(), Bind::given(value.clone())).masked().show(ui);
         if let Some(text) = typed.value().cloned() {
             *value = text;
@@ -777,17 +741,17 @@ fn password_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String
 }
 
 /// The check box that turns a password on. Unchecking it clears the password. Returns whether the password applies.
-fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bool, password: &mut String, state: RowState) -> bool {
-    let enabled = state.enabled;
+fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bool, password: &mut String, enabled: RowState) -> bool {
+    let takes_input = enabled.enabled;
     let mut on = *switch || !password.is_empty();
-    flag(ui, id, label, &mut on, state);
+    flag(ui, id, label, &mut on, enabled);
     if on != (*switch || !password.is_empty()) {
         *switch = on;
         if !on {
             password.clear();
         }
     }
-    on && enabled
+    on && takes_input
 }
 
 /// A label and a value that is shown, not edited.
@@ -801,13 +765,13 @@ fn value_row(ui: &mut Ui, id: impl AsIdSalt, label: &Label, value: &Label) {
 struct NumberSetup {
     kind: UnitKind,
     range: RangeInclusive<f64>,
-    state: RowState,
+    enabled: RowState,
 }
 
 /// A number of `setup.kind` in a field.
 fn number_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut f64, setup: NumberSetup) {
-    let NumberSetup { kind, range, state } = setup;
-    field(ui, id, label, state, |ui| number(ui, label, value, kind, &range));
+    let NumberSetup { kind, range, enabled } = setup;
+    field(ui, id, label, enabled, |ui| number(ui, label, value, kind, &range));
 }
 
 /// The field of a number of `kind`, without its row.
@@ -819,13 +783,13 @@ fn number(ui: &mut Ui, label: &Label, value: &mut f64, kind: UnitKind, range: &R
 }
 
 /// A length stored in points and shown in `unit`: a length kind, else points.
-fn length_row(ui: &mut Ui, id: &'static str, label: &Label, points: &mut f64, unit: UnitKind, state: RowState) {
+fn length_row(ui: &mut Ui, id: &'static str, label: &Label, points: &mut f64, unit: UnitKind, enabled: RowState) {
     let (kind, scale) = match unit.per_inch(UnitKind::POINTS_PER_INCH) {
         Some(per_inch) => (unit, per_inch / UnitKind::POINTS_PER_INCH),
         None => (UnitKind::Points, 1.0),
     };
     let mut shown = *points * scale;
-    number_row(ui, id, label, &mut shown, NumberSetup { kind, range: 0.0..=MAX_LENGTH * scale, state });
+    number_row(ui, id, label, &mut shown, NumberSetup { kind, range: 0.0..=MAX_LENGTH * scale, enabled });
     if (shown - *points * scale).abs() > f64::EPSILON {
         *points = shown / scale;
     }

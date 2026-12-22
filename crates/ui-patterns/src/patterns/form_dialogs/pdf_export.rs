@@ -9,15 +9,15 @@ mod words;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::host::{HostLines, NoHost, row, shows};
-pub use self::host::{PdfExportHost, PdfHostDifference};
+use self::host::{HostLines, NoHost, hidden, keep_hidden, row, shows};
+pub use self::host::{PdfExportHost, PdfHostDifference, PdfHostSetting};
 pub use self::hosted::{HostedPdfExport, PdfExportAnswer};
 pub use self::sections::{ArtboardChoice, PasswordSwitches};
 use self::sections::{SectionPresses, Sections, field};
 pub(crate) use self::summary::check_range;
 pub use self::summary::differences;
 pub use self::summary::{RangeError, summary_text};
-use self::summary::{changed_paths, difference_lines, hosted_summary_text, warning_lines};
+use self::summary::{hosted_differences, hosted_summary_text, hosted_warning_lines, warning_lines};
 pub use self::words::PdfExportWords;
 use super::SectionList;
 use super::dialog::{ResetFooter, ResetPick};
@@ -176,9 +176,14 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     }
 }
 
-/// The built-in presets of a dialog for `app`: `own`, or the shared ones without any. The first is the default preset.
-fn built_in_presets(app: &str, own: Option<&[PdfPreset]>) -> Vec<PdfPreset> {
-    own.map_or_else(|| builtin_presets(app), <[PdfPreset]>::to_vec)
+/// What the preset's `settings` become when they are applied over `held`: the ones at the `hidden` paths, which the app
+/// leaves out, keep the value they have there, as far as the standard allows it.
+fn applied(hidden: &[&str], held: &PdfSettings, settings: PdfSettings) -> PdfSettings {
+    let mut applied = keep_hidden(hidden, held, settings);
+    if !hidden.is_empty() {
+        apply_standard(&mut applied);
+    }
+    applied
 }
 
 /// The value `bind` holds, when it is bound and holds one.
@@ -328,8 +333,10 @@ pub struct PdfExportDialog<'a> {
     #[prop]
     saved_presets: &'a [PdfPreset],
     /// The app's built-in presets, in place of the shared ones. The first is the default preset: the one the dialog
-    /// opens on without `preset`, and the one the preset editor compares with. An empty list leaves the dialog without
-    /// built-in presets and without a default one: it then opens on no preset, and compares with the default settings.
+    /// opens on without `preset`, and the one the preset editor compares with. Their names must differ from those of
+    /// `saved_presets`: of two with one name the first is used. An empty list leaves the dialog without built-in presets
+    /// and without a default one: it then opens on no preset, compares with the default settings, and Reset has nothing to
+    /// go back to unless a saved preset is chosen.
     #[prop]
     builtin_presets: Option<&'a [PdfPreset]>,
     /// The names of the saved flattener presets, after the three built-in ones.
@@ -482,10 +489,11 @@ impl<'a> PdfExportDialog<'a> {
         let catalog: &dyn ProfileCatalog = catalog.unwrap_or(&());
         let editor = mode == PdfExportMode::PresetEditor;
         let art_bounds = artboards == PdfArtboards::ArtBounds;
-        let mut presets = built_in_presets(&app, own_presets);
+        let mut presets = own_presets.map_or_else(|| builtin_presets(&app), <[PdfPreset]>::to_vec);
         let built_in: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
         presets.extend(saved_presets.iter().cloned());
         let default_name = built_in.first().cloned();
+        let hidden = hidden(&*host);
 
         // The bound values are read and written outside the body, which runs again for a measuring pass.
         let bound_section = bound_value(&mut section_bind);
@@ -496,7 +504,6 @@ impl<'a> PdfExportDialog<'a> {
         let drafted = draft.clone();
 
         let footer = ResetFooter::new(ui, None, true);
-        let reset_presets = presets.clone();
         let mut form = FormDialog::new(words.title.clone(), bound)
             .ok_label(if editor { words.save_preset.clone() } else { words.save.clone() })
             .ok_enabled(ok_enabled)
@@ -505,12 +512,12 @@ impl<'a> PdfExportDialog<'a> {
             .outer_gesture(true)
             // The chosen preset lives in the body's memory, which only the body's context reaches; a preset no longer
             // listed leaves the settings as they are.
-            .reset_with(move |current, _, cx| {
+            .reset_with(|current, _, cx| {
                 let Some(name) = cx.memory::<Live>().preset.clone() else { return current.clone() };
-                match reset_presets.iter().find(|preset| preset.name == name).cloned() {
+                match presets.iter().find(|preset| preset.name == name).cloned() {
                     Some(mut found) => {
                         found.settings.clear_passwords();
-                        found.settings
+                        applied(&hidden, current, found.settings)
                     }
                     None => current.clone(),
                 }
@@ -566,14 +573,13 @@ impl<'a> PdfExportDialog<'a> {
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
             let reference = if editor { presets.iter().find(|preset| Some(&preset.name) == default_name.as_ref()) } else { selected };
             // Custom flattener options and the host's own rows also mark the chosen preset as modified; a setting the host
-            // leaves out doesn't.
+            // leaves out doesn't, as the preset is compared with that setting's own value in it.
             let modified = selected.is_some_and(|preset| {
                 let mut shown = work.clone();
                 shown.clear_passwords();
-                let mut base = preset.settings.clone();
+                let mut base = keep_hidden(&hidden, work, preset.settings.clone());
                 base.clear_passwords();
-                let differs = shown != base && changed_paths(&shown, &base).into_iter().any(|path| shows(&*host, path));
-                differs || custom_flattener || host.modified(&preset.name)
+                shown != base || custom_flattener || host.modified(&preset.name)
             });
             let held = selected.filter(|_| !modified).map(|preset| preset.name.clone());
             let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
@@ -625,7 +631,7 @@ impl<'a> PdfExportDialog<'a> {
                     match event {
                         NamedPresetEvent::Apply(key) => {
                             if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
-                                *work = preset.settings.clone();
+                                *work = applied(&hidden, work, preset.settings.clone());
                                 host.preset_applied(&key, work);
                                 live.reset();
                                 live.preset = Some(key);
@@ -691,7 +697,7 @@ impl<'a> PdfExportDialog<'a> {
             }
 
             // What the sections show of the checks.
-            let own_range = host.shows("artboards");
+            let own_range = shows(&*host, "artboards");
             let range_error = |choice: &ArtboardChoice| -> Option<String> {
                 let text = choice.range.trim();
                 let count = artboard_count?;
@@ -702,9 +708,9 @@ impl<'a> PdfExportDialog<'a> {
             };
             let settings_error =
                 |settings: &PdfSettings| settings.check(catalog).and_then(|()| settings.check_destination(catalog, color_mode)).err();
-            let warnings = warning_lines(&words, work, catalog, &*host, host_warnings);
+            let warnings = hosted_warning_lines(&words, work, catalog, &*host, host_warnings);
             let host_lines = HostLines::of(&*host, work, compared);
-            let changed = difference_lines(&words, work, &base, &host_lines);
+            let changed = hosted_differences(&words, work, &keep_hidden(&hidden, work, base.clone()), &host_lines.differences);
             let range_text = range_error(&live.artboards);
 
             // The section list and the shown section.
@@ -750,6 +756,7 @@ impl<'a> PdfExportDialog<'a> {
             live.switches = switches;
             live.bleed_linked = Some(linked);
             if presses.save_summary {
+                let base = keep_hidden(&hidden, work, base.clone());
                 summary = Some(hosted_summary_text(&words, work, &base, &HostLines::of(&*host, work, compared), &warnings));
             }
             let listed = live.preset.as_deref().filter(|name| presets.iter().any(|preset| preset.name == *name));
@@ -773,9 +780,7 @@ impl<'a> PdfExportDialog<'a> {
                 let range = live.artboards.range.trim();
                 if own_range && live.artboards.range_only && !range.is_empty() { PdfArtboards::Range(range.to_owned()) } else { PdfArtboards::All }
             };
-            if hold_ok {
-                latest = Some(work.clone());
-            }
+            latest = Some(work.clone());
             kept = Some(Kept { section: live.section, preset: live.preset.clone(), artboards: live.artboards.clone(), switches: live.switches });
             *cx.memory::<Live>() = live;
             !blocked
@@ -786,10 +791,11 @@ impl<'a> PdfExportDialog<'a> {
         if pick == Some(ResetPick::Reset)
             && let Some(name) = kept.as_ref().and_then(|kept| kept.preset.as_ref())
             && let Some(preset) = presets.iter().find(|preset| preset.name == *name)
+            && let Some(held) = &latest
         {
             let mut settings = preset.settings.clone();
             settings.clear_passwords();
-            host.preset_applied(&preset.name, &settings);
+            host.preset_applied(&preset.name, &applied(&hidden, held, settings));
         }
         if let Some(kept) = kept {
             keep_bound(&mut section_bind, kept.section);
