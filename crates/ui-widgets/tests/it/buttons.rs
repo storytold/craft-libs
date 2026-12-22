@@ -1926,6 +1926,38 @@ fn fills_in(shapes: &[egui::Shape], within: Rect) -> Vec<egui::Color32> {
         .collect()
 }
 
+/// A toolbar can give each icon its own neutral face without changing the pitch or the on mark.
+#[trial]
+fn a_filled_icon_key_keeps_its_target_and_distinguishes_the_selected_key() {
+    use craft_ui::buttons::{ActiveLook, FILLED};
+    let paint = |variant, selected| {
+        let mut frames = Frames::new();
+        let rect = Cell::new(Rect::NOTHING);
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ActiveLook::Solid);
+                },
+                |ui| {
+                    let out = IconButton::new(IconId::new("play")).label("Play").variant(variant).selected(selected).show(ui);
+                    rect.set(out.response.rect);
+                },
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        (rect.get(), fills_in(&shapes, rect.get()))
+    };
+    let (ghost, bare) = paint(Variant::GHOST, false);
+    let (button, off) = paint(FILLED, false);
+    let (active, on) = paint(FILLED, true);
+    assert_eq!(ghost, button);
+    assert_eq!(active, button);
+    assert!(!off.is_empty() && off != bare, "a resting key keeps its own face");
+    assert_ne!(off, on, "the on colour still marks the selected key");
+}
+
 /// An app's labelled toggles may show on in their own look (`TextToggleLook`) while its icon toggles keep the scope's
 /// `ActiveLook`: in one panel, the labelled toggle's on plate follows the value and the icon toggle's does not.
 #[trial]
@@ -2212,4 +2244,57 @@ fn a_read_out_button_reports_its_value() {
     assert_eq!(tree.role_of(node("peak")), Some(Role::BUTTON), "the read-out stays a button");
     assert_eq!(tree.value_of(node("peak")), Some("-3.0 dB"), "the read-out reports its figure");
     assert_eq!(tree.value_of(node("reset")), None, "a plain button reports no value");
+}
+
+/// A tinted button's source colour is a separate mark. Its selection stays visible over the tint
+/// while leaving the hit target and the label alone in either direction.
+#[trial]
+fn a_tinted_button_keeps_its_leading_stripe_and_selected_edge() {
+    use craft_i18n::Direction;
+    use craft_theme::Rgba;
+    use craft_ui::style::DataColor;
+    use egui::{Color32, Shape};
+
+    let stripe = Color32::from_rgb(221, 157, 71);
+    let tint = Color32::from_rgb(84, 56, 42);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let shown = |selected: bool| {
+            let mut fixture = Fixture::new(move |ui| {
+                Button::new("Bass").tint(Rgba::rgb(84, 56, 42)).stripe(DataColor::new(stripe)).selected(selected).show(ui);
+            });
+            fixture.direction(direction).settle();
+            let shapes = fixture.frame_shapes();
+            let mark = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(r) if r.fill == stripe => Some(r.rect),
+                    _ => None,
+                })
+                .expect("the colour stripe");
+            let label = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text(t) if t.galley.text() == "Bass" => Some(t.visual_bounding_rect()),
+                    _ => None,
+                })
+                .expect("the channel label");
+            let (at, face) = shapes
+                .iter()
+                .enumerate()
+                .find_map(|(at, shape)| match shape {
+                    Shape::Rect(r) if r.fill == tint => Some((at, r.rect)),
+                    _ => None,
+                })
+                .expect("the tint");
+            assert!(face.contains_rect(mark) && mark.height() > mark.width());
+            assert!(if direction == Direction::Ltr { mark.right() <= label.left() } else { mark.left() >= label.right() });
+            let outlined = shapes
+                .iter()
+                .skip(at + 1)
+                .any(|shape| matches!(shape, Shape::Rect(r) if r.rect == face && r.stroke.width > 0.0 && r.stroke.color.a() > 0));
+            assert_eq!(outlined, selected);
+            (face, mark, label)
+        };
+        assert_eq!(shown(false), shown(true));
+    }
 }

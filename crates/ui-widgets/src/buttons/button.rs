@@ -7,11 +7,11 @@ use crate::contract::{
 };
 use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
 use crate::list::ThumbAspect;
-use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
+use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
-use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
@@ -228,6 +228,10 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     tint: Option<Rgba>,
+    /// A tinted face can carry a stripe of its source colour in the leading padding. Selection
+    /// outlines that face in the accent, leaving the stripe, tint and label in place.
+    #[prop]
+    stripe: Option<DataColor>,
     /// The least width, from a size role (a dialog's footer buttons); a longer label is wider.
     #[style_key]
     #[prop]
@@ -311,6 +315,7 @@ impl<'a> Button<'a> {
             room_for: None,
             painted: None,
             tint: None,
+            stripe: None,
             least_width: None,
             align: HAlign::Center,
             text_role: None,
@@ -687,6 +692,22 @@ impl Component for Button<'_> {
             let shape = PaintShape::Rect(cx.rect, cx.style.surface.radius);
             ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
             ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
+            if let Some(stripe) = self.stripe {
+                let draw = ui.draw();
+                let edge = draw.width(StrokeWidth::Thin);
+                // Work entirely inside the existing padding, including on a tight face.
+                let pad = cx.style.metrics.padding.start.min(cx.rect.width() / 2.0);
+                let band = Flow::new(cx.rect, cx.flow.is_rtl()).span(0.0, pad);
+                let width = draw.width(StrokeWidth::Heavy).min(pad - 2.0 * edge);
+                let height = cx.style.icon.side.min(band.height() - 2.0 * edge);
+                if width > 0.0 && height > 0.0 {
+                    let bar = Rect::from_center_size(band.center(), Vec2::new(width, height));
+                    draw.data_fill(&PaintShape::Rect(bar, cx.style.surface.radius), stripe);
+                }
+                if cx.resolved.selected == Some(true) {
+                    draw.stroke(&shape, StrokeWidth::Thin, draw.role(|c| c.accent.indicator));
+                }
+            }
         }
         if let Some(picture) = self.face_picture.take() {
             if let Some(part) = cx.part_if_declared(PICTURE) {
