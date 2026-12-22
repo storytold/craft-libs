@@ -1,7 +1,7 @@
 use super::{
     AltText, Anchor, Arc, Blocks, CHARTEX_URI, ConnEnd, ContentTypes, El, Embedded, Float, FloatAlign, Glow, Graphic, GraphicItem, GraphicKind,
-    INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind, StoryCtx,
-    TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
+    INK_REL, INK_URI, InlineObject, MAX_PARTS, MAX_STORY_DEPTH, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind,
+    StoryCtx, TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
 };
 use craft_wordmodel::para::{RelSize, SizeFrom};
 
@@ -557,7 +557,7 @@ impl Reader<'_> {
         let ln = sppr.and_then(|s| s.child("a:ln"));
         let effects = sppr.and_then(|s| s.child("a:effectLst")).map(effect_list).unwrap_or_default();
         let story = match txbx {
-            Some(t) if sc.story_depth < MAX_STORY_DEPTH => Some(self.read_textbox(sc, t, rels)),
+            Some(t) if sc.story_depth < MAX_STORY_DEPTH => self.read_textbox(sc, t, rels),
             _ => None,
         };
         // A box continuing another's text (Create Link): its own, empty story, linked up once the
@@ -570,9 +570,9 @@ impl Reader<'_> {
                 let seq = l.attr("seq").and_then(|v| v.trim().parse::<u32>().ok());
                 match (id, seq) {
                     (Some(id), Some(seq)) if seq > 0 => {
-                        let part = self.doc.add_part(PartKind::TextBox, Blocks::new());
-                        self.txbx_links.push((id, seq, part));
-                        Some(part)
+                        let part = self.add_textbox(Blocks::new());
+                        self.txbx_links.extend(part.map(|part| (id, seq, part)));
+                        part
                     }
                     _ => story,
                 }
@@ -683,7 +683,16 @@ impl Reader<'_> {
         }
     }
 
-    pub(super) fn read_textbox(&mut self, sc: &StoryCtx, content: &El, rels: &Rels) -> u32 {
+    /// A part for a text box's text, or `None` when the file has made [`MAX_PARTS`]: the box then has no text, as a
+    /// note or header past them is left out.
+    pub(super) fn add_textbox(&mut self, blocks: Blocks) -> Option<u32> {
+        (self.doc.parts.len() < MAX_PARTS).then(|| self.doc.add_part(PartKind::TextBox, blocks))
+    }
+
+    pub(super) fn read_textbox(&mut self, sc: &StoryCtx, content: &El, rels: &Rels) -> Option<u32> {
+        if self.doc.parts.len() >= MAX_PARTS {
+            return None;
+        }
         let mut inner = StoryCtx { story_depth: sc.story_depth + 1, ..Default::default() };
         let mut blocks = Blocks::new();
         // Shapes in the text aren't members of a group the box may be in.
@@ -691,7 +700,7 @@ impl Reader<'_> {
         self.read_blocks(&mut inner, content, rels, &mut blocks, self.chunks.depth);
         self.group_fill = group;
         self.flush_pending(&mut inner, &mut blocks);
-        self.doc.add_part(PartKind::TextBox, blocks)
+        self.add_textbox(blocks)
     }
 }
 

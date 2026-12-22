@@ -111,6 +111,46 @@ fn hostile_links_read_without_chains_running_wild() {
 }
 
 #[test]
+fn text_boxes_past_the_part_limit_are_kept_without_text() {
+    // The part limit of `craft_docx`'s reader (`MAX_PARTS`); empty footnotes, read first, use it up.
+    const LIMIT: usize = 50_000;
+    let text = "<w:txbxContent><w:p><w:r><w:t>Text</w:t></w:r></w:p></w:txbxContent>";
+    let vml = |inner: &str| format!(r#"<w:p><w:r><w:pict><v:shape style="width:100pt;height:40pt">{inner}</v:shape></w:pict></w:r></w:p>"#);
+    let body = [
+        wsp(r#"<wps:linkedTxbx id="7" seq="1"/>"#),
+        wsp(&format!("<wps:txbx>{text}</wps:txbx>")),
+        vml(&format!("<v:textbox>{text}</v:textbox>")),
+        vml(r#"<v:textpath string="Art"/>"#),
+    ]
+    .concat();
+    let doc = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}</w:body></w:document>"#
+    );
+    let relationship = |kind: &str, target: &str| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/></Relationships>"#
+        )
+    };
+    // The number of shapes read, and of parts made, from a file with `notes` footnotes.
+    let read = |notes: usize| {
+        let notes: String = (1..=notes).map(|id| format!(r#"<w:footnote w:id="{id}"/>"#)).collect();
+        let notes = format!(r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{notes}</w:footnotes>"#);
+        let d = craft_docx::read(&zip(&[
+            ("_rels/.rels", relationship("officeDocument", "word/document.xml").as_bytes()),
+            ("word/_rels/document.xml.rels", relationship("footnotes", "footnotes.xml").as_bytes()),
+            ("word/footnotes.xml", notes.as_bytes()),
+            ("word/document.xml", doc.as_bytes()),
+        ]))
+        .unwrap();
+        let mut shapes = 0;
+        d.objects_in_reading_order(&mut |o| shapes += usize::from(matches!(o, InlineObject::Shape { .. })));
+        (shapes, d.parts.len())
+    };
+    assert_eq!(read(10), (4, 14), "each kind of box has its text");
+    assert_eq!(read(LIMIT - 1), (4, LIMIT), "only the first box has room for its text");
+}
+
+#[test]
 fn vml_text_boxes_keep_their_inset_fit_and_anchor() {
     // ECMA-376 Part 4 §19.1.2.22: `inset="l,t,r,b"`, each one left out keeping the default
     // (0.1in, 0.05in); `mso-fit-shape-to-text` resizes the shape to its text; `v-text-anchor`
