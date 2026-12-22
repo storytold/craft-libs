@@ -153,6 +153,41 @@ fn a_vector_under_another_name_is_saved_as_an_svg_part() {
     assert!(types.contains("image/svg+xml"), "{types}");
 }
 
+/// A document type's internal subset may quote its own delimiters: the vector after it is still
+/// the picture's.
+#[test]
+fn a_vector_after_a_document_type_with_quoted_delimiters_is_kept() {
+    let vector = [b"<!DOCTYPE svg [<!ENTITY e \"]>\"><!ENTITY f '[>'>]>\n".as_slice(), &svg("red")].concat();
+    let file = package(&picture(1, Some("rId2")), &[("rId2", "media/image2.svg", false)], &[("word/media/image2.svg", vector.clone())]);
+    let saved = craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap();
+    assert_eq!(saved_vectors(&saved), [Some(vector)]);
+}
+
+/// Fallbacks with the same pixels in parts of different types each keep a part of their own type.
+#[test]
+fn fallbacks_of_different_types_do_not_share_a_part() {
+    let second = picture(2, Some("rId3")).replace(r#"<a:blip r:embed="rId1">"#, r#"<a:blip r:embed="rId4">"#);
+    let file = package(
+        &[picture(1, Some("rId2")), second].concat(),
+        &[("rId2", "media/image2.svg", false), ("rId3", "media/image3.svg", false), ("rId4", "media/copy.jpg", false)],
+        &[("word/media/image2.svg", svg("red")), ("word/media/image3.svg", svg("blue")), ("word/media/copy.jpg", png())],
+    );
+    let saved = craft_docx::write(&craft_docx::read(&file).unwrap()).unwrap();
+    let parts = unzip(&saved);
+    let rels = String::from_utf8(parts["word/_rels/document.xml.rels"].clone()).unwrap();
+    let document = String::from_utf8(parts["word/document.xml"].clone()).unwrap();
+    let rasters: Vec<&str> = document
+        .split("<a:blip r:embed=\"")
+        .skip(1)
+        .map(|blip| {
+            let id = blip.split('"').next().expect("the relationship id");
+            let rel = rels.split("<Relationship ").find(|r| r.contains(&format!(r#"Id="{id}""#))).expect("the relationship");
+            rel.split(r#"Target=""#).nth(1).and_then(|t| t.split('"').next()).expect("its target")
+        })
+        .collect();
+    assert!(matches!(rasters[..], [a, b] if a.ends_with(".png") && b.ends_with(".jpg")), "{rasters:?}");
+}
+
 /// A part that is not an SVG is not taken for a picture's vector: the raster picture stays.
 #[test]
 fn a_part_that_is_not_an_svg_is_not_a_pictures_vector() {

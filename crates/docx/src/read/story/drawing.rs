@@ -340,8 +340,9 @@ impl Reader<'_> {
             let rel = rels.by_id(id)?;
             // A missing optional vector does not make its available raster
             // fallback a missing picture. Never fetch an external vector, and take
-            // no other part of the package for one.
-            if rel.external || !self.pkg.get_shared(&rel.target).is_some_and(|bytes| crate::xml::is_svg(bytes)) {
+            // no other part of the package for one: the sniff reads a bounded head of the part,
+            // so a picture costs the same however large its vector is.
+            if rel.external || !self.pkg.get_shared(&rel.target).is_some_and(|bytes| craft_svg::sniff::is_svg(bytes)) {
                 return None;
             }
             self.media_for(rels, id)
