@@ -110,7 +110,9 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: &'static [Feature] = &[
+    /// Not public: an application lists its features by name, so that a feature added here later is
+    /// not claimed before its model has it.
+    const ALL: &'static [Feature] = &[
         Feature::LabColor,
         Feature::MixedInk,
         Feature::MixedInkGroup,
@@ -155,8 +157,15 @@ impl Feature {
 /// of a codec without any.
 ///
 /// Data that only looks like a feature the application lacks is ordinary data to it, such as text a
-/// user typed: it does not raise the version, so taking a new version of this crate never changes
-/// how an application writes its documents. Use one codec for both directions.
+/// user typed, and does not raise the version. So a new [`Feature`] in this crate does not change
+/// how an application writes its documents until it lists that feature.
+///
+/// A feature the model has but the list lacks is written without protection: older applications open
+/// the file and lose the feature. Test each one with [`Codec::required_version`]; [`features_in`]
+/// finds features regardless of the list. Use one codec for both directions.
+///
+/// The top-level key `requiredFeatures` is reserved: a version 6 file holds the list there, and it is
+/// removed on load.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Codec<'a> {
     supported: &'a [Feature],
@@ -172,7 +181,7 @@ impl<'a> Codec<'a> {
         if self.supported.is_empty() {
             return Vec::new();
         }
-        required_features(document).into_iter().filter(|feature| self.supported.contains(feature)).collect()
+        features_in(document).into_iter().filter(|feature| self.supported.contains(feature)).collect()
     }
 
     /// [`required_version`], or 6 for a document that uses a supported feature.
@@ -308,7 +317,7 @@ pub fn read_preview<R: Read + Seek>(reader: R) -> Option<Vec<u8>> {
 
 /// The features whose stored forms `document` holds, in the order of [`Feature::ALL`], whether or not
 /// an application supports them. Reads the whole document, however deep or long it is.
-pub fn required_features(document: &Value) -> Vec<Feature> {
+pub fn features_in(document: &Value) -> Vec<Feature> {
     let mut found = HashSet::new();
     let filled = |key: &str| document.get(key).is_some_and(is_filled);
     if filled("mixedInkGroups") {
@@ -325,6 +334,11 @@ pub fn required_features(document: &Value) -> Vec<Feature> {
     }
     if document.pointer("/settings/legacyFirstBaseline").and_then(Value::as_bool) == Some(true) {
         found.insert(Feature::LegacyFirstBaseline);
+    }
+    // The notes a book collected; elsewhere `notes` are footnotes.
+    let sources = document.pointer("/bookEndnotes/section/sources").and_then(Value::as_array).into_iter().flatten();
+    if sources.filter_map(|source| source.get("notes")).any(has_fixed_number) {
+        found.insert(Feature::FixedEndnoteNumber);
     }
     let formats = document.get("xrefFormats").and_then(Value::as_array).into_iter().flatten();
     for format in formats {
@@ -383,7 +397,7 @@ fn scan_object(object: &Value, found: &mut HashSet<Feature>) {
     if object.get("tag").is_some_and(Value::is_string) && object.get("content").is_some_and(|content| has_str(content, "kind", &["text"])) {
         found.insert(Feature::StructureText);
     }
-    if object.get("fixedNumber").is_some_and(Value::is_number) {
+    if object.get("endnotes").is_some_and(has_fixed_number) {
         found.insert(Feature::FixedEndnoteNumber);
     }
     let repeats = |list: &str| {
@@ -393,6 +407,10 @@ fn scan_object(object: &Value, found: &mut HashSet<Feature>) {
     if repeats("nestedStyles") || repeats("nestedLineStyles") {
         found.insert(Feature::RepeatedNestedStyle);
     }
+}
+
+fn has_fixed_number(notes: &Value) -> bool {
+    notes.as_array().is_some_and(|notes| notes.iter().any(|note| note.get("fixedNumber").is_some_and(Value::is_number)))
 }
 
 /// Whether a cross-reference format's definition has a `<cs …>` tag, and not only a longer name such

@@ -245,7 +245,7 @@ fn a_document_with_a_newer_feature_opens_only_where_that_feature_is_supported() 
     let mut covered = HashSet::new();
     for (feature, document) in feature_documents() {
         covered.insert(feature);
-        assert_eq!(required_features(&document), [feature], "{document}");
+        assert_eq!(features_in(&document), [feature], "{document}");
         let bytes = Codec::new(&[feature]).save(&document, "test", None, &[], &[])?;
 
         // An application from before version 6 says that the file is newer.
@@ -282,10 +282,12 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
         json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
         json!({"xrefFormats":[{"definition":"<csv> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
         json!({"endnotes":[{"id":1,"fixedNumber":null}]}),
+        // The `notes` of a story are its footnotes.
+        json!({"stories":{"4":{"notes":[{"id":1,"fixedNumber":7}]}}}),
         json!({"nestedStyles":[{"style":"Bold","repeat":false}],"settings":{"legacyFirstBaseline":false}}),
     ];
     for document in plain {
-        assert_eq!(required_features(&document), [], "{document}");
+        assert_eq!(features_in(&document), [], "{document}");
         assert_eq!(Codec::new(Feature::ALL).required_version(&document, &[]), 2, "{document}");
     }
 }
@@ -295,7 +297,7 @@ fn a_document_lists_every_feature_it_uses() {
     // A book's collected endnotes keep the numbers their documents fixed.
     let notes = json!([{"id":1,"fixedNumber":7}]);
     let document = json!({"bookEndnotes":{"section":{"sources":[{"notes":notes}]}},"mixedInkGroups":[{"name":"Tints"}]});
-    assert_eq!(required_features(&document), [Feature::MixedInkGroup, Feature::FixedEndnoteNumber, Feature::BookEndnotes]);
+    assert_eq!(features_in(&document), [Feature::MixedInkGroup, Feature::FixedEndnoteNumber, Feature::BookEndnotes]);
 }
 
 #[test]
@@ -313,12 +315,12 @@ fn a_feature_is_found_however_deep_or_late_it_is() {
     for _ in 0..100 {
         deep = json!([deep]);
     }
-    assert_eq!(required_features(&deep), [Feature::LabColor]);
+    assert_eq!(features_in(&deep), [Feature::LabColor]);
     let mut wide = vec![Value::Null; 1_000_001];
     wide[0] = lab();
-    assert_eq!(required_features(&json!(wide)), [Feature::LabColor]);
+    assert_eq!(features_in(&json!(wide)), [Feature::LabColor]);
     wide.reverse();
-    assert_eq!(required_features(&json!(wide)), [Feature::LabColor]);
+    assert_eq!(features_in(&json!(wide)), [Feature::LabColor]);
 }
 
 #[test]
