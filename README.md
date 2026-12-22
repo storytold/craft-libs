@@ -39,12 +39,11 @@ Add only the crates you need, using the same tag for every craft-libs dependency
 [dependencies]
 craft-ui = { git = "https://github.com/storytold/craft-libs", tag = "v0.1.0" }
 craft-settings = { git = "https://github.com/storytold/craft-libs", tag = "v0.1.0" }
-# Optional, for egui close handling and the macOS application menu:
-craft-quit = { git = "https://github.com/storytold/craft-libs", tag = "v0.1.0", features = ["menu"] }
+# Optional egui integration: Quit menu item + unsaved-documents close hold.
+craft-quit = { git = "https://github.com/storytold/craft-libs", tag = "v0.1.0", features = ["ui"] }
 ```
 
-`craft-atomic` and `craft-print` use the same dependency syntax. Enable `craft-ui`'s
-`serde` feature if you need to serialize its docking layout. These are Git releases;
+`craft-atomic` and `craft-print` use the same dependency syntax. These are Git releases;
 crates.io publication is deferred.
 
 Release tags are never moved or reused. For a commit pin, resolve the tag with
