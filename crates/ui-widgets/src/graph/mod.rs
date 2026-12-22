@@ -44,7 +44,7 @@ use craft_keymap::Mods;
 use craft_theme::Opacity;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use node::{port_center, port_reach, wire_ends};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 const WIRE: PartKey = PartKey::new("wire");
 const WIRE_KEYS: KeyRole = KeyRole::new().moves(true).space(true).multi_select(true);
@@ -380,6 +380,8 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     hovered: Cell<Option<NodeId>>,
     /// The wire dropped near a port this pass (`NearPorts`): `finish` reports it as its node's own event.
     near_drop: Option<NearDrop>,
+    /// Whether the source of this pass shows each node, by `NodeId`; `None` when it shows them all. `filtered` records it.
+    shown: RefCell<Option<Vec<bool>>>,
 }
 
 /// What a wire released near a port connects.
@@ -394,7 +396,8 @@ struct NearDrop {
 
 /// The graph takes a wire no port lies under, for the nearest port that can take it within `drop_reach` on screen: a
 /// port's own reach shrinks with the zoom, so at a distant zoom only a release on its very centre would connect. A
-/// port under the pointer is its node's to accept or refuse (`PortsTarget`).
+/// port under the pointer is its node's to accept or refuse (`PortsTarget`). A node the source leaves out has no ports
+/// here.
 struct NearPorts<'g, 'a, E: 'static> {
     graph: &'g NodeGraph<'a, E>,
     origin: Pos2,
@@ -408,7 +411,11 @@ impl<E: 'static> DropTarget<WireDrag> for NearPorts<'_, '_, E> {
 
     fn accept(&self, wire: &WireDrag, at: Pos2, op: DropOperation) -> Option<NearDrop> {
         let mut nearest: Option<(f32, NearDrop)> = None;
+        let shown = self.graph.shown.borrow();
         for (index, kind) in self.graph.kinds.iter().enumerate() {
+            if shown.as_ref().is_some_and(|shown| !shown.get(index).copied().unwrap_or(false)) {
+                continue;
+            }
             let node = NodeId::new(u32::try_from(index).ok()?);
             for port in 0..kind.port_count() {
                 let here = PortRef::new(node, port);
@@ -542,6 +549,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             marquee: None,
             hovered: Cell::new(None),
             near_drop: None,
+            shown: RefCell::new(None),
         }
     }
 
@@ -1036,6 +1044,26 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
 
     fn moves_from_part(&self, part: PartRef) -> bool {
         part.key == WIRE
+    }
+
+    /// Every row of the source shows; this records which nodes those are, for a wire dropped near a port (`NearPorts`).
+    /// Keys are unique, so a source as long as the graph shows every node.
+    fn filtered<'s>(
+        &self,
+        source: &'s dyn ItemSource<NodeId>,
+        _: &crate::runtime::env::Env,
+        _: Option<&NodeId>,
+    ) -> Option<Box<dyn ItemSource<NodeId> + 's>> {
+        *self.shown.borrow_mut() = (source.len() != self.kinds.len()).then(|| {
+            let mut shown = vec![false; self.kinds.len()];
+            for at in 0..source.len() {
+                if let Some(node) = shown.get_mut(source.key(at).0 as usize) {
+                    *node = true;
+                }
+            }
+            shown
+        });
+        None
     }
 
     fn item_layout(&self, source: &dyn ItemSource<NodeId>, _width: f32, _cx: &StyleCx<'_>) -> SpatialLayout {
