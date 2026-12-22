@@ -2,8 +2,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft_behavior::Mixed;
+use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{CurvesMode, CurvesPanel, ToneChannels, ToneCurves, ToneSpace};
 use craft_imaging::ui::curve::Curve;
 use craft_ui::contract::{Bind, Role};
@@ -102,23 +104,29 @@ fn switching_ink_units_with_the_keyboard_keeps_the_underlying_curve() {
 
 #[trial]
 fn light_label_matches_the_host_field_scale() {
-    let mut rig = Rig::with_field_levels(Some(32768));
-    let opening = rig.curves.borrow().clone();
-    let deep_light = "Light (0-32,768)";
-    assert!(rig.checked(deep_light));
-    rig.click(POINT);
-    let fields = |rig: &Rig| (rig.field_value("Input"), rig.field_value("Output"));
-    let deep_fields = ((125.0_f64 * 32768.0 / 255.0).round(), (126.0_f64 * 32768.0 / 255.0).round());
-    assert_eq!(fields(&rig), deep_fields);
+    for (locale, deep_light) in [("en-US", "Light (0-32,768)"), ("de-DE", "Light (0-32.768)")] {
+        let mut rig = Rig::with_field_levels(Some(32768));
+        let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+        assert!(problems.is_empty(), "{problems:?}");
+        i18n.set_format(craft_i18n::Format::from_tag(locale));
+        rig.fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())).settle();
 
-    rig.click(INK);
-    assert!(rig.checked(INK));
-    assert_eq!(fields(&rig), (49.0, 49.0));
-    rig.click(deep_light);
-    assert!(rig.checked(deep_light));
-    assert_eq!(fields(&rig), deep_fields);
-    assert_eq!(*rig.curves.borrow(), opening);
-    assert_eq!(rig.edits.get(), 0, "changing display units emits no curve edit");
+        let opening = rig.curves.borrow().clone();
+        assert!(rig.checked(deep_light));
+        rig.click(POINT);
+        let fields = |rig: &Rig| (rig.field_value("Input"), rig.field_value("Output"));
+        let deep_fields = ((125.0_f64 * 32768.0 / 255.0).round(), (126.0_f64 * 32768.0 / 255.0).round());
+        assert_eq!(fields(&rig), deep_fields);
+
+        rig.click(INK);
+        assert!(rig.checked(INK));
+        assert_eq!(fields(&rig), (49.0, 49.0));
+        rig.click(deep_light);
+        assert!(rig.checked(deep_light));
+        assert_eq!(fields(&rig), deep_fields);
+        assert_eq!(*rig.curves.borrow(), opening);
+        assert_eq!(rig.edits.get(), 0, "changing display units emits no curve edit");
+    }
 }
 
 #[trial]
