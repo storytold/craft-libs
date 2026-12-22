@@ -2,7 +2,7 @@
 //! Tags are canonicalized using ICU locale syntax. Well-formed unregistered subtags are accepted.
 //! Private-use extensions on an identified language are accepted. Standalone private-use tags
 //! and the unidentified language `und` are refused.
-//! https://learn.microsoft.com/en-us/typography/opentype/spec/name
+//! <https://learn.microsoft.com/en-us/typography/opentype/spec/name>
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

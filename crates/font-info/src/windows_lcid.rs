@@ -1,5 +1,5 @@
 //! Windows language identifiers listed by the OpenType naming-table reference.
-//! https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/63d3d639-7fd2-4afb-abbe-0d5b5551eef8
+//! <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/63d3d639-7fd2-4afb-abbe-0d5b5551eef8>
 //! Omit neutral primary IDs, reserved values, and non-BCP 47 alternate-sort names.
 
 pub(super) const WINDOWS_LCID: &[(u16, &str)] = &[
