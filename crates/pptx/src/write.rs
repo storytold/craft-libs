@@ -413,7 +413,7 @@ fn ext_children(raw: Option<&str>) -> Option<String> {
     let d = crate::package::parse(raw.as_bytes()).ok()?;
     if d.root.is(Local("extLst")) {
         let ns = d.ns_decls();
-        return Some(d.root.elements().map(|e| xmlx::keep_xml(e, &ns)).collect());
+        return Some(d.root.elements().filter_map(|e| xmlx::keep_whole(e, &[&ns], None)).collect());
     }
     Some(raw.to_string())
 }

@@ -178,30 +178,51 @@ pub fn keep_xml(el: &El, ns: &[(String, String)]) -> String {
 /// the bytes of the declarations it copies from `budget` when there is one (see
 /// [`MAX_COPIED_NS_BYTES`]).
 pub fn keep_with(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<usize>>) -> String {
+    keep_parts(el, decls, budget).0
+}
+
+/// [`keep_with`] for a fragment that is written back: `None`, with nothing taken from `budget`,
+/// when a declaration `el` needs is left out because it is too long ([`MAX_NS_VALUE`]) or the
+/// budget is spent. Its text would use a prefix nothing binds, and the part it is written into
+/// would not be read as XML with namespaces.
+pub fn keep_whole(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<usize>>) -> Option<String> {
+    let before = budget.map(Cell::get);
+    let (xml, whole) = keep_parts(el, decls, budget);
+    if let (false, Some(budget), Some(before)) = (whole, budget, before) {
+        budget.set(before);
+    }
+    whole.then_some(xml)
+}
+
+/// `el` as text with the declarations it needs, and whether it was given all of them.
+fn keep_parts(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<usize>>) -> (String, bool) {
     let used = used_prefixes(el);
     let default = uses_outer_default(el);
     let mut have: HashSet<&str> = el.attrs.iter().map(|(a, _)| a.as_str()).collect();
     let mut extra = Vec::new();
+    let mut left_out = HashSet::new();
     for (k, v) in decls.iter().flat_map(|d| d.iter()) {
         let wanted = match k.strip_prefix("xmlns:") {
             Some(p) => !p.is_empty() && used.contains(p),
             None => k == "xmlns" && default,
         };
-        if wanted && v.len() <= MAX_NS_VALUE && !have.contains(k.as_str()) {
+        if wanted && !have.contains(k.as_str()) {
             let cost = k.len() + v.len();
+            if v.len() > MAX_NS_VALUE || budget.is_some_and(|b| b.get() < cost) {
+                left_out.insert(k.as_str());
+                continue;
+            }
             if let Some(b) = budget {
-                if b.get() < cost {
-                    continue;
-                }
                 b.set(b.get() - cost);
             }
             have.insert(k);
             extra.push((k.clone(), v.clone()));
         }
     }
+    let whole = left_out.iter().all(|k| have.contains(k));
     let mut el = el.clone();
     el.attrs.extend(extra);
-    el.to_xml()
+    (el.to_xml(), whole)
 }
 
 /// Is this attribute a relationship id (`r:id`, `r:embed`, `r:dm`…)?
@@ -486,5 +507,21 @@ mod tests {
         assert!(budget.get() < 15);
         let again = keep_with(&el, &[&ns], Some(&budget));
         assert!(!again.contains("xmlns:a"), "budget spent, no further declarations: {again}");
+    }
+
+    #[test]
+    fn a_fragment_is_kept_whole_or_not_at_all() {
+        let decl = |k: &str, v: &str| vec![(format!("xmlns:{k}"), v.to_string())];
+        let el = parse(br#"<r xmlns:a="urn:a" xmlns:b="urn:b"><a:x><b:y/></a:x></r>"#).unwrap();
+        let x = el.elements().next().unwrap();
+        let (a, b) = (decl("a", "urn:a"), decl("b", "urn:b"));
+        // A budget with room for one of the two declarations gives neither and is left as it was.
+        let budget = Cell::new(15);
+        assert_eq!(keep_whole(x, &[&a, &b], Some(&budget)), None);
+        assert_eq!(budget.get(), 15);
+        // One that is too long to copy is missing too, unless another list has it.
+        let long = decl("b", &"u".repeat(MAX_NS_VALUE + 1));
+        assert_eq!(keep_whole(x, &[&a, &long], None), None);
+        assert_eq!(keep_whole(x, &[&a, &long, &b], None), Some(keep_with(x, &[&a, &b], None)));
     }
 }

@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml, craft-pptx: kept markup never loses the namespaces it uses
+
+- A `.pptx` with an extension or other kept markup whose namespace declarations are too long to copy, or past the 8 MiB a part may copy, no longer saves with prefixes that nothing declares. That markup is left out, and the log says so.
+- `xmlx::keep_whole` is new: `xmlx::keep_with` that returns `None` instead of markup with a declaration missing.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
