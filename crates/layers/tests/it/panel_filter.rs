@@ -115,6 +115,30 @@ fn the_selected_filter_lists_the_selection_without_its_holders() {
     assert!(rig.rows().is_empty(), "nothing selected: no rows, {:?}", rig.rows());
 }
 
+/// storytold/photocraft#27807: a layer in a locked group counts as locked without a lock of its own, as its row's dimmed
+/// lock shows: Locked lists it and Not Locked leaves it out.
+#[trial]
+fn a_layer_in_a_locked_group_is_locked() {
+    let mut rig = rig(|filter| (filter.by, filter.attribute) = (FilterBy::Attribute, LayerAttribute::Locked));
+    let before = rig.rows();
+    assert!(!before.contains(&"Trees") && !before.contains(&"Oak"), "no lock on the group yet: {before:?}");
+
+    let (trees, oak, pine) = (rig.id("Trees"), rig.id("Oak"), rig.id("Pine"));
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.layer_mut(trees).info.locks = LayerLocks { all: true, ..LayerLocks::default() };
+        tree.layer_mut(oak).info.inherited_lock = true;
+        tree.layer_mut(pine).info.inherited_lock = true;
+    }
+    rig.fixture.idle(3);
+    let locked = rig.rows();
+    assert_eq!(locked, [&["Trees", "Oak", "Pine"][..], &before[..]].concat(), "the group and the layers it locks");
+
+    rig.filter_by(|filter| filter.attribute = LayerAttribute::NotLocked);
+    let rest: Vec<&str> = BOARDS.into_iter().filter(|name| !locked.contains(name)).collect();
+    assert_eq!(rig.rows(), rest, "Not Locked lists the others");
+}
+
 /// Empty, Not Empty and Missing list what the app's `listed` says.
 #[trial]
 fn the_app_decides_what_only_it_knows() {
