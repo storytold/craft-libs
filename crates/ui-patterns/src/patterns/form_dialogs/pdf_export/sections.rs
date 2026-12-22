@@ -165,13 +165,14 @@ impl Sections<'_> {
             });
             return;
         }
-        if self.art_bounds || drawn(host, ui, "artboards", true, work).is_none() {
+        if self.art_bounds {
             return;
         }
+        let Some(state) = drawn(host, ui, "artboards", true, work) else { return };
         let artboards = &mut *self.artboards;
         let range_error = self.range_error;
         group(ui, "artboards", &words.artboards, |ui| {
-            let chosen = RadioGroup::new(words.artboards.clone(), Bind::given(!artboards.range_only)).show(ui, |ui, _| {
+            let chosen = stated(RadioGroup::new(words.artboards.clone(), Bind::given(!artboards.range_only)), &state).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
                     Radio::new(true).label(words.all.clone()).show(ui);
                     Radio::new(false).label(words.range.clone()).show(ui);
@@ -180,10 +181,12 @@ impl Sections<'_> {
             if let Some(all) = chosen.output.value().cloned() {
                 artboards.range_only = !all;
             }
-            field(ui, "range", &words.range, artboards.range_only, |ui| {
+            let range_state = state.clone().only_if(artboards.range_only);
+            let range_on = range_state.enabled;
+            field(ui, "range", &words.range, range_state, |ui| {
                 let typed = TextField::new(words.range.clone(), Bind::given(artboards.range.clone()))
                     .placeholder(words.range_hint.clone())
-                    .enabled(artboards.range_only)
+                    .enabled(range_on)
                     .show(ui);
                 if let Some(text) = typed.value().cloned() {
                     artboards.range = text;
@@ -397,14 +400,14 @@ impl Sections<'_> {
         group_of(ui, open_there, "open", &words.open_password_heading, |ui| {
             row(host, ui, "security.openPassword", plain, work, |ui, s, on| {
                 let password = &mut s.security.open_password;
-                open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, on.clone());
+                open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, on.clone()) && plain;
                 password_row(ui, "open-password", &words.open_password, password, on.only_if(open));
             });
         });
         group_of(ui, permissions_there, "permissions", &words.permissions, |ui| {
             row(host, ui, "security.permissionsPassword", plain, work, |ui, s, on| {
                 let password = &mut s.security.permissions_password;
-                restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, on.clone());
+                restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, on.clone()) && plain;
                 password_row(ui, "permissions-password", &words.permissions_password, password, on.only_if(restrict));
             });
             row(host, ui, "security.printing", restrict, work, |ui, s, on| {
@@ -740,9 +743,9 @@ fn password_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String
     });
 }
 
-/// The check box that turns a password on. Unchecking it clears the password. Returns whether the password applies.
+/// The check box that turns a password on. Unchecking it clears the password. Returns whether the password is on, also when
+/// the app keeps the row from input: it stays in effect then.
 fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bool, password: &mut String, enabled: RowState) -> bool {
-    let takes_input = enabled.enabled;
     let mut on = *switch || !password.is_empty();
     flag(ui, id, label, &mut on, enabled);
     if on != (*switch || !password.is_empty()) {
@@ -751,7 +754,7 @@ fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bo
             password.clear();
         }
     }
-    on && takes_input
+    on
 }
 
 /// A label and a value that is shown, not edited.

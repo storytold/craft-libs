@@ -731,6 +731,51 @@ fn a_setting_written_in_an_apps_row_has_its_effects() {
     assert_eq!((shown.settings.standard, shown.settings.compatibility), (Standard::PdfX1a, Standard::PdfX1a.version()));
 }
 
+/// The artboards an app disables take no input, the choice and its range, and say why.
+#[trial]
+fn disabled_artboards_are_greyed_with_the_reason() {
+    for disables in [&[] as &[&str], &["artboards"]] {
+        let mut start = Shown::new(Own { disables, ..Own::default() });
+        start.artboards = PdfArtboards::Range("1-2".to_owned());
+        let (_shown, fixture) = start.open();
+        // Both choices, and the field of the range.
+        for role in [Role::RADIO_BUTTON, Role::TEXT_INPUT] {
+            let controls = fixture.by_role(role);
+            assert!(!controls.is_empty(), "disabled {disables:?}");
+            for control in controls {
+                assert_eq!(fixture.tree().is_disabled_key(control.node), !disables.is_empty(), "disabled {disables:?}");
+            }
+        }
+        let group = fixture.by_role(Role::RADIO_GROUP).into_iter().next().expect("the choice");
+        assert_eq!(fixture.tree().description_of(group.node), (!disables.is_empty()).then_some(NOT_WRITTEN), "disabled {disables:?}");
+    }
+}
+
+/// A password whose row an app disables stays in effect, so what depends on it takes input, as it does when the app leaves the
+/// row out; with a standard no password is.
+#[trial]
+fn a_password_in_a_disabled_row_stays_in_effect() {
+    let rows: &[&str] = &["security.openPassword", "security.permissionsPassword"];
+    let nothing: &[&str] = &[];
+    for (disables, leaves_out) in [(rows, nothing), (nothing, rows)] {
+        for standard in [Standard::None, Standard::PdfX1a] {
+            let mut start = Shown::new(Own { disables, leaves_out, ..Own::default() });
+            start.section = PdfSection::Security;
+            (start.settings.standard, start.settings.compatibility) = (standard, standard.version());
+            start.settings.security.open_password = "open".to_owned();
+            start.settings.security.permissions_password = "owner".to_owned();
+            let (_shown, fixture) = start.open();
+            let case = format!("{standard:?}, disabled {disables:?}, left out {leaves_out:?}");
+            if !disables.is_empty() {
+                assert!(!takes_input(&fixture, "Restrict printing, editing and other tasks"), "{case}");
+            }
+            for label in ["Enable copying of text, images and other content", "Enable plaintext metadata"] {
+                assert_eq!(takes_input(&fixture, label), standard == Standard::None, "{label}, {case}");
+            }
+        }
+    }
+}
+
 /// All printer's marks stands for the marks that take input: one the app leaves out or disables keeps its value, and
 /// doesn't keep the box from being on. A disabled row, the bleed sides too, is greyed with the app's reason.
 #[trial]
