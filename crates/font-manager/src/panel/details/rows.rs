@@ -105,12 +105,14 @@ impl StyleLine {
 /// The lines as a collection source, keyed by style and occurrence.
 pub(super) struct Lines<'a> {
     lines: &'a [StyleLine],
+    at: HashMap<&'a LineKey, usize>,
     empty: StyleLine,
 }
 
 impl<'a> Lines<'a> {
     pub(super) fn new(lines: &'a [StyleLine]) -> Self {
-        Self { lines, empty: StyleLine::new(StyleKey::Empty, "", None, Action::None) }
+        let at = lines.iter().enumerate().map(|(at, line)| (&line.key, at)).collect();
+        Self { lines, at, empty: StyleLine::new(StyleKey::Empty, "", None, Action::None) }
     }
 
     pub(super) fn number_repeats(lines: &mut [StyleLine]) {
@@ -141,7 +143,7 @@ impl DisplayOrder<LineKey> for Lines<'_> {
     }
 
     fn index_of(&self, key: &LineKey) -> Option<usize> {
-        self.lines.iter().position(|line| &line.key == key)
+        self.at.get(key).copied()
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {

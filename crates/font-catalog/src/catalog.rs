@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
+use crate::env::is_store_working_folder;
 use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
@@ -1803,8 +1804,7 @@ impl Walk {
                 break;
             }
             let path = e.path();
-            // Removal backups and unfinished installs still have font extensions, so skip the store's working folders.
-            if source == Source::Store && depth == 0 && matches!(e.file_name().to_str(), Some(".removing" | ".staging")) {
+            if source == Source::Store && depth == 0 && is_store_working_folder(&e.file_name()) {
                 continue;
             }
             let link = e.file_type().is_ok_and(|t| t.is_symlink());
