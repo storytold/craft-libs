@@ -881,9 +881,8 @@ mod tests {
         use super::Fallbacks;
         use crate::appearance::Shared;
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("craft-platform-gsettings-fallback-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let gsettings = dir.join("gsettings");
+        let dir = crate::temp::TempDir::new("craft-platform-gsettings-fallback")?;
+        let gsettings = dir.path().join("gsettings");
         std::fs::write(&gsettings, "#!/bin/sh\ncase \"$3\" in\n  button-layout) echo \"'appmenu:close'\" ;;\nesac\n")?;
         std::fs::set_permissions(&gsettings, std::fs::Permissions::from_mode(0o755))?;
         let layout_after = |portal: Option<&str>| {
@@ -892,13 +891,12 @@ mod tests {
                 shared.publish_layout(layout.to_owned());
             }
             let mut fallbacks = Fallbacks::from_env();
-            fallbacks.path = Some(dir.clone().into_os_string());
+            fallbacks.path = Some(dir.path().into());
             futures_lite::future::block_on(fallbacks.layout(&shared));
             shared.layout.lock().unwrap_or_else(PoisonError::into_inner).clone()
         };
         let fallback = layout_after(None);
         let kept = layout_after(Some("appmenu:minimize,maximize,close"));
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(fallback.as_deref(), Some("appmenu:close"), "with no answer from the portal, gsettings answers");
         assert_eq!(kept.as_deref(), Some("appmenu:minimize,maximize,close"), "the portal's layout stays");
         Ok(())
