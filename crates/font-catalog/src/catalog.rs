@@ -1803,6 +1803,10 @@ impl Walk {
                 break;
             }
             let path = e.path();
+            // Font removal backups still have font extensions, so skip the store's recovery folder.
+            if source == Source::Store && depth == 0 && e.file_name() == ".removing" {
+                continue;
+            }
             let link = e.file_type().is_ok_and(|t| t.is_symlink());
             if link && confined && !self.confined(&self.key(&path)) {
                 continue;

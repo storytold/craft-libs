@@ -478,7 +478,11 @@ impl Jobs {
                 let target = matching.peek().copied();
                 let files: Vec<_> = matching.map(|entry| entry.dir.clone()).collect();
                 if files.is_empty() && tracks_sources {
-                    let change = share.map(|_| SystemFontChange::ChoiceFailed(StoreError::new(format!("{} is no longer installed", family.family))));
+                    let error = || StoreError::new(format!("{} is no longer installed", family.family));
+                    if injected {
+                        return Err(error());
+                    }
+                    let change = share.map(|_| SystemFontChange::ChoiceFailed(error()));
                     return Ok(Finished::Installed { source: family.source.clone(), change });
                 }
                 let name = &family.family;

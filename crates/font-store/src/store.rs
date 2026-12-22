@@ -14,6 +14,7 @@
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
+//! .removing/           staged font removals and backups kept after a failed rollback
 //! .lock                held while the store changes
 //! ```
 
@@ -58,6 +59,7 @@ pub(crate) const INDEX_CACHE: &str = "indexes";
 const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
+const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
@@ -687,8 +689,9 @@ impl FontStore {
             let ledger = self.withdraw_for_removal(source, name, None)?;
             let entry = manifest.families.remove(pos);
             let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
-            self.commit_removal(&stage, &[(folder, stage.dir.join("removed"))], ledger.as_ref(), &manifest)
+            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+            let backup = stage.dir.join("removed");
+            self.commit_removal(stage, &[(folder, backup)], ledger.as_ref(), &manifest)
         };
         self.rescan();
         result
@@ -713,7 +716,7 @@ impl FontStore {
             let ledger = self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
             entry.files.retain(|f| !removing.contains(&f.name));
             let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
+            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
             let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| (folder.join(f), stage.dir.join(f))).collect();
             let last = entry.files.is_empty();
             if last {
@@ -724,7 +727,7 @@ impl FontStore {
                 }
                 manifest.families.remove(pos);
             }
-            let result = self.commit_removal(&stage, &moving, ledger.as_ref(), &manifest);
+            let result = self.commit_removal(stage, &moving, ledger.as_ref(), &manifest);
             if result.is_ok() && last {
                 let _ = std::fs::remove_dir(&folder);
             }

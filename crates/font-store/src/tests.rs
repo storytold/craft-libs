@@ -1838,8 +1838,7 @@ mod store {
             assert!(store.verify().is_empty());
         };
 
-        let staging = dir.join(".staging");
-        std::fs::remove_dir(&staging).unwrap();
+        let staging = dir.join(".removing");
         std::fs::write(&staging, b"blocks staging").unwrap();
         let mut agent = FontStore::new(dir.clone(), Caller::Agent);
         let mut with_os_fonts = FontStore::new(dir.clone(), Caller::Agent).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
@@ -1894,8 +1893,51 @@ mod store {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn a_failed_removal_rollback_keeps_the_font_for_recovery() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (mut store, dir, root, _) = shared_store(&server, "font-removal-rollback");
+        let installed = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        let file = &installed.files[0].name;
+        let original = dir.join(&installed.dir).join(file);
+        let bytes = std::fs::read(&original).unwrap();
+        let manifest = dir.join("manifest.json");
+        store.before_write = Some(Box::new({
+            let original = original.clone();
+            move |path| {
+                if path == manifest.as_path() {
+                    // Directories block both file renames on Unix and Windows.
+                    std::fs::create_dir(&original).unwrap();
+                    std::fs::rename(path, path.with_extension("backup")).unwrap();
+                    std::fs::create_dir(path).unwrap();
+                }
+            }
+        }));
+
+        let error = store.remove_files(GOOGLE_FONTS, "Test Sans", std::slice::from_ref(file)).unwrap_err().to_string();
+        let recovery = dir.join(".removing");
+        let stages = entries(&recovery);
+        assert_eq!(stages.len(), 1);
+        let stage = recovery.join(&stages[0]);
+        assert!(error.contains("saving manifest.json"), "{error}");
+        assert!(error.contains(&stage.display().to_string()), "{error}");
+        #[cfg(unix)]
+        {
+            let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+            std::fs::File::open(&stage).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        }
+        store.sweep_staging();
+        assert_eq!(std::fs::read(stage.join(file)).unwrap(), bytes);
+        assert!(original.is_dir());
+        let catalog = catalog_of(&dir, &root);
+        catalog.rescan();
+        assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&stage))));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A catalog of the same system as [`shared_store`]'s, to look at what a scan sees.
-    #[cfg(unix)]
     fn catalog_of(dir: &Path, root: &Path) -> Catalog {
         let env = FontEnv {
             os: Os::Unix,

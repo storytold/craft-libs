@@ -748,7 +748,7 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
     again.store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack-Regular.ttf") }]);
     again.open("Hack");
     again.click("Make available to all apps");
-    let summary = "The fonts of 2 families couldn't be updated in your system's fonts folder. Open a family to see why.";
+    let summary = "The fonts for Hack, Ubuntu couldn't be updated in your system's fonts folder. Open a family to see why.";
     again.named(Role::ALERT, summary);
     again.named(Role::ALERT, hack_refusal);
     again.key(Key::Escape);
@@ -866,14 +866,14 @@ fn injected_removal_is_refused_when_only_the_user_store_reports_os_copies() {
 fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
     let root = root("copy-failures-in-dock");
     let store_dir = root.join("store");
-    for family in ["Hack", "Ubuntu", "Amiri", "Old Serif", "Old Sans"] {
+    for family in ["Hack", "Ubuntu", "Amiri", "Zeta", "Old Serif", "Old Sans"] {
         let dir = store_dir.join(family);
         std::fs::create_dir_all(&dir).unwrap();
         let postscript = format!("{family}-Regular");
         std::fs::write(dir.join(format!("{postscript}.ttf")), super::picker::named_face(family, "Regular", &postscript, 400, [0; 10])).unwrap();
     }
     let store = Arc::new(FakeStore::new(store_dir, HashMap::new()));
-    store.refuse_next_copies((1..=5).map(|n| vec![Conflict { postscript: None, path: PathBuf::from(format!("/fonts/{n}.ttf")) }]));
+    store.refuse_next_copies((1..=6).map(|n| vec![Conflict { postscript: None, path: PathBuf::from(format!("/fonts/{n}.ttf")) }]));
     let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
@@ -891,7 +891,7 @@ fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
     }
     rig.fx.room(Vec2::new(260.0, 560.0)).settle();
 
-    let summary = "The fonts of 3 families couldn't be updated in your system's fonts folder. Open a family to see why.";
+    let summary = "The fonts for Amiri, Hack, Ubuntu and 1 more couldn't be updated in your system's fonts folder. Open a family to see why.";
     let warning = format!("Left in your system's fonts folder because the copies changed: {}, {}", leftovers[0].display(), leftovers[1].display());
     rig.named(Role::ALERT, &format!("{summary}\n{warning}"));
     assert_eq!(rig.fx.by_role(Role::ALERT).len(), 1);
@@ -933,6 +933,13 @@ fn an_install_that_loses_its_family_reports_an_explicit_sharing_choice_failure()
     assert!(!rig.has_installed("Hack"));
     assert!(rig.present("Couldn't save where this family should be available: Hack is no longer installed"));
     assert!(!rig.present("Couldn't install"));
+
+    remove_after_install();
+    let install = rig.sheet_button("Install");
+    rig.click_injected_target(&install);
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.present("Couldn't install"));
+    assert!(rig.present("Hack is no longer installed"));
 }
 
 #[trial]

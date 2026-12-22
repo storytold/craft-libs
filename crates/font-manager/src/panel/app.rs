@@ -83,7 +83,8 @@ craft_ui::words! {
         setting_failed: template "fontsPanel.settingFailed" = "The download setting couldn't be saved: {error}";
         craft_apps_only_failed: template "fontsPanel.craftAppsOnlyFailed" = "The Craft apps only setting couldn't be applied: {error}";
         system_fonts_failed: template "fontsPanel.systemFontsFailed" = "Your system's fonts folder couldn't be updated: {error}";
-        system_font_families_failed: template "fontsPanel.systemFontFamiliesFailed" = "The fonts of {count} families couldn't be updated in your system's fonts folder. Open a family to see why.";
+        system_font_named_families_failed: template "fontsPanel.systemFontNamedFamiliesFailed" = "The fonts for {families} couldn't be updated in your system's fonts folder. Open a family to see why.";
+        system_font_families_more: template "fontsPanel.systemFontFamiliesMore" = "{list} and {n} more";
         no_files_to_remove: "fontsPanel.noFilesToRemove" = "There are no font files to remove.";
         only_the_user: "fontsPanel.onlyTheUser" = "Only you can make this change, with your own click or key press. An automation client can't.";
         consent_title: template "fontsPanel.consentTitle" = "Download from {source}?";
@@ -327,20 +328,24 @@ impl FontsPanel {
         let mut lines = Vec::new();
         let mut leftovers = Vec::new();
         for key in families {
-            let indexed =
-                key.split_once('\n').is_some_and(|(source, family)| index.as_ref().is_some_and(|index| index.family_from(source, family).is_some()));
-            if detail_key == Some(key.as_str())
-                || indexed
-                || self.installed.iter().filter(|family| family.source == Source::Store).any(|family| {
-                    let files: Vec<_> = family.faces.iter().filter_map(|face| face.path.clone()).collect();
-                    let installed_key = self
-                        .installs
-                        .owner_of_files(&files)
-                        .map_or_else(|| family_key("", &family.name), |owner| family_key(&owner.source, &owner.family));
-                    !files.is_empty() && installed_key == *key
+            let (source, name) = key.split_once('\n').unwrap_or(("", key.as_str()));
+            let name = index
+                .as_ref()
+                .and_then(|index| index.family_from(source, name))
+                .map(|family| family.family.as_str())
+                .or_else(|| {
+                    self.installed.iter().filter(|family| family.source == Source::Store).find_map(|family| {
+                        let files: Vec<_> = family.faces.iter().filter_map(|face| face.path.clone()).collect();
+                        let installed_key = self
+                            .installs
+                            .owner_of_files(&files)
+                            .map_or_else(|| family_key("", &family.name), |owner| family_key(&owner.source, &owner.family));
+                        (!files.is_empty() && installed_key == *key).then_some(family.name.as_str())
+                    })
                 })
-            {
-                openable.push(key.as_str());
+                .or((detail_key == Some(key.as_str())).then_some(name));
+            if let Some(name) = name {
+                openable.push((key.as_str(), name));
             } else {
                 if let Some(issue) = self.system_font_issues.get(key) {
                     lines.push(system_font_issue_text(&details, issue));
@@ -351,8 +356,17 @@ impl FontsPanel {
             }
         }
         match openable.as_slice() {
-            [key] if detail_key != Some(*key) => lines.extend(self.system_font_messages(&details, key).into_iter().flatten()),
-            [_, _, ..] => lines.insert(0, words.system_font_families_failed.fill(&[("count", &env.format().integer(openable.len() as u64))])),
+            [(key, _)] if detail_key != Some(*key) => lines.extend(self.system_font_messages(&details, key).into_iter().flatten()),
+            [_, _, ..] => {
+                const NAMES_SHOWN: usize = 3;
+                openable.sort_unstable_by_key(|&(key, name)| (name, key));
+                let mut names = openable.iter().take(NAMES_SHOWN).map(|&(_, name)| name).collect::<Vec<_>>().join(", ");
+                if openable.len() > NAMES_SHOWN {
+                    let more = env.format().integer((openable.len() - NAMES_SHOWN) as u64);
+                    names = words.system_font_families_more.fill(&[("list", &names), ("n", &more)]);
+                }
+                lines.insert(0, words.system_font_named_families_failed.fill(&[("families", &names)]));
+            }
             _ => {}
         }
         if !leftovers.is_empty() {

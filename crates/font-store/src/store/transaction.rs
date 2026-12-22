@@ -77,7 +77,7 @@ impl FontStore {
 
     pub(super) fn commit_removal(
         &self,
-        stage: &Stage,
+        stage: Stage,
         moving: &[(PathBuf, PathBuf)],
         ledger: Option<&Ledger>,
         manifest: &Manifest,
@@ -104,16 +104,27 @@ impl FontStore {
             }
             self.write_manifest(manifest)
         })();
-        if result.is_err() {
+        if let Err(error) = result {
+            let mut rollback = None;
             for (from, to) in moved.into_iter().rev() {
-                let _ = std::fs::rename(to, from);
+                if let Err(restore) = std::fs::rename(to, from) {
+                    rollback.get_or_insert_with(|| (format!("restoring {}", from.display()), restore));
+                }
             }
             if ledger_written {
-                std::fs::rename(&backup, &ledger_path).map_err(io("restoring the OS font ledger"))?;
+                if let Err(restore) = std::fs::rename(&backup, &ledger_path) {
+                    rollback.get_or_insert_with(|| ("restoring the OS font ledger".to_owned(), restore));
+                }
                 self.clear_ledger_cache();
             }
+            if let Some((what, restore)) = rollback {
+                let context = format!("Font removal failed ({error}). Backups are kept for recovery in {}. Failed while {what}", stage.dir.display());
+                stage.keep_for_recovery();
+                return Err(io(context)(restore));
+            }
+            return Err(error);
         }
-        result
+        Ok(())
     }
 
     pub(crate) fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
