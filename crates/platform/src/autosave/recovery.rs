@@ -177,18 +177,20 @@ impl RecoveryStore {
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        craft_atomic::atomic_write(&copy, bytes)?;
+        craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
         craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
     }
 
-    /// Removes document `id`'s copy (saved or closed).
+    /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
+    /// another call removes it.
     // pc: crates/format/src/autosave.rs:411 discard
     pub fn discard(&self, id: u64) -> std::io::Result<()> {
-        let adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
-        let key = adopted.unwrap_or_else(|| format!("doc-{}-{id}", self.session));
-        remove_key(&self.dir, &key)
+        remove_key(&self.dir, &self.key(id))?;
+        self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+        Ok(())
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed

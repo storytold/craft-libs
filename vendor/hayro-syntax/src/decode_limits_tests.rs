@@ -200,7 +200,7 @@ fn image_limits_default_and_caller_figures() {
     assert_eq!(raised.with_max_decoded_image(64).max_decoded_stream(), MAX_DECODED_STREAM);
     // A context made without a document keeps every limit it is given.
     for given in [limits, limits.with_max_decoded_stream(32), raised, limits.with_max_image_pixels(5)] {
-        assert_eq!(crate::reader::ReaderContext::dummy_with_limits(given).decode_limits(), given);
+        assert_eq!(ReaderContext::dummy_with_limits(given).decode_limits(), given);
     }
     let small = ImageDecodeParams { width: 64, height: 1, bpc: Some(8), num_components: Some(1), ..Default::default() };
     assert_eq!(crate::filter::decode_limit(&small, true, limits.with_max_decoded_image(100)), 100);
