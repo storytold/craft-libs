@@ -100,10 +100,12 @@ impl Reader {
         // alone) decides — off by default, not every paragraph importing as on (#7098).
         let x = p.extra.get_or_insert_with(Default::default);
         x.widow_control = Some(st.widctlpar.or(style_def.widow).unwrap_or(st.widow_doc));
-        x.contextual_spacing = st.contextual.or(style_def.contextual);
         // Keep the source number until we know whether this document needs to distinguish
         // styles. A paragraph without the switch can still be next to one that sets it.
+        // A plain flow can't register styles, so there the switch would also take the space
+        // between different ones.
         if self.marks_on {
+            x.contextual_spacing = st.contextual.or(style_def.contextual);
             self.contextual_spacing |= x.contextual_spacing == Some(true);
             if st.style > 0 && self.styles.contains_key(&st.style) {
                 x.style = Some(st.style.to_string());

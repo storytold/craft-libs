@@ -519,6 +519,17 @@ fn an_alias_style_is_followed_by_the_style_that_follows_its_built_in_one() {
 }
 
 #[test]
+fn a_plain_flow_keeps_the_space_between_styles_it_cannot_tell_apart() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{\s1 North;}{\s2\contextualspace South;}}
+\pard\s1\sa600\contextualspace First\par
+\pard\s2\sa600 Second\par}";
+    let d = model::to_doc(&parse(rtf).unwrap());
+    let [first, second] = doc_paras(&d)[..] else { panic!("two paragraphs") };
+    let drops_space = |p: &Paragraph| d.styles.resolve_para(&p.props).contextual_spacing;
+    assert!(first.props.style != second.props.style || !(drops_space(first) || drops_space(second)));
+}
+
+#[test]
 fn default_font_is_deff_or_font_zero() {
     // Text that never selects a font is in the default font: \deff, else font 0.
     let d = import(br"{\rtf1\ansi{\fonttbl{\f0\fnil Times New Roman Cyr;}{\f1 Arial;}}\plain x\par}").unwrap();
