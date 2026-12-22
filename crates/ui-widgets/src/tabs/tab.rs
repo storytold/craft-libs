@@ -131,6 +131,11 @@ fn label_roles(key: &TabStyleKey, strong: bool, title_width: super::TabTitleWidt
     (role, idle_role)
 }
 
+/// Compact document tabs use the same vertical spacing tokens as the rest of the app.
+pub(super) fn compact_document_height(tokens: &UiTokens, title_line: f32) -> f32 {
+    (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(title_line + tokens.stroke.thick)
+}
+
 /// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
 /// text tab, and the control pad twice over for the others.
 fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
@@ -587,6 +592,8 @@ impl Component for Tab<'_> {
             size.bar.tab_large
         } else if key.kind == TabKind::Panel {
             size.panel_header
+        } else if key.kind == TabKind::Document && cx.env::<super::DocumentTabHeight>() == super::DocumentTabHeight::Compact {
+            compact_document_height(tokens, line(role))
         } else {
             size.bar.tab
         };

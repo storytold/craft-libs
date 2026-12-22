@@ -26,6 +26,19 @@ pub enum DocumentTabLook {
     Underline,
 }
 
+/// The height of standard-size document tabs app-wide. An app sets it at its root (`RootEnv::values`).
+/// Large document tabs and other tab kinds keep their own sizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DocumentTabHeight {
+    /// The theme's document tab height.
+    #[default]
+    Standard,
+    /// One tight gap shorter, with room for the title and close icon.
+    Compact,
+}
+
 /// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
 /// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
 /// are in the body type, and the other looks are unaffected.

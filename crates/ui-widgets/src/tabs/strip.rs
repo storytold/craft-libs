@@ -1379,7 +1379,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());
         let trail = strip_trail(self.kind, cx.tokens, self.trailing.len());
-        let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, trail, fitting, self.report.clone(), measuring);
+        let height = if self.kind == TabKind::Document && !self.large && cx.env::<super::DocumentTabHeight>() == super::DocumentTabHeight::Compact {
+            let role = if look == super::DocumentTabLook::Semibold && cx.env::<super::TabTitleWidth>() == super::TabTitleWidth::Condensed {
+                craft_theme::TypeRole::TabTitle
+            } else {
+                craft_theme::TypeRole::Label
+            };
+            super::tab::compact_document_height(cx.tokens, cx.tokens.typography.get(role).line_height)
+        } else {
+            cx.tokens.size.bar.tab
+        };
+        let mut layout = StripLayout::new(count, Vec2::new(width, height), gap, trail, fitting, self.report.clone(), measuring);
         if even(self.kind, self.width) {
             // Every tab takes the widest measured width, so a tab not yet measured counts for nothing (not the even
             // share of the row a natural strip starts from).

@@ -1306,6 +1306,32 @@ fn a_semibold_document_tab_title_draws_in_the_tab_title_face() {
     assert!((whole - whole_with).abs() < 0.01, "a default tab's title keeps its face: {whole} vs {whole_with}");
 }
 
+/// A document-only compact height refits mounted tabs, keeps their width, and leaves Large Tabs and panel tabs alone.
+#[trial]
+fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [DocumentTab::new(0, "Standard document")];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        let large = [DocumentTab::new(1, "Large document")];
+        let _ = DocumentTabs::new("Large Documents", &large).selected(1).large(true).show(ui);
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Panels").kind(TabKind::Panel).shown(0).show_items(ui, &source, &mut |_, _| Tab::new("Panel heading"));
+    });
+    fixture.root_value(DocumentTabLook::Semibold).room(egui::vec2(600.0, 200.0)).settle();
+    let rects =
+        |fixture: &Fixture| ["Standard document", "Large document", "Panel heading"].map(|label| fixture.by_label(label).expect("tab").rect.size());
+    let standard = rects(&fixture);
+    fixture.root_value(DocumentTabHeight::Compact).settle();
+    let compact = rects(&fixture);
+    assert!(compact[0].y < standard[0].y, "standard document tab becomes shorter: {standard:?} -> {compact:?}");
+    assert_eq!(compact[0].x, standard[0].x, "compact height keeps the title and close button width");
+    assert_eq!(compact[1..], standard[1..], "Large Tabs and panel tabs keep their original dimensions");
+    fixture.root_value(DocumentTabHeight::Standard).settle();
+    assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
+}
+
 /// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
 /// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
 /// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
