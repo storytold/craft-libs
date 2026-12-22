@@ -1126,7 +1126,7 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
 #[test]
 fn wayland_data_device_keeps_explicit_text_beside_files() {
     use super::Plan;
-    use super::unix::wayland_offer;
+    use super::unix::{data_control_offer, wayland_offer};
     use crate::clipboard::types::{Flavor, GNOME_COPIED_FILES, HTML, URI_LIST};
 
     const UTF8_TEXT: &str = "text/plain;charset=utf-8";
@@ -1150,6 +1150,11 @@ fn wayland_data_device_keeps_explicit_text_beside_files() {
         assert_eq!(data, b"hello", "{mime} carries the explicit text, not the URI list");
     }
     assert!(!names.contains(&HTML));
+
+    // Data-control still offers only the file list and owner marker for files-and-text copies.
+    let (dc_first, dc_offer) = data_control_offer(&plan, b"owner").unwrap().unwrap();
+    assert_eq!(dc_first, 0);
+    assert_eq!(dc_offer, vec![(URI_LIST, list.clone()), (GNOME_COPIED_FILES, gnome.clone()), (OWNER, b"owner".to_vec())]);
 
     // Files only: exactly the file types and the marker, no text aliases.
     let flavors = [Flavor::files(&paths)];

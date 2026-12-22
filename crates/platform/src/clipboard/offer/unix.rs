@@ -669,6 +669,16 @@ pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<
     Ok(Some((first, offer)))
 }
 
+/// The `data-control` Wayland offer: for a copy that includes files, `data-control` still offers
+/// only the file list and the owner marker (never plain-text aliases beside files).
+pub(super) fn data_control_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
+    let Some((first, mut offer)) = wayland_offer(plan, owner)? else { return Ok(None) };
+    if plan.parts.iter().any(|part| matches!(part.content, Content::Files(_))) {
+        offer.retain(|&(mime, _)| matches!(mime, URI_LIST | GNOME_COPIED_FILES | OWNER_MIME));
+    }
+    Ok(Some((first, offer)))
+}
+
 /// Clears the Wayland `wl_data_device` selection when that backend is active.
 pub(super) fn clear_wayland_data_device(state: &mut State) -> Option<Result<(), ClipboardError>> {
     #[cfg(target_os = "linux")]
@@ -686,7 +696,12 @@ pub(super) fn clear_wayland_data_device(state: &mut State) -> Option<Result<(), 
 /// Returns `None` when X11 should handle the write.
 pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Option<Result<usize, ClipboardError>> {
     let backend = resolve_wayland(state)?.0;
-    let (first, offer) = match wayland_offer(plan, owner) {
+    let built = match backend {
+        WaylandBackend::DataControl => data_control_offer(plan, owner),
+        #[cfg(target_os = "linux")]
+        WaylandBackend::DataDevice(_) => wayland_offer(plan, owner),
+    };
+    let (first, offer) = match built {
         Ok(Some(offer)) => offer,
         Ok(None) => return Some(Err(ClipboardError::NoFormat)),
         Err(error) => return Some(Err(error)),
