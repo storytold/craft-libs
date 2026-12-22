@@ -74,25 +74,26 @@ fn read_capped(path: &Path) -> Option<String> {
     read_text(path, CAP).ok().flatten()
 }
 
-/// Why a file gave no text. An I/O failure says nothing about its contents and may recover without a metadata change.
+/// Why a file gave no text. An I/O failure says nothing about its contents and may recover without a metadata change. So
+/// may a denied read: a folder's permissions do not show in the file's metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReadError {
     Retry,
+    Denied,
     Unusable,
 }
 
-/// A settings file's text: `Ok(None)` when it does not exist, `Retry` for an I/O failure, `Unusable` for a file that
-/// is not regular, over `cap` bytes, not UTF-8 or not readable (its or a folder's permissions). The open does not wait,
-/// as it would for a FIFO with no writer, and the type is taken from the opened file itself, so a file swapped for a
-/// FIFO meanwhile is refused too.
+/// A settings file's text: `Ok(None)` when it does not exist, `Retry` for an I/O failure, `Denied` for a file that is
+/// not readable (its or a folder's permissions), `Unusable` for one that is not regular, over `cap` bytes or not UTF-8.
+/// The open does not wait, as it would for a FIFO with no writer, and the type is taken from the opened file itself, so
+/// a file swapped for a FIFO meanwhile is refused too.
 pub(super) fn read_text(path: &Path, cap: u64) -> Result<Option<String>, ReadError> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path) {
         Ok(file) => file,
         // A non-directory path component also proves that the requested file is absent.
         Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
-        // Made unreadable, it stays so until its permissions change, which its metadata shows: no failure to retry.
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Err(ReadError::Unusable),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Err(ReadError::Denied),
         Err(_) => {
             // A socket or device can refuse the open itself. It is still an unusable settings file, rather than
             // an I/O failure of a regular one. The successful-open path checks the opened file, as before.

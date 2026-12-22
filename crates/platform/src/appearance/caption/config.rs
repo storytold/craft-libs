@@ -2,7 +2,8 @@
 //! looked at (its size, times, inode and permissions) once a second while the app is active, every ten seconds
 //! otherwise and at once when the app becomes active, and read again when that changed. An I/O failure keeps the last
 //! reading and is retried with backoff even when the metadata stays the same. A file replaced by a
-//! rename, removed, made again or made unreadable is seen as such. A file over 1 MiB, or not UTF-8, is no answer
+//! rename, removed, made again or made unreadable is seen as such; an unreadable one is no answer, and is read again at
+//! each look, as its folder's permissions are not in its metadata. A file over 1 MiB, or not UTF-8, is no answer
 //! rather than a cut-off one. A file is opened without waiting and read only when it is a regular file: a FIFO with no
 //! writer, a device or a socket in its place is no answer, and holds up neither this worker's other sources nor the
 //! watcher's end.
@@ -123,7 +124,8 @@ pub(super) async fn watch(shared: &Shared, env: &Env, desktop: LayoutDesktop) {
 }
 
 /// A source's last metadata and its next retry, on the existing file-watcher cadence. Only an I/O failure retries:
-/// absence and unusable contents are definitive until the metadata changes.
+/// absence and unusable contents are definitive until the metadata changes. After a denied read there is no last
+/// metadata, so the next look reads again.
 struct Observation {
     stamp: Option<Vec<Stamp>>,
     retry: Duration,
@@ -141,7 +143,7 @@ impl Observation {
         source: &Watched,
         now: Instant,
         stamp: Vec<Stamp>,
-        read_file: impl FnMut(&Path) -> Result<Option<String>, ReadError>,
+        mut read_file: impl FnMut(&Path) -> Result<Option<String>, ReadError>,
     ) {
         let changed = self.stamp.as_ref() != Some(&stamp);
         if !changed && self.retry_at.is_none_or(|at| now < at) {
@@ -151,7 +153,13 @@ impl Observation {
             self.retry = RETRY;
         }
         self.stamp = Some(stamp);
-        match read(source, read_file) {
+        let mut denied = false;
+        let answer = read(source, |path| {
+            let text = read_file(path);
+            denied |= text == Err(ReadError::Denied);
+            text
+        });
+        match answer {
             Err(ReadError::Retry) => {
                 self.retry_at = Some(now + self.retry);
                 self.retry = (self.retry * 2).min(RETRY_MAX);
@@ -160,6 +168,10 @@ impl Observation {
                 shared.publish_caption(source.source(), answer.ok().flatten());
                 self.retry_at = None;
                 self.retry = RETRY;
+                if denied {
+                    // A folder's permissions can come back with this metadata the same: the next look reads again.
+                    self.stamp = None;
+                }
             }
         }
     }
@@ -220,7 +232,7 @@ fn read(source: &Watched, mut read_file: impl FnMut(&Path) -> Result<Option<Stri
             for path in &source.paths {
                 let text = match read_file(path) {
                     Ok(Some(text)) => text,
-                    Ok(None) | Err(ReadError::Unusable) => continue,
+                    Ok(None) | Err(ReadError::Denied | ReadError::Unusable) => continue,
                     Err(error) => return Err(error),
                 };
                 let raw = if source.kind == Kind::Xfwm {
@@ -424,12 +436,15 @@ mod tests {
     }
 
     // A settings file made unreadable gives way to the next file, as a removed one does, and is no I/O failure to retry:
-    // it is read again once its permissions change, and is back once readable.
+    // each look reads it again, and it is back once readable. Its folder can deny the read too, which the file's own
+    // metadata does not show.
     #[test]
     fn a_settings_file_made_unreadable_gives_way_until_it_is_readable() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = crate::temp::TempDir::new("craft-caption-file-unreadable")?;
-        let path = dir.path().join("settings.ini");
+        let folder = dir.path().join("gtk-3.0");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join("settings.ini");
         let fallback = dir.path().join("system.ini");
         std::fs::write(&path, "[Settings]\ngtk-decoration-layout=close:\n")?;
         std::fs::write(&fallback, "[Settings]\ngtk-decoration-layout=:minimize,close\n")?;
@@ -456,6 +471,16 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
         observation.refresh(&shared, &source, now, stamp(), read_file);
         assert_eq!(best(), Some(RawLayout::Names("close:".into())), "readable again, it is back");
+
+        // The folder is closed after a look at the changed file's metadata, and open again before the next look.
+        std::fs::write(&path, "[Settings]\ngtk-decoration-layout=menu:close\n")?;
+        let seen = stamp();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000))?;
+        observation.refresh(&shared, &source, now, seen, read_file);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+        assert_eq!(best(), Some(RawLayout::Names(":minimize,close".into())), "a file in a closed folder gives way too");
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert_eq!(best(), Some(RawLayout::Names("menu:close".into())), "the next look reads it, its metadata unchanged");
         Ok(())
     }
 
