@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-shell: floating the options bar in a right-to-left window
+
+- With `AppShell`'s fixed floating options bar, a docked bar dragged out to float in a right-to-left window lands with
+  its grip under the pointer. It landed at the window's left edge with only the grip showing.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -134,7 +134,9 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         }
         let corner = at - drag.grab;
         let rect = if let Some((geometry, window)) = floating {
-            geometry.rect(corner, *bar, *window)
+            // A docked bar is wider than the floating one, so the hold is measured from the edge the grip sits at.
+            let width_change = if geometry.rtl { drag.size.x - geometry.width } else { 0.0 };
+            geometry.rect(corner + vec2(width_change, 0.0), *bar, *window)
         } else {
             let min = pos2(
                 corner.x.clamp(body.left(), (body.right() - drag.size.x).max(body.left())),

@@ -294,6 +294,20 @@ fn fixed_float_keeps_a_padded_grip_reachable_at_both_edges() {
 }
 
 #[trial]
+fn fixed_float_lands_the_grip_under_the_pointer_that_undocked_it() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut window = Window { fixed_float: true, bottom_dock: false, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.frames.root(RootEnv::default().direction(direction));
+        let to = window.settle().body.center();
+        window.hold(to);
+        let dropped = window.drop_at(to);
+        assert!(window.place.floating, "the bar floats");
+        assert!(dropped.grip.x_range().contains(to.x), "{direction:?}: the grip is at {:?}, the pointer let go at {to:?}", dropped.grip);
+    }
+}
+
+#[trial]
 fn fixed_float_uses_the_scaled_mount_for_its_clip_and_grip() {
     let mut window = Window { fixed_float: true, bottom_dock: false, wide_content: true, ..Window::new() };
     window.frames.window(vec2(840.0, 500.0));
