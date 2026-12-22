@@ -3940,14 +3940,23 @@ mod tests {
     /// the memory.
     #[test]
     fn the_dxf_limit_follows_the_free_memory_between_the_default_and_the_cap() {
+        let wide = cfg!(target_pointer_width = "64");
         let (less, more) = (Limits::for_memory(32 << 30), Limits::for_memory(64 << 30));
-        assert!(Limits::DEFAULT.max_dxf_bytes < less.max_dxf_bytes && less.max_dxf_bytes < more.max_dxf_bytes);
+        if wide {
+            assert!(Limits::DEFAULT.max_dxf_bytes < less.max_dxf_bytes && less.max_dxf_bytes < more.max_dxf_bytes);
+        } else {
+            assert_eq!((less, more), (Limits::DEFAULT, Limits::DEFAULT), "32-bit: the memory is clamped to the default's 16 GB");
+        }
         assert_eq!(Limits::for_memory(2 << 30), Limits::DEFAULT, "less free memory keeps the default");
         assert_eq!(Limits::for_memory(0), Limits::DEFAULT);
         assert_eq!(more.max_dwg_bytes, Limits::DEFAULT.max_dwg_bytes, "the DWG limit stays");
         let cap = Limits::for_memory(u64::MAX);
         assert_eq!(cap, Limits::for_memory(1 << 40), "however much is free, no more than the cap");
-        assert_eq!(cap.max_dxf_bytes as u64, Limits::MAX_DXF_BYTES);
+        if wide {
+            assert_eq!(cap.max_dxf_bytes as u64, Limits::MAX_DXF_BYTES);
+        } else {
+            assert_eq!(cap, Limits::DEFAULT, "32-bit: the cap is the default");
+        }
         assert_eq!(Limits::for_memory_in(64 << 30, 32), Limits::DEFAULT, "a 32-bit build keeps the default");
         assert!(Limits::for_machine().memory != FreeMemory::Fixed && Limits::for_saving().memory != FreeMemory::Fixed);
         assert!(Limits::DEFAULT.memory == FreeMemory::Fixed && more.memory == FreeMemory::Fixed);
@@ -4046,8 +4055,11 @@ mod tests {
         let fixed = Limits { max_dxf_bytes: dxf.len() - 1, ..Limits::DEFAULT };
         let err = dxf_to_dwg_noted_with(dxf, "AC1032", None, fixed).unwrap_err();
         assert!(err.contains("larger than the") && !err.contains(MEMORY_ENV), "{err}");
+        // A 32-bit build's limit is always the default, so it never shows the note.
+        let shown = cfg!(target_pointer_width = "64");
         let err = dxf_to_dwg_noted_with(dxf, "AC1032", None, Limits { memory: FreeMemory::Read(32 << 30), ..fixed }).unwrap_err();
-        assert!(err.contains("of free memory allows") && err.contains(MEMORY_ENV), "{err}");
+        assert_eq!(err.contains("of free memory allows"), shown, "{err}");
+        assert_eq!(err.contains(MEMORY_ENV), shown, "{err}");
         assert!(dxf_to_dwg_noted_with(dxf, "AC1032", None, Limits { max_dxf_bytes: dxf.len(), ..fixed }).is_ok(), "at the limit");
 
         // Smaller than the text and the binary rendition, so the binary retry is refused too.
@@ -4056,7 +4068,11 @@ mod tests {
         let err = dwg_to_dxf_with(&dwg, small).unwrap_err();
         assert!(err.contains("probably damaged") && !err.contains(MEMORY_ENV), "{err}");
         let err = dwg_to_dxf_with(&dwg, Limits { memory: FreeMemory::NotRead, ..small }).unwrap_err();
-        assert!(err.contains("as binary DXF too; free memory isn't read") && err.contains(MEMORY_ENV) && !err.contains("damaged"), "{err}");
+        if shown {
+            assert!(err.contains("as binary DXF too; free memory isn't read") && err.contains(MEMORY_ENV) && !err.contains("damaged"), "{err}");
+        } else {
+            assert!(err.contains("probably damaged") && !err.contains(MEMORY_ENV), "{err}");
+        }
         let at_cap = Limits { memory: FreeMemory::Read(u64::MAX), ..small };
         assert!(dwg_to_dxf_with(&dwg, at_cap).unwrap_err().contains("probably damaged"), "at the cap the size is what's wrong");
     }

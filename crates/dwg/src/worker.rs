@@ -475,7 +475,9 @@ mod tests {
             request.extend(dxf);
             let e = handle(&request).unwrap_err();
             assert!(e.contains("larger than the"), "{e}");
-            assert_eq!(e.contains(crate::MEMORY_ENV), memory != FreeMemory::Fixed, "{e}");
+            // A 32-bit build's limit is always the default, so no memory note is shown there.
+            let shown = memory != FreeMemory::Fixed && cfg!(target_pointer_width = "64");
+            assert_eq!(e.contains(crate::MEMORY_ENV), shown, "{e}");
         }
         let mut odd = self::request(DECODE, Limits::DEFAULT, "");
         odd[2 + 3 * 8] = 5;
