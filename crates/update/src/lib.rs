@@ -25,6 +25,7 @@ pub mod protocol;
 pub mod proxy;
 pub mod queue;
 pub mod release;
+pub mod repo;
 pub mod self_update;
 pub mod source;
 pub mod status;

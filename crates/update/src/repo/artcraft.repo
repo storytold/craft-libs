@@ -1,0 +1,9 @@
+[artcraft]
+# Signed metadata and signed packages: dnf verifies repomd.xml against its signature, imports the
+# key below, and verifies the OpenPGP header signature inside every package it downloads.
+name=ArtCraft Linux Packages
+baseurl=https://getartcraft.com/rpm
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://getartcraft.com/keys/artcraft.asc

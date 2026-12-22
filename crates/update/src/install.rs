@@ -114,15 +114,19 @@ pub fn install_at(
     }
     check_download_link(app, release, asset)?;
     log::info!("{}: starting {} to {} ({})", app.name, if existing.is_some() { "update" } else { "install" }, release.version_label(), kind.label());
-    #[cfg(all(target_os = "linux", feature = "oci_migration"))]
+    #[cfg(target_os = "linux")]
     if kind == PackageKind::Flatpak
         && !job.replace
         && !release.prerelease
         && let Some(installed) = existing
         && let Some(expected) = release.version.as_ref()
-        && linux::migrate_bundle_to_oci(app, installed, expected, job.stop)?
     {
-        return Ok(None);
+        // Not moved, for whatever reason, leaves the install as it was: the bundle goes in.
+        match linux::migrate_bundle_to_oci(app, installed, expected, job.stop) {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
+            Err(e) => log::warn!("{}: staying on its bundle this time: {e}", app.name),
+        }
     }
     let file = download(release, asset, job)?;
     log::info!("{}: download ready ({}), running installer...", app.name, file.display());
