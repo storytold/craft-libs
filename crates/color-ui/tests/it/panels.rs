@@ -1194,17 +1194,19 @@ fn first_slider_rects(
 /// The rows beside the wells hold still while a warning chip comes and goes. The host turns the color from one with no
 /// warning (black) to one with a warning in one panel, and from that color to black in another, and the first row's
 /// slider stays where it was: in both layouts and both directions, for the out-of-gamut chip in CMYK, and in Web
-/// Color for both chips (a teal) and for the web-color chip alone (a mid gray).
+/// Color for a teal (both chips in FillStroke, the web-color chip alone in ForegroundBackground) and for the web-color
+/// chip alone (a mid gray).
 #[trial]
 fn the_rows_beside_the_wells_hold_still_when_a_warning_chip_comes_and_goes() {
     let black = Srgba::rgb(0.0, 0.0, 0.0);
     let (teal, gray) = (Srgba::rgb(0.07, 0.85, 0.58), Srgba::rgb(0.5, 0.5, 0.5));
-    let cases = [
-        (ColorPanelMode::CmykSliders, teal, (true, false)),
-        (ColorPanelMode::WebColorSliders, teal, (true, true)),
-        (ColorPanelMode::WebColorSliders, gray, (false, true)),
-    ];
     for layout in [ColorPanelLayout::FillStroke, ColorPanelLayout::ForegroundBackground] {
+        let fill_stroke = layout == ColorPanelLayout::FillStroke;
+        let cases = [
+            (ColorPanelMode::CmykSliders, teal, (true, false)),
+            (ColorPanelMode::WebColorSliders, teal, (fill_stroke, true)),
+            (ColorPanelMode::WebColorSliders, gray, (false, true)),
+        ];
         for direction in [Direction::Ltr, Direction::Rtl] {
             for (mode, color, warned) in cases {
                 let case = format!("{layout:?} {direction:?} {mode:?} {color:?}");
