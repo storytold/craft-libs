@@ -33,7 +33,8 @@ pub enum AltDrop {
 pub struct StopRules {
     /// The row layout.
     pub rows: StopRows,
-    /// Fewest stops a row keeps (PhotoCraft 2, EffectCraft 1).
+    /// Fewest stops a row keeps (PhotoCraft 2, EffectCraft 1). Keep it at least 1 on a bar with an opacity row: removing
+    /// the last opacity stop leaves an empty list, which shows as two 100 % stops.
     pub min: usize,
     /// Most stops a row holds (PhotoCraft 1024, its Gradient Map 64).
     pub max: usize,

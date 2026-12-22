@@ -403,6 +403,39 @@ fn a_stop_dragged_off_the_bar_comes_off_unless_it_returns_or_is_one_of_the_last_
     rig.fixture.drag_at(up, -by);
     rig.fixture.idle(2);
     assert_eq!(*rig.stops.borrow(), before, "the last two stops of a row cannot be torn off");
+    assert_eq!(rig.seen.borrow().refused, 2, "each refused tear-off is reported once");
+
+    // Delete on a stop of a row at its minimum is refused and reported too.
+    rig.seen.borrow_mut().refused = 0;
+    rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    rig.fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(*rig.stops.borrow(), before, "Delete keeps the last two");
+    assert_eq!(rig.seen.borrow().refused, 1, "the refused Delete is reported");
+}
+
+#[trial]
+fn an_empty_opacity_list_shows_two_stops_and_is_written_out_by_the_first_edit() {
+    let mut rig = rig(GradientStops::default(), StopRules::new(StopRows::OpacityOnly), false);
+    assert!(rig.fixture.by_label("Opacity stop 2 of 2").is_some(), "the two stops an empty list stands for");
+    rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    rig.fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert!(rig.stops.borrow().opacity.is_empty(), "a refused Delete writes nothing");
+    rig.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let opacity = rig.stops.borrow().opacity.clone();
+    assert_eq!(opacity.len(), 2, "both stops are written out: {opacity:?}");
+    assert!(opacity[0].location > 0.0, "the first stop moved: {opacity:?}");
+    assert_eq!(opacity[1], OpacityStop::new(1.0, 1.0), "the other stop is as shown");
+}
+
+#[trial]
+fn without_opacity_midpoints_only_the_colour_row_has_diamonds() {
+    let mut stops = three_and_three();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops)).opacity_midpoints(false).show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Opacity stop 2 of 3").is_some() && fixture.by_label("Midpoint 1").is_some());
+    assert!(fixture.by_label("Opacity midpoint 1").is_none(), "no diamond in the opacity row");
 }
 
 /// A fade from opaque to clear with `color` stops, which `StopRows::OpacityOnly` neither shows nor edits.
