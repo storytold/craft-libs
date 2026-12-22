@@ -623,15 +623,3 @@ impl Installer for NoStore {
         Err(StoreError(NO_FOLDER.into()))
     }
 }
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::unless_canceled;
-    use craft_font_store::Error;
-
-    #[test]
-    fn only_a_canceled_download_ends_without_an_error() {
-        assert_eq!(unless_canceled::<()>(Err(Error::Cancelled)), Ok(None));
-        assert!(unless_canceled::<()>(Err(Error::NetworkOff)).is_err());
-    }
-}

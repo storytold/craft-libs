@@ -60,6 +60,8 @@ pub struct FakeStore {
     choices: Mutex<HashMap<String, bool>>,
     /// What the next [`Installer::make_available`] refuses with.
     refusal: Mutex<Option<Vec<Conflict>>>,
+    #[cfg(feature = "suite")]
+    before_copy: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The families it installed, with their sources.
     installed: Mutex<Vec<StoreFamily>>,
 }
@@ -86,6 +88,8 @@ impl FakeStore {
             craft_apps_only: AtomicBool::new(false),
             choices: Mutex::new(HashMap::new()),
             refusal: Mutex::new(None),
+            #[cfg(feature = "suite")]
+            before_copy: Mutex::new(None),
             installed: Mutex::new(Vec::new()),
         }
     }
@@ -127,6 +131,12 @@ impl FakeStore {
         if let Ok(mut refusal) = self.refusal.lock() {
             *refusal = Some(conflicts);
         }
+    }
+
+    /// Runs `before` at the start of the next copy to the OS font folder.
+    #[cfg(feature = "suite")]
+    pub fn before_next_copy(&self, before: impl FnOnce() + Send + 'static) {
+        *self.before_copy.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(before));
     }
 
     /// Downloads report half their bytes, then wait until [`FakeStore::release`] or their cancel flag (with
@@ -190,6 +200,9 @@ impl FakeStore {
         let mut done = 0u64;
         let mut out = Vec::new();
         for file in wanted {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
             let from_folder = || self.folder.as_ref().and_then(|dir| std::fs::read(dir.join(&file.path)).ok());
             let bytes =
                 self.files.get(&file.path).cloned().or_else(from_folder).ok_or_else(|| StoreError(format!("{} isn't available", file.path)))?;
@@ -197,7 +210,7 @@ impl FakeStore {
             progress(Progress { done, total });
             out.push(Downloaded { path: file.path.clone(), bytes });
         }
-        Ok(Some(out))
+        Ok((!cancel.is_cancelled()).then_some(out))
     }
 
     fn write(&self, family: &Family, files: Vec<Downloaded>) -> Result<(), StoreError> {
@@ -440,6 +453,13 @@ impl Installer for FakeStore {
     }
 
     fn make_available(&self, family: &str, _files: &[PathBuf]) -> Result<MadeAvailable, StoreError> {
+        #[cfg(feature = "suite")]
+        {
+            let before = self.before_copy.lock().map_err(err)?.take();
+            if let Some(before) = before {
+                before();
+            }
+        }
         self.record(Call::MakeAvailable(family.to_owned()));
         if let Some(conflicts) = self.refusal.lock().map_err(err)?.take() {
             return Ok(MadeAvailable::Refused(conflicts));

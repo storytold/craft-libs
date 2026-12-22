@@ -13,8 +13,7 @@ impl Cancel {
         Self::default()
     }
 
-    /// Asks the download to stop. It stops within a few tens of milliseconds, even while a
-    /// server sends nothing.
+    /// Sets the flag to ask the download to stop. The download returns at its next check.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }

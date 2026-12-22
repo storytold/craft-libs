@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use craft_font_catalog::FaceInfo;
 use craft_host::{Host, Wake};
 
 use crate::Catalog;
@@ -61,6 +62,8 @@ pub struct Running {
     pub file: Option<String>,
     /// An install's choice of the OS user font folder (see [`Request::Install`]).
     pub share: Option<bool>,
+    /// The installed files the job removes: a removal's, or those a replacement removes first.
+    removes: Vec<PathBuf>,
     /// The latest report of the installer.
     pub progress: Progress,
     /// Stops the download; none for a job that can't be canceled.
@@ -99,6 +102,7 @@ pub enum Finished {
 
 enum Msg {
     Progress(u64, Progress),
+    InstallReturned(u64),
     Done(u64, Result<Finished, StoreError>),
 }
 
@@ -170,6 +174,11 @@ impl Jobs {
             .filter(move |r| r.family.eq_ignore_ascii_case(family) && (source.is_empty() || r.source.is_empty() || r.source == source))
     }
 
+    /// Whether a job, queued or running, removes the file of `face`.
+    pub(crate) fn removing(&self, face: &FaceInfo) -> bool {
+        face.path.as_ref().is_some_and(|path| self.running.values().any(|job| job.removes.contains(path)))
+    }
+
     /// The install, queued or running, of a family named `family` from a source other than `source`, if any.
     pub fn installing_elsewhere(&self, source: &str, family: &str) -> Option<&Running> {
         self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && r.family.eq_ignore_ascii_case(family))
@@ -220,7 +229,12 @@ impl Jobs {
         let downloads = matches!(kind, Kind::Install | Kind::Preview) && !matches!(request, Request::Replace(..));
         let flag = Cancel::new();
         let cancel = (downloads && installer.can_cancel()).then(|| flag.clone());
-        self.running.insert(id, Running { id, source, family, kind, file, share, progress: Progress { done: 0, total }, cancel });
+        let removes = match &request {
+            Request::Remove(r) => r.files.clone(),
+            Request::Replace(removals, _) => removals.iter().flat_map(|r| r.files.iter().cloned()).collect(),
+            _ => Vec::new(),
+        };
+        self.running.insert(id, Running { id, source, family, kind, file, share, removes, progress: Progress { done: 0, total }, cancel });
         let tx = self.tx.clone();
         let wake = self.waker();
         let task: Task = Box::new(move || {
@@ -230,8 +244,12 @@ impl Jobs {
             };
             let family = |index: &Index, i: usize| index.families().get(i).cloned().ok_or_else(|| StoreError("no such family".into()));
             let installed = Cell::new(false);
-            // What follows an install that ended well: a cancel that comes now is too late, and changes nothing.
-            let copy = |name: &str, share: Option<bool>| {
+            let finish_install = |done: Result<Option<()>, StoreError>, name: &str, share: Option<bool>| {
+                let _ = tx.send(Msg::InstallReturned(id));
+                wake.wake();
+                if done?.is_none() {
+                    return Ok(Finished::Canceled);
+                }
                 installed.set(true);
                 if !installer.available_to_all_supported() {
                     return Ok(Finished::Installed(None));
@@ -248,13 +266,13 @@ impl Jobs {
             let result = removed.and_then(|()| match request {
                 Request::Install(index, i, share) => {
                     let f = family(&index, i)?;
-                    let done = installer.install_cancelable(&index, &f, &flag, &mut progress)?;
-                    done.map_or(Ok(Finished::Canceled), |()| copy(&f.family, share))
+                    let done = installer.install_cancelable(&index, &f, &flag, &mut progress);
+                    finish_install(done, &f.family, share)
                 }
                 Request::InstallFile(index, i, path) => {
                     let f = family(&index, i)?;
-                    let done = installer.install_file_cancelable(&index, &f, &path, &flag, &mut progress)?;
-                    done.map_or(Ok(Finished::Canceled), |()| copy(&f.family, None))
+                    let done = installer.install_file_cancelable(&index, &f, &path, &flag, &mut progress);
+                    finish_install(done, &f.family, None)
                 }
                 Request::Remove(r) => installer.remove(&r).map(|()| Finished::Removed),
                 Request::Preview(index, i) => {
@@ -310,6 +328,11 @@ impl Jobs {
                 Msg::Progress(id, p) => {
                     if let Some(job) = self.running.get_mut(&id) {
                         job.progress = p;
+                    }
+                }
+                Msg::InstallReturned(id) => {
+                    if let Some(job) = self.running.get_mut(&id) {
+                        job.cancel = None;
                     }
                 }
                 Msg::Done(id, result) => {

@@ -104,6 +104,7 @@ panel.ui(ui);
 | `loading_previews()` | Whether previews are being fetched |
 | `offer_apply(true)` | For a host with a document: an Apply button on each installed family's card and on each installed style in the details sheet. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
 | `set_selected_text(text)` | Uses the host's selected document text for installed and whole-font previews. Subset previews use the selection when a stock subset covers it and otherwise show the typed sample or preset. Preview requests never derive codepoints from the selection. Pass `None` to restore the typed sample or preset for all faces. Line breaks show as spaces, and at most 200 characters show |
+| `allow_injected_installs(false)` | Disables font downloads, installs, removals, and source updates triggered by injected input. On by default. Injected input never adds or removes a source. Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the user has allowed downloads. Reading them creates no saved copy |
 | `show_downloads_switch(false)` | For a host with the switch in its own settings |
 | `sources_ui(ui)` | The font sources, for a host's settings page |
 | `set_index(index)` | The indexes, after the host fetched them |
@@ -112,7 +113,8 @@ panel.ui(ui);
 ## Network use
 
 No font is installed or downloaded whole until the user allows it. Downloads are off by default; the
-first Install or Preview asks first. With a preview service set and previews on (a user setting, on by
+first Install or Preview asks first. Input an automation client injected never allows them, changes the
+sources or changes which apps a font is for. With a preview service set and previews on (a user setting, on by
 default), the panel fetches the small preview subsets of the fonts it shows without asking; with
 previews off it uses only those in the disk cache. Files come from each source's repositories at the commit or tag its index
 records, through jsDelivr (raw GitHub as the fallback), and each is checked against the index's

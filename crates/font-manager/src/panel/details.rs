@@ -19,7 +19,7 @@ use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, Link, SplitButton};
 use craft_ui::contract::overlay::Outside;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Entry, NoValue, Outcome, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Bind, CollectionEvent, Entry, NoValue, Outcome, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Badge, Progress, Shade, Text};
@@ -227,7 +227,7 @@ enum Do {
     },
     ReadLegal(LegalText),
     /// Report this installed face for the host to apply.
-    Apply(FaceInfo),
+    Apply(Box<FaceInfo>),
     /// Cancel the displayed download by job ID.
     Cancel(u64),
 }
@@ -441,6 +441,7 @@ impl<'a> DetailsSheet<'a> {
             return DetailsOutput { response: ui.response(), closed: true };
         };
         let points = panel.settings.size.max(MIN_SAMPLE_POINTS);
+        let refusal = panel.refused().then(|| env.words::<FontsPanelWords>().only_the_user.clone());
         let mut todo: Vec<Do> = Vec::new();
         let mut open = true;
         // The sheet is for reading: no field of it takes the keyboard when it opens.
@@ -453,12 +454,15 @@ impl<'a> DetailsSheet<'a> {
             .opened(Bind::bound(&mut open))
             .show(ui, |ui, _| {
                 Stack::new().fill_width().show(ui, |ui, _| {
+                    if let Some(refusal) = &refusal {
+                        Notice::new(Tone::Bad, refusal.clone()).announce(Politeness::Assertive).show(ui);
+                    }
                     sheet.header(ui, &env, &words, &mut todo);
                     sheet.body(ui, &env, &words, points, &mut panel.detail_axes, &mut todo);
                 });
             });
         let index = panel.index();
-        let text = PreviewText { ordinary: &sheet.sample, selected: sheet.selected.as_deref() };
+        let text = sheet.preview_text();
         let family = sheet.index.zip(index.as_deref()).and_then(|(i, index)| Some((index, index.families().get(i)?, text)));
         if !craft_ui::runtime::frame::will_rerun(ui.ctx()) {
             shown.settle(|_, ()| panel.subsets.request_detail(family, &sheet.subset_files));
@@ -477,7 +481,7 @@ impl<'a> DetailsSheet<'a> {
                     }
                 }
                 Do::AvailableToAll { files, on } => panel.set_available_to_all(host.as_ref(), &sheet.title, files, on),
-                Do::Apply(face) => panel.applied = Some(face),
+                Do::Apply(face) => panel.applied = Some(*face),
                 Do::Cancel(id) => panel.jobs.cancel(id),
             }
         }
@@ -486,6 +490,10 @@ impl<'a> DetailsSheet<'a> {
 }
 
 impl Sheet {
+    fn preview_text(&self) -> PreviewText<'_> {
+        PreviewText { ordinary: &self.sample, selected: self.selected.as_deref() }
+    }
+
     /// The sheet of the panel's open detail; `None` when there is none or its family is gone.
     fn read(panel: &FontsPanel, env: &Env, words: &DetailsWords) -> Option<Sheet> {
         match panel.detail.clone()? {
@@ -583,7 +591,7 @@ impl Sheet {
             .map(|face| {
                 let action = if face.source == Source::Store { Action::Remove(Box::new(face.clone())) } else { Action::None };
                 StyleLine::new(style_name(&names, face), Some(HeldFace::local(Owner::Installed, face.clone(), &panel.catalog)), action)
-                    .applying(panel.offers_apply.then(|| face.clone()))
+                    .applying(panel.applies(face).then(|| face.clone()))
             })
             .collect();
         let mut files: Vec<_> = family.faces.iter().filter_map(|f| f.path.clone()).collect();
@@ -745,16 +753,17 @@ impl Sheet {
         let counted = if installed == total { &words.styles_installed } else { &words.styles };
         Text::new(counted.text(total as u64, &count)).shade(Shade::Faint).show(ui);
         let source = Lines(&self.lines);
+        let text = self.preview_text();
         let out = StyleList::new(self.title.clone(), words.no_styles.clone()).show_items(ui, &source, &mut |key, _| {
             let line = &self.lines[*key];
             let selected = line.stock_selection || matches!(&line.face, Some(HeldFace::Local { .. }));
-            let sample = self.selected.as_deref().filter(|_| selected).unwrap_or(&self.sample);
+            let sample = text.selected.filter(|_| selected).unwrap_or(text.ordinary);
             StyleRow::new(line, &self.title, sample, points, words)
         });
         for event in out.events {
             let CollectionEvent::Item(key, pressed) = event else { continue };
             if pressed == Pressed::Apply {
-                todo.extend(self.lines[key].apply.as_deref().cloned().map(Do::Apply));
+                todo.extend(self.lines[key].apply.clone().map(Do::Apply));
                 continue;
             }
             match &self.lines[key].action {
@@ -883,7 +892,7 @@ impl FamilyStyles<'_> {
                 None if face.source == Source::Store => Action::Remove(Box::new(face.clone())),
                 None => Action::None,
             };
-            lines.push(self.line(Owner::Installed, face, action).applying(self.panel.offers_apply.then(|| face.clone())));
+            lines.push(self.line(Owner::Installed, face, action).applying(self.panel.applies(face).then(|| face.clone())));
         }
         if self.on_system {
             return (lines, subset_files);
@@ -959,7 +968,7 @@ impl FamilyStyles<'_> {
             .filter_map(|n| self.family.files.get(*n))
             .filter(|file| file.is_variable())
             .map(|file| {
-                let own = self.subset(file).map(|font| read_axes(&font.bytes, 0)).filter(|axes| !axes.is_empty());
+                let own = self.subset(file).map(|(font, _)| read_axes(&font.bytes, 0)).filter(|axes| !axes.is_empty());
                 FileAxes { sha256: file.sha256.clone(), label: file_label(file), axes: own.unwrap_or_else(|| index_axes(file)) }
             })
             .filter(|file| shown_axes(&file.axes, OPTICAL_SIZE).next().is_some())

@@ -76,7 +76,7 @@ pub struct CardData {
     pub curated: bool,
     /// What is at the reading end.
     pub state: CardState,
-    /// Whether Apply is offered beside the state, while no job runs.
+    /// Whether Apply is offered, including while the card shows progress.
     pub apply: bool,
     /// The displayed job's ID if it can be canceled.
     pub cancel: Option<u64>,
@@ -367,7 +367,6 @@ impl FamilyCard {
                 if self.data.cancel.is_some() {
                     ends.push(End::Cancel);
                 }
-                return ends;
             }
             CardState::Failed(_, _, retry) => {
                 ends.push(End::Failed);

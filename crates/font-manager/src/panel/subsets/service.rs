@@ -288,7 +288,9 @@ impl Subsets {
         instance: Instance,
         text: PreviewText<'_>,
     ) -> Option<(PreviewKey, bool)> {
-        if let Some(key) = self.selection_key(index, family, file, instance, text.selected).filter(|key| self.fonts.contains_key(key)) {
+        let held = |key: &PreviewKey| self.fonts.contains_key(key);
+        let selection = text.selected.and_then(|selected| stock_key(index, family, file, instance, selected, |key| !held(key), true));
+        if let Some(key) = selection.filter(held) {
             return Some((key, true));
         }
         let ordinary = self.ordinary_key(index, family, file, instance, text.ordinary)?;
@@ -443,7 +445,19 @@ impl Subsets {
     }
 
     fn selection_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, selected: Option<&str>) -> Option<PreviewKey> {
-        stock_key(index, family, file, instance, selected?, |key| self.sample_missing.contains(key) || self.failed.contains_key(key), true)
+        stock_key(
+            index,
+            family,
+            file,
+            instance,
+            selected?,
+            |key| {
+                self.sample_missing.contains(key)
+                    || self.failed.contains_key(key)
+                    || (!self.fetching && !self.fonts.contains_key(key) && !self.can_load(key))
+            },
+            true,
+        )
     }
 
     /// Only the ordinary sample can supply codepoints for a request.
@@ -462,10 +476,13 @@ impl Subsets {
         if self.has_failed(&key) || wanted.get(&key).is_some_and(|p| *p >= priority) {
             return;
         }
-        let cached = || self.pool.as_ref().and_then(Previews::cache).is_some_and(|c| c.contains(&key.path()));
-        if self.fetching || self.asked.contains_key(&key) || cached() {
+        if self.can_load(&key) {
             wanted.insert(key, priority);
         }
+    }
+
+    fn can_load(&self, key: &PreviewKey) -> bool {
+        self.fetching || self.asked.contains_key(key) || self.pool.as_ref().and_then(Previews::cache).is_some_and(|c| c.contains(&key.path()))
     }
 
     fn has_failed(&self, key: &PreviewKey) -> bool {

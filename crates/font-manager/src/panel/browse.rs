@@ -17,8 +17,8 @@ use craft_ui::buttons::{Button, Link, ToggleButton};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Access, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry, ItemOutput,
-    MeasureCx, Name, NoValue, Outcome, PartsCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    clicked,
+    MeasureCx, Name, NoValue, Outcome, PartsCx, Politeness, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, clicked,
 };
 use craft_ui::display::{Badge, Progress, Shade, Spinner, Text};
 use craft_ui::form::{SliderField, SliderFieldLayout};
@@ -256,7 +256,7 @@ impl FontsPanel {
                     let mut allowed = self.allowed();
                     let before = allowed;
                     Checkbox::new(Bind::bound(&mut allowed)).label(browse.allow_downloads.clone()).show(ui);
-                    if allowed != before {
+                    if allowed != before && !self.refuses_injected(true) {
                         let _ = self.set_downloads_allowed(allowed);
                     }
                     Text::new(browse.downloads_hint.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -368,9 +368,7 @@ impl FontsPanel {
             self.toolbar(ui, texts.browse, column);
             let typed = &self.settings.sample;
             self.subsets.typed(format!("{:?}\n{:?}\n{typed}", self.settings.preset, self.query.language));
-            if let Some(problem) = &self.notice {
-                Notice::new(Tone::Bad, Label::from(problem.text(texts.panel))).show(ui);
-            }
+            self.problem_notice(ui, texts.panel);
             if let Some((server, error)) = self.subsets.unreachable() {
                 let text = texts.browse.previews_unreachable.fill(&[("server", server), ("error", error)]);
                 Notice::new(Tone::Warn, Label::from(text)).id_salt("previews").title(texts.browse.previews_unavailable.clone()).show(ui);
@@ -439,6 +437,16 @@ impl FontsPanel {
         self.settings.size = size as f32;
     }
 
+    /// The last problem that belongs to no family, above the list, or above the filters of a narrow panel.
+    pub(crate) fn problem_notice(&self, ui: &mut Ui, words: &FontsPanelWords) {
+        // The details sheet over the list says a refusal itself.
+        if self.detail.is_some() && self.refused() {
+            return;
+        }
+        let Some(problem) = &self.notice else { return };
+        Notice::new(Tone::Bad, problem.label(words)).announce(Politeness::Assertive).show(ui);
+    }
+
     fn download_note(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
         if self.allowed() || self.settings.hide_download_note {
             return;
@@ -450,7 +458,7 @@ impl FontsPanel {
             .action(NoticeAction::new(browse.allow_downloads.clone()))
             .dismiss()
             .show(ui);
-        if out.action == Some(0) {
+        if out.action == Some(0) && !self.refuses_injected(true) {
             let _ = self.set_downloads_allowed(true);
         }
         if out.dismissed {
@@ -658,7 +666,7 @@ impl FontsPanel {
         let drawn = row.as_ref().is_some_and(|row| self.subsets.draws(index, row));
         let job = self.jobs.of(&family.source, &family.family);
         let cancel = job.filter(|job| job.can_cancel()).map(|job| job.id);
-        let apply = self.offers_apply && installed.is_some();
+        let apply = installed.as_ref().is_some_and(|face| self.applies(face));
         let state = if let Some(job) = job {
             CardState::Running(job.kind, job.fraction())
         } else if let Some(failure) = self.failed.get(&key) {
@@ -703,7 +711,9 @@ impl FontsPanel {
     fn installed_card(&self, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = self.installed.get(i) else { return CardData::empty() };
         let meta = [texts.styles(family.faces.len()), source_name(texts.panel, family.source).as_str().to_owned()].join(" · ");
-        let job = self.jobs.of("", &family.name);
+        let owner = family.faces.iter().find_map(|face| self.installs.owner(face));
+        let source = owner.as_ref().map_or("", |key| key.source.as_str());
+        let job = self.jobs.all(source, &family.name).find(|job| job.kind != Kind::Preview);
         let state = match job {
             Some(job) => CardState::Running(job.kind, job.fraction()),
             None => match self.failed.get(&family_key("", &family.name)) {
@@ -719,7 +729,7 @@ impl FontsPanel {
             points: self.settings.size,
             curated: true,
             state,
-            apply: self.offers_apply && !family.faces.is_empty(),
+            apply: regular(&family.faces).is_some_and(|face| self.applies(face)),
             cancel: job.filter(|job| job.can_cancel()).map(|job| job.id),
             face: regular(&family.faces).cloned().map(|face| HeldFace::local(Owner::Installed, face, &self.catalog)),
         }

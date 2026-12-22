@@ -22,9 +22,10 @@ use craft_ui::contract::{Animate as _, Bind, NoValue, Outcome, Props as _, ShowC
 use craft_ui::dialog::Prompt;
 use craft_ui::fonts::{EmbeddedFace, I18nScripts, UiFonts};
 use craft_ui::layout_components::{Grid, Stack};
-use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FireSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Response, Ui};
@@ -80,6 +81,7 @@ craft_ui::words! {
         setting_failed: template "fontsPanel.settingFailed" = "The download setting couldn't be saved: {error}";
         craft_apps_only_failed: template "fontsPanel.craftAppsOnlyFailed" = "The Craft apps only setting couldn't be applied: {error}";
         system_fonts_failed: template "fontsPanel.systemFontsFailed" = "Your system's fonts folder couldn't be updated: {error}";
+        only_the_user: "fontsPanel.onlyTheUser" = "Only you can make this change, with your own click or key press. An automation client can't.";
         consent_title: template "fontsPanel.consentTitle" = "Download from {source}?";
         consent_text: template "fontsPanel.consentText" = "Craft Font Manager downloads {family} ({size}) from {source}, and checks every file before using it.";
         consent_text_host: template "fontsPanel.consentTextHost" = "Craft Font Manager downloads {family} ({size}) from {host}, the server of {source}, a source you added, and checks every file before using it.";
@@ -284,17 +286,20 @@ pub(crate) enum Problem {
     CraftAppsOnly(String),
     /// A family couldn't be copied to or withdrawn from the OS user font folder.
     SystemFonts(String),
+    /// Injected input asked for a change only the user makes ([`FontsPanel::refuses_injected`]).
+    OnlyTheUser,
 }
 
 impl Problem {
     /// What the panel says about it.
-    pub(crate) fn text(&self, words: &FontsPanelWords) -> String {
+    pub(crate) fn label(&self, words: &FontsPanelWords) -> Label {
         let (template, error) = match self {
+            Problem::OnlyTheUser => return words.only_the_user.clone(),
             Problem::DownloadSetting(error) => (&words.setting_failed, error),
             Problem::CraftAppsOnly(error) => (&words.craft_apps_only_failed, error),
             Problem::SystemFonts(error) => (&words.system_fonts_failed, error),
         };
-        template.fill(&[("error", error.as_str())])
+        Label::from(template.fill(&[("error", error.as_str())]))
     }
 }
 
@@ -324,6 +329,10 @@ pub struct FontsPanel {
     pub(crate) downloads_switch: bool,
     /// Installed fonts have an Apply button; off unless the host turns it on.
     pub(crate) offers_apply: bool,
+    /// The running pass carries input an automation client injected.
+    injected: bool,
+    /// Injected input may download, install and remove fonts ([`FontsPanel::allow_injected_installs`]).
+    injected_installs: bool,
     /// The face whose Apply was pressed in this pass, for the host.
     pub(crate) applied: Option<FaceInfo>,
     /// The text selected in the host's document, which the samples show in place of the user's own.
@@ -448,6 +457,8 @@ impl FontsPanel {
             tab: Tab::Catalogue,
             downloads_switch: true,
             offers_apply: false,
+            injected: false,
+            injected_installs: true,
             applied: None,
             selected_text: None,
             filters_open: false,
@@ -531,7 +542,7 @@ impl FontsPanel {
 
     /// Downloads every source's index again on a worker thread, when downloads are allowed.
     pub(crate) fn fetch_sources(&mut self, host: Option<&Arc<Host>>) {
-        if self.sources_job.is_some() || !self.downloads_allowed() {
+        if self.sources_job.is_some() || !self.downloads_allowed() || self.refuses_injected(false) {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -599,6 +610,46 @@ impl FontsPanel {
     /// default; a host with a document turns it on and applies the face [`FontsPanelOutput::apply`] reports.
     pub fn offer_apply(&mut self, offer: bool) {
         self.offers_apply = offer;
+    }
+
+    /// Whether the host can apply `face`: it offers Apply, and no job is about to remove the face's file.
+    pub(crate) fn applies(&self, face: &FaceInfo) -> bool {
+        self.offers_apply && !self.jobs.removing(face)
+    }
+
+    /// Whether injected input may download, install and remove fonts or update sources, on by default. A host whose
+    /// automation is confined to folders of its own turns it off, as the font store is outside them. Whatever it says,
+    /// injected input never allows downloads, adds or removes a source, or changes which apps the fonts are for.
+    /// Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the
+    /// user has allowed downloads. Reading them creates no saved copy.
+    pub fn allow_injected_installs(&mut self, allow: bool) {
+        self.injected_installs = allow;
+    }
+
+    /// Reads whether the running pass carries injected input: what it triggers acts for an automation client.
+    pub(crate) fn note_injected(&mut self, ctx: &Context) {
+        self.injected = WindowHost::of(ctx).injected_pass();
+    }
+
+    /// Whether the last change asked for was refused as injected input.
+    pub(crate) fn refused(&self) -> bool {
+        matches!(self.notice, Some(Problem::OnlyTheUser))
+    }
+
+    /// Whether this pass may not make a change because it carries injected input: never a `personal` one, which only
+    /// the user makes, and another one as [`FontsPanel::allow_injected_installs`] says. The panel then says so.
+    pub(crate) fn refuses_injected(&mut self, personal: bool) -> bool {
+        self.refuses_automation(personal, false)
+    }
+
+    fn refuses_automation(&mut self, personal: bool, automation_command: bool) -> bool {
+        let refused = (self.injected || automation_command) && (personal || !self.injected_installs);
+        if refused {
+            self.notice = Some(Problem::OnlyTheUser);
+        } else if self.refused() {
+            self.notice = None;
+        }
+        refused
     }
 
     /// Uses the host's selected document text for samples. Preview requests never derive codepoints from the
@@ -839,6 +890,9 @@ impl FontsPanel {
     /// Sets "Keep fonts in Craft apps only": what a plain Install does from now on. Installed families keep their
     /// choice.
     pub(crate) fn set_craft_apps_only(&mut self, on: bool) {
+        if self.refuses_injected(true) {
+            return;
+        }
         self.notice = self.installer.set_craft_apps_only(on).err().map(|e| Problem::CraftAppsOnly(e.0));
         self.craft_apps_only = self.installer.craft_apps_only();
     }
@@ -846,6 +900,9 @@ impl FontsPanel {
     /// Makes a store family available to all apps or keeps it in Craft apps only, as a job, and records that as its
     /// choice.
     pub(crate) fn set_available_to_all(&mut self, host: Option<&Arc<Host>>, family: &str, files: Vec<PathBuf>, on: bool) {
+        if self.refuses_injected(true) {
+            return;
+        }
         self.notice = None;
         let request = Request::AvailableToAll(family.to_owned(), files, on);
         self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request);
@@ -956,6 +1013,10 @@ impl FontsPanel {
     /// Runs `pending` if downloads are allowed, or asks first. An install whose family's name, or one of its PostScript
     /// names, is installed already asks about that first ([`SameName`]).
     pub(crate) fn ask(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
+        // An explicit choice of apps belongs to the user, including when the install would open a prompt.
+        if self.refuses_injected(matches!(pending.download(), Pending::Install(_, Some(_)))) {
+            return;
+        }
         if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
             let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
             if let Some(family) = family {
@@ -985,14 +1046,13 @@ impl FontsPanel {
         }
     }
 
-    /// Answers the question about a family of the same name: with `replace`, removes the other sources' families and
-    /// installs, as one job (after the download consent, when downloads are off); otherwise installs nothing.
-    pub(crate) fn answer_same_name(&mut self, host: Option<&Arc<Host>>, replace: bool) {
+    /// Confirms a replacement, removing the other sources' families and installing as one job after download consent.
+    fn answer_same_name(&mut self, host: Option<&Arc<Host>>, automation_command: bool) {
         if !matches!(self.same_name, Some(SameName::Replace { .. })) {
             return;
         }
         let Some(SameName::Replace { install, others }) = self.same_name.take() else { return };
-        if !replace {
+        if self.refuses_automation(matches!(install.download(), Pending::Install(_, Some(_))), automation_command) {
             return;
         }
         let removals = others.iter().filter_map(|key| self.installs.removal(key)).collect();
@@ -1022,7 +1082,7 @@ impl FontsPanel {
         let mut files: Vec<_> = faces.iter().filter(|f| f.source == Source::Store).filter_map(|f| f.path.clone()).collect();
         files.sort();
         files.dedup();
-        if files.is_empty() {
+        if files.is_empty() || self.refuses_injected(false) {
             return;
         }
         self.failed.remove(&family_key("", family));
@@ -1150,6 +1210,8 @@ impl<'a> FontsPanelView<'a> {
     pub fn show(self, ui: &mut Ui) -> FontsPanelOutput {
         let panel = self.panel;
         let ctx = ui.ctx().clone();
+        panel.note_injected(&ctx);
+        let refused_before = panel.refused();
         panel.jobs.wake_with(|| Wake::new(move || ctx.request_repaint()));
         let env = Env::of(ui);
         let view = env.view();
@@ -1169,14 +1231,14 @@ impl<'a> FontsPanelView<'a> {
             if !std::mem::replace(&mut begun, true) {
                 panel.subsets.begin(root.now(), &wake);
             }
-            while let Some((command, _)) = root.take_command::<FontsCommand>() {
+            while let Some((command, fired)) = root.take_command::<FontsCommand>() {
                 match command {
                     FontsCommand::Find => {
                         // A search shows its results, which the filters of a narrow panel cover.
                         panel.filters_open = false;
                         focus::request(ui.ctx(), FocusTarget::Id(search));
                     }
-                    FontsCommand::ReplaceInstalled => panel.answer_same_name(host.as_ref(), true),
+                    FontsCommand::ReplaceInstalled => panel.answer_same_name(host.as_ref(), fired.source == FireSource::Automation),
                     FontsCommand::KeepInstalled => panel.same_name = None,
                 }
             }
@@ -1187,6 +1249,7 @@ impl<'a> FontsPanelView<'a> {
             if column {
                 panel.column_top_bar(ui, &browse, texts.format, search);
                 if panel.filters_open {
+                    panel.problem_notice(ui, texts.panel);
                     panel.filters(ui, &texts);
                     return None;
                 }
@@ -1217,6 +1280,9 @@ impl<'a> FontsPanelView<'a> {
         }
         panel.same_name_prompt(ui, &env, &words, host.as_ref());
         panel.consent_prompt(ui, &env, &words, host.as_ref());
+        if panel.refused() != refused_before {
+            ui.ctx().request_repaint();
+        }
         panel.save_settings(host.as_ref());
         FontsPanelOutput { response: shown.output, apply: panel.applied.take() }
     }
@@ -1274,7 +1340,7 @@ impl FontsPanel {
             }
         };
         match (out.picked, &question) {
-            (Some(0), SameName::Replace { .. }) => self.answer_same_name(host, true),
+            (Some(0), SameName::Replace { .. }) => self.answer_same_name(host, false),
             (Some(_), _) => self.same_name = None,
             (None, _) if !open => self.same_name = None,
             (None, _) => {}
@@ -1292,7 +1358,7 @@ impl FontsPanel {
         match out.picked {
             Some(0) => {
                 self.asking = None;
-                if self.set_downloads_allowed(true).is_ok() {
+                if !self.refuses_injected(true) && self.set_downloads_allowed(true).is_ok() {
                     self.download(host, pending);
                 }
             }

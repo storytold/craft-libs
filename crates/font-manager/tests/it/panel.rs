@@ -5,21 +5,26 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use craft_behavior::PointerButton;
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::Index;
+#[cfg(not(target_arch = "wasm32"))]
+use craft_font_manager::store::SuiteStore;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _};
-use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab};
+use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontSources, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
 use craft_ui::contract::Role;
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Room, Target, trial};
-use egui::{Event, Key, Modifiers, Pos2, Vec2};
+use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId};
 
 const HACK: &str = "ofl/hack/Hack-Regular.ttf";
 const UBUNTU: &str = "ufl/ubuntu/Ubuntu-Light.ttf";
@@ -221,6 +226,14 @@ impl Rig {
         self.fx.settle();
     }
 
+    /// Presses the control named `name` as an automation client's injected click.
+    fn click_injected(&mut self, name: &str) {
+        let target = self.fx.by_label(name).unwrap_or_else(|| panic!("no control `{name}` on screen"));
+        let host = WindowHost::of(self.fx.ctx());
+        host.inject_click(ViewportId::ROOT, target.rect.center(), PointerButton::Primary, 1, Default::default(), false);
+        self.fx.run_injected().settle();
+    }
+
     fn type_into(&mut self, name: &str, text: &str) {
         let target = self.fx.by_label(name).unwrap_or_else(|| panic!("no field `{name}` on screen"));
         self.fx.click(&target);
@@ -277,6 +290,101 @@ fn nothing_downloads_without_consent() {
     rig.click("Preview");
     assert_eq!(rig.store.calls(), [Call::Download("Hack".into())]);
     assert!(!rig.has_installed("Hack"));
+}
+
+/// What the panel says when it refuses a change an injected click asked for.
+const ONLY_THE_USER: &str = "Only you can make this change, with your own click or key press. An automation client can't.";
+
+/// Only a person's click allows downloads. The host controls whether an injected click can install.
+#[trial]
+fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
+    let mut rig = setup("injected");
+    rig.type_into("Search", "Hack");
+    rig.click_injected("Allow downloads");
+    assert!(!rig.panel.borrow().downloads_allowed(), "the switch");
+    assert!(rig.present(ONLY_THE_USER));
+    rig.click_injected("Install");
+    assert!(rig.present("Download from Google Fonts?"));
+    rig.click_injected("Download");
+    assert!(!rig.panel.borrow().downloads_allowed(), "the consent prompt");
+    assert!(rig.store.calls().is_empty());
+    assert!(rig.present(ONLY_THE_USER));
+
+    rig.click("Allow downloads");
+    assert!(rig.panel.borrow().downloads_allowed(), "the person's click turns downloads on");
+    assert!(!rig.present(ONLY_THE_USER), "the user's change takes the notice away");
+
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click_injected("Install");
+    assert!(rig.store.calls().is_empty(), "the host confines automation");
+    assert!(rig.present(ONLY_THE_USER));
+
+    rig.panel.borrow_mut().allow_injected_installs(true);
+    rig.click_injected("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present(ONLY_THE_USER));
+}
+
+#[trial]
+fn the_open_details_sheet_reports_a_refused_install_choice() {
+    let mut rig = setup("injected-details");
+    rig.allow();
+    rig.open("Hack");
+    rig.click("More install all options");
+    rig.click_injected("Install for all apps");
+
+    let sheet = rig.named(Role::DIALOG, "Hack");
+    let notice = rig.named(Role::ALERT, ONLY_THE_USER);
+    let tree = rig.fx.tree();
+    let mut ancestors = std::iter::successors(tree.parent_of_key(notice.node), |node| tree.parent_of_key(*node));
+    assert!(ancestors.any(|node| node == sheet.node), "the menu choice was refused inside the sheet");
+    assert!(rig.store.calls().is_empty());
+
+    rig.click("Install all");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present(ONLY_THE_USER));
+}
+
+/// A narrow panel says over its filters that an injected change was refused, as its list is hidden.
+#[trial]
+fn a_refused_change_is_told_over_the_filters_of_a_narrow_panel() {
+    let mut rig = setup("injected-narrow");
+    rig.fx.in_room(Room::Panel);
+    rig.fx.settle();
+    rig.click("Filters");
+    rig.click_injected("Allow downloads");
+    assert!(!rig.panel.borrow().downloads_allowed());
+    assert!(rig.present(ONLY_THE_USER));
+}
+
+#[trial]
+fn injected_source_changes_and_restricted_updates_are_refused() {
+    let mut rig = setup("injected-sources");
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).settle();
+    rig.type_into("Index address", "https://example.com/fonts.json");
+    rig.click_injected("Add");
+    assert!(rig.store.user_sources().is_empty());
+    assert!(rig.present(ONLY_THE_USER));
+
+    rig.click("Add");
+    assert!(rig.present("Remove"));
+    assert!(!rig.present(ONLY_THE_USER));
+    rig.click_injected("Remove");
+    assert!(!rig.store.user_sources().is_empty());
+    assert!(rig.present(ONLY_THE_USER));
+    rig.click("Remove");
+    assert!(rig.store.user_sources().is_empty());
+    assert!(!rig.present(ONLY_THE_USER));
+
+    rig.allow();
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.click_injected("Update sources");
+    assert!(rig.present(ONLY_THE_USER));
+    assert!(!rig.panel.borrow().fetching_sources());
 }
 
 #[trial]
@@ -443,6 +551,11 @@ fn a_cards_install_menu_chooses_where_the_fonts_go() {
     let mut rig = setup("card-menu");
     rig.allow();
     rig.type_into("Search", "Hack");
+    rig.click("More install options");
+    rig.click_injected("Install for all apps");
+    assert!(rig.present(ONLY_THE_USER), "the injected menu choice reached the install guard");
+    assert!(rig.store.calls().is_empty());
+
     rig.click("More install options");
     rig.click("Install for Craft apps only");
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into())]);
@@ -816,6 +929,30 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.center())), "the installed card draws the selection");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn a_cached_ascii_subset_draws_a_selection_also_covered_by_the_sample() {
+    use craft_font_store::preview::{DiskCache, Instance, PreviewKey, Subset};
+
+    let root = root("previews-cached-selection");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let service = Arc::new(FakeService::default());
+    let cache = DiskCache::new(root.join("cache"), 1024 * 1024);
+    let ascii = PreviewKey::new(&"ab".repeat(32), Instance::List, Subset::Ascii).unwrap();
+    cache.put(&ascii.path(), include_bytes!("../data/Tiny-glyf.woff2"));
+    store.set_preview_service(Some(SERVICE)).unwrap();
+    store.set_previews_enabled(false).unwrap();
+    let previews = Previews::new(store.clone()).with_fetcher(service.clone()).with_cache(Some(cache));
+    let mut panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia")))).with_previews(previews);
+    panel.set_selected_text(Some("Sphinx"));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.load();
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == "Sphinx" && card.contains(run.rect.center())), "the cached ASCII subset draws the selection");
+    assert_eq!(service.started(), 0, "the panel made no network requests");
+}
+
 /// Every style of a variable file draws from one subset, whatever its axis sliders say.
 #[trial]
 fn a_variable_family_draws_one_subset_at_every_axis_value() {
@@ -1071,7 +1208,24 @@ impl Rig {
     }
 }
 
-/// Cancel on a card stops the download that runs:nothing is installed, no error shows, and Install is offered again.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn only_a_canceled_download_ends_without_an_error() {
+    let store = SuiteStore::for_user(catalog(&root("suite-download-cancel"))).unwrap();
+    let index = index();
+    let family = index.families().iter().find(|family| family.family == "Hack").unwrap();
+    let mut progress = |_| panic!("the download should stop before reporting progress");
+
+    store.allow_downloads(false).unwrap();
+    assert!(store.download_cancelable(&index, family, &Cancel::new(), &mut progress).is_err());
+
+    store.allow_downloads(true).unwrap();
+    let cancel = Cancel::new();
+    cancel.cancel();
+    assert!(matches!(store.download_cancelable(&index, family, &cancel, &mut progress), Ok(None)));
+}
+
+/// Cancel stops the running download, leaves the family uninstalled, and offers Install again.
 #[trial]
 fn canceling_a_running_install_installs_nothing() {
     let deferred = Arc::new(Deferred::default());
@@ -1081,17 +1235,52 @@ fn canceling_a_running_install_installs_nothing() {
     rig.store.hold();
     rig.click("Install");
     let seen = rig.woken.count();
-    let runner = std::thread::spawn(deferred.runner());
+    let run = deferred.runner();
+    let (done, finished) = mpsc::channel();
+    let runner = std::thread::spawn(move || {
+        run();
+        let _ = done.send(());
+    });
     // The progress report asks for a repaint, and then the download is held.
     rig.woken.wait_past(seen);
     rig.fx.settle();
     rig.click("Cancel");
+    let ended = finished.recv_timeout(HANG);
     rig.store.release();
+    ended.expect("Cancel should stop the download while it is still held");
     runner.join().unwrap();
     rig.fx.settle();
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into())], "the canceled family is not copied to the system fonts");
     assert!(!rig.has_installed("Hack"));
     assert!(rig.fx.by_label("Install").is_some() && rig.fx.by_label("Retry").is_none(), "the card offers the family again, with no error");
+}
+
+#[trial]
+fn an_install_cannot_be_canceled_while_copying_to_the_os_font_folder() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-after-install", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (copying, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    rig.store.before_next_copy(move || {
+        copying.send(()).unwrap();
+        released.recv_timeout(HANG).expect("the trial releases the copy");
+    });
+    rig.click("Install");
+    rig.named(Role::BUTTON, "Cancel");
+    let run = deferred.runner();
+    let runner = std::thread::spawn(run);
+    started.recv_timeout(HANG).expect("the install reached the copy");
+    rig.fx.settle();
+    let can_cancel = rig.fx.by_label("Cancel").is_some();
+    let installing = rig.fx.texts().iter().any(|run| run.text.starts_with("Installing"));
+    release.send(()).unwrap();
+    runner.join().unwrap();
+    assert!(installing, "the install is still in progress during the copy");
+    assert!(!can_cancel, "the install cannot be canceled during the copy");
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
 }
 
 /// Browse and Installed cards and style rows cancel style downloads. The sheet header cancels the whole family.
@@ -1136,7 +1325,21 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     rig.click_in_sheet("Install");
     rig.key(Key::Escape);
     rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.panel.borrow_mut().offer_apply(true);
+    rig.fx.room(Vec2::new(220.0, 700.0));
     rig.fx.settle();
+    let card = rig.named(Role::LIST_ITEM, "Hack").rect;
+    let apply = rig.fx.by_label("Apply").expect("the installed style can still be applied").rect;
+    let cancel = rig.fx.by_label("Cancel").expect("the queued style can still be canceled").rect;
+    let progress = rig.fx.texts().iter().find(|run| run.text.starts_with("Installing")).expect("the card shows progress").rect;
+    let bar = rig.fx.by_role(Role::PROGRESS_INDICATOR).into_iter().find(|target| card.contains(target.rect.center())).expect("the progress bar").rect;
+    assert!(card.expand(0.5).contains_rect(apply), "Apply fits inside the narrow card");
+    for part in [cancel, progress, bar] {
+        assert!(card.expand(0.5).contains_rect(part), "the progress and Cancel fit inside the narrow card");
+        assert!(!apply.shrink(0.5).intersects(part.shrink(0.5)), "Apply does not overlap progress or Cancel");
+    }
+    rig.click("Apply");
+    assert_eq!(*rig.applied.borrow(), [("Hack".to_owned(), "Regular".to_owned())]);
     rig.click("Cancel");
     assert!(rig.fx.by_label("Cancel").is_none(), "the Installed card canceled the queued style");
     deferred.runner()();
@@ -1159,6 +1362,25 @@ fn canceling_a_waiting_install_leaves_the_others_queued() {
     assert!(rig.has_installed("Hack"));
 }
 
+/// A whole-family preview appears only on the Browse card for that source.
+#[trial]
+fn a_same_name_preview_stays_on_its_browse_card() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = two_source_jobs("preview-same-name", deferred.clone());
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    deferred.runner()();
+    rig.only(CRAFT_SOURCE);
+    rig.click("Preview");
+    assert!(rig.fx.by_label("Cancel").is_some(), "the Browse card can cancel the preview");
+
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    assert!(rig.fx.by_label("Remove").is_some(), "the installed card still offers Remove");
+    assert!(rig.fx.by_label("Cancel").is_none(), "the installed card cannot cancel the other source's preview");
+}
+
 /// An install that replaces another source's family removes that family first, so its card offers no Cancel.
 #[trial]
 fn a_replacing_install_cannot_be_canceled() {
@@ -1169,13 +1391,20 @@ fn a_replacing_install_cannot_be_canceled() {
     rig.click("Install");
     assert!(rig.fx.by_label("Cancel").is_some(), "a plain install offers Cancel");
     deferred.runner()();
+    rig.panel.borrow_mut().offer_apply(true);
     rig.fx.settle();
+    assert!(rig.fx.by_label("Apply").is_some(), "the installed family can be applied");
 
     rig.only(CRAFT_SOURCE);
     rig.click("Install");
     rig.click("Replace");
     assert!(rig.fx.by_label("Install").is_none(), "the replacement waits");
     assert!(rig.fx.by_label("Cancel").is_none());
+    rig.only("google/fonts");
+    assert!(rig.fx.by_label("Apply").is_none(), "the family about to be removed can't be applied");
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    assert!(rig.fx.by_label("Remove").is_some(), "the other source's install does not replace the card's controls");
 }
 
 /// A host that offers Apply gets the face of the installed family or style whose Apply was pressed. Without the offer
@@ -1203,6 +1432,29 @@ fn apply_reports_the_installed_face_to_the_host() {
     rig.panel.borrow_mut().set_show_filter(ShowFilter::NotInstalled);
     rig.fx.settle();
     assert!(rig.fx.by_label("Apply").is_none());
+}
+
+/// A font whose removal is queued can't be applied, on its card or in its sheet: its file is about to go.
+#[trial]
+fn a_font_being_removed_cannot_be_applied() {
+    for remove in ["Remove", "Remove all"] {
+        let deferred = Arc::new(Deferred::default());
+        let mut rig = setup_jobs("apply-removed", Arc::new(MemorySections::default()), deferred.clone());
+        rig.allow();
+        rig.panel.borrow_mut().offer_apply(true);
+        rig.type_into("Search", "Hack");
+        rig.click("Install");
+        deferred.runner()();
+        rig.fx.settle();
+        rig.open("Hack");
+        assert!(rig.fx.by_label("Apply").is_some());
+
+        rig.click_in_sheet(remove);
+        assert!(rig.fx.by_label("Apply").is_none(), "after {remove}");
+        deferred.runner()();
+        rig.fx.settle();
+        assert!(!rig.has_installed("Hack"), "after {remove}");
+    }
 }
 
 /// A style row too narrow for its name and its buttons on one line has the buttons under the name, all of them inside
@@ -1272,15 +1524,17 @@ fn a_narrow_panel_swaps_the_list_and_the_filters() {
     rig.fx.room(Vec2::new(width, 700.0));
     rig.fx.settle();
     assert!(!rig.cards().is_empty() && !rig.present(filter));
-    for name in ["Apply", "Remove"] {
-        let button = rig.named(Role::BUTTON, name).rect;
-        assert!(button.left() >= 0.0 && button.right() <= width, "{name} is cut off at {button:?}");
-    }
-
     rig.click("Filters");
     assert!(rig.cards().is_empty() && rig.present(filter));
     rig.type_into("Search", "ck");
     assert!(!rig.cards().is_empty() && !rig.present(filter), "typing shows the results");
+
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    for name in ["Apply", "Remove"] {
+        let button = rig.named(Role::BUTTON, name).rect;
+        assert!(button.left() >= 0.0 && button.right() <= width, "{name} is cut off at {button:?}");
+    }
 }
 
 /// A card too narrow for its name and its buttons on one line has the buttons under the name; a wide one beside it.
