@@ -406,7 +406,8 @@ fn a_stop_dragged_off_the_bar_comes_off_unless_it_returns_or_is_one_of_the_last_
     assert_eq!(rig.seen.borrow().refused, 2, "each refused tear-off is reported once");
 
     // Delete on a stop of a row at its minimum is refused and reported too.
-    rig.seen.borrow_mut().refused = 0;
+    // A fresh editor, so Tab enters the bar whatever the drags left focused.
+    let mut rig = rig_below(before.clone(), StopRules::default(), false, 0.0);
     rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
     rig.fixture.key(Key::Delete, Modifiers::NONE).settle();
     assert_eq!(*rig.stops.borrow(), before, "Delete keeps the last two");
