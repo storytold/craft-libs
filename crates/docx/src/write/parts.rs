@@ -138,10 +138,10 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         wr.glossary(&mut entries, &mut overrides, &mut rels);
     }
 
-    // Comments before the notes too: a note first cited in a comment would otherwise not be written.
-    write_comments(doc, &comment_paras, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
-
+    collect_comment_notes(doc, &mut wr);
     write_notes(doc, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
+
+    write_comments(doc, &comment_paras, &ns_refs, &mut wr, &mut entries, &mut overrides, &mut rels);
 
     rels.add(rt::STYLES, "styles.xml", false);
     push_part(&mut entries, &mut overrides, "word/styles.xml", styles_xml(&mut wr), &format!("{CT_WML}styles+xml"), PartRels::default());
@@ -352,6 +352,31 @@ fn write_document_body(doc: &Document, wr: &mut Writer<'_>, rels: &mut PartRels,
     w.close("w:body");
     w.close("w:document");
     w.into_bytes()
+}
+
+/// Collect the notes that the comments cite, in tables and text boxes too: the notes are written
+/// before the comments. The other way round, a comment would take what it shares with a note: the
+/// text of a text box, the drawing ids that connectors refer to.
+fn collect_comment_notes(doc: &Document, wr: &mut Writer<'_>) {
+    let mut stories: Vec<u32> = doc.comments.values().rev().map(|c| c.part).collect();
+    // The notes that a box already written cites were collected then.
+    let mut seen = wr.written_boxes.clone();
+    while let Some(id) = stories.pop() {
+        for b in doc.parts.get(&id).into_iter().flat_map(|p| &p.blocks) {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                for o in &p.objects {
+                    if let craft_wordmodel::InlineObject::NoteRef { kind, id, custom } = o {
+                        let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
+                        wr.note_id(*id, foot);
+                        if custom.is_empty() {
+                            wr.numbered_notes.insert((foot, *id));
+                        }
+                    }
+                    stories.extend(o.text_boxes().into_iter().filter(|id| seen.insert(*id)));
+                }
+            });
+        }
+    }
 }
 
 fn write_notes(

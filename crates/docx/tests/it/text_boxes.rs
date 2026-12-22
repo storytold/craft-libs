@@ -261,6 +261,54 @@ fn story_shared_by_many_shapes_is_written_once() {
     assert_eq!(xml.matches(text.as_str()).count(), 2);
 }
 
+/// A story that a footnote's box and a comment's box both show is written once, in the footnote: a
+/// comment takes nothing from the document's own text.
+#[test]
+fn a_note_keeps_the_text_of_a_box_that_a_comment_shows_too() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{Comment, Paragraph, Pos, StoryRef};
+
+    let mut d = Document::from_text("Text");
+    let mut p = Paragraph::new();
+    p.insert_object(0, text_box(&mut d, "Boxed", TextBody::default()), &Default::default()).unwrap();
+    let id = d.add_part(PartKind::Footnote, vec![para_block(p.clone())]);
+    let part = d.add_part(PartKind::Comment, vec![para_block(p)]);
+    d.comments.insert(0, Comment { part, ..Default::default() });
+    let cited = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+    d.insert_object(&Pos::body(0, 4), cited, &Default::default()).unwrap();
+
+    let r = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let note = r.parts.values().find(|p| p.kind == PartKind::Footnote).unwrap();
+    let story = note.blocks[0].as_para().unwrap().objects.iter().find_map(InlineObject::text_box).unwrap();
+    assert_eq!(r.plain_text(StoryRef::Part(story)), "Boxed");
+}
+
+/// The notes that comments cite are collected before a comment is written, wherever the reference is:
+/// here in a text box in a table.
+#[test]
+fn a_note_cited_in_a_box_in_a_comments_table_is_saved() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{Block, Comment, Paragraph, StoryRef, Table};
+
+    let mut d = Document::from_text("Text");
+    let id = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("The note.", Default::default()))]);
+    let shape = text_box(&mut d, "", TextBody::default());
+    let of = |o: InlineObject| {
+        let mut p = Paragraph::new();
+        p.insert_object(0, o, &Default::default()).unwrap();
+        vec![para_block(p)]
+    };
+    d.parts.get_mut(&shape.text_box().unwrap()).unwrap().blocks = of(InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() });
+    let mut t = Table::new(1, 1, 200.0);
+    t.rows[0].cells[0].blocks = of(shape);
+    let part = d.add_part(PartKind::Comment, vec![Block::Table(t).into()]);
+    d.comments.insert(0, Comment { part, ..Default::default() });
+
+    let r = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let notes = r.parts.iter().filter(|(_, p)| p.kind == PartKind::Footnote);
+    assert_eq!(notes.map(|(id, _)| r.plain_text(StoryRef::Part(*id))).collect::<Vec<_>>(), ["The note."]);
+}
+
 #[test]
 fn left_to_right_vertical_text_is_kept_apart_from_right_to_left() {
     // ECMA-376 Part 1 `ST_TextDirection` `tbLrV` (strict `lrV`) and §21.1.10.83 `mongolianVert`: vertical

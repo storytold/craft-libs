@@ -1069,10 +1069,10 @@ fn a_note_reference_inside_a_note_is_left_out_of_the_saved_file() {
     }
 }
 
-/// A comment may cite a note, so a save writes the notes a comment cites: one that another note cites
-/// too, where the reference is left out, and one that nothing else cites (#4394). Notes are collected as
-/// their references are written: with the comments written after the notes, `comments.xml` cited
-/// footnotes the file didn't have.
+/// A comment may cite a note, so a save writes the notes a comment cites, with their numbers: one that
+/// another note cites too, where the reference is left out, and one that nothing else cites (#4394).
+/// Notes were collected only as their references were written, and the comments are written after the
+/// notes: `comments.xml` cited footnotes the file didn't have.
 #[test]
 fn a_note_that_a_comment_cites_is_saved() {
     let citing = |text: &str, ids: &[u32]| {
@@ -1099,11 +1099,11 @@ fn a_note_that_a_comment_cites_is_saved() {
     let mut missing = Vec::new();
     for (id, text) in ids.iter().zip(["Cited in a note too.", "Cited only in the comment."]) {
         let start = format!(r#"<w:footnote w:id="{id}">"#);
-        if !footnotes.split("</w:footnote>").any(|n| n.contains(&start) && n.contains(text)) {
+        if !footnotes.split("</w:footnote>").any(|n| n.contains(&start) && n.contains("<w:footnoteRef/>") && n.contains(text)) {
             missing.push(text);
         }
     }
-    assert!(missing.is_empty(), "comments.xml cites footnotes the file doesn't have: {missing:?}: {footnotes}");
+    assert!(missing.is_empty(), "comments.xml cites footnotes the file doesn't have, or has without a number: {missing:?}: {footnotes}");
 }
 
 /// The TOC is a `Contents` paragraph ending in an empty `TOC` field, followed by TOC-styled entries.
