@@ -91,6 +91,13 @@ pub(crate) fn nearest(places: &[Place], at: (f64, f64)) -> Option<usize> {
     best.map(|(nr, _)| nr)
 }
 
+/// The first place in `places` where the pen touched within [`SAME_PLACE`] of the screen point `at`: where a stroke
+/// pressed there starts, before any later visit or lift at the same place.
+#[cfg(feature = "egui")]
+pub(crate) fn first_touch(places: &[Place], at: (f64, f64)) -> Option<usize> {
+    places.iter().position(|place| place.contact && (place.at.0 - at.0).hypot(place.at.1 - at.1) <= SAME_PLACE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

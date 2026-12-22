@@ -273,6 +273,9 @@ thread_local! {
     static WAKE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// The open context's handle value and message base, for the driver's notices about it.
     static CONTEXT: Cell<Option<(usize, u32)>> = const { Cell::new(None) };
+    /// The window the context was opened on, whose moves [`PATH`] keeps.
+    #[cfg(feature = "egui")]
+    static WINDOW: Cell<isize> = const { Cell::new(0) };
     /// The driver's notices since the last poll: the context was closed, the driver's information changed, the pen
     /// came or went. The driver can send them during a driver call of [`poll`], while [`STATE`] is borrowed, so they
     /// wait here.
@@ -324,6 +327,8 @@ pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
         return Err(Error::Unavailable(e.to_string()));
     }
     uninstall();
+    #[cfg(feature = "egui")]
+    WINDOW.set(hwnd);
     WAKE.with_borrow_mut(|w| *w = Some(Rc::from(wake)));
     let mut state = State {
         hwnd: HWND(hwnd as *mut c_void),
@@ -475,6 +480,9 @@ impl State {
         match open(self.hwnd, &self.name) {
             Ok(open) => {
                 CONTEXT.set(Some(open.context.id()));
+                // The new context can map the pen to the screen another way: the old one's places are not its stroke's.
+                #[cfg(feature = "egui")]
+                let _ = PATH.try_with(|path| path.try_borrow_mut().map(|mut path| *path = PenPath::new()));
                 self.open = Some(open);
                 self.open_failed = None;
                 self.on_top = None;
@@ -505,7 +513,8 @@ impl State {
 /// `TPS_PROXIMITY` status only says the cursor left the context. Noting it here covers drivers
 /// that send the hardware leave without a following out-of-context packet.
 ///
-/// A mouse move is noted with where the window's client area is on the screen, while a context is open.
+/// A mouse move to the context's window is noted with where its client area is on the screen, while a context is
+/// open; other windows of the thread can have moves at the same client position.
 pub(crate) fn on_message(message: u32, wparam: usize, lparam: isize) {
     note(message, wparam, lparam);
     #[cfg(feature = "egui")]
@@ -513,7 +522,7 @@ pub(crate) fn on_message(message: u32, wparam: usize, lparam: isize) {
         // The client position is two signed 16-bit halves (`GET_X_LPARAM`, `GET_Y_LPARAM`).
         let to = (i32::from(lparam as u16 as i16), i32::from((lparam >> 16) as u16 as i16));
         // The message's screen point and its client point are the same place.
-        if let Some(at) = craft_win32::pointer_hooks::taken_point() {
+        if let Some(at) = craft_win32::pointer_hooks::taken_point().filter(|at| at.window == WINDOW.get()) {
             let origin = (at.x - to.0, at.y - to.1);
             let _ = PATH.try_with(|path| {
                 if let Ok(mut path) = path.try_borrow_mut() {
@@ -563,7 +572,10 @@ fn wake() {
 pub fn uninstall() {
     CONTEXT.set(None);
     #[cfg(feature = "egui")]
-    PATH.take();
+    {
+        PATH.take();
+        WINDOW.set(0);
+    }
     // Taken out first: closing the context sends this thread's windows a message, and the hooks look at the state.
     let mut state = STATE.with_borrow_mut(Option::take);
     // A close the driver sent since the last poll left the handle invalid: it is not closed again.
