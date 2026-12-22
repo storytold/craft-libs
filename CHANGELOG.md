@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-psd: Hue/Saturation presets (`.ahu`)
+
+- New module `ahu`: `read` and `write` a Hue/Saturation preset file as plain values (`HueSaturationPreset`): the
+  Colorize flag, the Colorize and master values, and the six colour ranges. A file of another length or version, or
+  with a value out of range, is an error.
+
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
 - `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
