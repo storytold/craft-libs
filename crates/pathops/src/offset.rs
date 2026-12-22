@@ -45,7 +45,56 @@ fn compact_stroke_spine(bp: &BezPath) -> BezPath {
 fn stroke_bez(bp: &BezPath, width: f64, cap: Cap, join: Join, miter_limit: f64) -> BezPath {
     let spine = compact_stroke_spine(bp);
     let style = Stroke::new(width).with_join(join).with_caps(cap).with_miter_limit(miter_limit.max(1.0));
-    close_all(&kurbo::stroke(spine.iter(), &style, &StrokeOpts::default(), STROKE_TOL))
+    let stroke = |bp: &BezPath| kurbo::stroke(bp.iter(), &style, &StrokeOpts::default(), STROKE_TOL);
+    let mut out = stroke(&spine);
+    // The stroker can return NaN points for a cubic with a handle on its anchor, where the curve
+    // has no speed (#10760). Only then, stroke again with such handles moved slightly off.
+    for step in HANDLE_NUDGES {
+        if out.is_finite() {
+            break;
+        }
+        out = stroke(&nudge_handles(&spine, step));
+    }
+    close_all(&out)
+}
+
+/// Distances, tried in turn, that [`stroke_bez`] moves a handle off its anchor.
+const HANDLE_NUDGES: [f64; 3] = [1e-6, 1e-5, 1e-4];
+
+/// `bp` with each cubic handle closer than `step` to its anchor moved `step` away from it.
+fn nudge_handles(bp: &BezPath, step: f64) -> BezPath {
+    let mut out = BezPath::new();
+    let (mut start, mut last) = (kurbo::Point::ZERO, kurbo::Point::ZERO);
+    for &el in bp.elements() {
+        match el {
+            PathEl::MoveTo(p) => {
+                (start, last) = (p, p);
+                out.push(el);
+            }
+            PathEl::LineTo(p) | PathEl::QuadTo(_, p) => {
+                last = p;
+                out.push(el);
+            }
+            PathEl::CurveTo(c1, c2, p) => {
+                out.curve_to(off_anchor(last, c1, [c2, p], step), off_anchor(p, c2, [c1, last], step), p);
+                last = p;
+            }
+            PathEl::ClosePath => {
+                last = start;
+                out.push(el);
+            }
+        }
+    }
+    out
+}
+
+/// `handle`, or when it is closer than `step` to `anchor`, the point `step` from `anchor` towards
+/// the first of `toward` that lies farther away, which keeps the tangent there.
+fn off_anchor(anchor: kurbo::Point, handle: kurbo::Point, toward: [kurbo::Point; 2], step: f64) -> kurbo::Point {
+    if handle.distance(anchor) >= step {
+        return handle;
+    }
+    toward.into_iter().find(|t| t.distance(anchor) > step).map_or(handle, |t| anchor + (t - anchor).normalize() * step)
 }
 
 /// Like [`stroke_bez`] but without [`compact_stroke_spine`] (regression baseline in unit tests).
@@ -962,5 +1011,22 @@ mod tests {
         dense_non_finite.subpaths.push(SubPath::polyline(&[craft_geom::Point::new(f64::NAN, 0.0), craft_geom::Point::new(10.0, 10.0)], true));
         assert_eq!(try_offset_path(&dense_non_finite, 5.0, Join::Round, 4.0), Err(PathOpsError::NonFinite));
         assert!(offset_path(&dense_non_finite, 5.0, Join::Round, 4.0).is_empty());
+    }
+
+    #[test]
+    fn inset_handles_on_end_points_stays_finite() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((600.0, 0.0));
+        bp.line_to((600.0, 500.0));
+        bp.curve_to((600.0, 500.0), (570.0, 712.0), (300.0, 750.0));
+        bp.curve_to((30.0, 712.0), (0.0, 500.0), (0.0, 500.0));
+        bp.close_path();
+        let shield = PathData::from_bezpath(&bp);
+
+        for d in [37.16, 63.83, 71.37, 71.47, 71.5, 72.78, 74.85, 113.87, 113.89, 114.06, 114.12, 118.58, 118.59, 118.76] {
+            let inset = try_offset_path(&shield, -d, Join::Miter, 4.0);
+            assert!(inset.as_ref().is_ok_and(|p| !p.is_empty()), "inset {d}: {inset:?}");
+        }
     }
 }

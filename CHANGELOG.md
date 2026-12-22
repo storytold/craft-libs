@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: offsetting a curve with a handle on its end point
+
+- `try_offset_path` no longer returns `NonFinite` at some distances for a finite outline where a curve's handle sits on
+  its own end point. `offset_path` and `outline_stroke` use the same stroking step and are covered too.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
