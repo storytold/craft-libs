@@ -246,6 +246,11 @@ pub(crate) fn with_parent(builder: egui::UiBuilder, parent: Id) -> egui::UiBuild
 /// Creates the node of `id` empty if it has none. False while AccessKit is off or the widget is invisible (a
 /// popup in its first-show sizing pass).
 pub(crate) fn create_node(ctx: &Context, id: Id) -> bool {
+    // Only the pass's AccessKit child sort uses emission order. A memoized view
+    // records whether the pass builds nodes, so attaching a listener reruns it.
+    if !builds_nodes(ctx) {
+        return false;
+    }
     emit(ctx, id);
     ctx.accesskit_node_builder(id, |_| ()).is_some()
 }
@@ -359,6 +364,10 @@ fn with_emitted<R>(ctx: &Context, f: impl FnOnce(&mut Emitted) -> R) -> R {
 
 /// Makes `parent` the node `id` attaches to. Call it before the node of `id` is created.
 pub(crate) fn register_parent(ctx: &Context, id: Id, parent: Id) {
+    // The parent map and emission order belong to the same viewport pass.
+    if !builds_nodes(ctx) {
+        return;
+    }
     ctx.register_accesskit_parent(id, parent);
     emit(ctx, id);
 }
