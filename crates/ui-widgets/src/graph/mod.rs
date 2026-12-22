@@ -36,9 +36,9 @@ use crate::runtime::focus::{KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
-    CanvasTransform, EditEvent, GestureId, HitLevel, HitPriority, HitShape, Intent, ItemLayout, ItemSource, KeyRole, Metrics, Mixed, NavShape,
-    PartKey, PartRef, PointerButton, PressPhase, PressState, Roving, ScrollPos, Selection, SelectionChange, SelectionModel, Sense, SpatialLayout,
-    Value,
+    Buttons, CanvasTransform, EditEvent, GestureId, HitLevel, HitPriority, HitShape, Intent, ItemLayout, ItemSource, KeyRole, Metrics, Mixed,
+    NavShape, PartKey, PartRef, PointerButton, PressPhase, PressState, Roving, ScrollPos, Selection, SelectionChange, SelectionModel, Sense,
+    SpatialLayout, Value,
 };
 use craft_keymap::Mods;
 use craft_theme::Opacity;
@@ -247,6 +247,8 @@ struct Held {
     wires: Option<Selection<u64>>,
     active_wire: Option<u64>,
     annotation: Option<AnnotationKey>,
+    /// The port a wire released in the last pass goes to, which delivers it in this one (`NearPorts::aimed`).
+    aimed: Option<PortRef>,
 }
 
 /// The one value `bind` holds when the caller holds it, else `kept`: what `update` last read from a kept binding.
@@ -404,6 +406,11 @@ struct NearPorts<'g, 'a, E: 'static> {
     /// The reach of a port's own node, in screen points.
     port_reach: f32,
     drop_reach: f32,
+    /// The port the release picked. The drop comes a pass after the release, when the app may have moved the nodes: it
+    /// goes to this port or to none.
+    aimed: Option<PortRef>,
+    /// The port this pass picked.
+    picked: Cell<Option<PortRef>>,
 }
 
 impl<E: 'static> DropTarget<WireDrag> for NearPorts<'_, '_, E> {
@@ -419,9 +426,12 @@ impl<E: 'static> DropTarget<WireDrag> for NearPorts<'_, '_, E> {
             let node = NodeId::new(u32::try_from(index).ok()?);
             for port in 0..kind.port_count() {
                 let here = PortRef::new(node, port);
+                if self.aimed.is_some_and(|aimed| aimed != here) {
+                    continue;
+                }
                 let Some(center) = self.graph.port_in_body(self.origin, here) else { continue };
                 let distance = self.graph.to_layer(self.origin, center).distance(at);
-                if distance <= self.port_reach {
+                if self.aimed.is_none() && distance <= self.port_reach {
                     return None;
                 }
                 if distance > self.drop_reach || nearest.as_ref().is_some_and(|(least, _)| *least <= distance) {
@@ -432,7 +442,9 @@ impl<E: 'static> DropTarget<WireDrag> for NearPorts<'_, '_, E> {
                 }
             }
         }
-        nearest.map(|(_, drop)| drop)
+        let nearest = nearest.map(|(_, drop)| drop);
+        self.picked.set(nearest.as_ref().map(|drop| drop.port));
+        nearest
     }
 
     fn mark(&self, drop: &NearDrop) -> DropMark {
@@ -774,6 +786,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             active_wire: kept.active_wire,
             wires: shown(self.wire_selection.as_mut(), kept.wires),
             annotation: shown(self.annotation_selection.as_mut(), Some(kept.annotation)).flatten(),
+            aimed: kept.aimed,
         };
         let shown = self.layers().parts(origin, cx);
         self.annotation_rects = shown
@@ -887,8 +900,17 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             edit_selection(bind.reborrow(), cx, |wires: &mut Selection<u64>| *wires = Selection::default());
         }
         self.sweep_marquee(cx, own);
-        let near = NearPorts { graph: self, origin, port_reach: cx.style.port_reach * self.zoom.scale, drop_reach: cx.style.drop_reach };
+        let near = NearPorts {
+            graph: self,
+            origin,
+            port_reach: cx.style.port_reach * self.zoom.scale,
+            drop_reach: cx.style.drop_reach,
+            aimed: self.held.aimed,
+            picked: Cell::new(None),
+        };
         let near_drop = cx.drop_target::<WireDrag, _>(&near);
+        // While the button is down the wire goes to the nearest port anew in each pass.
+        let aimed = near.picked.get().filter(|_| !crate::runtime::pointer::frame(&cx.core.ctx).buttons.contains(Buttons::PRIMARY));
         self.near_drop = near_drop;
         let layers = self.layers();
         self.annotation_events = layers.update(self.zoom, origin, cx, self.annotation_selection.as_mut(), self.selection.as_mut());
@@ -896,6 +918,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             active_wire: self.held.active_wire,
             wires: read_held(self.wire_selection.as_mut(), cx),
             annotation: read_held(self.annotation_selection.as_mut(), cx).flatten(),
+            aimed,
         };
         *cx.memory::<Held>() = self.held.clone();
         *cx.memory::<GeometryStore>() = self.geometry.clone();
