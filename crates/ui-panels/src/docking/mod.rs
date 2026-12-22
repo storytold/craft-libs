@@ -814,7 +814,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                         edited = true;
                     }
                 }
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    // The final moves can share a pass with the release. In that case the press reports
+                    // only Release, at the button-up position even if the pointer has since moved away.
+                    let press = cx.part(HANDLE.at(at as u64)).press;
+                    if cx.gesture().is_some()
+                        && let craft_behavior::PressPhase::Release { pos, .. } = press.phase
+                        && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, divider.along(rect, rtl, pos) - divider.at)
+                    {
+                        cx.propose(whole(next));
+                        edited = true;
+                    }
+                    cx.commit();
+                }
                 None => {}
             }
         }
