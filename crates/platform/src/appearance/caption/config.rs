@@ -395,7 +395,7 @@ mod tests {
         observation.refresh(&shared, &source, now, stamp(), |_| panic!("read before its retry"));
         observation.refresh(&shared, &source, first_retry, stamp(), unavailable);
         let second_retry = observation.retry_at.ok_or("no retry after another I/O failure")?;
-        assert!(second_retry - first_retry > first_retry - now, "repeated failures back off");
+        assert!(second_retry.duration_since(first_retry) > first_retry.duration_since(now), "repeated failures back off");
         assert_eq!(best(), Some(before.clone()), "the readable system file must not replace the unread user file");
         observation.refresh(&shared, &source, second_retry, stamp(), read_file);
         assert_ne!(best(), Some(before), "the same metadata is reread after recovery");
