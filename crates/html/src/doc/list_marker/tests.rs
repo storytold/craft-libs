@@ -103,6 +103,8 @@ fn a_marker_is_found_by_either_of_its_signs_and_an_unnamed_lists_level_by_the_in
         "<![if !supportLists]><span>1.&nbsp;&nbsp; </span><![endif]>".to_string(),
         format!("<!--[if !supportLists]-->{ignored}<!--[endif]-->"),
         format!("<!>{ignored}<!>"),
+        // A processing instruction right before the comment.
+        "<?x?><!--[if !supportLists]-->1.&nbsp;&nbsp; <!--[endif]-->".to_string(),
     ] {
         let doc = import(&format!("<p style='margin-left:.5in'>{marker}one</p><p style='margin-left:1.0in'>{marker}sub</p>"));
         assert_eq!(shown(&doc), ["1. | one", "1. | sub"], "{marker}");

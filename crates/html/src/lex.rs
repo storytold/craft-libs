@@ -478,6 +478,10 @@ impl<'a, 'o> Lexer<'a, 'o> {
     /// else as a comment (HTML Living Standard §13.2.5.42).
     #[cfg(feature = "flow")]
     pub(crate) fn comment(&mut self) -> Option<&'a str> {
+        // Nothing reads a processing instruction (§13.2.5.72); a comment can come right after one.
+        while self.bytes().get(self.pos..self.pos + 2) == Some(b"<?") {
+            self.skip_declaration();
+        }
         let start = self.pos;
         if self.bytes().get(start..start + 2) != Some(b"<!") {
             return None;
