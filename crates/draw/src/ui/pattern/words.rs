@@ -6,6 +6,7 @@ craft_ui::words! {
         title: "patternFill.title" = "Pattern Fill";
         pattern: "patternFill.pattern" = "Pattern";
         no_patterns: "patternFill.noPatterns" = "No patterns";
+        new_preset: "patternFill.newPreset" = "Create a new preset from this pattern";
         snap_to_origin: "patternFill.snapToOrigin" = "Snap to Origin";
         angle: "patternFill.angle" = "Angle";
         scale: "patternFill.scale" = "Scale";
