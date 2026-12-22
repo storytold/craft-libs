@@ -42,6 +42,8 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
 
+#[cfg(feature = "egui")]
+use crate::pen_path::{Move, PenPath, Place};
 use crate::w3c::Degrees;
 use crate::wintab_feed::{Feed, Notices, due, is_airbrush, is_wintab, notice, wheel};
 use crate::{Error, Sample};
@@ -66,6 +68,9 @@ wintab::packet! {
 #[derive(Clone, Copy, Debug, Default)]
 struct Raw {
     status: wintab::Status,
+    /// Where the pen is, in the context's output units.
+    #[cfg(feature = "egui")]
+    at: (i32, i32),
     cursor: u32,
     buttons: wintab::Buttons,
     pressure: u32,
@@ -76,27 +81,63 @@ struct Raw {
 impl From<PenPacket> for Raw {
     fn from(p: PenPacket) -> Self {
         let orientation = Some(p.orientation);
-        Self { status: p.status, cursor: p.cursor, buttons: p.buttons, pressure: p.normal_pressure, tangent: None, orientation }
+        Self {
+            status: p.status,
+            #[cfg(feature = "egui")]
+            at: (p.x, p.y),
+            cursor: p.cursor,
+            buttons: p.buttons,
+            pressure: p.normal_pressure,
+            tangent: None,
+            orientation,
+        }
     }
 }
 
 impl From<PenWheelPacket> for Raw {
     fn from(p: PenWheelPacket) -> Self {
         let (tangent, orientation) = (Some(p.tangent_pressure), Some(p.orientation));
-        Self { status: p.status, cursor: p.cursor, buttons: p.buttons, pressure: p.normal_pressure, tangent, orientation }
+        Self {
+            status: p.status,
+            #[cfg(feature = "egui")]
+            at: (p.x, p.y),
+            cursor: p.cursor,
+            buttons: p.buttons,
+            pressure: p.normal_pressure,
+            tangent,
+            orientation,
+        }
     }
 }
 
 impl From<PressurePacket> for Raw {
     fn from(p: PressurePacket) -> Self {
-        Self { status: p.status, cursor: p.cursor, buttons: p.buttons, pressure: p.normal_pressure, tangent: None, orientation: None }
+        Self {
+            status: p.status,
+            #[cfg(feature = "egui")]
+            at: (p.x, p.y),
+            cursor: p.cursor,
+            buttons: p.buttons,
+            pressure: p.normal_pressure,
+            tangent: None,
+            orientation: None,
+        }
     }
 }
 
 impl From<PressureWheelPacket> for Raw {
     fn from(p: PressureWheelPacket) -> Self {
         let tangent = Some(p.tangent_pressure);
-        Self { status: p.status, cursor: p.cursor, buttons: p.buttons, pressure: p.normal_pressure, tangent, orientation: None }
+        Self {
+            status: p.status,
+            #[cfg(feature = "egui")]
+            at: (p.x, p.y),
+            cursor: p.cursor,
+            buttons: p.buttons,
+            pressure: p.normal_pressure,
+            tangent,
+            orientation: None,
+        }
     }
 }
 
@@ -106,6 +147,12 @@ trait Context {
     fn drain(&self, packets: &mut Vec<Raw>);
     /// The context's handle value and message base, as its window's messages name them.
     fn id(&self) -> (usize, u32);
+    /// The packet position on the screen, by the area the driver gave the context.
+    #[cfg(feature = "egui")]
+    fn to_screen(&self, at: (i32, i32)) -> (f64, f64);
+    /// Reads the context's settings again, after the driver changed them.
+    #[cfg(feature = "egui")]
+    fn refresh(&self);
 }
 
 impl<P: wintab::Packet> Context for wintab::Context<P>
@@ -124,6 +171,16 @@ where
 
     fn id(&self) -> (usize, u32) {
         (self.handle().0 as usize, self.logical().lcMsgBase)
+    }
+
+    #[cfg(feature = "egui")]
+    fn to_screen(&self, at: (i32, i32)) -> (f64, f64) {
+        wintab::Context::to_screen(self, at.0, at.1)
+    }
+
+    #[cfg(feature = "egui")]
+    fn refresh(&self) {
+        wintab::Context::refresh(self);
     }
 }
 
@@ -224,11 +281,21 @@ thread_local! {
     static WAKE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// The open context's handle value and message base, for the driver's notices about it.
     static CONTEXT: Cell<Option<(usize, u32)>> = const { Cell::new(None) };
+    /// The window the context was opened on, whose moves [`PATH`] keeps.
+    #[cfg(feature = "egui")]
+    static WINDOW: Cell<isize> = const { Cell::new(0) };
     /// The driver's notices since the last poll: the context was closed, the driver's information changed, the pen
     /// came or went. The driver can send them during a driver call of [`poll`], while [`STATE`] is borrowed, so they
     /// wait here.
     static NOTICES: Cell<Notices> = const { Cell::new(Notices::NONE) };
+    /// The window's moves and the pen's places since the last [`take_path`], kept apart from [`STATE`] as [`WAKE`] is.
+    #[cfg(feature = "egui")]
+    static PATH: RefCell<PenPath> = const { RefCell::new(PenPath::new()) };
 }
+
+/// `WM_MOUSEMOVE` (winuser.h).
+#[cfg(feature = "egui")]
+const WM_MOUSEMOVE: u32 = 0x0200;
 
 /// What [`install`] needs besides the window: the context's name and the wake-up callback. Built with [`Options::new`];
 /// it can grow (more WinTab options) without breaking callers.
@@ -268,6 +335,8 @@ pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
         return Err(Error::Unavailable(e.to_string()));
     }
     uninstall();
+    #[cfg(feature = "egui")]
+    WINDOW.set(hwnd);
     WAKE.with_borrow_mut(|w| *w = Some(Rc::from(wake)));
     let mut state = State {
         hwnd: HWND(hwnd as *mut c_void),
@@ -292,8 +361,11 @@ pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
 /// build-up at mouse pressure. A long timeout remains only for drivers that have never reported a
 /// leave. A closed context also reports `None`.
 ///
-/// Coordinates in the packet are not used: with Windows Ink off, the vendor driver moves the
-/// normal cursor, and the app's existing pointer path supplies the position.
+/// With Windows Ink off, the vendor driver moves the normal cursor, and the app's pointer path
+/// supplies the position. Windows merges the cursor's moves while the app is busy, about one a
+/// frame, so each packet's place on the screen is kept too, and `take_path` gives them with the
+/// window's moves; a frame matches the two by place, as the driver maps the pen to the displays by
+/// settings a packet does not carry.
 ///
 /// `focused` is whether the app's window has focus. Another tablet application can take the top
 /// WinTab overlap priority; when the app is activated again it has to ask for it back, and it gives
@@ -332,6 +404,25 @@ pub(crate) fn retry_in() -> Option<std::time::Duration> {
     waiting.then_some(crate::wintab_feed::RETRY)
 }
 
+/// The mouse moves the thread took from its queue and the pen's places since the last call, oldest first, the client
+/// origin of the last move before them, and whether the pen was mapped another way since.
+#[cfg(feature = "egui")]
+pub(crate) fn take_path() -> crate::pen_path::Taken {
+    PATH.with_borrow_mut(PenPath::take)
+}
+
+/// Forgets the window's moves and the pen's places, for a context that maps the pen another way.
+#[cfg(feature = "egui")]
+fn clear_path() {
+    let _ = PATH.try_with(|path| path.try_borrow_mut().map(|mut path| path.remap()));
+}
+
+/// Puts back the pen's places a frame did not use, for the next one.
+#[cfg(feature = "egui")]
+pub(crate) fn keep_places(places: Vec<Place>) {
+    PATH.with_borrow_mut(|path| path.keep(places));
+}
+
 /// The logical buttons held on the pen's last packet in the context, as bits (`1 << button`), or 0 once
 /// the pen has left. With Wacom's default button map, bit 0 is the tip and bits 1 and 2 the lower and
 /// upper barrel buttons; the driver's own cursor button map (`CSR_BUTTONMAP`) says which physical button
@@ -360,6 +451,14 @@ impl State {
         if notices.info_changed {
             reports.extend(self.close().map(|sample| sample.map(crate::Reading::from)));
         }
+        // The driver can map the pen to the screen another way now: the places from the old mapping are dropped.
+        #[cfg(feature = "egui")]
+        if notices.updated
+            && let Some(open) = &self.open
+        {
+            open.context.refresh();
+            clear_path();
+        }
         if self.open.is_none() && due(self.open_failed, now) {
             self.reopen(now);
         }
@@ -380,6 +479,15 @@ impl State {
         }
         let mut packets = Vec::new();
         open.context.drain(&mut packets);
+        #[cfg(feature = "egui")]
+        let _ = PATH.try_with(|path| {
+            if let Ok(mut path) = path.try_borrow_mut() {
+                for p in &packets {
+                    let contact = !p.status.out_of_context() && (p.pressure > 0 || p.buttons.0 & 1 != 0);
+                    path.reported(Place { at: open.context.to_screen(p.at), contact });
+                }
+            }
+        });
         for packet in packets {
             let sample = (!packet.status.out_of_context()).then(|| open.reading(&packet));
             self.buttons = if sample.is_some() { packet.buttons.0 } else { 0 };
@@ -394,6 +502,9 @@ impl State {
         match open(self.hwnd, &self.name) {
             Ok(open) => {
                 CONTEXT.set(Some(open.context.id()));
+                // The new context can map the pen to the screen another way: the old one's places are not its stroke's.
+                #[cfg(feature = "egui")]
+                clear_path();
                 self.open = Some(open);
                 self.open_failed = None;
                 self.on_top = None;
@@ -423,8 +534,25 @@ impl State {
 /// A hardware proximity leave is a `WT_PROXIMITY` message, not a packet status: the context's
 /// `TPS_PROXIMITY` status only says the cursor left the context. Noting it here covers drivers
 /// that send the hardware leave without a following out-of-context packet.
+///
+/// A mouse move to the context's window is noted with where its client area is on the screen, while a context is
+/// open; other windows of the thread can have moves at the same client position.
 pub(crate) fn on_message(message: u32, wparam: usize, lparam: isize) {
     note(message, wparam, lparam);
+    #[cfg(feature = "egui")]
+    if message == WM_MOUSEMOVE && CONTEXT.try_with(Cell::get).ok().flatten().is_some() {
+        // The client position is two signed 16-bit halves (`GET_X_LPARAM`, `GET_Y_LPARAM`).
+        let to = (i32::from(lparam as u16 as i16), i32::from((lparam >> 16) as u16 as i16));
+        // The message's screen point and its client point are the same place.
+        if let Some(at) = craft_win32::pointer_hooks::taken_point().filter(|at| at.window == WINDOW.get()) {
+            let origin = (at.x - to.0, at.y - to.1);
+            let _ = PATH.try_with(|path| {
+                if let Ok(mut path) = path.try_borrow_mut() {
+                    path.moved(Move { to, origin });
+                }
+            });
+        }
+    }
     // Packets can arrive with no cursor movement; the frame then polls them.
     if CONTEXT.try_with(Cell::get).ok().flatten().is_some_and(|(_, base)| is_wintab(message, base)) {
         wake();
@@ -465,6 +593,11 @@ fn wake() {
 /// Closes the context on this thread.
 pub fn uninstall() {
     CONTEXT.set(None);
+    #[cfg(feature = "egui")]
+    {
+        PATH.take();
+        WINDOW.set(0);
+    }
     // Taken out first: closing the context sends this thread's windows a message, and the hooks look at the state.
     let mut state = STATE.with_borrow_mut(Option::take);
     // A close the driver sent since the last poll left the handle invalid: it is not closed again.

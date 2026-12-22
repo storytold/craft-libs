@@ -16,8 +16,10 @@ pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// leaving (`WT_PROXIMITY`).
 const SILENT_LEAVE: Duration = Duration::from_secs(60);
 
-/// `WT_CTXCLOSE`, `WT_PROXIMITY`, `WT_INFOCHANGE` and `WT_MAXOFFSET` past the context's message base (`wintab.h`).
+/// `WT_CTXCLOSE`, `WT_CTXUPDATE`, `WT_PROXIMITY`, `WT_INFOCHANGE` and `WT_MAXOFFSET` past the context's message base
+/// (`wintab.h`).
 const CTXCLOSE: u32 = 2;
+const CTXUPDATE: u32 = 3;
 const PROXIMITY: u32 = 5;
 const INFOCHANGE: u32 = 6;
 const MAXOFFSET: u32 = 0xF;
@@ -51,6 +53,8 @@ pub(crate) enum Notice {
     Closed,
     /// The driver's information changed (`WT_INFOCHANGE`), for example a tablet was plugged in.
     InfoChanged,
+    /// The driver changed the context's settings (`WT_CTXUPDATE` naming it), its mapping to the screen among them.
+    Updated,
     /// The pen came into or left the tablet's range (`WT_PROXIMITY` for the hardware, not just the context).
     Proximity { entering: bool },
 }
@@ -60,6 +64,7 @@ pub(crate) fn notice(message: u32, wparam: usize, lparam: isize, base: u32, hand
     let (low, high) = (lparam as u32 & 0xFFFF, lparam as u32 >> 16);
     match message.checked_sub(base)? {
         CTXCLOSE if wparam == handle => Some(Notice::Closed),
+        CTXUPDATE if wparam == handle => Some(Notice::Updated),
         PROXIMITY if wparam == handle && high != 0 => Some(Notice::Proximity { entering: low != 0 }),
         INFOCHANGE => Some(Notice::InfoChanged),
         _ => None,
@@ -77,6 +82,7 @@ pub(crate) fn is_wintab(message: u32, base: u32) -> bool {
 pub(crate) struct Notices {
     pub closed: bool,
     pub info_changed: bool,
+    pub updated: bool,
     /// The pen left the tablet at least once.
     left: bool,
     /// The last proximity notice was the pen coming into range.
@@ -90,12 +96,13 @@ impl Default for Notices {
 }
 
 impl Notices {
-    pub const NONE: Self = Self { closed: false, info_changed: false, left: false, entered_last: false };
+    pub const NONE: Self = Self { closed: false, info_changed: false, updated: false, left: false, entered_last: false };
 
     pub fn add(&mut self, notice: Notice) {
         match notice {
             Notice::Closed => self.closed = true,
             Notice::InfoChanged => self.info_changed = true,
+            Notice::Updated => self.updated = true,
             Notice::Proximity { entering } => {
                 self.left |= !entering;
                 self.entered_last = entering;
@@ -222,6 +229,8 @@ mod tests {
         assert_eq!(notice(base + CTXCLOSE, ours, 0, base, ours), Some(Notice::Closed));
         assert_eq!(notice(base + CTXCLOSE, theirs, 0, base, ours), None);
         assert_eq!(notice(base + INFOCHANGE, 0, 0, base, ours), Some(Notice::InfoChanged));
+        assert_eq!(notice(base + CTXUPDATE, ours, 0, base, ours), Some(Notice::Updated));
+        assert_eq!(notice(base + CTXUPDATE, theirs, 0, base, ours), None);
         assert_eq!(notice(base, ours, ours as isize, base, ours), None, "a packet is no notice");
         assert_eq!(notice(0x0010, ours, 0, base, ours), None);
     }
