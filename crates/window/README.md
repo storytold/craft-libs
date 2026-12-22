@@ -168,6 +168,8 @@ The platform items include Undo, Redo, Cut, Copy, Paste, Delete and Select All. 
   else the nearest, else the primary; sizes clamp to the monitor's usable area and `min`. Positions
   are physical pixels (negative left of or above the primary). `Defaults::no_position` (Wayland)
   neither reads nor returns a position. Full screen returns only with `Defaults::restore_fullscreen`.
+- `place_framed(saved, frame, monitors, &Defaults) -> Placement` is `place` for an opened window with a
+  title bar or borders of `frame` points around the saved size.
 - `Store::for_settings::<T>()` keeps `window.json` beside the `config.toml` of the app's
   `craft_settings::Settings` type `T`: the same folder name, portable marker and portable folder.
   An app that opens its settings with its own `Location` or `Probe` passes the same ones to
