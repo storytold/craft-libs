@@ -169,6 +169,8 @@ impl Default for Press {
 #[derive(Clone, Default)]
 struct Slot {
     picked: Option<usize>,
+    /// The pointer made the last pick: Enter is then the canvas tool's (it applies the warp), not the anchor's.
+    picked_by_pointer: bool,
     selected_anchors: Vec<usize>,
     knots: (Vec<f64>, Vec<f64>),
     /// The anchor or handle being dragged.
@@ -225,7 +227,8 @@ struct Report {
 ///   click inserts them. With no tool, Alt or Ctrl at the press is a quick split chosen by the pointer.
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous point (anchors row by row,
 ///   each followed by its handles), Home and End the first and last; the arrows move the selected anchors
-///   or the picked point. With no split tool, Enter toggles the focused anchor in the selection.
+///   or the picked point. With no split tool, Enter toggles an anchor picked by these keys in the selection; after a
+///   pick by the pointer Enter is left to the canvas's tool, which applies the warp.
 ///   With a split tool set, Enter splits the picked anchor's patch in the middle.
 /// - Nothing mirrors in a right-to-left interface: the mesh is the document's.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -317,6 +320,11 @@ impl<'a> WarpGrid<'a> {
     /// One press phase of a point part (`point`) or of the surface (`None`).
     fn run_press(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, point: Option<usize>, press: PressState) {
         let view = &space.view;
+        if matches!(press.phase, PressPhase::Down { .. }) {
+            let slot = cx.memory::<Slot>();
+            slot.picked_by_pointer = true;
+            slot.picked = point.or(slot.picked);
+        }
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 let splitting = self.split.is_some() || press.mods.alt || press.mods.cmd;
@@ -480,15 +488,19 @@ impl<'a> WarpGrid<'a> {
         slot.preview = preview;
     }
 
-    /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool.
+    /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool. With no split tool,
+    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh) {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
-        cx.memory::<Slot>().picked = Some(index);
-        if self.split.is_none()
-            && mesh.anchor_of(index) == Some(index)
-            && cx.intents().take(Intent::Submit)
-            && !cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began)
+        let slot = cx.memory::<Slot>();
+        if slot.picked.replace(index) != Some(index) {
+            slot.picked_by_pointer = false;
+        }
+        let by_pointer = slot.picked_by_pointer;
+        // A running drag keeps an Enter pressed during it, and does nothing with it.
+        let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
+        if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
         {
             cx.memory::<Slot>().toggle_anchor(index);
         }
