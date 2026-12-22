@@ -536,14 +536,14 @@ impl Look {
     }
 
     /// The slider showing `shown`. Its check is the composite's, so a value the composite refuses or warns about
-    /// looks invalid or warned on the slider too, and a value it fixes is fixed before the composite adopts it.
+    /// looks invalid or warned on the slider too, and the slider shows the value it fixes.
     fn slider<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, face: Option<TrackFace<'c>>) -> Slider<'c> {
         let mut bind = Bind::given(if self.blank { Mixed::Mixed } else { shown });
         if let Some(reset) = self.reset {
             bind = bind.reset(reset);
         }
         if let Some(check) = check {
-            bind = bind.check_with(check, BindCheck::validity);
+            bind = bind.parent_check(check, BindCheck::validity);
         }
         let slider = Slider::new(bind, self.range.clone())
             .track_press(self.track_press)
@@ -622,7 +622,7 @@ impl Look {
             bind = bind.reset(Some(reset));
         }
         if let Some(check) = check {
-            bind = bind.check_with(check, |check, value| value.map_or(Validity::Ok, |value| lifted(check.validity(&value))));
+            bind = bind.parent_check(check, |check, value| value.map_or(Validity::Ok, |value| lifted(check.validity(&value))));
         }
         // `numeric_range` (the same idea under another name, from main) applies when `typed_range` is not set.
         let typed_range = self.typed_range.clone().or_else(|| self.numeric_range.clone()).unwrap_or_else(|| self.range.clone());

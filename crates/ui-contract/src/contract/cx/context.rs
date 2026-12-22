@@ -216,7 +216,7 @@ pub struct CxCore<'a> {
     pub(crate) column_requests: Vec<crate::contract::ColumnRequest>,
     /// What the collection's props allow, for `collection_response`.
     pub(crate) gestures: crate::contract::collection::Gestures,
-    /// The text part's result of this pass, from step 8b.
+    /// The text part's result of this pass, set at the end of step 8b: an edit made while it is set is not typing.
     pub(crate) texts: Option<(PartKey, Box<dyn TextResult>)>,
     /// The selection parts step 7 declared, which `PaintUi::selectable_text` shows.
     pub(crate) selections: Vec<craft_behavior::PartRef>,

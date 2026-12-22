@@ -2261,8 +2261,9 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn kept() -> Self`. No caller value: the component keeps it in session memory under its id.
   - `pub fn saved(mut self, key: SaveKey) -> Self where T: Savable,`. A kept value that is also saved across runs under `key`.
   - `pub fn policy(mut self, policy: EditPolicy) -> Self`. When a write-through source is written.
-  - `pub fn check(self, check: fn(&T) -> Validity<T>) -> Self where T: 'a,`. The check on a value: `Fix` replaces it; `Warn`, `Refuse` and `Error` set the component's state, and `Refuse` also refuses a commit. `check` is a `fn`, which captures nothing; a check that reads other values takes them as inputs ([`check_with`]).
+  - `pub fn check(self, check: fn(&T) -> Validity<T>) -> Self where T: 'a,`. The check on a value: `Fix` replaces it; `Warn`, `Refuse` and `Error` set the component's state, and `Refuse` also refuses a commit.
   - `pub fn check_with<I: MemoProps + 'a>(mut self, inputs: I, check: fn(&I, &T) -> Validity<T>) -> Self where T: 'a,`. The check `check` on a value, reading `inputs` beside it (a limit, the names already taken).
+  - `pub fn parent_check<P>(mut self, check: BindCheck<'a, P>, verdict: fn(&BindCheck<'a, P>, &T) -> Validity<T>) -> Self where T: 'a,`. The check of the component that adopts this binding's edits (`BindMut::check_of`), read through `verdict`. It acts as a [`check_with`] check, except that an edit reports the value from before `Fix`: the parent's check replaces that value itself, so it runs once on it.
   - `pub fn reset(mut self, default: T) -> Self`. The value a reset gesture restores, and the value a kept binding reads while nothing is stored.
   - `pub fn reborrowed(&mut self) -> Bind<'_, T>`. A binding with the same source, check, policy and reset that borrows this one, so a composite can hand its own binding to a child component for the length of one pass.
   - `pub fn value(&self) -> Option<&T>`. The one value the binding holds before this pass's edits; `None` for a mixed or kept binding.
@@ -2270,7 +2271,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::BindCheck`: `pub struct BindCheck<'c, T>`. A binding's check as props (`BindMut::check_of`): by the key of its inputs and its `fn`.
   - `pub fn validity(&self, value: &T) -> Validity<T>`. The check's verdict on `value`.
 - `craft_ui::contract::BindMut`: `pub struct BindMut<'a, T>`. A reborrow of a [`Bind`] the pipeline reads at steps 4, 11, 15 and 17. `Component::bind` returns it, and returns the same binding on every call.
-  - `pub fn check_of(&self) -> BindCheck<'_, T>`. The binding's check, as the inputs of a child's check (`Bind::check_with`): a composite hands its own check to the children that edit its value.
+  - `pub fn check_of(&self) -> BindCheck<'_, T>`. The binding's check, for a child's binding: a composite hands its own check to the children that edit its value, with `Bind::parent_check` where it adopts their edits.
   - `pub fn read(&self, cx: &mut impl StageAccess) -> Option<Mixed<T>>`. The binding's value for code that runs no pipeline step: a given or write-through value, or the kept value under the base id of `cx` (the saved tier when the binding has a `SaveKey`). `None` for a kept binding that holds nothing yet.
   - `pub fn write(&mut self, cx: &mut impl StageAccess, event: &EditEvent<T>) -> bool`. Writes `event` as the pipeline's apply step does: the check may replace the value (`Fix`) or refuse it (nothing is written).
 - `craft_ui::contract::BodyCx`: `pub struct BodyCx<'a> { pub id: Id, pub env: EnvView<'a>, pub resolved: &'a Resolved<'a>, pub rect: Rect, pub memory: &'a mut MemoryStage }`. What a body closure and the header, footer and empty hooks read: a view over the pipeline's memory stage keyed by the body's base id.

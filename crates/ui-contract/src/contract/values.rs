@@ -178,6 +178,8 @@ pub struct Bind<'a, T> {
     policy: EditPolicy,
     /// The check and the inputs it reads (`check_with`).
     check: Option<Box<Check<'a, T>>>,
+    /// The check is the one of the component that adopts the edits (`parent_check`).
+    parents: bool,
     save: Option<SaveSpec<T>>,
     reset: Option<T>,
 }
@@ -219,7 +221,7 @@ impl<'a, T: Value> Bind<'a, T> {
     }
 
     fn from_source(source: Source<'a, T>) -> Self {
-        Bind { source, policy: EditPolicy::default(), check: None, save: None, reset: None }
+        Bind { source, policy: EditPolicy::default(), check: None, parents: false, save: None, reset: None }
     }
 
     /// A kept value that is also saved across runs under `key`. The `Savable` bound sits here; the pipeline reaches
@@ -245,8 +247,9 @@ impl<'a, T: Value> Bind<'a, T> {
     }
 
     /// The check on a value: `Fix` replaces it; `Warn`, `Refuse` and `Error` set the component's state, and `Refuse`
-    /// also refuses a commit. `check` is a `fn`, which captures nothing; a check that reads other values takes them as
-    /// inputs ([`check_with`](Self::check_with)).
+    /// also refuses a commit. A text field on the binding keeps the text as typed over a replaced value, and shows the
+    /// value once the edit commits. `check` is a `fn`, which captures nothing; a check that reads other values takes them
+    /// as inputs ([`check_with`](Self::check_with)).
     pub fn check(self, check: fn(&T) -> Validity<T>) -> Self
     where
         T: 'a,
@@ -263,6 +266,17 @@ impl<'a, T: Value> Bind<'a, T> {
     {
         self.check = Some(Box::new(WithInputs { inputs, check }));
         self
+    }
+
+    /// The check of the component that adopts this binding's edits (`BindMut::check_of`), read through `verdict`. It acts
+    /// as a [`check_with`](Self::check_with) check, except that an edit reports the value from before `Fix`: the parent's
+    /// check replaces that value itself, so it runs once on it.
+    pub fn parent_check<P>(mut self, check: BindCheck<'a, P>, verdict: fn(&BindCheck<'a, P>, &T) -> Validity<T>) -> Self
+    where
+        T: 'a,
+    {
+        self.parents = true;
+        self.check_with(check, verdict)
     }
 
     /// The value a reset gesture restores, and the value a kept binding reads while nothing is stored.
@@ -284,7 +298,7 @@ impl<'a, T: Value> Bind<'a, T> {
             Source::Kept => Source::Kept,
         };
         let check = self.check.as_deref().map(|check| Box::new(check) as Box<Check<'_, T>>);
-        Bind { source, policy: self.policy, check, save: self.save.clone(), reset: self.reset.clone() }
+        Bind { source, policy: self.policy, check, parents: self.parents, save: self.save.clone(), reset: self.reset.clone() }
     }
 
     /// The value a reset restores.
@@ -329,7 +343,14 @@ impl<'a, T: Value> Bind<'a, T> {
             Source::TrackedMixed { value, count, at } => SourceMut::TrackedMixed { value: &mut **value, count, at: *at },
             Source::Kept => SourceMut::Kept,
         };
-        BindMut { source, policy: self.policy, check: self.check.as_deref(), save: self.save.as_ref(), reset: self.reset.as_ref() }
+        BindMut {
+            source,
+            policy: self.policy,
+            check: self.check.as_deref(),
+            parents: self.parents,
+            save: self.save.as_ref(),
+            reset: self.reset.as_ref(),
+        }
     }
 }
 
@@ -380,7 +401,7 @@ impl<T> MemoProps for CheckFn<T> {
 /// the check's inputs and `fn` (`check_with`) feed too.
 impl<T: Value + MemoProps> MemoProps for Bind<'_, T> {
     fn key(&self, key: &mut MemoKey) {
-        let Bind { source, policy, check, save, reset } = self;
+        let Bind { source, policy, check, parents, save, reset } = self;
         let address = |value: &T| std::ptr::from_ref(value).addr();
         match source {
             Source::Given(value) => {
@@ -417,6 +438,7 @@ impl<T: Value + MemoProps> MemoProps for Bind<'_, T> {
         reset.key(key);
         save.as_ref().map(|save| save.key.as_str()).key(key);
         key_check(check.as_deref(), key);
+        key.write_u32(u32::from(*parents));
     }
 }
 
@@ -441,6 +463,7 @@ pub struct BindMut<'a, T> {
     source: SourceMut<'a, T>,
     policy: EditPolicy,
     check: Option<&'a Check<'a, T>>,
+    parents: bool,
     save: Option<&'a SaveSpec<T>>,
     reset: Option<&'a T>,
 }
@@ -504,8 +527,8 @@ impl<T: Value> BindMut<'_, T> {
         self.check.map_or(Validity::Ok, |check| check.validity(value))
     }
 
-    /// The binding's check, as the inputs of a child's check (`Bind::check_with`): a composite hands its own check to
-    /// the children that edit its value.
+    /// The binding's check, for a child's binding: a composite hands its own check to the children that edit its value,
+    /// with `Bind::parent_check` where it adopts their edits.
     pub fn check_of(&self) -> BindCheck<'_, T> {
         BindCheck { check: self.check }
     }
@@ -539,13 +562,11 @@ impl<T: Value> BindMut<'_, T> {
     /// What the binding does with one event of the pass: the check may replace a value or refuse a commit or a
     /// one-shot change.
     pub(crate) fn checked(&self, event: &mut EditEvent<T>) -> Checked<T> {
-        let (EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. }) = event else {
-            return Checked::Keep;
-        };
+        let Some(value) = carried(event) else { return Checked::Keep };
         match self.validity(value) {
             Validity::Fix(fixed) => {
-                *value = fixed;
-                Checked::Keep
+                let given = std::mem::replace(value, fixed);
+                if self.parents { Checked::Report(given) } else { Checked::Keep }
             }
             refusal @ Validity::Refuse(_) => match event {
                 EditEvent::Commit { .. } => Checked::Cancel,
@@ -580,7 +601,7 @@ impl<T: Value> BindMut<'_, T> {
     /// writes, so the caller reports the event. Returns whether the value changed.
     pub fn write(&mut self, cx: &mut impl StageAccess, event: &EditEvent<T>) -> bool {
         let mut event = event.clone();
-        if !matches!(self.checked(&mut event), Checked::Keep) {
+        if matches!(self.checked(&mut event), Checked::Cancel | Checked::Drop(_)) {
             return false;
         }
         match self.source {
@@ -870,9 +891,19 @@ impl<E> ItemOutput<E> for Response {
     }
 }
 
+/// The value an event carries to the binding.
+pub(crate) fn carried<T>(event: &mut EditEvent<T>) -> Option<&mut T> {
+    match event {
+        EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => Some(value),
+        _ => None,
+    }
+}
+
 /// What a binding does with one event of the pass.
 pub(crate) enum Checked<T> {
     Keep,
+    /// The check replaced this value, and the event still reports it (`Bind::parent_check`).
+    Report(T),
     /// A refused commit becomes `Cancel(Refused)`.
     Cancel,
     /// A refused one-shot change reaches nothing, and the component shows the value before it again with the check's

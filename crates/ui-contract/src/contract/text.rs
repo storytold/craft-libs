@@ -6,8 +6,8 @@
 //! `PaintUi::selectable_text` shows it, so it paints in the state's colours.
 
 use super::cx::{Cx, CxCore, PartsCx, RecordedText, gesture_key};
-use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf};
-use crate::primitives::text_adapter::{self as adapter, End, TextState};
+use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, Validity, ValueOf};
+use crate::primitives::text_adapter::{self as adapter, Correction, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
 use crate::runtime::env::ScrubDrags;
@@ -212,7 +212,8 @@ pub(crate) type Shown = Arc<dyn Any + Send + Sync>;
 /// showed, and a different one at the next pass was set outside the run.
 #[derive(Clone, Copy)]
 pub(crate) struct ValueOps {
-    /// Ends the run when the value is not the one the run last showed, and returns whether it was not.
+    /// Ends the run when the value is not the one the run last showed, or an edit that is not typing landed over a
+    /// corrected value (`Correction::Superseded`), and returns whether it did.
     resync: fn(&mut TextState, Option<&Shown>) -> bool,
 }
 
@@ -220,12 +221,15 @@ impl ValueOps {
     fn of<V: Clone + PartialEq + Send + Sync + 'static>() -> ValueOps {
         ValueOps {
             resync: |state, shown| {
-                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return false };
-                if Arc::ptr_eq(seen, shown) {
-                    return false;
-                }
-                let changed = matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown);
+                let changed = state.correction == Correction::Superseded
+                    || match (state.seen.as_ref(), shown) {
+                        (Some(seen), Some(shown)) if !Arc::ptr_eq(seen, shown) => {
+                            matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown)
+                        }
+                        _ => false,
+                    };
                 if changed {
+                    state.correction = Correction::None;
                     state.draft = None;
                     state.start = None;
                     state.normalised = None;
@@ -747,26 +751,44 @@ fn drive_completions<C: Component>(cx: &mut Cx<'_, C>, state: &mut TextState) {
 }
 
 /// Applies the typing run's events to the component's value: a parsed draft reaches the binding in the pass it is
-/// typed, and a commit proposes and commits in one pass. Returns whether a commit changed the value, after the
-/// parts of this pass were declared.
-fn apply_events<C: Component>(cx: &mut Cx<'_, C>, events: Vec<TextEvent<ValueOf<C>>>) -> bool {
+/// typed, and a commit proposes and commits in one pass. `checked` gives the value the binding's check puts in place of
+/// one (`None`: it leaves it). Returns whether it replaced the last value typed, `None` when the pass typed none.
+fn apply_events<C: Component>(
+    cx: &mut Cx<'_, C>,
+    events: Vec<TextEvent<ValueOf<C>>>,
+    checked: &dyn Fn(&ValueOf<C>) -> Option<ValueOf<C>>,
+) -> Option<bool> {
     let id = cx.core.id;
-    let mut committed = false;
+    let mut corrected = None;
     for event in events {
         let running = cx.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(id)).is_running();
         match event {
-            TextEvent::Propose(value) => cx.propose(value),
+            TextEvent::Propose(value) => {
+                let fixed = checked(&value);
+                corrected = Some(fixed.is_some());
+                cx.vals().take_typed(value, fixed);
+            }
             // A mixed value cannot be proposed, so the gesture that typed over it is dropped instead.
-            TextEvent::PutBack(_) if running && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => cx.cancel(CancelReason::Dismissed),
-            TextEvent::PutBack(start) if running && cx.value() != Some(&start) => cx.propose(start),
+            TextEvent::PutBack(_) if running && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => {
+                corrected = Some(false);
+                cx.cancel(CancelReason::Dismissed);
+            }
+            TextEvent::PutBack(start) if running && cx.value() != Some(&start) => {
+                let fixed = checked(&start);
+                corrected = Some(fixed.is_some());
+                cx.vals().take_typed(start, fixed);
+            }
             TextEvent::PutBack(_) => {}
             TextEvent::Commit(value) => {
-                committed |= cx.value() != Some(&value);
+                let fixed = checked(&value);
                 if running {
-                    cx.propose(value);
-                    cx.commit();
+                    corrected = Some(fixed.is_some());
+                    cx.vals().commit_typed(value, fixed);
                 } else if cx.value() != Some(&value) {
-                    cx.set(value);
+                    corrected = Some(fixed.is_some());
+                    if fixed.is_none() || cx.value() != fixed.as_ref() {
+                        cx.vals().set_typed(value, fixed);
+                    }
                 }
             }
             TextEvent::Cancel(reason) if running => cx.cancel(reason),
@@ -775,7 +797,24 @@ fn apply_events<C: Component>(cx: &mut Cx<'_, C>, events: Vec<TextEvent<ValueOf<
             TextEvent::Escape => cx.cancel(CancelReason::Escape),
         }
     }
-    committed
+    corrected
+}
+
+/// Whether the draft the pass's text step left stands over a corrected value. `false` in the text step itself, whose
+/// edits are the typing's.
+pub(crate) fn draft_stands_corrected(core: &mut CxCore<'_>) -> bool {
+    core.texts.is_some() && core.memory.shown::<TextMemory>(state_id(core.id)).text.correction == Correction::Standing
+}
+
+/// Drops a draft that stands over a corrected value in the next pass, for an edit that is not typing. Returns whether
+/// one stood.
+pub(crate) fn supersede_draft(core: &mut CxCore<'_>) -> bool {
+    let stands = draft_stands_corrected(core);
+    if stands {
+        core.memory.shown::<TextMemory>(state_id(core.id)).text.correction = Correction::Superseded;
+        crate::runtime::egui::repaint::request(&core.ctx);
+    }
+    stands
 }
 
 struct AdapterSettings {
@@ -1198,13 +1237,13 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
 /// Step 8b: runs the text adapter at the part's rect, then the typing run over what it recorded, and applies the
 /// run's events: a typed value reaches the binding in the pass it is typed.
 pub(crate) fn run<C: Component>(
+    comp: &mut C,
     cx: &mut Cx<'_, C>,
     ui: &mut Ui,
     step: &mut TextStep,
     keys: crate::runtime::focus::KeyUse,
     rtl: bool,
     (ink, underline): (egui::Color32, f32),
-    scrub: Option<crate::contract::Scrub<ValueOf<C>>>,
 ) {
     let Some(decl) = step.decl.as_mut() else { return };
     let Some(resolve) = decl.resolve.take() else { return };
@@ -1218,6 +1257,10 @@ pub(crate) fn run<C: Component>(
     // A value set outside the run (a step, the app's Undo, another control) ends the run, and the field's undo history
     // goes with it: undoing there would put back text the app has replaced, as a new edit. The history starts again at
     // the new text, so an edit in this pass is still the field's to undo.
+    // A cancel of the value step (`cancel_all`) takes back the typing, also where the value stays the corrected one.
+    if state.correction == Correction::Standing && cx.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })) {
+        state.correction = Correction::Superseded;
+    }
     if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
         adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
     }
@@ -1225,6 +1268,7 @@ pub(crate) fn run<C: Component>(
         state.access_start = state.access_edits.clone();
     }
     let settings = AdapterSettings { keys, rtl, ink, underline };
+    let scrub = comp.scrub();
     let scrub = scrub.as_ref().map(super::steps::ScrubSources::of);
     let start = PassStart { commit_now: step.commit_now, scrub: scrub.as_ref() };
     let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, start);
@@ -1268,9 +1312,28 @@ pub(crate) fn run<C: Component>(
         text_lost_focus: done.text_lost_focus,
         line_break: done.line_break,
     };
+    // The value the binding's check puts in place of a typed one.
+    let bind = comp.bind();
+    let checked = |value: &ValueOf<C>| match bind.as_ref()?.validity(value) {
+        Validity::Fix(fixed) if fixed != *value => Some(fixed),
+        _ => None,
+    };
+    let corrected = apply_events(cx, resolved.events, &checked);
+    let shown = shown_copy(cx);
+    let text = &mut cx.core.memory.shown::<TextMemory>(done.state_id).text;
+    text.seen = shown;
+    if corrected == Some(true) {
+        // A corrected commit shows its value, not the text it was typed as.
+        text.normalised = None;
+    }
+    text.correction = match corrected {
+        _ if text.draft.is_none() => Correction::None,
+        Some(true) => Correction::Standing,
+        Some(false) => Correction::None,
+        None => text.correction,
+    };
+    // After the typing's own edits, so that any later one of the pass counts as another edit (`supersede_draft`).
     cx.core.texts = Some((part.key, Box::new(recorded)));
-    apply_events(cx, resolved.events);
-    cx.core.memory.shown::<TextMemory>(done.state_id).text.seen = shown_copy(cx);
     end_pass(cx.core, part, keys, done.read_only, resolved.end);
 }
 

@@ -104,7 +104,8 @@ pub trait Edit {
     /// [`value`](Self::value) shows `v` at once. If the binding's check refuses the `Set`, the apply step restores the
     /// prior value. [`validity`](Self::validity) reports the refusal for the pass until a later accepted `Set` or
     /// `Commit` lands. A `Commit` that changes nothing leaves the refusal, and a later proposal can change the shown
-    /// value while the refusal stays.
+    /// value while the refusal stays. Typing whose text stands over a value the check replaced (`Validity::Fix`) commits
+    /// first, so the pass reports a `Commit` and then the `Set`.
     fn set(&mut self, v: Self::Value);
 
     /// Opens a gesture.
@@ -141,7 +142,7 @@ impl<'a, C: Component> Cx<'a, C> {
     }
 
     /// The value half of this `Cx`.
-    fn vals(&mut self) -> ValueCx<'_, 'a, ValueOf<C>> {
+    pub(crate) fn vals(&mut self) -> ValueCx<'_, 'a, ValueOf<C>> {
         ValueCx {
             core: &mut *self.core,
             shown: &mut self.shown,
@@ -221,6 +222,8 @@ impl<V: Value> ValueCx<'_, '_, V> {
         if slot.dead {
             return false;
         }
+        self.supersede_typing();
+        let slot = self.gesture_slot();
         let started = !slot.is_running();
         if started {
             slot.id = fresh;
@@ -243,6 +246,66 @@ impl<V: Value> ValueCx<'_, '_, V> {
         true
     }
 
+    /// [`take_proposal`](Self::take_proposal) of a typed value, `checked` being the one the binding's check puts in its
+    /// place. The events carry the typed value, so the apply step checks it once; the component shows the checked one
+    /// from here on, so a step of the same pass starts from it.
+    pub(crate) fn take_typed(&mut self, v: V, checked: Option<V>) {
+        // A value typed again is reported again when the check, whose inputs changed, now answers it another way.
+        let answer = checked.as_ref().unwrap_or(&v);
+        let slot = self.gesture_slot();
+        if slot.proposal.as_ref().is_some_and(|last| last != answer) {
+            slot.reported = None;
+        }
+        let queued = self.events.len();
+        if !self.take_proposal(v) {
+            return;
+        }
+        let Some(checked) = checked else { return };
+        // A value reported before queues no event, so no apply step replaces the proposal.
+        if self.events.len() == queued {
+            self.gesture_slot().proposal = Some(checked.clone());
+        }
+        *self.shown = Some(Arc::new(checked));
+    }
+
+    /// Commits a typed value in the running gesture, with `checked` as in [`take_typed`](Self::take_typed).
+    pub(crate) fn commit_typed(&mut self, v: V, checked: Option<V>) {
+        let taken = self.take_proposal(v);
+        self.commit();
+        if let Some(checked) = checked.filter(|_| taken) {
+            *self.shown = Some(Arc::new(checked));
+        }
+    }
+
+    /// [`set`](Self::set) of a typed value, with `checked` as in [`take_typed`](Self::take_typed).
+    pub(crate) fn set_typed(&mut self, v: V, checked: Option<V>) {
+        if self.refuses_edits() {
+            return;
+        }
+        self.set(v);
+        if let Some(checked) = checked {
+            *self.shown = Some(Arc::new(checked));
+        }
+    }
+
+    /// Notes an edit that is not typing: a draft that stands over a corrected value is dropped in the next pass, which
+    /// shows the value, also where the edit leaves it as it was. The typed value counts as reported no more, so an edit
+    /// to that very value is reported and checked.
+    fn supersede_typing(&mut self) {
+        if crate::contract::text::supersede_draft(self.core) {
+            self.gesture_slot().reported = None;
+        }
+    }
+
+    /// Ends typing that stands over a corrected value before an edit of its own: the typing's gesture commits, so a later
+    /// Escape does not take the edit back with it.
+    pub(crate) fn end_corrected_typing(&mut self) {
+        if !self.refuses_edits() && crate::contract::text::draft_stands_corrected(self.core) {
+            self.commit();
+            self.supersede_typing();
+        }
+    }
+
     /// The value before an edit: the shown value, or mixed.
     fn before(&self) -> Mixed<V> {
         before_of(self.shown, *self.mixed)
@@ -258,6 +321,11 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped.
     pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
+        match event {
+            EditEvent::Begin { .. } | EditEvent::Set { .. } => self.end_corrected_typing(),
+            EditEvent::Update { .. } => self.supersede_typing(),
+            _ => {}
+        }
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
         let slot = self.gesture_slot();
@@ -270,6 +338,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
             }
             EditEvent::Update { value, .. } => {
                 slot.proposal = Some(value.clone());
+                slot.reported = Some(value.clone());
                 Some(EditEvent::update(slot.id, value))
             }
             EditEvent::Commit { before, after, .. } => {
@@ -309,6 +378,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
         if self.refuses_edits() {
             return;
         }
+        self.end_corrected_typing();
         let before = self.before();
         let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
         self.queue(EditEvent::set(before, v.clone(), label, doc_key));
@@ -342,7 +412,9 @@ impl<V: Value> ValueCx<'_, '_, V> {
         let ended = slot.ended(false);
         let running = std::mem::replace(slot, ended);
         let (id, Some(before)) = (running.id, running.before) else { return };
-        let event = match (running.proposal, before) {
+        // The proposal is the check's answer to the value last reported. The commit carries the reported value, so the
+        // check runs on it as it did at the `Update`, not on its own answer.
+        let event = match (running.reported.or(running.proposal), before) {
             (Some(after), before) => EditEvent::commit(id, before, after),
             (None, Mixed::Same(held)) => EditEvent::commit(id, Mixed::Same(held.clone()), held),
             (None, Mixed::Mixed) => EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed)),
@@ -353,10 +425,11 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// [`Edit::cancel`].
     pub(crate) fn cancel(&mut self, reason: CancelReason) {
         let dead = self.core.press_held();
-        let slot = self.gesture_slot();
-        if !slot.is_running() {
+        if !self.gesture_slot().is_running() {
             return;
         }
+        self.supersede_typing();
+        let slot = self.gesture_slot();
         let ended = slot.ended(dead);
         let running = std::mem::replace(slot, ended);
         // As a press's gesture stays canceled until the release, a wheel run Escape ended stays so for the wheel gesture

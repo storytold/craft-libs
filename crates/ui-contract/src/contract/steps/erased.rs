@@ -137,9 +137,10 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     }
 
     fn reset(&mut self) {
-        if let Some(reset) = self.comp.bind_of().and_then(|bind| bind.reset_value().cloned())
-            && self.vals.value() != Some(&reset)
-        {
+        let Some(reset) = self.comp.bind_of().and_then(|bind| bind.reset_value().cloned()) else { return };
+        if self.vals.value() == Some(&reset) {
+            self.vals.end_corrected_typing();
+        } else {
             self.vals.set(reset);
         }
     }

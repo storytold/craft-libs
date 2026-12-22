@@ -5,7 +5,7 @@ use super::measure::{MeasureIn, measure};
 use crate::contract::cx::{CxCore, gesture_key};
 use crate::contract::props::Resolved;
 use crate::contract::run::ErasedPass;
-use crate::contract::values::Checked;
+use crate::contract::values::{Checked, carried};
 use crate::contract::{BindMut, Component, Cx, Validity};
 use crate::runtime::egui::sizing;
 use crate::runtime::reads::{self, BindKey};
@@ -107,8 +107,12 @@ fn apply_binding<V: Value>(
     let mut at = from;
     while at < state.events.len() {
         rebase(&mut state.events[at], effective.as_ref(), &mut begun);
+        // The value the event reports where the parent's check replaces it (`Bind::parent_check`): the steps below act on
+        // the replaced one, which the parent comes to as well.
+        let mut uncorrected = None;
         match bind.checked(&mut state.events[at]) {
             Checked::Keep => {}
+            Checked::Report(value) => uncorrected = Some(value),
             Checked::Cancel => {
                 if let EditEvent::Commit { id, before, .. } = state.events[at].clone() {
                     state.events[at] = EditEvent::cancel(id, CancelReason::Refused, Some(before));
@@ -163,6 +167,11 @@ fn apply_binding<V: Value>(
             *state.mixed = !bind.is_kept();
         }
         settle(event, effective.as_ref(), state.refused_set, state.settled);
+        if let Some(value) = uncorrected
+            && let Some(reported) = carried(&mut state.events[at])
+        {
+            *reported = value;
+        }
         at += 1;
     }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.

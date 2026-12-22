@@ -2,8 +2,8 @@
 
 use super::select::Select;
 use crate::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Outcome, PaintUi, Props as _, Resolved, Role, Sizing,
-    WordSetCx as _,
+    Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Outcome, PaintUi, Props as _, Resolved, Role, Sizing,
+    Validity, WordSetCx as _,
 };
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::style::{ComponentStyle, StyleCx};
@@ -136,18 +136,44 @@ impl<'a> UnitSelect<'a> {
         self
     }
 
-    fn number(&self, name: Label, value: Mixed<Option<f64>>, kind: Option<(UnitKind, &Units)>) -> NumberField<'static> {
-        let field = NumberField::new(name, Bind::given(value));
+    /// What the number field is built from, apart from its value.
+    fn number_look(&self) -> NumberLook {
+        NumberLook {
+            range: self.range.clone(),
+            enabled: self.number_enabled,
+            edit_target: self.edit_target,
+            refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_letters: self.refuse_letters,
+        }
+    }
+
+    fn select_name(&self, group: &Label) -> Label {
+        self.unit_label.clone().unwrap_or_else(|| group.clone())
+    }
+}
+
+/// What a `UnitSelect` builds its number field from.
+struct NumberLook {
+    range: Option<RangeInclusive<f64>>,
+    enabled: Option<bool>,
+    edit_target: Option<egui::IdSalt>,
+    refuse_typed_decimal: bool,
+    refuse_letters: bool,
+}
+
+impl NumberLook {
+    fn field<'n>(self, name: Label, value: Bind<'n, Option<f64>>, kind: Option<(UnitKind, &Units)>) -> NumberField<'n> {
+        let field = NumberField::new(name, value);
         let field = match self.edit_target {
             Some(target) => field.edit_target(target),
             None => field,
         };
-        let field = match self.number_enabled {
+        let field = match self.enabled {
             Some(on) => field.enabled(on),
             None => field,
         };
-        let field = match &self.range {
-            Some(range) => field.range(range.clone()),
+        let field = match self.range {
+            Some(range) => field.range(range),
             None => field,
         };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
@@ -160,9 +186,14 @@ impl<'a> UnitSelect<'a> {
             None => field.refuse_letters(self.refuse_letters),
         }
     }
+}
 
-    fn select_name(&self, group: &Label) -> Label {
-        self.unit_label.clone().unwrap_or_else(|| group.clone())
+/// The value the composite's check puts in place of a number, as the number field's own check: the field then keeps the
+/// typed text over it. Its other verdicts stay with the composite.
+fn correction(check: &BindCheck<'_, Option<f64>>, value: &Option<f64>) -> Validity<Option<f64>> {
+    match check.validity(value) {
+        fix @ Validity::Fix(_) => fix,
+        _ => Validity::Ok,
     }
 }
 
@@ -190,7 +221,7 @@ impl Component for UnitSelect<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let group = cx.label();
-        let mut number = self.number(group.clone(), shown_of(cx.value()), None);
+        let mut number = self.number_look().field(group.clone(), Bind::given(shown_of(cx.value())), None);
         let mut select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
         let number = cx.child("number", &mut number, Proposal::Ideal);
         let select = cx.child("unit", &mut select, Proposal::Ideal);
@@ -216,7 +247,10 @@ impl Component for UnitSelect<'_> {
         let shown = shown_of(cx.value());
         let start = cx.value().and_then(|value| *value);
         let units = cx.env.units();
-        let number = ui.child("number", place(number_rect), self.number(group.clone(), shown, kind.map(|kind| (kind, &units))));
+        let look = self.number_look();
+        let value = self.value.reborrow();
+        let bind = Bind::given(shown).parent_check(value.check_of(), correction);
+        let number = ui.child("number", place(number_rect), look.field(group.clone(), bind, kind.map(|kind| (kind, &units))));
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);

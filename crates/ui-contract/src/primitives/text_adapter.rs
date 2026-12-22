@@ -118,6 +118,19 @@ struct SelectingDrag {
     line: Option<(Arc<egui::Galley>, egui::Vec2)>,
 }
 
+/// Whether the binding's check put another value in place of the typed one (`Validity::Fix`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Correction {
+    /// The value is the typed one, or nothing is typed.
+    #[default]
+    None,
+    /// The draft stays as typed over the corrected value.
+    Standing,
+    /// An edit that is not typing landed since (a pick, a step, a screen reader's value): the next pass drops the draft
+    /// and shows the value, also when the edit left it as it was.
+    Superseded,
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
@@ -132,6 +145,8 @@ pub(crate) struct TextState {
     /// The value the run last showed or applied (a `K::Value`): a different value at the next pass was set outside
     /// the run, which ends it.
     pub seen: Option<Arc<dyn Any + Send + Sync>>,
+    /// Whether the draft stands over a value the binding's check put in place of the typed one.
+    pub correction: Correction,
     /// The draft changed since the typing run last read it.
     pub dirty: bool,
     pub end: Option<End>,
