@@ -5279,6 +5279,69 @@ mod field_markers {
         }
     }
 
+    /// One tracked change on all of a result's text leaves the field compact. A bookmark in the
+    /// result has no change of its own and doesn't count as a second one.
+    #[test]
+    fn a_bookmark_in_a_tracked_result_leaves_the_field_compact() {
+        let two = r#"<w:r><w:rPr><w:b/><w:rPrChange w:id="9" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr><w:t>2</w:t></w:r>"#;
+        let result = format!(r#"<w:bookmarkStart w:id="2" w:name="number"/>{two}<w:bookmarkEnd w:id="2"/>"#);
+        let mut doc = read_body(&format!("<w:p>{}{result}{END}</w:p>", complex("PAGE")));
+        for cycle in 0..=2 {
+            let objects = &doc.body[0].as_para().unwrap().objects;
+            assert!(
+                matches!(objects.as_slice(), [InlineObject::BookmarkStart { .. }, InlineObject::Field { .. }, InlineObject::BookmarkEnd { .. }]),
+                "save {cycle}: {objects:?}"
+            );
+            if cycle < 2 {
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// `SET` never shows its result: a content control in it doesn't make the field a range, which
+    /// would put the result in the paragraph's text.
+    #[test]
+    fn a_control_in_a_set_result_leaves_it_hidden() {
+        let control = format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#, t("In"));
+        let mut doc = read_body(&format!("<w:p>{}{control}{END}</w:p>", complex("SET name other")));
+        for cycle in 0..=2 {
+            let text = &doc.body[0].as_para().unwrap().text;
+            assert!(!text.contains("In"), "save {cycle}: {text:?}");
+            if cycle < 2 {
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// A link without text stays a field, with the markers of its result in it.
+    #[test]
+    fn a_link_holding_only_markers_stays_a_field_round_them() {
+        let link = complex(r#"HYPERLINK "http://example.org/" \l "part""#);
+        let bookmark = r#"<w:bookmarkStart w:id="2" w:name="here"/><w:bookmarkEnd w:id="2"/>"#;
+        let control = r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent/></w:sdt>"#;
+        let mut doc = read_body(&format!("<w:p>{link}{bookmark}{control}{END}{}</w:p>", t("part")));
+        for cycle in 0..=2 {
+            let objects = &doc.body[0].as_para().unwrap().objects;
+            assert!(
+                matches!(
+                    objects.as_slice(),
+                    [
+                        InlineObject::FieldStart { .. },
+                        InlineObject::BookmarkStart { .. },
+                        InlineObject::BookmarkEnd { .. },
+                        InlineObject::ControlStart { .. },
+                        InlineObject::ControlEnd,
+                        InlineObject::FieldEnd
+                    ]
+                ),
+                "save {cycle}: {objects:?}"
+            );
+            if cycle < 2 {
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn an_inline_control_in_a_field_keeps_its_content_and_placeholder() {
         for instr in ["QUOTE x", r#"HYPERLINK \l &quot;target&quot;"#] {

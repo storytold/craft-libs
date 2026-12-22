@@ -30,6 +30,12 @@ fn shows_nothing(instr: &str) -> bool {
     instr.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("ASK") || name.eq_ignore_ascii_case("SET"))
 }
 
+/// A bookmark's, comment's, editable range's or content control's boundary in a field's result. It
+/// shows nothing, so its run properties aren't the result's. A nested field's boundaries don't count.
+fn is_result_marker(item: &Item) -> bool {
+    matches!(item, Item::Obj { value: o, .. } if o.is_marker() && !matches!(**o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd))
+}
+
 /// Which pieces before the first visible one should precede the compact field? Keep
 /// an opening whose range ends partway through the text after the field, but don't
 /// move an independent end with it. Record interior ends even without a local start:
@@ -143,9 +149,10 @@ impl Reader<'_> {
         }
         // A `HYPERLINK` field with no result has no characters to carry its link (LibreOffice writes a link to
         // an anchor in another file this way, with the link's text after the field). Keep it as an empty range
-        // too, so the field stays in the document and is saved again.
-        let empty_link =
-            !nested_in_instr && hyperlink_target(&f.instr).is_some() && f.buf.iter().all(|(it, _)| matches!(it, Item::Text(t) if t.is_empty()));
+        // too, so the field stays in the document and is saved again. Markers in its result stay in that range.
+        let empty_link = !nested_in_instr
+            && hyperlink_target(&f.instr).is_some()
+            && f.buf.iter().all(|(it, _)| is_result_marker(it) || matches!(it, Item::Text(t) if t.is_empty()));
         if (f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr)) || empty_link {
             // A range field with no result yet.
             self.emit_obj(
@@ -154,6 +161,7 @@ impl Reader<'_> {
                 InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
                 &f.props,
             );
+            self.emit_result_markers(sc, pb, f.buf.into_iter());
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
@@ -191,9 +199,11 @@ impl Reader<'_> {
         // So does a content control's boundary among the result's text or objects. With the
         // control markers after a compact field a control begun in the result would lose its
         // content, and one begun before the field would gain the text after its end. Markers
-        // alone (empty controls among them) never require a range field.
+        // alone (empty controls among them) never require a range field, nor does a result that
+        // is never shown.
         let (mut control_depth, mut ended_from_before) = (0_usize, false);
         let controlled_result = f.form.is_empty()
+            && !shows_nothing(&f.instr)
             && f.buf.iter().any(|(item, _)| match item {
                 Item::Obj { value: o, .. } if matches!(**o, InlineObject::ControlStart { .. }) => {
                     control_depth += 1;
@@ -209,8 +219,10 @@ impl Reader<'_> {
                 Item::Text(text) => (control_depth > 0 || ended_from_before) && !text.is_empty(),
                 Item::Obj { value: o, .. } => (control_depth > 0 || ended_from_before) && !o.is_marker(),
             });
-        // A uniform result needs one formatting revision; a mix needs independent runs.
-        let mixed_format_changes = f.buf.windows(2).any(|pair| pair[0].1.fmt_change != pair[1].1.fmt_change);
+        // A uniform result needs one formatting revision; a mix needs independent runs. Markers
+        // aren't runs of the result.
+        let format_changes = || f.buf.iter().filter(|(it, _)| !is_result_marker(it)).map(|(_, p)| &p.fmt_change);
+        let mixed_format_changes = format_changes().zip(format_changes().skip(1)).any(|(a, b)| a != b);
         // A text result keeps no run properties of its own: a break clearing floats keeps its run,
         // except in a result that is never shown, which a range would put in the visible text.
         let clearing_break = !shows_nothing(&f.instr) && f.buf.iter().any(|(_, p)| p.break_clear.is_some());
@@ -279,11 +291,8 @@ impl Reader<'_> {
     }
 
     fn emit_result_markers(&mut self, sc: &mut StoryCtx, pb: &mut PB, pieces: impl Iterator<Item = (Item, CharProps)>) {
-        for (item, props) in pieces {
-            if let Item::Obj { value, interior_end } = item
-                && value.is_marker()
-                && !matches!(*value, InlineObject::FieldStart { .. } | InlineObject::FieldEnd)
-            {
+        for (item, props) in pieces.filter(|(item, _)| is_result_marker(item)) {
+            if let Item::Obj { value, interior_end } = item {
                 self.emit_result_obj(sc, pb, *value, &props, interior_end);
             }
         }
