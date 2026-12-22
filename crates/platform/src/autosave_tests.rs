@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::autosave::*;
 
@@ -786,4 +786,113 @@ fn oversized_autosave_metadata_preserves_the_previous_snapshot() {
     let recovered = listed(&next, &key).unwrap();
 
     assert_eq!(recovered.meta.revision, 2);
+}
+
+// A sidecar that is a symbolic link to the copy must not be followed by the ownership
+// write: adoption refuses, and the recoverable payload stays byte-identical.
+#[cfg(unix)]
+#[test]
+fn adoption_refuses_a_symlinked_sidecar_without_touching_the_payload() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"original recovery").unwrap();
+    let key = first.key(1);
+    drop(first);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::os::unix::fs::symlink(&payload, &sidecar).unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&store, &key).expect("the copy is still offered");
+    assert!(store.try_adopt(7, &entry).is_err(), "a symlinked sidecar must not be adopted through");
+    assert_eq!(std::fs::read(&payload).unwrap(), b"original recovery");
+    assert!(std::fs::symlink_metadata(&sidecar).unwrap().file_type().is_symlink());
+}
+
+// The same guard on an autosave write: a planted sidecar link must not turn the
+// metadata write into a payload overwrite.
+#[cfg(unix)]
+#[test]
+fn a_write_refuses_a_symlinked_sidecar_without_touching_the_payload() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    store.write(1, &meta("a.psd", 1), b"original recovery").unwrap();
+    let key = store.key(1);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::os::unix::fs::symlink(&payload, &sidecar).unwrap();
+    assert!(store.write(1, &meta("a.psd", 2), b"new recovery").is_err());
+    assert_eq!(std::fs::read(&payload).unwrap(), b"original recovery");
+}
+
+// Recording ownership is not an edit: an adopted copy that was never rewritten keeps
+// the time it was saved, so it cannot outrank a genuinely newer leftover.
+#[test]
+fn adoption_does_not_change_when_the_copy_was_saved() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"first").unwrap();
+    let key = first.key(1);
+    drop(first);
+    let saved = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let sidecar = std::fs::OpenOptions::new().write(true).open(dir.join(format!("{key}.json"))).unwrap();
+    sidecar.set_modified(saved).unwrap();
+    drop(sidecar);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&store, &key).expect("leftover");
+    assert_eq!(entry.saved, saved);
+    store.try_adopt(7, &entry).unwrap();
+    drop(store);
+    let observer = RecoveryStore::open(&dir).unwrap();
+    assert_eq!(listed(&observer, &key).expect("leftover again").saved, saved);
+}
+#[test]
+fn reserved_extensions_do_not_collide_with_the_sidecar() {
+    for ext in ["json", "lock"] {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("Recovery");
+        let store = RecoveryStore::open(&dir).unwrap();
+        let mut m = meta("a.psd", 1);
+        m.extension = ext.into();
+        store.write(1, &m, b"document bytes").unwrap();
+        let key = store.key(1);
+        assert_eq!(std::fs::read(dir.join(format!("{key}.bin"))).unwrap(), b"document bytes");
+    }
+}
+#[cfg(unix)]
+#[test]
+fn a_write_refuses_a_symlinked_copy_without_touching_its_target() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    store.write(1, &meta("a.psd", 1), b"original").unwrap();
+    let key = store.key(1);
+    let sentinel = scratch.0.join("sentinel");
+    std::fs::write(&sentinel, b"sentinel").unwrap();
+    let copy = dir.join(format!("{key}.pcraft"));
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(&sentinel, &copy).unwrap();
+    assert!(store.write(1, &meta("a.psd", 2), b"new").is_err());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel");
+}
+#[cfg(unix)]
+#[test]
+fn adoption_refuses_a_hardlinked_sidecar() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"original recovery").unwrap();
+    let key = first.key(1);
+    drop(first);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::fs::hard_link(&payload, &sidecar).unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&store, &key).expect("copy");
+    assert!(store.try_adopt(7, &entry).is_err());
 }

@@ -90,7 +90,7 @@ pub struct RecoveryEntry {
     pub key: String,
     /// What the sidecar says about the copy.
     pub meta: RecoveryMeta,
-    /// When the copy was written (the sidecar's modification time).
+    /// When the copy was written; recording ownership does not change it.
     pub saved: SystemTime,
     /// The copy's path.
     pub path: PathBuf,
@@ -218,9 +218,11 @@ impl RecoveryStore {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "recovery metadata exceeds the sidecar size limit"));
         }
 
+        let sidecar_path = self.dir.join(format!("{key}.json"));
+        reject_symlinked_sidecar(&sidecar_path)?;
+        reject_linked_copy(&sidecar_path, &copy)?;
         craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
-        craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
-            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        craft_atomic::atomic_write(&sidecar_path, &json).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
     }
 
     /// Serializes changes to recovery ownership across instances.
@@ -413,8 +415,15 @@ impl RecoveryStore {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "recovery ownership metadata exceeds the sidecar size limit"));
         }
 
-        write_sidecar(&self.dir.join(format!("{}.json", entry.key)), &json)
-            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        let sidecar_path = self.dir.join(format!("{}.json", entry.key));
+        reject_symlinked_sidecar(&sidecar_path)?;
+        reject_linked_copy(&sidecar_path, &entry.path)?;
+        write_sidecar(&sidecar_path, &json).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        // Recording ownership is not an edit: keep the time the copy was saved, which
+        // is what leftover ordering trusts. Best effort; ownership is already recorded.
+        if let Ok(sidecar_file) = std::fs::OpenOptions::new().write(true).open(&sidecar_path) {
+            let _ = sidecar_file.set_modified(entry.saved);
+        }
 
         self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry.key.clone());
 
@@ -487,6 +496,39 @@ pub(crate) const MAX_SIDECAR: u64 = 1 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const ORPHAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Refuses a sidecar that is a symbolic link. `atomic_write` saves through a link,
+/// replacing the file it names, so writing ownership or metadata to a linked sidecar
+/// could replace the recovery copy itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn reject_symlinked_sidecar(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the recovery sidecar is a symbolic link"))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reject_linked_copy(sidecar: &Path, copy: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(copy).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the recovery copy is a symbolic link"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(sidecar), std::fs::metadata(copy))
+            && a.dev() == b.dev()
+            && a.ino() == b.ino()
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the recovery sidecar is hardlinked to the copy"));
+        }
+    }
+    Ok(())
+}
+
 /// The parsed sidecar with its modification time, if it is a plain readable file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn read_sidecar(path: &Path) -> Option<(Sidecar, SystemTime)> {
@@ -499,7 +541,7 @@ pub(super) fn read_sidecar(path: &Path) -> Option<(Sidecar, SystemTime)> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn sanitize_extension(ext: &str) -> String {
     let s: String = ext.chars().filter(char::is_ascii_alphanumeric).collect();
-    if s.is_empty() { "bin".into() } else { s }
+    if s.is_empty() || s.eq_ignore_ascii_case("json") || s.eq_ignore_ascii_case("lock") { "bin".into() } else { s }
 }
 
 /// Removes every file of `key` (copy, sidecar, whatever extension the copy had).
