@@ -4,10 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-patterns: a click on an option with a field beside it always counts
+### craft-ui-patterns: an option with a field beside it shows its radio in every pass
 
-- `ParamKind::radio` options with a row beside them (`under_option` with `beside_previous`) keep their radio in a pass that
-  also measures the row, so a click in that pass picks the option.
+- `ParamKind::radio` options with a row beside them (`under_option` with `beside_previous`) show their radio also in a pass
+  that both measures and shows the row. The radio used to be missing from such a pass, and a click could be lost.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 

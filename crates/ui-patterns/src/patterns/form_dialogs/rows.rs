@@ -1854,7 +1854,7 @@ impl<'p> Pass<'p> {
                     // its line, as in a row of options.
                     let beside = !in_row && nested.iter().any(|param| param.nested_under() == Some(id.as_str()) && param.option().beside());
                     let mut option = |ui: &mut Ui| {
-                        // Built where it is shown: a container's body runs once to measure and again to show.
+                        // Built where it is shown: in one pass, a container's body can run to measure and again to show.
                         let radio = || {
                             let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
                             if let Some(key) = &option_prefix {
