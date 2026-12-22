@@ -1536,6 +1536,26 @@ fn a_confined_face_does_not_get_bytes_read_without_the_check() {
     assert!(cat.load(&face).is_err(), "the bytes still held were read without the check");
 }
 
+/// Confining the folder of a face's other version changes the family, though the face it lists stays the same.
+#[test]
+fn a_version_that_becomes_confined_changes_its_family() {
+    let root = temp("confined-version");
+    let _remove = RemoveOnDrop(root.clone());
+    let (first, second) = (root.join("a"), root.join("z"));
+    let data = font(&spec("Twice Face", "Regular", 400));
+    write(&first.join("Face.ttf"), &data);
+    write(&second.join("Face.ttf"), &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![first.clone(), second.clone()]);
+    let (listed, _) = cat.resolve("Twice Face", "Regular").unwrap();
+    assert_eq!(listed.path, Some(first.join("Face.ttf")));
+    let generation = cat.generation();
+    cat.set_confined_dirs(vec![second]);
+    cat.rescan();
+    assert_eq!(cat.resolve("Twice Face", "Regular").unwrap().0.path, listed.path);
+    assert_eq!(cat.changes_since(generation).changed, ["Twice Face"], "a caller holding the other version takes the confined one");
+}
+
 /// An app folder below a confined folder stays confined when the app gives its folders again after a swap.
 #[cfg(unix)]
 #[test]

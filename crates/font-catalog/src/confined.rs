@@ -147,11 +147,15 @@ pub(crate) fn is_refused(error: &FontFileError) -> bool {
 }
 
 /// The real path of the open file `file`, as the system names it. On Linux and Android without `/proc`, see
-/// [`same_file_path`].
+/// [`same_file_path`]. It also decides for a name ending in ` (deleted)`: the system adds that to the name of a file that
+/// was removed, and a file or folder can have such a name itself.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn opened_path(file: &File, path: &Path) -> io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
-    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).or_else(|_| same_file_path(file, path))
+    match std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+        Ok(real) if !real.as_os_str().as_encoded_bytes().ends_with(b" (deleted)") => Ok(real),
+        _ => same_file_path(file, path),
+    }
 }
 
 /// The real path of the open file `file`, as the system names it.
@@ -233,6 +237,30 @@ mod tests {
         let file = File::open(&opened).unwrap();
         assert_eq!(same_file_path(&file, &opened).unwrap(), std::fs::canonicalize(&opened).unwrap());
         assert_eq!(same_file_path(&file, &other).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Linux names a removed file by its old path with ` (deleted)` after it, which can be the path of a confined folder.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_removed_file_is_not_taken_for_a_confined_folder_named_like_it() {
+        let dir = std::env::temp_dir().join(format!("craft-font-catalog-deleted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("picked (deleted)");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (outside, link) = (dir.join("picked"), folder.join("Face.ttf"));
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let confinement = Confinement::new(std::slice::from_ref(&folder));
+        let file = File::open(&link).unwrap();
+        std::fs::remove_file(&outside).unwrap();
+        let checked = confinement.check(&file, &link);
+        assert_eq!(checked.map_err(|e| e.kind()), Err(io::ErrorKind::PermissionDenied), "the removed file was outside the folder");
+
+        // A file in the folder whose own name ends that way is still read.
+        let inside = folder.join("Inside.ttf (deleted)");
+        std::fs::write(&inside, b"inside").unwrap();
+        confinement.check(&File::open(&inside).unwrap(), &inside).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

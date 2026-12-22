@@ -276,12 +276,16 @@ impl Index {
             .iter()
             .map(|(key, faces)| {
                 let mut h = DefaultHasher::new();
-                for f in faces.iter().filter_map(|i| self.face(*i)) {
+                for (at, f) in faces.iter().filter_map(|i| Some((i, self.face(*i)?))) {
                     let i = &f.info;
                     (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.observed()).hash(&mut h);
                     (i.weight.to_bits(), i.width.to_bits(), i.confinement()).hash(&mut h);
                     for (tag, value) in &i.variations {
                         (tag, value.to_bits()).hash(&mut h);
+                    }
+                    // The confined files among the face's other versions, which are in path order.
+                    for v in self.versions.get(at).into_iter().flatten().filter(|v| v.confinement().is_some()) {
+                        (&v.path, v.index, v.confinement()).hash(&mut h);
                     }
                 }
                 (key.clone(), h.finish())
