@@ -609,9 +609,10 @@ mod native {
                         // whatever the drawing's code page, so no legacy encoding is set here.
                         let mut writer = DxfBinaryWriter::new(Vec::new())?;
                         // The binary writer doesn't escape an xrecord string, so do what the text
-                        // writer does, on the same chunks (each within 250 characters).
-                        let escape =
-                            |s: &str| s.replace('^', "^ ").replace("\r\n", "^M^J").replace('\r', "^M").replace('\n', "^J").replace('\t', "^I");
+                        // writer does, on the same chunks (each within 250 characters). A carriage
+                        // return stays as it is: a binary string can hold one, and the DXF reader
+                        // does not decode `^M`.
+                        let escape = |s: &str| s.replace('^', "^ ").replace('\n', "^J").replace('\t', "^I");
                         let mut rest = text;
                         while let Some((end, _)) = rest.char_indices().nth(125) {
                             let (chunk, tail) = rest.split_at(end);
@@ -693,7 +694,7 @@ mod native {
         };
         for version in [acadrust::DxfVersion::AC1015, acadrust::DxfVersion::AC1032] {
             let long = "д ^ x\n".repeat(60);
-            let values = ["a ^ b", "a\nb\tc ^I ^J", "^", long.as_str(), "plain"];
+            let values = ["a ^ b", "a\nb\tc ^I ^J", "^", "a\r\nb\rc ^M", long.as_str(), "plain"];
             let mut doc = acadrust::CadDocument::new();
             doc.version = version;
             // A legacy code page whose bytes are not Windows-1252: a binary DXF is written as
