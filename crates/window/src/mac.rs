@@ -259,3 +259,68 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
         false
     }
 }
+
+/// One attachment of a sheet. Keep this until the dialog closes.
+#[must_use]
+pub struct Sheet {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    child: isize,
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    parent: isize,
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Attaches a new sheet by window title. Returns no handle if either window is missing,
+/// the child already belongs to a sheet session, or AppKit is unavailable.
+pub fn begin_sheet(parent: &str, sheet: &str) -> Option<Sheet> {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        let child = titled(sheet)?;
+        let parent = titled(parent)?;
+        if child == parent || child.sheetParent().is_some() || parent.attachedSheet().is_some() {
+            return None;
+        }
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = ended.clone();
+        let completion = block2::RcBlock::new(move |_: isize| done.store(true, std::sync::atomic::Ordering::Relaxed));
+        parent.beginSheet_completionHandler(&child, Some(&completion));
+        (child.sheetParent().as_ref() == Some(&parent)).then(|| Sheet { child: child.windowNumber(), parent: parent.windowNumber(), ended })
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = (parent, sheet);
+        None
+    }
+}
+
+/// Ends just the attachment returned by [`begin_sheet`], even if the window was renamed.
+/// Call on the main thread. A call on another thread returns false and leaves the handle
+/// available for a retry. AppKit can also end the attachment independently.
+pub fn end_sheet(sheet: &Sheet) -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+        if sheet.ended.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        let Some(child) = app.windowWithWindowNumber(sheet.child) else { return false };
+        let Some(parent) = child.sheetParent().filter(|p| p.windowNumber() == sheet.parent) else { return false };
+        parent.endSheet(&child);
+        true
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = sheet;
+        false
+    }
+}
+
+/// The first AppKit window titled `title`.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+fn titled(title: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let title = objc2_foundation::NSString::from_str(title);
+    objc2_app_kit::NSApplication::sharedApplication(mtm).windows().iter().find(|window| window.title().isEqualToString(&title))
+}
