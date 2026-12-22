@@ -90,7 +90,8 @@ impl Default for Options {
 }
 
 /// What a page's transparent art blends with, on plates and in the flattener. Use the same one for
-/// both, so that a flattened page separates as the live page does.
+/// both, so that a flattened page separates as the live page does, but for what the plates leave
+/// out ([`Self::PageGroup`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Blending {
@@ -102,6 +103,12 @@ pub enum Blending {
     /// and the finished page goes onto the paper (11.4.7). Difference and Exclusion act as Normal
     /// on spot inks (11.7.4.2), as the non-separable modes do. An ink that an overprinting paint
     /// leaves alone keeps its amount while the paint covers the page (11.7.4.3).
+    ///
+    /// Plates, and the flattener's pictures, leave some of this out. The cells of tiling patterns,
+    /// soft masks and the elements of knockout groups blend as with [`Self::OnPaper`]. An
+    /// overprinting paint with a blend mode of its own leaves the inks it doesn't name as they
+    /// are. In a group that isn't isolated, an overprinting paint doesn't count as covering the
+    /// page for those inks, so an isolated group around it knocks out too little of them.
     PageGroup,
 }
 

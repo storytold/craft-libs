@@ -21,7 +21,7 @@ use craft_prepress::flatten::{
     BlendMode, FillItem, FillRule, FlattenOptions, FlattenPagesOptions, FlattenSettings, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item,
     Paint, flatten_pages,
 };
-use craft_prepress::{Blending, CmsConversion, InkColor, InkId, InkSet, Options, Overprint, Plates, plates, plates_with};
+use craft_prepress::{Blending, CmsConversion, InkColor, InkId, InkSet, Options, Overprint, Plates, plates, plates_in_bands_with, plates_with};
 use craft_testkit::rng::XorShift64;
 
 use super::flatten_policy::{CELL, inks};
@@ -251,4 +251,89 @@ fn an_overprinting_picture_at_an_opacity_leaves_the_ink_under_it() {
     let got = read(&films, &inks, (8, 8));
     let want = [0.6, 0.0, 0.48, 0.0].map(|v| v * 255.0);
     assert!(got.iter().zip(want).all(|(got, want)| (got - want).abs() <= TOLERANCE), "{got:?}, expected {want:?}");
+}
+
+/// A page of 40 x 40 points: 100% cyan, then form `/A`, an isolated group with `cs` in its group
+/// dictionary that draws `content`. The font's one glyph draws `glyph`.
+fn cyan_under_a_group(cs: &str, content: &str, glyph: &str) -> Vec<u8> {
+    let mut out =
+        String::from("%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+    out += "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R /Resources 20 0 R >> endobj\n";
+    let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /I true {cs} >> /Resources 20 0 R");
+    for (id, dict, data) in [(4, "", "1 0 0 0 k 0 0 40 40 re f /A Do"), (5, form.as_str(), content), (6, "", glyph)] {
+        out += &format!("{id} 0 obj << {dict} /Length {} >> stream\n{data}\nendstream endobj\n", data.len());
+    }
+    let gold = "[/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.3 1 0] /N 1 >>]";
+    out += &format!("20 0 obj << /XObject << /A 5 0 R >> /Font << /F1 21 0 R >> /ColorSpace << /Gold {gold} >>");
+    out += " /ExtGState << /OP << /OP true /op true /OPM 1 >> /D << /BM /Difference >> >>";
+    // From x 15 to 25 only.
+    out += &format!(" /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {gold} /Coords [15 0 25 0]");
+    out += " /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >> >> >> >> >> endobj\n";
+    out += "21 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >>";
+    out += " /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >> endobj\n";
+    out += "trailer << /Root 1 0 R >>\n%%EOF";
+    out.into_bytes()
+}
+
+/// The plates at a pixel (at 72 dpi, a point of the page): cyan, magenta, yellow, black, spots.
+fn at(pdf: &[u8], blending: Blending, (x, y): (u32, u32)) -> Vec<u8> {
+    let films = plates_with(pdf, 0, 72.0, &Options::default(), blending).unwrap();
+    films.inks.iter().map(|(id, _)| films.tint(id, x, y).unwrap_or(0)).collect()
+}
+
+const BLACK: &str = "/OP gs 0 0 0 1 k 10 10 20 20 re f";
+
+#[test]
+fn overprint_keeps_the_ink_in_a_group_that_blends_in_device_cmyk() {
+    for cs in ["", "/CS /DeviceCMYK"] {
+        let in_group = cyan_under_a_group(cs, &format!("1 0 0 0 k 0 0 40 40 re f {BLACK}"), "");
+        for blending in [Blending::OnPaper, Blending::PageGroup] {
+            let got = at(&in_group, blending, (20, 20));
+            assert!(got[0] > 128 && got[3] > 128, "{blending:?}, group {cs:?}, cyan and black: {got:?}");
+        }
+        let got = at(&cyan_under_a_group(cs, BLACK, ""), Blending::OnPaper, (20, 20));
+        assert!(got[0] > 128 && got[3] > 128, "under the group {cs:?}, cyan and black: {got:?}");
+    }
+}
+
+#[test]
+fn difference_is_normal_on_a_spot_in_a_group_that_blends_in_device_cmyk() {
+    for cs in ["", "/CS /DeviceCMYK"] {
+        let pdf = cyan_under_a_group(cs, "/Gold cs 0.6 scn 0 0 40 40 re f /D gs 0.2 scn 10 10 20 20 re f", "");
+        let got = at(&pdf, Blending::PageGroup, (20, 20));
+        assert!(got[4].abs_diff(51) < 7, "group {cs:?}: {got:?}");
+    }
+}
+
+#[test]
+fn an_overprinting_shading_covers_the_page_only_where_it_paints() {
+    let pdf = cyan_under_a_group("", "/OP gs /Pattern cs /P0 scn 5 5 30 30 re f", "");
+    let (painted, past_its_end) = (at(&pdf, Blending::PageGroup, (20, 20)), at(&pdf, Blending::PageGroup, (8, 20)));
+    assert!(painted[0] < 10 && painted[4] > 240, "the isolated group has no cyan there: {painted:?}");
+    assert!(past_its_end[0] > 240 && past_its_end[4] < 10, "{past_its_end:?}");
+}
+
+#[test]
+fn type_3_glyphs_cover_alike_as_paths_and_as_bitmaps() {
+    let glyphs =
+        ["1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f", "1000 0 0 0 1000 1000 d1 q 1000 0 0 1000 0 0 cm BI /W 1 /H 1 /IM true /BPC 1 ID \u{0} EI Q"];
+    let [path, bitmap] =
+        glyphs.map(|glyph| at(&cyan_under_a_group("", "/OP gs 0 0 0 1 k BT /F1 20 Tf 10 10 Td (a) Tj ET", glyph), Blending::PageGroup, (20, 20)));
+    assert!(path[0] < 10 && path[3] > 240, "{path:?}");
+    assert_eq!(path, bitmap);
+}
+
+#[test]
+fn bands_blend_as_the_whole_page_does() {
+    let pdf = cyan_under_a_group("", BLACK, "");
+    let opts = Options::default();
+    let whole = plates_with(&pdf, 0, 72.0, &opts, Blending::PageGroup).unwrap();
+    assert_ne!(whole.planes, plates(&pdf, 0, 72.0, &opts).unwrap().planes);
+    plates_in_bands_with(&pdf, 0, 72.0, &opts, Blending::PageGroup, |band| {
+        for (y, (id, _)) in (0..band.plates.height).flat_map(|y| band.plates.inks.iter().map(move |ink| (y, ink))) {
+            assert_eq!(band.plates.tint(id, 20, y), whole.tint(id, 20, band.top + y));
+        }
+        std::ops::ControlFlow::Continue(())
+    })
+    .unwrap();
 }

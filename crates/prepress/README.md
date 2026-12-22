@@ -141,7 +141,8 @@ By default objects blend with the paper, so a Screen object over bare paper vani
 paper when it is finished (11.4.7), Difference and Exclusion act as Normal on spot inks (11.7.4.2), and
 an ink that an overprinting paint leaves alone keeps its amount (11.7.4.3). Take it in `plates_with`
 and in `FlattenSettings::blending` together, so that a flattened page separates as the live one does.
-On plates, tiling pattern cells and the elements of knockout groups still blend as by default.
+Plates and the flattener's pictures leave some cases out, such as tiling pattern cells, soft masks and
+knockout groups: the docs of `Blending::PageGroup` list them.
 
 ## Coverage and TAC
 
