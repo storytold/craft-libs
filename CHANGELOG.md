@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-window: a macOS menu bar without a Windows menu updates in place
+
+- A change of an item's label, enabled or checked state no longer rebuilds the whole native menu bar when the bar has no `MenuKind::Windows` menu. It updates the items in place, as in a bar that has one.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
