@@ -268,7 +268,8 @@ fn only_two_plain_clicks_on_one_tab_minimize() {
     for (edge, panel, tab, other, off) in edges {
         for step in [Step::Click, Step::Other, Step::Held, Step::Shift, Step::Middle, Step::Menu, Step::Off] {
             *workspace.borrow_mut() = start.clone();
-            fixture.advance(1.0).idle(2);
+            // Off the tabs, so none of their tooltips comes up while the clock moves on.
+            fixture.frame(vec![pointer::gone()]).advance(1.0).idle(2);
             for step in [Step::Held, step, Step::Click] {
                 match step {
                     Step::Click => fixture.click_at(tab),
