@@ -106,6 +106,8 @@ trait Context {
     fn drain(&self, packets: &mut Vec<Raw>);
     /// The context's handle value and message base, as its window's messages name them.
     fn id(&self) -> (usize, u32);
+    /// Lets go of a context the driver already closed: its handle is no longer valid, so it is not closed again.
+    fn abandon(self: Box<Self>);
 }
 
 impl<P: wintab::Packet> Context for wintab::Context<P>
@@ -124,6 +126,11 @@ where
 
     fn id(&self) -> (usize, u32) {
         (self.handle().0 as usize, self.logical().lcMsgBase)
+    }
+
+    fn abandon(self: Box<Self>) {
+        // Its destructor would close the handle; the rest it owns is kept with it.
+        let _ = std::mem::ManuallyDrop::new(*self);
     }
 }
 
@@ -353,8 +360,7 @@ impl State {
             && let Some(open) = self.open.take()
         {
             CONTEXT.set(None);
-            // The driver closed the context: its handle is no longer valid, so it is not closed again.
-            std::mem::forget(open.context);
+            open.context.abandon();
             reports.extend(self.feed.closed().map(|sample| sample.map(crate::Reading::from)));
         }
         if notices.info_changed {
@@ -471,7 +477,7 @@ pub fn uninstall() {
     if NOTICES.take().closed
         && let Some(open) = state.as_mut().and_then(|s| s.open.take())
     {
-        std::mem::forget(open.context);
+        open.context.abandon();
     }
     drop(state);
     WAKE.with_borrow_mut(|w| *w = None);

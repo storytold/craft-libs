@@ -8,9 +8,10 @@
 //! that does not fit its room folds into one icon button that opens the entries as a menu.
 
 use super::words::ChoiceWords;
-use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
 use crate::buttons::icon_button::{MarkerStyle, paint_marker_on};
+use crate::buttons::toggle_button::ToggleButtonStyleKey;
+use crate::buttons::{ActiveLook, Arrangement, ToggleButton};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
@@ -20,7 +21,7 @@ use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
-use craft_theme::{Rgba, Stateful, States};
+use craft_theme::{Rgba, Stateful, States, Variant};
 use egui::{Rect, Vec2, pos2, vec2};
 
 const SEGMENT: PartKey = PartKey::new("segment");
@@ -57,10 +58,25 @@ pub struct Segmented<'a, T: Value + 'static> {
     /// Whether the segments stay on one row, flow onto further rows or fold into a button when the room is narrower.
     #[prop]
     layout: SegmentedLayout,
+    /// How the segments are dressed: the plain row, or each as a button.
+    #[prop]
+    look: SegmentedLook,
     /// The value of an optional row that picks no entry: picking the picked segment writes it.
     none: Option<T>,
     /// The folded button's cell in this pass, while the strip is folded.
     folded: Option<Rect>,
+}
+
+/// How a [`Segmented`] row dresses its segments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SegmentedLook {
+    /// The segments as the row draws them.
+    #[default]
+    Plain,
+    /// Every segment wears the button face at rest, and the picked one the on look of a toggle button. Layout, gaps,
+    /// keys and the single value are the row's.
+    Buttons,
 }
 
 /// How a [`Segmented`] row lays its segments out.
@@ -98,7 +114,16 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// lists.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
-        Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default(), none: None, folded: None }.label(label)
+        Segmented {
+            common: Common::new(),
+            value,
+            entries,
+            layout: SegmentedLayout::default(),
+            look: SegmentedLook::default(),
+            none: None,
+            folded: None,
+        }
+        .label(label)
     }
 
     fn part(at: usize) -> PartRef {
@@ -141,11 +166,16 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         self.position_of(value).is_some() && value != self.none.as_ref()
     }
 
-    /// The face segment `entry` wears: icon only when the entry has an icon, its word in the entry's hue, and the
-    /// modified dot of a [marked](Entry::marked) entry.
-    fn face(entry: &Entry<T>) -> Segment {
-        Segment { hue: entry.hue_of(), marked: entry.is_marked(), ..Segment::new(entry.label().clone(), entry.icon_spec().cloned()) }
-            .enabled(entry.is_enabled())
+    /// The face segment `entry` wears in the row's `look`: icon only when the entry has an icon, its word in the entry's
+    /// hue, and the modified dot of a [marked](Entry::marked) entry.
+    fn face(&self, entry: &Entry<T>, sizing: Option<Sizing>) -> Segment {
+        Segment {
+            hue: entry.hue_of(),
+            marked: entry.is_marked(),
+            shared: Self::fills(sizing),
+            ..Segment::new(entry.label().clone(), entry.icon_spec().cloned(), self.look)
+        }
+        .enabled(entry.is_enabled())
     }
 
     /// The gap between neighbouring segments on a line: a strip whose segments are all icon-only packs its squares at
@@ -164,7 +194,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
 
     /// Each segment's width, in the order of [`Segmented::segments`]: its face's own measure.
     fn widths(&self, cx: &MeasureCx<'_, Self>) -> Vec<f32> {
-        self.segments().map(|(_, entry)| cx.face(Self::face(entry)).x).collect()
+        self.segments().map(|(_, entry)| cx.face(self.face(entry, cx.resolved.sizing())).x).collect()
     }
 
     /// Whether the host sized the strip to fill its width: one line, the segments sharing it equally.
@@ -412,7 +442,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let (Some(cell), SegmentedLayout::Fold { icon }) = (self.folded, &self.layout) {
             let label = cx.label();
-            ui.face(FOLD, Segment::new(label, Some(IconSpec::svg(icon.clone()))));
+            ui.face(FOLD, Segment::new(label, Some(IconSpec::svg(icon.clone())), self.look));
             if self.marked(cx.value()) {
                 let glyph = Rect::from_center_size(cell.center(), Vec2::splat(cx.style.glyph));
                 paint_marker_on(&ui.draw(), glyph, cx.flow.is_rtl(), &cx.style.marker);
@@ -420,7 +450,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             return;
         }
         for (at, entry) in self.segments() {
-            ui.face(Self::part(at), Self::face(entry));
+            ui.face(Self::part(at), self.face(entry, cx.resolved.sizing()));
         }
     }
 
@@ -429,7 +459,8 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     }
 }
 
-/// The style of one segment: no fill or edge until hovered or picked, then the theme's selection fill and edge.
+/// The style of one segment: no fill or edge until hovered or picked, then the theme's selection fill and edge. In a
+/// row of buttons ([`SegmentedLook::Buttons`]) the button face at rest and the toggle button's on look while picked.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 struct SegmentStyle {
@@ -461,6 +492,12 @@ struct Segment {
     /// A segment that shows its label instead is a labelled toggle: picked, it wears the app's labelled-toggle look.
     #[style_key]
     icon_only: bool,
+    /// How the row dresses its segments.
+    #[style_key]
+    look: SegmentedLook,
+    /// Equal shares of a fixed width can be as narrow as a single control is tall.
+    #[style_key]
+    shared: bool,
     /// The hue the word reads in while the segment is not picked.
     hue: Option<Hue>,
     /// The segment's entry is marked as modified: a dot in the segment's ink follows its face.
@@ -469,11 +506,11 @@ struct Segment {
 
 impl Segment {
     fn sample() -> Self {
-        Segment::new(Label::from("Segment"), None)
+        Segment::new(Label::from("Segment"), None, SegmentedLook::Plain)
     }
 
-    fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
-        Segment { common: Common::new(), icon_only: icon.is_some(), icon, hue: None, marked: false }.label(label)
+    fn new(label: Label, icon: Option<IconSpec<'static>>, look: SegmentedLook) -> Self {
+        Segment { common: Common::new(), icon_only: icon.is_some(), icon, look, shared: false, hue: None, marked: false }.label(label)
     }
 
     /// The room a marked segment keeps after its face for the dot: the gap and the dot's side; none unmarked.
@@ -517,7 +554,9 @@ impl Component for Segment {
         let own = (!key.icon_only).then(|| cx.env::<crate::buttons::TextToggleLook>().look).flatten();
         let (selected, selected_hover, on_ink) = match own.unwrap_or_else(|| cx.env::<ActiveLook>()) {
             ActiveLook::Accent => (c(colors.state.selected), c(colors.state.selected_hover), c(colors.text.on_selected)),
-            ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Bare => (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal)),
+            ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Indicator | ActiveLook::Bare => {
+                (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal))
+            }
             ActiveLook::Control => (c(colors.surface.control), c(colors.surface.control), c(colors.text.normal)),
             ActiveLook::Solid => (c(colors.accent.fill), c(colors.accent.fill_hover), c(colors.text.on_accent_fill)),
             ActiveLook::Inverted => (c(colors.surface.inverse), c(colors.surface.inverse), c(colors.text.on_inverse)),
@@ -533,8 +572,13 @@ impl Component for Segment {
         let edge = cx.kind_edge(SurfaceKind::Raised, line);
         let (muted, off) = (c(colors.text.muted), c(colors.text.disabled));
         let ink = Stateful::new(muted).off(States::new(muted, muted, muted, off)).on(States::new(on_ink, on_ink, on_ink, off));
-        let control = cx.segment_control();
-        SegmentStyle {
+        let mut control = cx.segment_control();
+        // A shared cell already has its width. Keep a tight inset so short labels still fit
+        // when the cell is square. Wider cells keep their centred label and the same hit area.
+        if key.shared {
+            control.pad_x = control.pad_x.min(cx.tokens.space.gap.tight);
+        }
+        let mut style = SegmentStyle {
             // The selected segment rises: a bevelled theme draws the raised bevel, a flat one the edge alone.
             surface: SurfaceLook::new(fill)
                 .kind_on(SurfaceKind::Raised)
@@ -550,7 +594,23 @@ impl Component for Segment {
             face: FaceLook::of(cx),
             mark: cx.tokens.size.handle.sm,
             mark_gap: cx.tokens.space.gap.tight,
+        };
+        if key.look == SegmentedLook::Buttons {
+            // A labelled toggle button's surface and ink: the button face at rest, the toggle's on look while picked.
+            // The segment keeps its own metrics, so the row lays out as the plain one does.
+            let toggle_key = ToggleButtonStyleKey { icon_only: false, arrangement: Arrangement::default(), meaning: None, active_look: None };
+            let toggle = <ToggleButton<'_> as Component>::style(&cx.with_variant(Variant::SECONDARY), toggle_key);
+            if let Some(surface) = toggle.surface() {
+                style.surface = surface.clone();
+            }
+            if let Some(&text) = toggle.texts().first() {
+                style.text = text.clone();
+            }
+            if let Some(&icon) = toggle.icons().first() {
+                style.icon.color = icon.color.clone();
+            }
         }
+        style
     }
 
     /// The face's measure, and for a marked segment the dot and its gap after it.

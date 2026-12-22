@@ -24,6 +24,13 @@ dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding
 (Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
 and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
 
+## Open font file paths
+
+`craft-font-catalog` uses the unmodified [`rustix` 1.1.6](https://crates.io/crates/rustix/1.1.6)
+(Unix; Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) and
+[`winx` 0.36.4](https://crates.io/crates/winx/0.36.4) (Windows; Apache-2.0 WITH LLVM-exception)
+dependencies by Dan Gohman and Jakub Konka.
+
 ## PPTX aspect-lock regression input
 
 `crates/pptx/tests/fixtures/aspect-locks.pptx` is an original synthetic
