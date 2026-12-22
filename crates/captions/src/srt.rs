@@ -93,12 +93,39 @@ pub fn parse(text: &str) -> Result<Document> {
     Ok(doc)
 }
 
+/// `text` without the tags only WebVTT has: time stamps, classes, voices, languages and ruby.
+fn without_webvtt_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let len = match crate::text::webvtt_tag(from) {
+            Some((len, closing, name)) => {
+                if matches!(name, "b" | "i" | "u") {
+                    out.push_str(if closing { "</" } else { "<" });
+                    out.push_str(name);
+                    out.push('>');
+                }
+                len
+            }
+            None => {
+                out.push('<');
+                1
+            }
+        };
+        rest = from.get(len..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn write(doc: &Document) -> String {
     let mut out = String::new();
     for (n, c) in doc.cues.iter().enumerate() {
         out.push_str(&format!("{}\n{} --> {}\n", n + 1, format_clock(c.start, ','), format_clock(c.end, ',')));
         // blank lines inside text would end the cue: drop them
-        for l in c.text.lines().filter(|l| !l.trim().is_empty()) {
+        for l in without_webvtt_tags(&c.text).lines().filter(|l| !l.trim().is_empty()) {
             // stored entities stay as they are, so a literal bracket does not become a tag on reimport
             out.push_str(&escape(l));
             out.push('\n');

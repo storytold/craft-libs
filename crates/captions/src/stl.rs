@@ -235,6 +235,17 @@ fn encode_text_noting(text: &str, lost: &mut Vec<char>) -> Vec<u8> {
     };
     let mut rest = text;
     while let Some(ch) = rest.chars().next() {
+        if let Some((len, closing, name)) = crate::text::webvtt_tag(rest).or_else(|| crate::text::override_block(rest).map(|len| (len, false, ""))) {
+            match (name, closing) {
+                ("i", false) => out.push(0x80),
+                ("i", true) => out.push(0x81),
+                ("u", false) => out.push(0x82),
+                ("u", true) => out.push(0x83),
+                _ => {}
+            }
+            rest = rest.get(len..).unwrap_or("");
+            continue;
+        }
         let is_tag_start = ch == '<'
             && rest
                 .get(1..)

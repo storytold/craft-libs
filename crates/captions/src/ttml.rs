@@ -233,6 +233,26 @@ fn parse_tag(bytes: Reader<'_>, start: usize, cache: &mut QuoteCache) -> Option<
     }
 }
 
+/// Finds the tags in a cue text, HTML-like and WebVTT ones; its work is linear in the text.
+pub(crate) struct Tags<'a> {
+    text: &'a str,
+    cache: QuoteCache,
+}
+
+impl<'a> Tags<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self { text, cache: QuoteCache::default() }
+    }
+
+    /// The tag at byte `at`, as (index after it, closing, lowercase name). Only a well-formed tag
+    /// is one: "1 < 2 and 3 > 2" and "a<b and c>d" are text.
+    pub(crate) fn at(&mut self, at: usize) -> Option<(usize, bool, String)> {
+        let rest = self.text.get(at..).filter(|r| r.starts_with('<'))?;
+        parse_tag(Reader::new(self.text.as_bytes()), at, &mut self.cache)
+            .or_else(|| crate::text::webvtt_tag(rest).map(|(len, closing, name)| (at + len, closing, name.to_string())))
+    }
+}
+
 /// Caption text (`\n` lines, `<i>`/`<b>`/`<u>` tags) → TTML inline content.
 fn inline(text: &str) -> String {
     let mut out = String::new();
@@ -254,13 +274,9 @@ fn inline(text: &str) -> String {
         }
     };
     let mut rest = text;
-    let mut cache = QuoteCache::default();
-    let bytes = Reader::new(text.as_bytes());
+    let mut tags = Tags::new(text);
     while !rest.is_empty() {
-        // Only a well-formed tag is markup; "1 < 2 and 3 > 2" and "a<b and c>d" are text.
-        if rest.starts_with('<')
-            && let Some((end, closing, name)) = parse_tag(bytes, text.len() - rest.len(), &mut cache)
-        {
+        if let Some((end, closing, name)) = tags.at(text.len() - rest.len()) {
             let attr = match name.as_str() {
                 "i" => Some("tts:fontStyle=\"italic\""),
                 "b" => Some("tts:fontWeight=\"bold\""),
@@ -275,6 +291,10 @@ fn inline(text: &str) -> String {
                 }
             }
             rest = text.get(end..).unwrap_or("");
+            continue;
+        }
+        if let Some(len) = crate::text::override_block(rest) {
+            rest = rest.get(len..).unwrap_or("");
             continue;
         }
         let Some(ch) = rest.chars().next() else { break };

@@ -85,6 +85,54 @@ pub fn plain_text(s: &str) -> String {
     out
 }
 
+/// The WebVTT tag at the start of `s`, which a WebVTT import keeps in the cue text: its length in
+/// bytes, whether it closes, and its name (empty for a time stamp such as `<00:00:01.500>`). A tag
+/// may carry classes (`<c.red>`, `<b.loud>`), and `<v>` and `<lang>` an annotation (`<v Bob>`).
+/// Text such as `a<b and c>d` is not one.
+pub(crate) fn webvtt_tag(s: &str) -> Option<(usize, bool, &str)> {
+    let rest = s.strip_prefix('<')?;
+    let end = rest.find(['<', '>', '\n'])?;
+    let (tag, after) = rest.split_at(end);
+    if !after.starts_with('>') {
+        return None;
+    }
+    let len = end + 2;
+    if tag.contains(':') && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.')) && crate::parse_clock(tag).is_some() {
+        return Some((len, false, ""));
+    }
+    let (closing, tag) = tag.strip_prefix('/').map_or((false, tag), |t| (true, t));
+    let (head, annotation) = tag.split_once([' ', '\t']).unwrap_or((tag, ""));
+    let name = head.split('.').next().unwrap_or_default();
+    let known = match name {
+        "v" | "lang" => true,
+        "c" | "b" | "i" | "u" | "ruby" | "rt" => annotation.trim().is_empty(),
+        _ => false,
+    };
+    known.then_some((len, closing, name))
+}
+
+/// The length of the SSA override block at the start of `s` (`{\an8}`), which some SubRip files
+/// carry and an import keeps.
+pub(crate) fn override_block(s: &str) -> Option<usize> {
+    let rest = s.strip_prefix("{\\")?;
+    let end = rest.find(['{', '}', '\n'])?;
+    rest.get(end..)?.starts_with('}').then_some(end + 3)
+}
+
+/// Text of a format without entities as cue text: a `<`, and an `&` that would read as an entity,
+/// become entities; any other `&` stays.
+pub(crate) fn escape_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '&' if entity_at(s.get(i..).unwrap_or("")).is_some() => out.push_str("&amp;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 use crate::time::{TICKS_PER_SECOND, Tick};
 use crate::{Cue, Document, TICKS_PER_MS};
 

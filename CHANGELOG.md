@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-captions: one format's markup no longer shows as text in another
+
+- SRT, TTML, DFXP, EBU STL and ASS export: WebVTT time stamps, classes, voices and language tags (`<00:00:01.500>`, `<c.red>`, `<v Ann>`) are left out, not written as visible text. A style with classes (`<b.loud>`) stays that style.
+- TTML, DFXP and EBU STL export leave out SubRip's position codes (`{\an8}`); ASS keeps them, as its own codes.
+- ASS export writes `&lt;` and `&amp;` in a cue as `<` and `&`, and drops tags it has no form for. ASS import keeps a `<` as text.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

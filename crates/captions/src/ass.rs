@@ -10,7 +10,8 @@
 //!
 //! Writing gives a minimal ASS v4+ file: one `Default` style, one `Dialogue:` line per cue with
 //! times to the centisecond. Braces in the text, which ASS reads as override blocks, are written
-//! as the full-width `｛` and `｝`.
+//! as the full-width `｛` and `｝`; an override block some SubRip files carry (`{\an8}`) is kept.
+//! Tags ASS has no form for, such as WebVTT's classes and voices, are left out.
 
 use crate::time::{TICKS_PER_SECOND, Tick};
 use crate::{Cue, Document, Error, Result};
@@ -168,7 +169,7 @@ pub fn parse(text: &str) -> Result<Document> {
                     doc.warnings.push(format!("line {}: not a Dialogue line this reader understands", n + 1));
                     continue;
                 };
-                let Some(text) = convert_text(raw) else {
+                let Some(text) = convert_text(&crate::text::escape_literal(raw)) else {
                     drawings += 1;
                     continue;
                 };
@@ -189,41 +190,38 @@ pub fn parse(text: &str) -> Result<Document> {
 
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
+    let mut tags = crate::ttml::Tags::new(text);
     let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("\r\n") {
-            out.push_str("\\N");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("<i>") {
-            out.push_str("{\\i1}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("</i>") {
-            out.push_str("{\\i0}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("<b>") {
-            out.push_str("{\\b1}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("</b>") {
-            out.push_str("{\\b0}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("<u>") {
-            out.push_str("{\\u1}");
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("</u>") {
-            out.push_str("{\\u0}");
-            rest = r;
-        } else if let Some(c) = rest.chars().next() {
-            match c {
-                '\n' | '\r' => out.push_str("\\N"),
-                // A no-op override separates a literal slash from N/n/h.
-                '\\' => out.push_str("\\{\\}"),
-                '{' => out.push('\u{ff5b}'),
-                '}' => out.push('\u{ff5d}'),
-                '\u{a0}' => out.push_str("\\h"),
-                c => out.push(c),
+    while let Some(c) = rest.chars().next() {
+        let at = text.len() - rest.len();
+        if let Some((end, closing, name)) = tags.at(at) {
+            // ASS has no form for another tag, such as WebVTT's classes.
+            if matches!(name.as_str(), "i" | "b" | "u") {
+                out.push_str(&format!("{{\\{name}{}}}", u8::from(!closing)));
             }
-            rest = &rest[c.len_utf8()..];
+            rest = text.get(end..).unwrap_or("");
+            continue;
         }
+        if let Some(len) = crate::text::override_block(rest) {
+            out.push_str(rest.get(..len).unwrap_or(""));
+            rest = rest.get(len..).unwrap_or("");
+            continue;
+        }
+        let (c, len) = match crate::entity_at(rest) {
+            Some(named) => named,
+            None if rest.starts_with("\r\n") => ('\n', 2),
+            None => (c, c.len_utf8()),
+        };
+        match c {
+            '\n' | '\r' => out.push_str("\\N"),
+            // A no-op override separates a literal slash from N/n/h.
+            '\\' => out.push_str("\\{\\}"),
+            '{' => out.push('\u{ff5b}'),
+            '}' => out.push('\u{ff5d}'),
+            '\u{a0}' => out.push_str("\\h"),
+            c => out.push(c),
+        }
+        rest = rest.get(len..).unwrap_or("");
     }
     out
 }

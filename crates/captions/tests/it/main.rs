@@ -1,4 +1,5 @@
 mod ass;
+mod foreign_markup;
 mod legacy_text;
 mod limits;
 mod literal_roundtrips;
