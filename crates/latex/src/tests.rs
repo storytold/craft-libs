@@ -700,3 +700,18 @@ fn a_starred_line_break_shows_no_star() {
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
 }
+
+/// A letter or sign that has a command of its own was dropped, which changed names and numbers.
+#[test]
+fn letters_and_signs_written_as_commands_are_kept() {
+    for (src, text) in [
+        (r"\TH{}\'orr Gu\dh{}mundsson", "Þórr Guðmundsson"),
+        (r"\DJ or\dj evi\'c", "Đorđević"),
+        (r"5\textperthousand{} of \textdollar20", "5‰ of $20"),
+        (r"\glqq Ja\grqq{} and/or \og oui\fg{}", "„Ja“ and/or «\u{A0}oui\u{A0}»"),
+        (r"input\slash output", "input/output"),
+        (r"\nicefrac{1}{2} and \sfrac{3}{4}", "1/2 and 3/4"),
+    ] {
+        assert_eq!(texts(src), [text], "{src}");
+    }
+}

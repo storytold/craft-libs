@@ -781,6 +781,12 @@ impl<'a> Parser<'a> {
                 let keys: Vec<&str> = keys.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
                 self.text(&format!("[{}]", keys.join(", ")));
             }
+            "nicefrac" | "sfrac" => {
+                let _ = self.opt_arg();
+                self.with_arg(|_| {});
+                self.text("/");
+                self.with_arg(|_| {});
+            }
             "footnote" | "footnotetext" | "marginpar" => {
                 let _ = self.opt_arg();
                 self.text(" (");
