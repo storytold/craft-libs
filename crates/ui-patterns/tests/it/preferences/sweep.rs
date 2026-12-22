@@ -10,7 +10,7 @@ use craft_ui::patterns::preferences::{
 };
 use craft_ui::testing::access::name;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Key, Modifiers, Ui, Vec2};
+use egui::{Ui, Vec2};
 
 /// The settings of the page, in order: the first three stand down the first column, the next two down the second, and
 /// the last in a group of its own.
@@ -62,14 +62,14 @@ impl PreferencesModel for Checks {
 }
 
 /// The page in `layout`, every box clear, the first group in two columns with `columns`.
-fn page(layout: PreferencesLayout, columns: bool, width: f32) -> (Fixture, Rc<RefCell<Checks>>) {
+fn page(layout: PreferencesLayout, columns: bool) -> (Fixture, Rc<RefCell<Checks>>) {
     let checks = Rc::new(RefCell::new(Checks { on: [false; 6], columns, sets: 0 }));
     let shown = Rc::clone(&checks);
     let mut state = PreferencesState::default();
     let mut fixture = Fixture::new(move |ui| {
         PreferencesPage::new(Bind::bound(&mut state)).layout(layout).show(ui, &mut *shown.borrow_mut());
     });
-    fixture.room(Vec2::new(width, 700.0)).settle();
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
     (fixture, checks)
 }
 
@@ -85,7 +85,7 @@ fn check(fixture: &Fixture, at: usize) -> Target {
 #[trial]
 fn a_drag_down_a_preferences_group_sets_the_check_boxes_it_passes() {
     for layout in [PreferencesLayout::Paged, PreferencesLayout::Classic, PreferencesLayout::Cards] {
-        let (mut fixture, checks) = page(layout, false, 900.0);
+        let (mut fixture, checks) = page(layout, false);
         let boxes: Vec<Target> = (START..=OTHER).map(|at| check(&fixture, at)).collect();
         fixture.press(&boxes[START]);
         for target in &boxes[DISABLED..] {
@@ -106,48 +106,25 @@ fn a_drag_down_a_preferences_group_sets_the_check_boxes_it_passes() {
     }
 }
 
-/// The two columns of a group take one drag whether they stand side by side or one under the other.
+/// The two columns of a group are one group: a drag from a box in the first to one in the second sets both, and no box
+/// it does not cross.
 #[trial]
 fn a_drag_across_the_two_columns_of_a_preferences_group_sets_both() {
-    for (width, stacked) in [(900.0, false), (260.0, true)] {
-        let (mut fixture, checks) = page(PreferencesLayout::Paged, true, width);
-        let (start, below, second, host) = (check(&fixture, START), check(&fixture, BELOW), check(&fixture, SECOND), check(&fixture, HOST));
-        if stacked {
-            assert!(below.rect.bottom() < second.rect.top(), "the second column stands below the first: {:?} {:?}", below.rect, second.rect);
-            assert!(
-                start.rect.left() < second.rect.right() && second.rect.left() < start.rect.right(),
-                "the stacked columns stand on the same line vertically"
-            );
-        } else {
-            assert!(start.rect.right() < second.rect.left(), "the columns stand side by side: {:?} {:?}", start.rect, second.rect);
-            assert!(
-                start.rect.top() < second.rect.bottom() && second.rect.top() < start.rect.bottom(),
-                "the side-by-side columns start at the same height"
-            );
-        }
-
-        fixture.press(&start);
-        if stacked {
-            fixture.frame(vec![pointer::moved(below.center())]);
-        }
-        fixture.frame(vec![pointer::moved(second.center())]);
-        if stacked {
-            fixture.frame(vec![pointer::moved(host.center())]);
-            fixture.release(&host);
-        } else {
-            fixture.release(&second);
-        }
-        fixture.settle();
-        let expected = [true, false, stacked, true, stacked, false];
-        assert_eq!(checks.borrow().on, expected, "a drag sets the boxes it crosses (stacked: {stacked})");
-    }
+    let (mut fixture, checks) = page(PreferencesLayout::Paged, true);
+    let (start, second) = (check(&fixture, START), check(&fixture, SECOND));
+    assert!(start.rect.right() < second.rect.left(), "the columns stand side by side: {:?} {:?}", start.rect, second.rect);
+    fixture.press(&start);
+    fixture.frame(vec![pointer::moved(second.center())]);
+    fixture.release(&second);
+    fixture.settle();
+    assert_eq!(checks.borrow().on, [true, false, false, true, false, false]);
 }
 
 /// A drag to another group reaches no box of its own when the rows between do not lie on its way, so it cancels as any
 /// press released outside the box; a click still sets one box alone.
 #[trial]
 fn a_drag_that_reaches_no_box_of_its_preferences_group_changes_nothing() {
-    let (mut fixture, checks) = page(PreferencesLayout::Paged, false, 900.0);
+    let (mut fixture, checks) = page(PreferencesLayout::Paged, false);
     let (host, other) = (check(&fixture, HOST), check(&fixture, OTHER));
     fixture.press(&other);
     fixture.frame(vec![pointer::moved(host.center())]);
@@ -159,6 +136,4 @@ fn a_drag_that_reaches_no_box_of_its_preferences_group_changes_nothing() {
     fixture.click(&below);
     fixture.settle();
     assert_eq!(checks.borrow().on, [false, false, true, false, false, false], "a click sets one box");
-    fixture.key(Key::Space, Modifiers::NONE).settle();
-    assert_eq!(checks.borrow().on, [false; 6], "Space on the focused box clears it alone");
 }

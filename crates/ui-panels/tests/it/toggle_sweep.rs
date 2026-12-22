@@ -138,7 +138,7 @@ fn a_nested_swept_stack_sweeps_its_own_nested_stacks() {
         Stack::new().toggle_sweep().show(ui, |ui, _| {
             Checkbox::new(Bind::bound(outside)).label("Outside").show(ui);
             Stack::new().toggle_sweep().show(ui, |ui, _| {
-                for (value, label) in [(first, "First"), (second, "Second")] {
+                for (value, label) in [(&mut *first, "First"), (&mut *second, "Second")] {
                     Stack::new().id_salt(label).show(ui, |ui, _| {
                         Checkbox::new(Bind::bound(value)).label(label).show(ui);
                     });
