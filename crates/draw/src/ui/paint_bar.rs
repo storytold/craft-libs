@@ -792,8 +792,9 @@ impl<M: Value> Pass<'_, M> {
         }
     }
 
-    /// The gear and its popover of the four smoothing options, enabled while the amount shows above 0 %; `tip` is the
-    /// gear's tooltip where it has one.
+    /// The gear and its popover of the four smoothing options, enabled while the amount shows above 0 %. Pulled String
+    /// Mode never catches up, so it disables the two catch-up options, which keep their values; `tip` is the gear's
+    /// tooltip where it has one.
     fn smoothing_options(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, words: &PaintBarWords, tip: Option<&Label>) {
         let mut open = cx.memory::<SmoothingOpen>().0;
         let mut gear = IconButton::new(IconId::new("settings")).label(words.smoothing_options.clone()).popup(PopupKind::Dialog).expanded(open);
@@ -807,9 +808,10 @@ impl<M: Value> Pass<'_, M> {
         let active = (self.values.smoothing.amount * 100.0).round() > 0.0;
         let _ = Popover::new(words.smoothing_options.clone(), Bind::bound(&mut open)).opened_by(&gear).show(ui, |ui, _| {
             let current = self.values.smoothing;
+            let catches_up = active && !current.pulled_string;
             self.check(ui, &words.pulled_string, active, None, current.pulled_string, |v, x| v.smoothing.pulled_string = x);
-            self.check(ui, &words.catch_up, active, None, current.catch_up, |v, x| v.smoothing.catch_up = x);
-            self.check(ui, &words.catch_up_on_end, active, None, current.catch_up_on_end, |v, x| v.smoothing.catch_up_on_end = x);
+            self.check(ui, &words.catch_up, catches_up, None, current.catch_up, |v, x| v.smoothing.catch_up = x);
+            self.check(ui, &words.catch_up_on_end, catches_up, None, current.catch_up_on_end, |v, x| v.smoothing.catch_up_on_end = x);
             self.check(ui, &words.adjust_for_zoom, active, None, current.adjust_for_zoom, |v, x| v.smoothing.adjust_for_zoom = x);
         });
         cx.memory::<SmoothingOpen>().0 = open;

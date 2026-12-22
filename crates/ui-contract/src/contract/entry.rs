@@ -40,6 +40,8 @@ struct Item<T> {
     hue: Option<Hue>,
     key: Option<std::sync::Arc<str>>,
     full_key: Option<std::sync::Arc<str>>,
+    shortcut: Option<Label>,
+    spoken_shortcut: Option<Label>,
 }
 
 impl<T> Entry<T> {
@@ -78,6 +80,8 @@ impl<T> Entry<T> {
                 hue: None,
                 key: None,
                 full_key: None,
+                shortcut: None,
+                spoken_shortcut: None,
             })),
         }
     }
@@ -211,13 +215,52 @@ impl<T> Entry<T> {
         self
     }
 
+    /// The text of the key that picks the entry, as the caller writes it ("Alt+3"): an open pick list (a select's, a
+    /// combo box's) shows it at the end of the entry's row in the muted text colour and reads it after the label in the
+    /// row's accessible name. It is text only: it binds no key, and the closed control, type-ahead and the list's search
+    /// keep the label. A heading or separator takes none.
+    #[must_use]
+    pub fn shortcut(mut self, text: impl Into<Label>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.shortcut = Some(text.into());
+        }
+        self
+    }
+
+    /// The shortcut as a screen reader says it ("Option+3" where the list shows "⌥3"): it replaces the
+    /// [`Entry::shortcut`] text in the row's accessible name, and the list keeps showing that text. Without it the name
+    /// reads the shown text. A heading or separator takes none.
+    #[must_use]
+    pub fn spoken_shortcut(mut self, text: impl Into<Label>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.spoken_shortcut = Some(text.into());
+        }
+        self
+    }
+
     /// The same entry reporting `f(value)`: its label, icon, states, reason and description carry over, and a heading
     /// or separator stays one.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U> {
         let row = match self.row {
             Row::Item(item) => {
-                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, menu_only, marked, hue, key, full_key } =
-                    *item;
+                let Item {
+                    value,
+                    label,
+                    closed,
+                    icon,
+                    enabled,
+                    reason,
+                    description,
+                    checked,
+                    stepped,
+                    menu_only,
+                    marked,
+                    hue,
+                    key,
+                    full_key,
+                    shortcut,
+                    spoken_shortcut,
+                } = *item;
                 Row::Item(Box::new(Item {
                     value: f(value),
                     label,
@@ -233,6 +276,8 @@ impl<T> Entry<T> {
                     hue,
                     key,
                     full_key,
+                    shortcut,
+                    spoken_shortcut,
                 }))
             }
             Row::Heading(label) => Row::Heading(label),
@@ -298,6 +343,23 @@ impl<T> Entry<T> {
     pub fn full_key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.full_key.as_deref(),
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
+    /// The shortcut text set with [`Entry::shortcut`]; `None` for an entry without one, a heading or a separator.
+    pub fn shortcut_text(&self) -> Option<&Label> {
+        match &self.row {
+            Row::Item(item) => item.shortcut.as_ref(),
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
+    /// The shortcut as a screen reader says it: the text set with [`Entry::spoken_shortcut`], else the
+    /// [`Entry::shortcut`] text; `None` for an entry without a shortcut, a heading or a separator.
+    pub fn spoken_shortcut_text(&self) -> Option<&Label> {
+        match &self.row {
+            Row::Item(item) => item.shortcut.as_ref().map(|shown| item.spoken_shortcut.as_ref().unwrap_or(shown)),
             Row::Heading(_) | Row::Separator { .. } => None,
         }
     }

@@ -307,14 +307,16 @@ impl Graph {
 
     /// Direction leaving node `node` along branch `b` (unit), from the point `reach` px along it.
     fn leaving(&self, b: &Branch, node: usize, reach: f64) -> Option<Vec2> {
-        let pts: Vec<Point> = if b.ends[0] == Some(node) { b.pts.clone() } else { b.pts.iter().rev().copied().collect() };
-        let first = *pts.first()?;
+        let forward = b.ends[0] == Some(node);
+        let mut points = b.pts.iter();
+        let mut next = || if forward { points.next() } else { points.next_back() };
+        let first = *next()?;
         let mut acc = 0.0;
-        let mut far = *pts.last()?;
-        for w in pts.windows(2) {
-            acc += w[0].distance(w[1]);
+        let mut far = first;
+        while let Some(&point) = next() {
+            acc += far.distance(point);
+            far = point;
             if acc >= reach {
-                far = w[1];
                 break;
             }
         }
@@ -519,6 +521,23 @@ mod tests {
         let mut degrees: Vec<_> = g.degrees().unwrap().into_iter().filter(|&d| d > 0).collect();
         degrees.sort_unstable();
         assert_eq!(degrees, expected, "{g:?}");
+    }
+
+    #[test]
+    fn branch_direction_uses_the_requested_end_and_reaches_the_last_point() {
+        let g = Graph::default();
+        let mut b =
+            Branch { pts: vec![Point::ZERO, Point::new(3.0, 0.0), Point::new(3.0, 4.0)], d: vec![1.0; 3], ends: [Some(0), Some(1)], closed: false };
+        assert_eq!(g.leaving(&b, 0, 3.0), Some(Vec2::new(1.0, 0.0)));
+        assert_eq!(g.leaving(&b, 1, 4.0), Some(Vec2::new(0.0, -1.0)));
+        assert_eq!(g.leaving(&b, 0, 10.0), Some(Vec2::new(3.0, 4.0) / 5.0));
+        assert_eq!(g.leaving(&b, 1, 10.0), Some(Vec2::new(-3.0, -4.0) / 5.0));
+        b.pts.truncate(1);
+        b.d.truncate(1);
+        assert_eq!(g.leaving(&b, 0, 1.0), None);
+        b.pts.clear();
+        b.d.clear();
+        assert_eq!(g.leaving(&b, 0, 1.0), None);
     }
 
     #[test]

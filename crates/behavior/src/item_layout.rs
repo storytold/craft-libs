@@ -108,6 +108,11 @@ pub trait ItemLayout {
         false
     }
 
+    /// Identifies the sizing settings that affect cached auto-item heights.
+    fn height_cache_key(&self) -> Option<u64> {
+        None
+    }
+
     /// Takes the measured heights of the auto items: `heights(at)` is `None` before the item's first measure.
     fn measured(&mut self, _heights: &dyn Fn(usize) -> Option<f32>) {}
 

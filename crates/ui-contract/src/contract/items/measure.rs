@@ -313,6 +313,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let known = self.known(comp, true);
         let env = Self::rows_env(comp, measuring.env, id, measuring.resolved.size, comp.props(Internal::new()).surface);
         let widths = layout.auto_widths();
+        let height_key = layout.height_cache_key();
         let mut memory = None;
         // How many times each row was measured here: its widths once, its height again only at a width the later rows'
         // widths moved it to.
@@ -341,7 +342,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                     .filter_map(|(at, hash)| {
                         let wide = widths && fresh(rows::measured_width_id(id, hash)).is_none();
                         let row_width = layout.rect(at, ScrollPos::default()).width();
-                        let high = fresh(rows::measured_id(id, hash)).is_none_or(|size| (size.x - row_width).abs() > tolerance);
+                        let high = fresh(rows::measured_id(id, hash, height_key)).is_none_or(|size| (size.x - row_width).abs() > tolerance);
                         (wide || high).then_some((at, wide, high))
                     })
                     .collect()
@@ -393,7 +394,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 }
                 // After the measure, which took the row's place among the keys of its hash.
                 let item_hash = super::members::item_hash(&ctx, id, &self.source.key(at));
-                let (width_id, height_id) = (rows::measured_width_id(id, item_hash), rows::measured_id(id, item_hash));
+                let (width_id, height_id) = (rows::measured_width_id(id, item_hash), rows::measured_id(id, item_hash, height_key));
                 if let Some(widths) = widths {
                     rows::record_measure(&ctx, id, width_id, widths);
                     layout.set_width(at, widths.x, widths.y);

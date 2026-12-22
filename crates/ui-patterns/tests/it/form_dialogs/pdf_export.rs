@@ -227,6 +227,33 @@ fn the_flattener_note_shows_only_where_the_file_is_flattened() {
     }
 }
 
+/// Security warns, beside the passwords, that PDF 1.3's 40-bit encryption does not protect the file: once a password
+/// is set at PDF 1.3, with the same words as the Summary's warning, and not without a password or at a later version.
+#[trial]
+fn security_warns_beside_the_passwords_that_pdf_1_3_encryption_is_weak() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("security")), Ok(()));
+    // The Summary's wording of craft-pdf's warning for a password at PDF 1.3.
+    let mut weak = PdfSettings { compatibility: Compatibility::Pdf13, ..PdfSettings::default() };
+    weak.security.open_password = "open".to_owned();
+    let words = PdfExportWords::default();
+    let line = weak.warnings(&()).iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(warning)).expect("craft-pdf warns");
+    for (compatibility, password, warned) in [("1.3", "", false), ("1.3", "open", true), ("1.6", "open", false), ("1.7", "open", false)] {
+        for (field, value) in [("compatibility", compatibility), ("security.openPassword", password)] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, field, json!(value)), Ok(()), "{field} {value}");
+        }
+        fixture.idle(4);
+        let texts = fixture.texts();
+        let noted = texts.iter().any(|run| run.text == line);
+        assert_eq!(noted, warned, "{compatibility} with {password:?}: {texts:?}");
+    }
+}
+
 /// The rows over the section list share one label column, and so do a section's rows in all its groups: the captions
 /// end at one edge, where the controls start.
 #[trial]

@@ -105,6 +105,32 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
     }
 }
 
+/// Read both types from the same pasteboard item and discard the bytes if the board changed.
+pub(super) fn read_marked(_state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let board = NSPasteboard::generalPasteboard();
+    let change = board.changeCount();
+    let Some(items) = board.pasteboardItems() else { return Ok(None) };
+    let markers = read_types(marker);
+    let names = read_types(mime);
+    for item in items.iter() {
+        let types = item.types();
+        let holds = |name: &str| types.iter().any(|offered| offered.to_string() == name);
+        if !markers.iter().any(|name| holds(name)) {
+            continue;
+        }
+        let Some(name) = names.iter().find(|name| holds(name)) else { continue };
+        let Some(data) = item.dataForType(&NSString::from_str(name)) else { continue };
+        if board.changeCount() != change {
+            return Ok(None);
+        }
+        if data.len() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        return Ok(Some(data.to_vec()));
+    }
+    Ok(None)
+}
+
 /// The pasteboard's types, and the MIME type of each a read takes. `types` lists the formats on
 /// offer; no item's data is fetched.
 pub(super) fn formats(_state: &mut State) -> Vec<String> {

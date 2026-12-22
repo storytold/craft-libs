@@ -221,6 +221,10 @@ mod tests {
             assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
         }
         assert!(!is_correct_with(&d, "ઘરઅો-ફ\u{0ABC}ળ"));
+        // A part with a quote is trimmed, as the whole word is.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "3\nઘર\nગામ\nઆજ\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "ઘર-'ગામ"));
+        assert!(is_correct_with(&d, "અાજ-'ઘર"));
     }
 
     #[test]

@@ -1669,9 +1669,9 @@ fn the_reference_point_snaps_to_the_turned_boxs_points_only() {
     }
 }
 
-/// The reference point's pointer: the system arrow with the target mark beside it.
+/// The reference point's pointer: the black arrow with the target mark beside it.
 fn reference_pointer() -> Cursor {
-    PaintedCursor::badged(CursorIcon::Default, CursorBadge::Target).into()
+    PaintedCursor::badged_arrow(CursorBadge::Target).into()
 }
 
 /// The cursor the last pass settled on.

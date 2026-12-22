@@ -1499,7 +1499,7 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
     }
     let turned = |i: usize| (i + len - first) % len;
     let after_cut = |i: usize| i + usize::from(cut.is_some_and(|c| i > c));
-    let runs = runs.into_iter().flat_map(|s| if cut == Some(s) { vec![s, s + 1] } else { vec![after_cut(s)] }).map(turned).collect();
+    let runs = runs.into_iter().flat_map(|s| [Some(after_cut(s)), (cut == Some(s)).then(|| s + 1)].into_iter().flatten()).map(turned).collect();
     let mut kept: Vec<_> = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
     // Map the original start to the restored start when no surviving anchor owns it.
     if sp.closed

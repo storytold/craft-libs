@@ -309,7 +309,16 @@ fn local<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>) -> Me
     if let Some(shortcut) = shortcut {
         row = row.shortcut(shortcut);
     }
-    row
+    extras(row, item)
+}
+
+/// `row` with `item`'s detail line and keep-open choice.
+fn extras<'a>(row: MenuItem<'a>, item: &Item) -> MenuItem<'a> {
+    let row = row.keep_open(item.keep_open);
+    match &item.detail {
+        Some(detail) => row.detail(detail.clone()),
+        None => row,
+    }
 }
 
 /// `row` with `item`'s tooltip. While the row is disabled (`enabled` is false: the item, the command the row runs and the
@@ -363,7 +372,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some((aspect, face)) = &item.sample {
         row = row.sample(*aspect, face.clone());
     }
-    row
+    extras(row, item)
 }
 
 /// Whether `node` shows no row of its own to choose, so it takes no mnemonic letter and leaves its siblings'

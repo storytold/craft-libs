@@ -792,6 +792,11 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         item
     }
 
+    /// An inline rename problem for an item's proposed name.
+    fn rename_problem(&self, _key: &Self::Key, _name: &str) -> Option<crate::runtime::env::Label> {
+        None
+    }
+
     /// The rename editor at `label`: the label rect the renaming item reports (`ItemOutput::label_rect`), else its row.
     /// `name` is the item's name before the rename; the editor is named after it.
     fn rename_editor(&mut self, _ui: &mut Ui, _draft: Bind<'_, String>, _label: Rect, _name: &str) -> Option<EditResponse<String>> {

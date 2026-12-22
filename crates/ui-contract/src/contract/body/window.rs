@@ -471,7 +471,7 @@ impl BodyHooks<'_> {
         let overlay = &*overlay;
         let limits = Limits::new(overlay, window_min(props, style_min));
         let rect = core.rect;
-        let rtl = core.env.direction().is_rtl();
+        let rtl = core.env.text_direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
         // Read through the stage, which holds the slot from here on.

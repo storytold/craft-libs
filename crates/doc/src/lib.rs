@@ -48,7 +48,9 @@ use lenient::{Lenient, Scalar, Shaped, lenient, parse_versioned, too_new};
 use serde::de::DeserializeOwned;
 
 #[cfg(feature = "pcraft-pixels")]
-pub use pcraft_pixels::{LayerMask, LayerPixels, Samples, pcraft_icc_profile, pcraft_layer_rgba};
+pub use pcraft_pixels::{
+    LayerMask, LayerPixels, Samples, pcraft_icc_profile, pcraft_icc_profile_with_cancel, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel,
+};
 
 /// The app that wrote a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

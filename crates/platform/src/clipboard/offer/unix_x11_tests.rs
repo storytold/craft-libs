@@ -1221,6 +1221,105 @@ fn native_x11_formats_and_grab_recovery() {
     native_concurrent_publication();
     native_late_answer_keeps_the_selection();
     native_owner_answers_timestamp_and_multiple();
+    native_marked_read_uses_one_owner_offer();
+}
+
+/// The marked read needs the marker in the same MULTIPLE response as the data.
+fn native_marked_read_uses_one_owner_offer() {
+    use crate::clipboard::{CRAFT_OBJECTS, ClipboardError, PNG};
+
+    let read = |limit| super::x11::read_marked(PNG, CRAFT_OBJECTS.mime, limit, Instant::now() + Duration::from_secs(2));
+    let offer = |data: Vec<u8>, marked| {
+        let mut formats = vec![(PNG, data)];
+        if marked {
+            formats.push((CRAFT_OBJECTS.mime, b"marker".to_vec()));
+        }
+        super::x11_write::NativeOffer::publish(formats).unwrap();
+    };
+    offer(b"marked".to_vec(), true);
+    assert_eq!(read(1024), Ok(Some(b"marked".to_vec())));
+    assert_eq!(read(4), Err(ClipboardError::TooLarge { limit: 4 }));
+    offer(b"new unmarked".to_vec(), false);
+    assert_eq!(read(1024), Ok(None), "a prior owner's marker does not apply to the replacement");
+    native_marked_read_pages_targets();
+
+    let large = vec![42; 256 * 1024];
+    offer(large.clone(), true);
+    for _ in 0..16 {
+        assert_eq!(read(512 * 1024), Ok(None), "incremental data uses the ordinary fallback");
+    }
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut reader = Reopen::new(&LOGGED);
+    assert_eq!(super::x11::read(&mut reader, PNG, 512 * 1024, Duration::from_secs(2)), Ok(Some(large)));
+}
+
+/// Serve a long TARGETS property in a single MULTIPLE reply, without thousands of atom lookups.
+fn native_marked_read_pages_targets() {
+    use crate::clipboard::{CRAFT_OBJECTS, PNG};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (owner, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let window = owner.generate_id().unwrap();
+    owner
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            owner.setup().roots[screen].root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    let atom = |name| owner.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let selection = atom(b"CLIPBOARD");
+    let multiple = atom(b"MULTIPLE");
+    let targets = atom(b"TARGETS");
+    let png = atom(PNG.as_bytes());
+    let marker = atom(CRAFT_OBJECTS.mime.as_bytes());
+    owner.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+
+    let responder = std::thread::spawn(move || {
+        let Event::SelectionRequest(request) = owner.wait_for_event().unwrap() else { panic!("expected a MULTIPLE request") };
+        assert_eq!(request.target, multiple);
+        let pairs = owner.get_property(false, request.requestor, request.property, AtomEnum::ANY, 0, 4).unwrap().reply().unwrap();
+        let pairs: Vec<_> = pairs.value32().unwrap().collect();
+        assert_eq!((pairs[0], pairs[2]), (targets, png));
+        let mut advertised = vec![png; 4100];
+        advertised.push(marker);
+        owner.change_property32(PropMode::REPLACE, request.requestor, pairs[1], AtomEnum::ATOM, &advertised).unwrap();
+        owner.change_property8(PropMode::REPLACE, request.requestor, pairs[3], png, b"marked after the first target page").unwrap();
+        owner
+            .send_event(
+                false,
+                request.requestor,
+                EventMask::NO_EVENT,
+                SelectionNotifyEvent {
+                    response_type: 31,
+                    sequence: 0,
+                    requestor: request.requestor,
+                    selection,
+                    target: multiple,
+                    property: request.property,
+                    time: request.time,
+                },
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+    });
+    let bytes = super::x11::read_marked(PNG, CRAFT_OBJECTS.mime, 1024, Instant::now() + Duration::from_secs(2));
+    assert_eq!(bytes, Ok(Some(b"marked after the first target page".to_vec())));
+    responder.join().unwrap();
 }
 
 /// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between

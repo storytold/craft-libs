@@ -18,7 +18,7 @@ use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::zip::{Entry, Zip};
-use crate::{Budget, Error, Kind, Limits, counted, malformed, pcraft, sniff};
+use crate::{Budget, Error, Kind, Limits, cancel, counted, malformed, pcraft, read_kind};
 
 /// The side of a tile, in pixels.
 const TILE: usize = 256;
@@ -115,12 +115,26 @@ pub struct LayerMask {
 /// and masks throughout the layer tree count against [`Limits::max_items`], including other
 /// layers. Video frames and other unrecognized members are skipped.
 pub fn pcraft_layer_rgba(bytes: &[u8], layer: &[usize], limits: &Limits) -> Result<Option<LayerPixels>, Error> {
-    match sniff(bytes).ok_or(Error::Unrecognized)? {
+    read_layer_rgba(bytes, layer, &mut Budget::new(limits))
+}
+
+/// [`pcraft_layer_rgba`] with cooperative cancellation, as [`crate::info_with_cancel`].
+/// Checkpoints cover the bundle, manifest, tile and mask decoding, and pixel assembly.
+pub fn pcraft_layer_rgba_with_cancel(
+    bytes: &[u8],
+    layer: &[usize],
+    limits: &Limits,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<LayerPixels>, Error> {
+    cancel::run(cancelled, |control| read_layer_rgba(bytes, layer, &mut Budget::controlled(limits, control)))
+}
+
+fn read_layer_rgba(bytes: &[u8], layer: &[usize], budget: &mut Budget) -> Result<Option<LayerPixels>, Error> {
+    match read_kind(bytes, budget)? {
         Kind::PhotoCraft => {}
         kind => return Err(Error::Unsupported(format!("layer pixels are read from .pcraft bundles, not .{}", kind.extension()))),
     }
-    let mut budget = Budget::new(limits);
-    let (zip, doc) = pcraft::document::<DocP>(bytes, &mut budget)?;
+    let (zip, doc) = pcraft::document::<DocP>(bytes, budget)?;
     if doc.size.width == 0 || doc.size.height == 0 {
         return Err(malformed(format!("canvas size {}x{} is empty", doc.size.width, doc.size.height)));
     }
@@ -136,11 +150,11 @@ pub fn pcraft_layer_rgba(bytes: &[u8], layer: &[usize], limits: &Limits) -> Resu
         check_mode(&m.surface)?;
     }
     let canvas = Canvas { width: doc.size.width, height: doc.size.height };
-    let mut tiles = Tiles::new(&zip);
-    let rgba = decode(&mut tiles, surface, canvas, Out::Rgba, &mut budget)?;
+    let mut tiles = Tiles::new(&zip, budget)?;
+    let rgba = decode(&mut tiles, surface, canvas, Out::Rgba, budget)?;
     let mask = match &found.mask {
         Some(m) => {
-            let alpha = decode(&mut tiles, &m.surface, canvas, Out::Gray, &mut budget)?;
+            let alpha = decode(&mut tiles, &m.surface, canvas, Out::Gray, budget)?;
             Some(LayerMask { enabled: m.enabled, density: m.density, feather: m.feather, alpha })
         }
         None => None,
@@ -162,21 +176,30 @@ pub fn pcraft_layer_rgba(bytes: &[u8], layer: &[usize], limits: &Limits) -> Resu
 /// including skipped values: objects/arrays opened and commas outside strings, at most
 /// [`craft_pcraft_format::MAX_MANIFEST_ITEMS`]. The check precedes metadata deserialization.
 pub fn pcraft_icc_profile(bytes: &[u8], limits: &Limits) -> Result<Option<Vec<u8>>, Error> {
-    match sniff(bytes).ok_or(Error::Unrecognized)? {
+    read_icc_profile(bytes, &mut Budget::new(limits))
+}
+
+/// [`pcraft_icc_profile`] with cooperative cancellation, as [`crate::info_with_cancel`].
+/// Checkpoints cover the manifest, profile extraction and verification.
+pub fn pcraft_icc_profile_with_cancel(bytes: &[u8], limits: &Limits, cancelled: &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, Error> {
+    cancel::run(cancelled, |control| read_icc_profile(bytes, &mut Budget::controlled(limits, control)))
+}
+
+fn read_icc_profile(bytes: &[u8], budget: &mut Budget) -> Result<Option<Vec<u8>>, Error> {
+    match read_kind(bytes, budget)? {
         Kind::PhotoCraft => {}
         kind => return Err(Error::Unsupported(format!("ICC payloads are read from .pcraft bundles, not .{}", kind.extension()))),
     }
-    let mut budget = Budget::new(limits);
-    let (zip, head) = pcraft::document_with_items::<ProfileHead>(bytes, &mut budget)?;
+    let (zip, head) = pcraft::document_with_items::<ProfileHead>(bytes, budget)?;
     let Some(ProfileHash(hash)) = head.profile else { return Ok(None) };
     let path = craft_pcraft_format::blob_path(&hash).ok_or_else(|| malformed("invalid ICC blob hash"))?;
     let entry = zip.find(&path, budget.control)?.ok_or_else(|| malformed(format!("the manifest names `{path}`, which the bundle does not have")))?;
-    let frame = zip.read(entry, limits.max_entry, &mut budget, &path)?;
-    let cap = limits.max_entry.min(budget.left());
+    let frame = zip.read(entry, budget.limits.max_entry, budget, &path)?;
+    let cap = budget.limits.max_entry.min(budget.left());
     let cap = usize::try_from(cap).unwrap_or(usize::MAX);
-    let profile = unzstd_bounded(&frame, DecodedSize::AtMost(cap), &path)?;
+    let profile = unzstd_bounded(&frame, DecodedSize::AtMost(cap), &path, budget)?;
     budget.take_entry(profile.len() as u64, &path)?;
-    if blake3::hash(&profile).to_hex().as_str() != hash {
+    if payload_hash(&profile, budget)?.to_hex().as_str() != hash {
         return Err(malformed(format!("{path}: the payload does not match its hash")));
     }
     Ok(Some(profile))
@@ -267,8 +290,8 @@ struct Tiles<'z, 'a> {
 }
 
 impl<'z, 'a> Tiles<'z, 'a> {
-    fn new(zip: &'z Zip<'a>) -> Self {
-        Tiles { zip, entries: zip.index(), decoded: HashMap::new() }
+    fn new(zip: &'z Zip<'a>, budget: &Budget) -> Result<Self, Error> {
+        Ok(Tiles { zip, entries: zip.index(budget.control)?, decoded: HashMap::new() })
     }
 
     /// The `len` bytes of samples of the tile `t` names, read, decoded and checked against its
@@ -282,8 +305,8 @@ impl<'z, 'a> Tiles<'z, 'a> {
             let max_frame = (len + len / 8 + 4096) as u64;
             let frame = self.zip.read(entry, max_frame.min(budget.limits.max_entry), budget, &path)?;
             budget.take_entry(len as u64, &path)?;
-            let samples = unzstd(&frame, len, &path)?;
-            if blake3::hash(&samples).to_hex().as_str() != t.hash {
+            let samples = unzstd_bounded(&frame, DecodedSize::Exact(len), &path, budget)?;
+            if payload_hash(&samples, budget)?.to_hex().as_str() != t.hash {
                 return Err(malformed(format!("{path}: the samples do not match their hash")));
             }
             self.decoded.insert(t.hash.clone(), samples);
@@ -491,13 +514,18 @@ fn decode_as<S: Sample>(tiles: &mut Tiles, surface: &SurfaceP, canvas: Canvas, o
     put(&default, gray, format.alpha, out, &mut fill);
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(count).map_err(|_| too_large())?;
-    for _ in 0..count / oc {
-        pixels.extend_from_slice(&fill);
+    let batch = cancel::CHUNK / (oc * S::SIZE);
+    for start in (0..count / oc).step_by(batch) {
+        budget.check_cancelled()?;
+        for _ in start..(start + batch).min(count / oc) {
+            pixels.extend_from_slice(&fill);
+        }
     }
 
     let tile_bytes = TILE * TILE * pixel_bytes;
     let mut seen = BTreeSet::new();
     for t in &surface.tiles {
+        budget.check_cancelled()?;
         // Both edges of the tile must fit in i32, as PhotoCraft reads them.
         let fits = |i: i32| i.checked_mul(TILE as i32).is_some() && i.checked_add(1).and_then(|e| e.checked_mul(TILE as i32)).is_some();
         if !fits(t.tx) || !fits(t.ty) {
@@ -514,6 +542,7 @@ fn decode_as<S: Sample>(tiles: &mut Tiles, surface: &SurfaceP, canvas: Canvas, o
         }
         let tile = tiles.get(t, tile_bytes, budget)?;
         for y in y0..(y0 + TILE).min(h) {
+            budget.check_cancelled()?;
             for x in x0..(x0 + TILE).min(w) {
                 let s = ((y - y0) * TILE + (x - x0)) * channels;
                 let d = (y * w + x) * oc;
@@ -530,10 +559,16 @@ fn decode_as<S: Sample>(tiles: &mut Tiles, surface: &SurfaceP, canvas: Canvas, o
     Ok(pixels)
 }
 
-/// One zstd frame that decodes to exactly `len` bytes. Decoding stops one byte past `len`, so a
-/// frame that expands further is refused without being decoded.
-fn unzstd(frame: &[u8], len: usize, what: &str) -> Result<Vec<u8>, Error> {
-    unzstd_bounded(frame, DecodedSize::Exact(len), what)
+fn payload_hash(bytes: &[u8], budget: &Budget) -> Result<blake3::Hash, Error> {
+    if budget.control.is_none() {
+        return Ok(blake3::hash(bytes));
+    }
+    let mut hash = blake3::Hasher::new();
+    for chunk in bytes.chunks(cancel::CHUNK) {
+        budget.check_cancelled()?;
+        hash.update(chunk);
+    }
+    Ok(hash.finalize())
 }
 
 /// An exact tile length or an admitted upper bound for a variable-length payload.
@@ -547,9 +582,11 @@ enum DecodedSize {
 /// Exact lengths retain the tile reader's malformed-length errors; upper bounds admit only
 /// remaining profile bytes. Destination growth stays within that bound, and the window is
 /// limited before the decoder allocates it. Neither mode accepts a second frame or trailing data.
-fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str) -> Result<Vec<u8>, Error> {
+fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str, budget: &Budget) -> Result<Vec<u8>, Error> {
+    budget.check_cancelled()?;
     let zstd = |e: &dyn std::fmt::Display| malformed(format!("{what}: zstd: {e}"));
-    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(frame, MAX_WINDOW).map_err(|e| {
+    let input = cancel::Reader::new(frame, budget.control);
+    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(input, MAX_WINDOW).map_err(|e| {
         if matches!(size, DecodedSize::AtMost(_)) && matches!(e, ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig { .. }) {
             Error::LimitExceeded(format!("{what}: zstd window exceeds {MAX_WINDOW} bytes"))
         } else {
@@ -572,6 +609,7 @@ fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str) -> Result<Vec<u8>
     }
     let mut chunk = [0u8; 8192];
     loop {
+        budget.check_cancelled()?;
         let n = len.saturating_sub(out.len()).saturating_add(1).min(chunk.len());
         let read = dec.read(&mut chunk[..n]).map_err(|e| zstd(&e))?;
         if read == 0 {
@@ -599,7 +637,7 @@ fn unzstd_bounded(frame: &[u8], size: DecodedSize, what: &str) -> Result<Vec<u8>
     if !dec.decoder.is_finished() {
         return Err(malformed(format!("{what} has an incomplete zstd frame")));
     }
-    if !dec.get_ref().is_empty() {
+    if !dec.get_ref().get_ref().is_empty() {
         return Err(malformed(format!("{what} has bytes after its zstd frame")));
     }
     Ok(out)

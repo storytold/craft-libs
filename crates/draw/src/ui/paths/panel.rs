@@ -185,13 +185,21 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                 events.borrow_mut().extend(found);
 
                 let open = stack.memory::<Session<K>>().menu.clone();
+                let mut over = open.is_some();
                 if let Some(row) = open.and_then(|key| rows.iter().find(|row| row.key == key)) {
-                    match show_row_menu(ui, &out.response, row, can_fill, row_menu.as_deref(), &words) {
+                    let (picked, closed) = show_row_menu(ui, &out.response, row, can_fill, row_menu.as_deref(), &words);
+                    over = closed;
+                    match picked {
                         Some(RowPick::Panel(PathsCommands::RenamePath)) => request_rename(&ctx, list, &row.key),
                         Some(RowPick::Panel(command)) => events.borrow_mut().push(PathsEvent::command(command, Some(row.key.clone()))),
                         Some(RowPick::Host(command)) => events.borrow_mut().push(PathsEvent::menu(row.key.clone(), command)),
                         None => {}
                     }
+                }
+                // A menu that is over forgets its row: a right-click that moved past the click slop asks for no menu, and
+                // must not bring back the menu of the row asked for before (photocraft#23505).
+                if over {
+                    stack.memory::<Session<K>>().menu = None;
                 }
                 out.response
             });

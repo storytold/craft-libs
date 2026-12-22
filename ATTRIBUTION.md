@@ -9,6 +9,14 @@
 Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
 `AgentContext` traits) and its panel rebuilt on craft-ui components.
 
+## Font library data
+
+`crates/font-marks` (`craft-font-marks`) takes the stored types, face identity and marks index from
+FontCraft's library crate, storytold/fontcraft `crates/library/src/id.rs` and
+`crates/library/src/marks/{data,ids,index}.rs` at commit
+`edb80a5e25f00508b16aca0c1eed45003dd118c2`, by @aiongg and @bornmedia, licensed MIT OR Apache-2.0
+like this repository. The reader and the matching to installed fonts are new.
+
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)

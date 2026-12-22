@@ -8,7 +8,7 @@ algorithm, and uses it to provide various two-dimensional geometric primitives
 like boolean operations on sets bounded by Bézier paths.
 It is currently in an early beta state.
 
-![Image demonstrating set operations applied to the linebender logo](docs/assets/logo.svg)
+![Image demonstrating set operations applied to the linebender logo](https://raw.githubusercontent.com/jneem/linesweeper/824b0791a750f7b27b8edcbb6c6244d0e629875e/docs/assets/logo.svg)
 
 ## Basic usage
 

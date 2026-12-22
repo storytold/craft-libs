@@ -4,7 +4,7 @@
 use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
-use craft_ui::dialog::DialogHost;
+use craft_ui::dialog::{Alert, DialogHost, HostedAlert, StackDialog as _};
 use craft_ui::form::AfterSlider;
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
@@ -14,7 +14,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::{Label, Scale, UnitKind};
+use craft_ui::runtime::env::{Env, Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -2931,6 +2931,51 @@ fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
         let noted = alert.borrow();
         let alert = noted.as_ref().expect("range alert");
         assert_eq!(alert.decimals, if opt_in { 4..=4 } else { 0..=4 });
+    }
+}
+
+/// The opt-in drops the unit from the alert's bounds only: the field still shows it.
+#[trial]
+fn an_alert_without_unit_names_bare_bounds_and_keeps_the_unit_beside_the_field() {
+    let labelled: fn(Param) -> Param = |row| row.unit_label("%");
+    let kind: fn(Param) -> Param = |row| row.unit(UnitKind::Percent);
+    for unit in [labelled, kind] {
+        let mut shown_texts = Vec::new();
+        for opt_in in [false, true] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let alert = Rc::new(RefCell::new(None));
+            let (shown, noted) = (Rc::clone(&values), Rc::clone(&alert));
+            let mut row = unit(Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 0)));
+            if opt_in {
+                row = row.alert_without_unit();
+            }
+            let mut fixture = Fixture::new(move |ui| {
+                let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+                let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+                if let Some(out) = out.out_of_range {
+                    *noted.borrow_mut() = Some(out);
+                }
+            });
+            fixture.settle();
+            let field = fixture.by_label("Opacity").expect("number field");
+            shown_texts.push(fixture.tree().value_of(field.node).map(str::to_owned));
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Tab, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().number("opacity"), Some(100.0));
+            let noted = alert.borrow();
+            let alert = noted.as_ref().expect("range alert");
+            let hosted = HostedAlert::new(Alert::range("Form", alert, &Env::of_root(fixture.ctx())));
+            let fields = hosted.json_fields().expect("the alert's message");
+            let message = fields["message"].as_str().expect("a text");
+            if opt_in {
+                assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
+            } else {
+                // A unit label is written after a space, a unit kind without one.
+                let packed: String = message.split_whitespace().collect();
+                assert!(packed.contains("between1%and100%"), "an ordinary alert keeps the unit on both ends: {message}");
+            }
+        }
+        assert!(shown_texts[0].as_deref().is_some_and(|text| text.contains('%')), "the field shows its unit: {shown_texts:?}");
+        assert_eq!(shown_texts[0], shown_texts[1], "the field shows the same text either way");
     }
 }
 

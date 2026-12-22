@@ -762,27 +762,43 @@ pub(crate) fn scope_escape(ctx: &Context, rule: CancelRule, press_captured: bool
     Some(escape_step(facts, rule))
 }
 
+/// What originated a context request. Explicit component requests keep their usual popup routing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextSource {
+    KeyOrAccess,
+    Pointer,
+    Component,
+}
+
 /// Records that `id` asked for a context menu in this pass, to open at `rect`, at its part `part` when the request
 /// was made at one: a secondary-button release on it, or a `ContextMenu` intent it did not take (9.2 rule 3).
-pub(crate) fn request_context(ctx: &Context, id: Id, rect: egui::Rect, part: Option<PartRef>) {
+pub(crate) fn request_context(ctx: &Context, id: Id, rect: egui::Rect, part: Option<PartRef>, source: ContextSource) {
     current(ctx, |stage| {
-        if !stage.contexts.iter().any(|(owner, ..)| *owner == id) {
-            stage.contexts.push((id, rect, part));
+        if !stage.contexts.iter().any(|(owner, .., kept)| *owner == id && *kept == source) {
+            stage.contexts.push((id, rect, part, source));
         }
     });
 }
 
 /// The rect `id`'s context request of this pass opens at, when it made one. A `Trigger::Context` opener reads it.
 pub(crate) fn context_request(ctx: &Context, id: Id) -> Option<egui::Rect> {
-    current(ctx, |stage| stage.contexts.iter().find(|(owner, ..)| *owner == id).map(|(_, rect, _)| *rect))
+    current(ctx, |stage| stage.contexts.iter().find(|(owner, ..)| *owner == id).map(|(_, rect, ..)| *rect))
+}
+
+/// The rectangle of a keyboard or accessibility context request.
+pub(crate) fn context_key_request(ctx: &Context, id: Id) -> Option<egui::Rect> {
+    current(ctx, |stage| {
+        stage.contexts.iter().find(|(owner, .., source)| *owner == id && *source == ContextSource::KeyOrAccess).map(|(_, rect, ..)| *rect)
+    })
 }
 
 /// Every context request of this pass so far, in the order they were made: the component and the rect it opens at.
 pub(crate) fn context_requests(ctx: &Context) -> Vec<(Id, egui::Rect)> {
-    current(ctx, |stage| stage.contexts.iter().map(|(owner, rect, _)| (*owner, *rect)).collect())
+    let mut seen = std::collections::HashSet::new();
+    current(ctx, |stage| stage.contexts.iter().filter_map(|(owner, rect, ..)| seen.insert(*owner).then_some((*owner, *rect))).collect())
 }
 
 /// The part of `id` its context request of this pass was made at, when it made one at a part.
 pub(crate) fn context_part(ctx: &Context, id: Id) -> Option<PartRef> {
-    current(ctx, |stage| stage.contexts.iter().find(|(owner, ..)| *owner == id).and_then(|(.., part)| *part))
+    current(ctx, |stage| stage.contexts.iter().find(|(owner, ..)| *owner == id).and_then(|(_, _, part, _)| *part))
 }

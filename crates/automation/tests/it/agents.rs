@@ -645,8 +645,8 @@ fn a_token_file_that_cannot_be_written_keeps_agents_out() {
 }
 
 /// A refused token file is not tried again with the same settings: a retry can't succeed until someone changes the
-/// file, and on Windows each check starts `whoami` and PowerShell on the UI thread, about 300 ms, which a retry every
-/// few seconds turned into a stall that often (photocraft#17006). Changing the settings tries again.
+/// file, and each check runs on the UI thread, where a slow one retried every few seconds was a stall that often
+/// (photocraft#17006). Changing the settings tries again.
 #[trial]
 fn a_refused_token_file_is_not_retried_until_the_settings_change() {
     let dir = temp_dir("link-token-no-retry");
@@ -686,8 +686,8 @@ fn a_refused_token_file_is_replaced_with_a_new_token() {
     assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, link.status().port.expect("listening"));
 }
 
-/// A retry of a taken port reuses the token its first try checked instead of reading the token file again (on Windows
-/// that check is about 300 ms on the UI thread, photocraft#17006); a start that succeeded reads it afresh next time.
+/// A retry of a taken port reuses the token its first try checked instead of reading the token file again on the UI
+/// thread (photocraft#17006); a start that succeeded reads it afresh next time.
 #[trial]
 fn a_taken_port_retry_reuses_the_checked_token() {
     let dir = temp_dir("link-token-reuse");

@@ -1153,8 +1153,8 @@ fn banner_shown_name(slots: &[Slot], infos: &FamilyInfos, family: &str, language
 /// Reports `family` as rested once per open list: the host fetches a served family on it.
 fn rest<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, family: &str) {
     let typing = cx.memory::<Typing>();
-    if !typing.rested.iter().any(|f| f == family) {
-        typing.rested.push(family.to_owned());
+    if !typing.rested.contains(family) {
+        typing.rested.insert(family.to_owned());
         picker.rested = Some(family.to_owned());
     }
 }

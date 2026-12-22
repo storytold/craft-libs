@@ -377,7 +377,8 @@ fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
 /// running system, then maximizes it again when it was saved maximized and gives it the saved size otherwise. macOS
 /// opens a new window on the primary display whatever position it is created at, so a window saved on another display
 /// moves there only now. Nothing moves where no position is saved (Wayland) or the window was saved full screen.
-/// The restore fits the saved position and size when the display coordinates can be compared.
+/// The restore fits the saved position and size, with the title bar macOS draws above it, when the display coordinates
+/// can be compared.
 /// Without comparable display coordinates, the window keeps its startup size.
 ///
 /// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
@@ -397,8 +398,17 @@ pub fn restore_position_with_defaults(window: &winit::window::Window, placement:
     }
     let listed = embed::window_monitors(window);
     let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
-    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, defaults);
-    match placement.outer_position(craft_host::target::Os::current()) {
+    let os = craft_host::target::Os::current();
+    // Only macOS adds its title bar. The outer size of a window on Windows also counts resize borders nobody sees.
+    let frame = if os == craft_host::target::Os::Mac {
+        let scale = window.scale_factor();
+        let (outer, inner) = (window.outer_size().to_logical::<f32>(scale), window.inner_size().to_logical::<f32>(scale));
+        [outer.width - inner.width, outer.height - inner.height]
+    } else {
+        [0.0; 2]
+    };
+    let placement = craft_window::restore::place_framed(placement, frame, &monitors, defaults);
+    match placement.outer_position(os) {
         Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
         Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
         _ => return,

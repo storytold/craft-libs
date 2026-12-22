@@ -185,7 +185,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.move_lead(at, LeadSource::Keys);
         }
         let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
-        crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
+        crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None, crate::runtime::keys::ContextSource::KeyOrAccess);
         let spot = self.on_screen(rect.left_bottom());
         self.ask_menu(ContextMenuRequest { key, at: spot, column, part: None, pointer: None });
     }

@@ -703,14 +703,14 @@ fn size_section(
                     }
                 });
             }
-            WebDocument::Vector { artboards } => vector_rows(ui, words, options, artboards),
+            WebDocument::Vector { artboards, artboard_fill_control } => vector_rows(ui, words, options, artboards, *artboard_fill_control),
         }
     });
 }
 
 /// A vector document's rows of Image Size: Anti-aliasing, Clip to Artboard and, while clipped with more than one
 /// artboard, the Artboard.
-fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String]) {
+fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String], artboard_fill_control: bool) {
     let entries = [
         Entry::new(WebAntiAlias::None, words.anti_alias_none.clone()),
         Entry::new(WebAntiAlias::Art, words.anti_alias_art.clone()),
@@ -723,6 +723,17 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     });
     if let Some(on) = check(ui, &words.clip_to_artboard, "clip", options.clip_to_artboard) {
         options.clip_to_artboard = on;
+    }
+    if artboard_fill_control
+        && let Some(on) = Checkbox::new(Bind::given(options.include_artboard_fill))
+            .label(words.include_artboard_fill.clone())
+            .id_salt("include-artboard-fill")
+            .enabled(options.clip_to_artboard)
+            .show(ui)
+            .value()
+            .copied()
+    {
+        options.include_artboard_fill = on;
     }
     if options.clip_to_artboard && artboards.len() > 1 {
         let entries: Vec<Entry<usize>> = artboards.iter().enumerate().map(|(at, name)| Entry::new(at, Label::from(name.clone()))).collect();

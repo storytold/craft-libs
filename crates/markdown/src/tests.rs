@@ -978,3 +978,28 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// Each unclosed `<!--` searched the rest of its paragraph for `-->` (wordcraft#5417):
+/// quadratic on a paragraph of openers, also after a comment that did close.
+#[test]
+fn a_paragraph_of_unclosed_comment_openers_parses_in_linear_time() {
+    let text_of = |out: Vec<Inline>| out.into_iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t) } else { None }).collect::<String>();
+    for before in ["", "a <!-- b --> c "] {
+        let work_for = |n: usize| {
+            let openers = "<!--".repeat(n);
+            let (out, work) = with_work(|| inl(&format!("{before}{openers}")));
+            assert_eq!(text_of(out), format!("{}{openers}", before.replace("<!-- b -->", "")), "unclosed openers stay text");
+            work
+        };
+        // Eight times the openers is about eight to eleven times the work (the tag scan's window
+        // is cut short near the end); a search of the rest of the text per opener makes it 40.
+        let (small, large) = (work_for(2_000), work_for(16_000));
+        assert!(large <= 16 * small, "{small} then {large} bytes read for 8x the openers, after {before:?}");
+    }
+    // A comment that closes still goes, before or after an unclosed opener, and the shortest
+    // forms read as before.
+    assert_eq!(text_of(inl("a <!-- b --> c <!-- d")), "a  c <!-- d");
+    assert_eq!(text_of(inl("a <!-- b <!-- c --> d")), "a  d");
+    assert_eq!(text_of(inl("a <!-->b--> c")), "a  c");
+    assert_eq!(text_of(inl("a <!---> c")), "a <!---> c");
+}

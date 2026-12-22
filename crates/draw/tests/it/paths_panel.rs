@@ -178,6 +178,53 @@ fn a_panel_without_a_host_menu_shows_only_the_panels_own_entries() {
     );
 }
 
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose Delete Path would delete that path (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let (mut fixture, events) = panel();
+    fixture.room(ROOM).settle();
+    let outline = fixture.by_label("Outline").expect("the saved row shows").center();
+    right_click(&mut fixture, outline);
+    assert!(fixture.by_label("Delete Path").is_some(), "the saved row's menu opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Delete Path").is_none(), "Escape closed it");
+    events.borrow_mut().clear();
+
+    let work = fixture.by_label("Work Path").expect("the work row shows").center();
+    let moved = work + Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(work)]);
+    fixture.frame(vec![pointer::secondary(work, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Delete Path must not reach the saved row.
+    if let Some(delete) = fixture.by_label("Delete Path") {
+        fixture.click(&delete).idle(2);
+    }
+    assert!(!events.borrow().contains(&PathsEvent::command(PathsCommands::DeletePath, Some(1))), "the row right-clicked before is not deleted");
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, events) = panel();
+    fixture.room(ROOM).settle();
+    // The lower row first: the menu hangs down from the pointer and leaves the upper row free.
+    let work = fixture.by_label("Work Path").expect("the work row shows").center();
+    right_click(&mut fixture, work);
+    let outline = fixture.by_label("Outline").expect("the saved row shows").center();
+    right_click(&mut fixture, outline);
+    let delete = fixture.by_label("Delete Path").expect("the second row's menu opened");
+    fixture.click(&delete).idle(2);
+    assert!(
+        events.borrow().contains(&PathsEvent::command(PathsCommands::DeletePath, Some(1))),
+        "the pick acts on the row right-clicked last: {:?}",
+        events.borrow()
+    );
+}
+
 /// The active symmetry path's row says so to a screen reader, as its badge shows it; a plain saved row says nothing.
 #[trial]
 fn the_active_symmetry_row_is_described_and_a_plain_row_is_not() {

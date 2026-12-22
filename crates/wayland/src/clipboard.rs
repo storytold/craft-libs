@@ -36,6 +36,13 @@ use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 
+mod data_control;
+
+/// Read a marked regular selection through a single ext or wlr data-control offer, if supported.
+pub fn read_data_control_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+    data_control::read_marked(mime, marker, limit, end)
+}
+
 /// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
 /// write refuses more, so that the compositor's offer of our own copy is recorded whole.
 const MAX_OFFER_MIMES: usize = 512;
@@ -222,8 +229,17 @@ impl WaylandClipboard {
     /// transfer unfinished then is [`ReadError::Failed`]). A caller that reads several types gives each the same
     /// `end`, so a stalled owner costs the whole read once.
     pub fn read(&self, mime: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+        self.read_with_marker(mime, None, limit, end)
+    }
+
+    /// Read `mime` from an offer that also advertises `marker`, without switching offers between the two checks.
+    pub fn read_marked(&self, mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+        self.read_with_marker(mime, Some(marker), limit, end)
+    }
+
+    fn read_with_marker(&self, mime: &str, marker: Option<&str>, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_and_wake(Command::Read { mime: mime.to_owned(), limit, end, reply: reply_tx })
+        self.send_and_wake(Command::Read { mime: mime.to_owned(), marker: marker.map(str::to_owned), limit, end, reply: reply_tx })
             .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
         match recv_bounded(&reply_rx, end.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
@@ -335,7 +351,7 @@ fn cleanup_parts<D>(mut parts: StartupParts<D>) {
 
 enum Command {
     Formats(Sender<Vec<String>>),
-    Read { mime: String, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
+    Read { mime: String, marker: Option<String>, limit: u64, end: Instant, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
     Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
     Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
     Stop,
@@ -667,9 +683,21 @@ fn handle_commands(
                 let owned = check_owns(queue, state, display, &owner_mime, &owner_token, stop);
                 let _ = reply.send(owned);
             }
-            Command::Read { mime, limit, end, reply } => {
+            Command::Read { mime, marker, limit, end, reply } => {
                 drain_events(queue, state);
-                let res = read_offer(queue, state, display, &mime, limit, end, stop);
+                let formats = if marker.is_some() { state.current_formats() } else { Vec::new() };
+                let target = match marker {
+                    Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => formats
+                        .iter()
+                        .find(|format| format.as_str() == mime.as_str())
+                        .or_else(|| {
+                            if formats.len() < MAX_OFFER_MIMES { formats.iter().find(|format| format.eq_ignore_ascii_case(&mime)) } else { None }
+                        })
+                        .map(String::as_str),
+                    Some(_) => None,
+                    None => Some(mime.as_str()),
+                };
+                let res = target.map_or(Ok(None), |target| read_offer(queue, state, display, target, limit, end, stop));
                 let _ = reply.send(res);
             }
             Command::Write { offer, deadline, reply } => {
@@ -841,8 +869,9 @@ fn read_until_end(
         if now >= end || now >= stall_deadline {
             return Ok(None);
         }
-        match read_pipe_available(fd, &mut out, &mut buf, limit)? {
+        match read_pipe_available(fd, &mut out, &mut buf, limit, end)? {
             PipeRead::Done => return Ok(Some(out)),
+            PipeRead::TimedOut => return Ok(None),
             PipeRead::Progress => stall_deadline = Instant::now() + stall,
             PipeRead::WouldBlock => {}
         }
@@ -852,17 +881,27 @@ fn read_until_end(
 
 enum PipeRead {
     Done,
+    TimedOut,
     Progress,
     WouldBlock,
 }
 
-fn read_pipe_available(fd: std::os::fd::BorrowedFd<'_>, out: &mut Vec<u8>, buf: &mut [u8; READ_CHUNK], limit: u64) -> Result<PipeRead, ReadError> {
+fn read_pipe_available(
+    fd: std::os::fd::BorrowedFd<'_>,
+    out: &mut Vec<u8>,
+    buf: &mut [u8; READ_CHUNK],
+    limit: u64,
+    end: Instant,
+) -> Result<PipeRead, ReadError> {
     let mut progressed = false;
     loop {
+        if Instant::now() >= end {
+            return Ok(PipeRead::TimedOut);
+        }
         let remaining = limit.saturating_sub(out.len() as u64);
         let max_read = remaining.saturating_add(1).min(buf.len() as u64) as usize;
         match rustix::io::read(fd, &mut buf[..max_read]) {
-            Ok(0) => return Ok(PipeRead::Done),
+            Ok(0) => return Ok(if Instant::now() < end { PipeRead::Done } else { PipeRead::TimedOut }),
             Ok(n) => {
                 progressed = true;
                 out.extend_from_slice(&buf[..n]);
@@ -1834,17 +1873,29 @@ mod tests {
     fn reads_external_offer_writes_multi_mime_checks_ownership_and_stops_cleanly() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         let shared = server::Shared::default();
-        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
-            vec![("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()), ("text/html".to_owned(), b"<b>from compositor</b>".to_vec())];
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![
+            ("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()),
+            ("TEXT/HTML".to_owned(), b"<b>uppercase offer</b>".to_vec()),
+            ("text/html".to_owned(), b"<b>from compositor</b>".to_vec()),
+        ];
         let stop = Arc::new(AtomicBool::new(false));
         let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
         let window = Arc::new(TestWindow::connect(client_end));
 
         let clip = WaylandClipboard::start("test-wl-clip", Arc::clone(&window)).unwrap().unwrap();
-        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8", "text/html"]);
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8", "TEXT/HTML", "text/html"]);
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"from compositor".to_vec()));
         assert_eq!(clip.read("text/html", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"<b>from compositor</b>".to_vec()));
         assert_eq!(clip.read("text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
+        assert_eq!(
+            clip.read_marked("text/html", "text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
+            Some(b"<b>from compositor</b>".to_vec())
+        );
+        assert_eq!(
+            clip.read_marked("Text/Html", "TEXT/PLAIN;CHARSET=UTF-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(),
+            Some(b"<b>uppercase offer</b>".to_vec())
+        );
+        assert_eq!(clip.read_marked("text/html", "text/rtf", 1024, Instant::now() + READ_TIMEOUT).unwrap(), None);
         assert_eq!(clip.read("text/plain;charset=utf-8", 4, Instant::now() + READ_TIMEOUT), Err(ReadError::TooLarge));
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
 

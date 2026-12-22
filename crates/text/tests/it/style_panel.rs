@@ -220,3 +220,45 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Redefine Style"), vec![TextStyleAction::Redefine(0)], "the menu redefines it");
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
 }
+
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose items would act on that style (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection)).target(true).show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    let options = |fixture: &Fixture| {
+        let rows = fixture.by_role(Role::MENU_ITEM);
+        rows.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Style Options…"))
+    };
+    let emphasis = fixture.by_label("Emphasis").expect("the Emphasis row is shown").center();
+    fixture.frame(vec![pointer::moved(emphasis)]);
+    fixture.frame(vec![pointer::secondary(emphasis, true)]);
+    fixture.frame(vec![pointer::secondary(emphasis, false)]);
+    fixture.idle(2);
+    assert!(options(&fixture).is_some(), "the menu of Emphasis opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(options(&fixture).is_none(), "Escape closed it");
+    state.borrow_mut().1.clear();
+
+    let strong = fixture.by_label("Strong").expect("the Strong row is shown").center();
+    let moved = strong + egui::Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(strong)]);
+    fixture.frame(vec![pointer::secondary(strong, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Style Options… must not reach the style right-clicked before.
+    if let Some(item) = options(&fixture) {
+        fixture.click(&item).idle(4);
+    }
+    assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
+}

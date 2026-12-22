@@ -411,8 +411,9 @@ fn checked(command: ChannelsCommands, kind: Option<ChannelKind>) -> Option<bool>
     }
 }
 
-/// Shows the context menu of the row `row`, hanging from `opener`, and returns the command that ran.
-pub(super) fn show_row_menu<K>(ui: &mut Ui, opener: &Response, row: &ChannelRow<K>, words: &ChannelsWords) -> Option<ChannelsCommands> {
+/// Shows the context menu of the row `row`, hanging from `opener`, and returns the command that ran and whether the menu
+/// closed this pass.
+pub(super) fn show_row_menu<K>(ui: &mut Ui, opener: &Response, row: &ChannelRow<K>, words: &ChannelsWords) -> (Option<ChannelsCommands>, bool) {
     let kind = Some(row.kind);
     let units = Env::of(ui).units();
     let lines = plan(kind, row.can_delete_color());
@@ -460,5 +461,6 @@ pub(super) fn show_row_menu<K>(ui: &mut Ui, opener: &Response, row: &ChannelRow<
         }
         ran
     });
-    shown.inner.flatten()
+    let closed = shown.output.closed.is_some();
+    (shown.inner.flatten(), closed)
 }

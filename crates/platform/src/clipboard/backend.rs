@@ -177,6 +177,11 @@ pub trait ClipboardBackend: Send {
     /// The first of `mimes` the clipboard holds, at most `limit` bytes of it (more is
     /// [`ClipboardError::TooLarge`]). `BITMAP` matches any bitmap, returned as an `RGBA8` flavor.
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError>;
+    /// Reads an encoded flavor only when its offer also advertises `marker`.
+    /// Backends without a reliable same-offer read return `None`.
+    fn read_marked(&mut self, _mime: &str, _marker: &str, _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        Ok(None)
+    }
     /// The clipboard's bitmap as RGBA8, at most `limit` bytes of pixels.
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError>;
     /// Copied files (Finder, Explorer, GNOME Files), at most `limit` of them.
@@ -266,6 +271,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     }
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
         (**self).read(mimes, limit)
+    }
+    fn read_marked(&mut self, mime: &str, marker: &str, limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        (**self).read_marked(mime, marker, limit)
     }
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
         (**self).read_image(limit)
@@ -704,6 +712,10 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
+    fn read_marked(&mut self, mime: &str, marker: &str, limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        offer::read_marked(&mut self.offer, mime, marker, limit)
+    }
+
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
         if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
             return read;

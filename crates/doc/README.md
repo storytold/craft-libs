@@ -185,8 +185,9 @@ from the layer-pixel reader's counting of parsed layer and tile-reference lists.
 profile does not bypass manifest limits. Limits apply per call; a consumer reading
 several layers and a profile must also bound its combined work and retained memory.
 
-This call takes no cancellation callback. It returns payload bytes rather than a parsed or
-validated color profile and does not promise that a renderer honors those bytes.
+`pcraft_layer_rgba_with_cancel` and `pcraft_icc_profile_with_cancel` accept a cancellation
+callback and return `Error::Cancelled` when it requests a stop at a checkpoint. The existing
+entry points and their limits still apply. Profile reads return opaque payload bytes.
 
 ## Limits
 

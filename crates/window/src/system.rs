@@ -401,8 +401,10 @@ pub const RELIST_AFTER: Duration = Duration::from_secs(1);
 
 /// The platform's services of [`SystemWindows`], with the monitors from a listing the app supplies (winit's, for an
 /// eframe app), listed again once [`RELIST_AFTER`] has passed. On Windows each monitor gets the work area the taskbar
-/// leaves free. On macOS no monitors are listed while the displays have different scales: winit gives each display's
-/// position in that display's own scale, so the pixel areas of such displays overlap or leave gaps.
+/// leaves free. On macOS (with the `appkit` feature, listed on the main thread) each monitor gets the part of its screen
+/// the menu bar and a visible Dock leave free, which a listing on another thread keeps, and no monitors are listed while the displays have different scales:
+/// winit gives each display's position in that display's own scale, so the pixel areas of such displays overlap or leave
+/// gaps. Elsewhere the monitors have no work area.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ListingWindows {
     list: Box<dyn Fn() -> Option<Vec<Monitor>> + Send + Sync>,
@@ -480,15 +482,15 @@ impl WindowSystem for ListingWindows {
         let now = (self.now)();
         // A poisoned lock still holds consistent plain data. The listing runs with the lock released: on macOS it waits
         // for the main thread, which may be asking for the monitors at the same time.
-        let (kept, stored, number) = {
+        let (stored, number) = {
             let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let kept = match &listed.last {
-                Some((at, monitors)) if now.saturating_duration_since(*at) < RELIST_AFTER => return monitors.clone(),
-                Some((_, monitors)) => monitors.clone(),
-                None => Vec::new(),
-            };
+            if let Some((at, monitors)) = &listed.last
+                && now.saturating_duration_since(*at) < RELIST_AFTER
+            {
+                return monitors.clone();
+            }
             listed.started += 1;
-            (kept, listed.stored, listed.started)
+            (listed.stored, listed.started)
         };
         let listing = (self.list)();
         let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -504,9 +506,10 @@ impl WindowSystem for ListingWindows {
         let monitors = match listing {
             Some(monitors) => {
                 listed.stored = number;
-                monitors
+                let kept = listed.last.as_ref().map_or(&[][..], |(_, monitors)| monitors.as_slice());
+                keep_work_areas(monitors, kept)
             }
-            None => kept,
+            None => listed.last.as_ref().map_or_else(Vec::new, |(_, monitors)| monitors.clone()),
         };
         // An overlapping attempt that started later may have recorded a later time; the last attempt's time stays.
         let at = listed.last.as_ref().map_or(now, |(at, _)| now.max(*at));
@@ -515,12 +518,85 @@ impl WindowSystem for ListingWindows {
     }
 }
 
-/// `monitors` as placement reads them on the running platform: on Windows with each one's work area, on macOS none
-/// unless every display has the same scale. `None` when a display's area no longer matches the listing.
+/// `monitors`, where one listed without a work area takes the one it has in `kept`, the listing before, when it is
+/// otherwise the same monitor: a listing off the main thread of macOS reads no work areas.
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_work_areas(mut monitors: Vec<Monitor>, kept: &[Monitor]) -> Vec<Monitor> {
+    for monitor in monitors.iter_mut().filter(|monitor| monitor.work_px.is_none()) {
+        let area = |of: &Monitor| (of.pos_px, of.size_px, of.scale);
+        let before = kept.iter().find(|before| before.key == monitor.key && area(before) == area(monitor));
+        monitor.work_px = before.and_then(|before| before.work_px);
+    }
+    monitors
+}
+
+/// `monitors` as placement reads them on the running platform: on Windows with each one's work area, on macOS with the
+/// work area of each one AppKit tells ([`screens`]), and none unless every display has the same scale. `None` when a
+/// display's area no longer matches the listing (Windows).
 #[cfg(not(target_arch = "wasm32"))]
 fn for_placement(monitors: Vec<Monitor>) -> Option<Vec<Monitor>> {
-    let monitors = if cfg!(target_os = "macos") { one_scale_only(monitors) } else { monitors };
+    let monitors = if cfg!(target_os = "macos") { with_visible_frames(one_scale_only(monitors), &screens()) } else { monitors };
     for_placement_with(monitors, cfg!(windows), monitor_areas_px)
+}
+
+/// One screen as AppKit measures it: x, y, width and height in points, from the bottom-left corner of the primary
+/// screen, y up.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+struct Screen {
+    /// The whole screen.
+    frame: [f64; 4],
+    /// The part the menu bar and a visible Dock leave free.
+    visible: [f64; 4],
+}
+
+/// The screens, the primary one first, through `NSScreen`. Empty without the `appkit` feature, on other platforms and
+/// off the main thread, where AppKit is out of reach.
+#[cfg(not(target_arch = "wasm32"))]
+fn screens() -> Vec<Screen> {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2_foundation::NSRect;
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+        let edges = |rect: NSRect| [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height];
+        objc2_app_kit::NSScreen::screens(mtm)
+            .iter()
+            .map(|screen| Screen { frame: edges(screen.frame()), visible: edges(screen.visibleFrame()) })
+            .collect()
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+/// `monitors`, each with the visible part of the screen of `screens` (the primary one first) that covers the same
+/// pixels as its work area. A monitor that no screen matches gets no work area here. [`ListingWindows`] then keeps the
+/// work area from the previous listing if the monitor is otherwise unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_visible_frames(monitors: Vec<Monitor>, screens: &[Screen]) -> Vec<Monitor> {
+    let Some(primary) = screens.first() else { return monitors };
+    let height = primary.frame[3];
+    monitors
+        .into_iter()
+        .map(|monitor| {
+            let to_px = |rect| flipped_px(rect, height, f64::from(monitor.scale));
+            let screen = screens.iter().find(|screen| to_px(screen.frame) == Some((monitor.pos_px, monitor.size_px)));
+            match screen.and_then(|screen| to_px(screen.visible)) {
+                Some((pos, size)) => monitor.with_work_px(pos, size),
+                None => monitor,
+            }
+        })
+        .collect()
+}
+
+/// AppKit's `rect` (x, y, width and height in points, y up from the foot of the primary screen, which is
+/// `primary_height` points tall) in desktop pixels at `scale`, y down from the primary screen's top. `None` for an
+/// empty one.
+#[cfg(not(target_arch = "wasm32"))]
+fn flipped_px([x, y, width, height]: [f64; 4], primary_height: f64, scale: f64) -> Option<PixelArea> {
+    let px = |points: f64| (points * scale).round() as i32;
+    from_edges(px(x), px(primary_height - y - height), px(x + width), px(primary_height - y))
 }
 
 /// `monitors`, each with the work area `areas` gives for its corner. `areas` returns the area and the work area of the
@@ -630,7 +706,7 @@ fn one_scale_only(monitors: Vec<Monitor>) -> Vec<Monitor> {
 }
 
 /// The top-left corner and size of the pixel rectangle with these edges; `None` for an empty or inverted one.
-#[cfg(any(windows, test))]
+#[cfg(not(target_arch = "wasm32"))]
 fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2], [u32; 2])> {
     let width = u32::try_from(right.checked_sub(left)?).ok().filter(|width| *width > 0)?;
     let height = u32::try_from(bottom.checked_sub(top)?).ok().filter(|height| *height > 0)?;
@@ -802,7 +878,11 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod listing {
-        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only};
+        use super::super::{
+            ListingWindows, RELIST_AFTER, Screen, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only,
+            with_visible_frames,
+        };
+        use craft_behavior::placement::{Defaults, Placement, place};
         use craft_behavior::{Monitor, MonitorKey};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -877,6 +957,31 @@ mod tests {
             assert_eq!(names(system.monitors()), ["B"]);
         }
 
+        /// A listing that reads no work areas keeps those of the same displays; a display that moved loses its own.
+        #[test]
+        fn a_listing_without_work_areas_keeps_the_ones_of_the_same_displays() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let work = ([0, 25], [1920, 1055]);
+            let system = ListingWindows::timed(
+                move || {
+                    Some(match count.fetch_add(1, Ordering::SeqCst) {
+                        0 => vec![monitor("A", [0, 0], [1920, 1080], 1.0).with_work_px(work.0, work.1)],
+                        1 => vec![monitor("A", [0, 0], [1920, 1080], 1.0), monitor("B", [1920, 0], [1920, 1080], 1.0)],
+                        _ => vec![monitor("A", [-1920, 0], [1920, 1080], 1.0)],
+                    })
+                },
+                now,
+            );
+            let works = || system.monitors().into_iter().map(|monitor| monitor.work_px).collect::<Vec<_>>();
+            assert_eq!(works(), [Some(work)]);
+            advance(&time, RELIST_AFTER);
+            assert_eq!(works(), [Some(work), None], "the added display has none to keep");
+            advance(&time, RELIST_AFTER);
+            assert_eq!(works(), [None], "the moved display's old work area is elsewhere");
+        }
+
         /// A first listing that fails lists no monitors.
         #[test]
         fn a_failed_first_listing_lists_none() {
@@ -932,6 +1037,56 @@ mod tests {
             assert_eq!(names(system.monitors()), ["B"], "the overtaken listing returns the newer monitors");
             assert_eq!(names(system.monitors()), ["B"], "and leaves them listed");
             assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// A newer listing without work areas keeps the ones an older listing stored while it ran.
+        #[test]
+        fn a_listing_without_work_areas_keeps_the_latest_stored_work_area() {
+            let listings = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&listings);
+            let (time, now) = clock();
+            let (go_older, older_may_end) = std::sync::mpsc::channel::<()>();
+            let (older_started, wait_older_started) = std::sync::mpsc::channel::<()>();
+            let (older_ended, wait_older_ended) = std::sync::mpsc::channel::<()>();
+            let older_may_end = Mutex::new(older_may_end);
+            let wait_older_ended = Mutex::new(wait_older_ended);
+            let before = ([0, 25], [1920, 1055]);
+            let work = ([0, 25], [1920, 1000]);
+            let system = Arc::new(ListingWindows::timed(
+                move || {
+                    let display = monitor("A", [0, 0], [1920, 1080], 1.0);
+                    Some(vec![match count.fetch_add(1, Ordering::SeqCst) {
+                        0 => display.with_work_px(before.0, before.1),
+                        1 => {
+                            older_started.send(()).unwrap();
+                            older_may_end.lock().unwrap().recv().unwrap();
+                            display.with_work_px(work.0, work.1)
+                        }
+                        _ => {
+                            go_older.send(()).unwrap();
+                            wait_older_ended.lock().unwrap().recv().unwrap();
+                            display
+                        }
+                    }])
+                },
+                now,
+            ));
+            assert_eq!(system.monitors()[0].work_px, Some(before));
+            advance(&time, RELIST_AFTER);
+            let older = {
+                let system = Arc::clone(&system);
+                std::thread::spawn(move || {
+                    let monitors = system.monitors();
+                    older_ended.send(()).unwrap();
+                    monitors
+                })
+            };
+            wait_older_started.recv().unwrap();
+            let newer = system.monitors();
+            assert_eq!(older.join().unwrap()[0].work_px, Some(work));
+            assert_eq!(newer[0].work_px, Some(work), "the newer listing keeps the work area just stored");
+            assert_eq!(system.monitors()[0].work_px, Some(work), "and leaves it listed");
+            assert_eq!(listings.load(Ordering::SeqCst), 3);
         }
 
         /// A listing that succeeds is kept even when another caller's listing failed while it ran.
@@ -1083,6 +1238,64 @@ mod tests {
         fn a_corner_no_display_shows_fails_the_listing_where_displays_have_work_areas() {
             let gone = for_placement_with(vec![monitor("A", [-1920, 0], [1920, 1080], 1.0)], true, |_| None);
             assert!(gone.is_none(), "a stale rectangle is not kept");
+        }
+
+        /// A 2048 × 1152 pt primary screen with a 25 pt menu bar.
+        const PRIMARY: Screen = Screen { frame: [0.0, 0.0, 2048.0, 1152.0], visible: [0.0, 0.0, 2048.0, 1127.0] };
+
+        fn work_of(monitor: Monitor, screens: &[Screen]) -> Option<([i32; 2], [u32; 2])> {
+            with_visible_frames(vec![monitor], screens).first().and_then(|monitor| monitor.work_px)
+        }
+
+        /// A window laid out from the menu bar to the foot of the screen (a hidden Dock takes no room) reopens as tall
+        /// as it was.
+        #[test]
+        fn a_window_reaching_the_foot_of_the_visible_frame_reopens_at_its_size() {
+            let main = monitor("Main", [0, 0], [2048, 1152], 1.0);
+            let mut saved = Placement::new([2048.0, 1127.0], 1.0);
+            saved.position_px = Some([0, 25]);
+            saved.monitor = Some(main.key.clone());
+            let placed = place(Some(&saved), &with_visible_frames(vec![main], &[PRIMARY]), None, &Defaults::new([1440.0, 900.0], [800.0, 500.0]));
+            assert_eq!((placed.position_px, placed.normal.size), (saved.position_px, saved.normal.size));
+        }
+
+        /// AppKit's rectangles count up from the foot of the primary screen; the work area counts down from its top,
+        /// for a screen on any side of the primary one, and loses the side the Dock is on.
+        #[test]
+        fn visible_frames_become_work_areas_on_every_side_of_the_primary() {
+            let side = |x: f64, y: f64, visible: [f64; 4]| [PRIMARY, Screen { frame: [x, y, 1920.0, 1200.0], visible }];
+            let second = |pos| monitor("Second", pos, [1920, 1200], 1.0);
+            // On the right with its foot at the primary's, a 70 pt Dock at the foot.
+            let right = side(2048.0, 0.0, [2048.0, 70.0, 1920.0, 1105.0]);
+            assert_eq!(work_of(second([2048, -48]), &right), Some(([2048, -23], [1920, 1105])));
+            // On the left with its top at the primary's, the Dock on its left edge.
+            let left = side(-1920.0, -48.0, [-1850.0, -48.0, 1850.0, 1175.0]);
+            assert_eq!(work_of(second([-1920, 0]), &left), Some(([-1850, 25], [1850, 1175])));
+            // Above, with nothing taken.
+            let above = side(0.0, 1152.0, [0.0, 1152.0, 1920.0, 1200.0]);
+            assert_eq!(work_of(second([0, -1200]), &above), Some(([0, -1200], [1920, 1200])));
+            // Below, the Dock on its right edge.
+            let below = side(0.0, -1200.0, [0.0, -1200.0, 1850.0, 1175.0]);
+            assert_eq!(work_of(second([0, 1152]), &below), Some(([0, 1177], [1850, 1175])));
+            // The primary beside any of them keeps its own.
+            assert_eq!(work_of(monitor("Main", [0, 0], [2048, 1152], 1.0), &below), Some(([0, 25], [2048, 1127])));
+        }
+
+        #[test]
+        fn a_visible_frame_is_measured_in_the_pixels_of_a_dense_display() {
+            let screen = Screen { frame: [0.0, 0.0, 1440.0, 900.0], visible: [0.0, 80.0, 1440.0, 795.5] };
+            assert_eq!(work_of(monitor("Built-in", [0, 0], [2880, 1800], 2.0), &[screen]), Some(([0, 49], [2880, 1591])));
+        }
+
+        /// A screen that covers other pixels than the listed display, or has no visible part, gives no work area, and
+        /// the display stays listed.
+        #[test]
+        fn a_display_without_a_matching_screen_stays_listed_with_no_work_area() {
+            let monitors = vec![monitor("Main", [0, 0], [2560, 1440], 1.0)];
+            let covered = Screen { visible: [0.0; 4], frame: [0.0, 0.0, 2560.0, 1440.0] };
+            for screens in [&[][..], &[PRIMARY], &[covered]] {
+                assert_eq!(with_visible_frames(monitors.clone(), screens), monitors, "{screens:?}");
+            }
         }
 
         /// Each handle takes the name and rectangle of the display with its value; a handle whose display is no longer

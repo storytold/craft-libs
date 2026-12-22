@@ -24,6 +24,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub mod authored_names;
+mod windows_lcid;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};

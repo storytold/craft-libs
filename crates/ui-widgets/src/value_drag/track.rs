@@ -309,10 +309,13 @@ impl Marks {
     /// The least width that holds the labels in the range on one line with the label gap between each two: the width
     /// at which [`paint_marks`] keeps them all apart; none without labels.
     pub fn least_width(&self, scale: &Scale) -> f32 {
-        let widths: Vec<f32> =
-            self.shaped.iter().filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value)).map(|(_, _, size, _)| size.x).collect();
-        let gaps = widths.len().saturating_sub(1) as f32 * self.space.label_gap;
-        widths.iter().sum::<f32>() + gaps
+        let (count, width) = self
+            .shaped
+            .iter()
+            .filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value))
+            .fold((0usize, -0.0_f32), |(count, width), (_, _, size, _)| (count + 1, width + size.x));
+        let gaps = count.saturating_sub(1) as f32 * self.space.label_gap;
+        width + gaps
     }
 
     /// The part of `rect` the track and thumbs use: all of it, less the room of the labels.

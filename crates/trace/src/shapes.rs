@@ -177,8 +177,12 @@ pub(crate) fn recognise(sp: &SubPath, hard: bool) -> Option<TracedShape> {
             (m.0 + (p.0 - mean) * w * (f64::from(sides) * p.1).cos(), m.1 + (p.0 - mean) * w * (f64::from(sides) * p.1).sin())
         })
     };
-    let sides = (3..=12u32).max_by(|&a, &b| wave(a).0.hypot(wave(a).1).total_cmp(&wave(b).0.hypot(wave(b).1)))?;
-    let (re, im) = wave(sides);
+    let (sides, re, im, _) = (3..=12u32)
+        .map(|sides| {
+            let (re, im) = wave(sides);
+            (sides, re, im, re.hypot(im))
+        })
+        .max_by(|a, b| a.3.total_cmp(&b.3))?;
     let corner = im.atan2(re) / f64::from(sides);
     // (More exactly: by the outline's own corners, where it has them there.)
     let step = 2.0 * std::f64::consts::PI / f64::from(sides);

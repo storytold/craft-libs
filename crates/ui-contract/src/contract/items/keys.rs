@@ -205,7 +205,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && cx.core.intents.take(Intent::ContextMenu)
         {
             let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
-            crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
+            crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None, crate::runtime::keys::ContextSource::KeyOrAccess);
             let place = self.on_screen(rect.left_bottom());
             // A focused part of an item (a row's thumbnail that is a button) is where the key asks, as the part under the
             // pointer is for a secondary click.

@@ -135,6 +135,28 @@ mod tests {
     }
 
     #[test]
+    fn insert_covered_skips_full_rows_without_walking_them() {
+        // A row of 2,000 cells under 2,000 spanning cells: walking that full row to each span's
+        // grid column would visit about two million cells before finding it has no room. The
+        // cells walked are counted, not timed.
+        let wide = 2_000;
+        let mut t = FTable {
+            rows: vec![vec![Cell { rowspan: 2, ..Default::default() }; wide], vec![Cell::default(); wide]],
+            widths: Vec::new(),
+            borderless: false,
+            extra: None,
+            kept: None,
+            wrap: None,
+        };
+        types::COVERED_WALK_STEPS.with(|steps| steps.set(0));
+        t.insert_covered();
+        let walked = types::COVERED_WALK_STEPS.with(std::cell::Cell::get);
+        assert!(walked < wide * 64, "{walked} cells walked for {wide} spans");
+        assert_eq!(t.rows[1].len(), wide, "the full row took a covered cell");
+        assert!(t.rows[1].iter().all(|c| !c.covered), "the full row took a covered cell");
+    }
+
+    #[test]
     fn base64_round_trip() {
         for data in [&b""[..], b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar", &[0, 255, 128, 7]] {
             let e = base64_encode(data);

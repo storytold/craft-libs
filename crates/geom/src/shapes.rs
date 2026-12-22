@@ -211,7 +211,7 @@ pub fn ellipse_arc(r: Rect, start: f64, end: f64, mode: EllipseMode) -> PathData
 /// according to `mode` ([`EllipseMode::Slice`], [`EllipseMode::Arc`], [`EllipseMode::Chord`],
 /// [`EllipseMode::Whole`]).
 pub fn apply_shape_arc(path: PathData, center: Point, start_deg: f64, end_deg: f64, mode: EllipseMode) -> PathData {
-    use kurbo::{BezPath, ParamCurve};
+    use kurbo::{BezPath, CubicBez, ParamCurve};
     if mode == EllipseMode::Whole || !(start_deg.is_finite() && end_deg.is_finite()) {
         return path;
     }
@@ -240,38 +240,39 @@ pub fn apply_shape_arc(path: PathData, center: Point, start_deg: f64, end_deg: f
     let t0 = (s0 - k0 as f64).clamp(0.0, 1.0);
     let k1 = s1.floor() as usize;
     let t1 = (s1 - k1 as f64).clamp(0.0, 1.0);
-    let mut cubics = Vec::new();
-    if k0 == k1 {
-        if t1 > t0 + 1e-9 {
-            cubics.push(sp.segment(k0 % n).subsegment(t0..t1));
-        }
-    } else {
-        if t0 < 1.0 - 1e-9 {
-            cubics.push(sp.segment(k0 % n).subsegment(t0..1.0));
-        }
-        for k in (k0 + 1)..k1 {
-            cubics.push(sp.segment(k % n));
-        }
-        if t1 > 1e-9 {
-            cubics.push(sp.segment(k1 % n).subsegment(0.0..t1));
-        }
-    }
-    let Some(first) = cubics.first() else {
-        return path;
-    };
     let mut bp = BezPath::new();
-    if mode == EllipseMode::Slice {
-        bp.move_to(center);
-        bp.line_to(first.p0);
-    } else {
-        bp.move_to(first.p0);
-    }
-    for c in &cubics {
+    let mut append = |c: CubicBez| {
+        if bp.elements().is_empty() {
+            if mode == EllipseMode::Slice {
+                bp.move_to(center);
+                bp.line_to(c.p0);
+            } else {
+                bp.move_to(c.p0);
+            }
+        }
         if c.p0.distance(c.p1) <= 1e-9 && c.p3.distance(c.p2) <= 1e-9 {
             bp.line_to(c.p3);
         } else {
             bp.curve_to(c.p1, c.p2, c.p3);
         }
+    };
+    if k0 == k1 {
+        if t1 > t0 + 1e-9 {
+            append(sp.segment(k0 % n).subsegment(t0..t1));
+        }
+    } else {
+        if t0 < 1.0 - 1e-9 {
+            append(sp.segment(k0 % n).subsegment(t0..1.0));
+        }
+        for k in (k0 + 1)..k1 {
+            append(sp.segment(k % n));
+        }
+        if t1 > 1e-9 {
+            append(sp.segment(k1 % n).subsegment(0.0..t1));
+        }
+    }
+    if bp.elements().is_empty() {
+        return path;
     }
     if mode != EllipseMode::Arc {
         bp.close_path();

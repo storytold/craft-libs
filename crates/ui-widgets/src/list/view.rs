@@ -3,7 +3,7 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DragTest, DropTest, MoveTest, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
@@ -87,6 +87,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Which rows may be renamed; a rename request on another row does nothing.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
+    /// A refusal for the proposed name in the inline editor.
+    #[prop(func = "Fn(&K, &str) -> Option<Label>")]
+    rename_check: Option<RowNameCheck<'a, K>>,
     /// The text a row's rename field opens with, `None` for the row's text: an empty draft when several rows are picked
     /// takes a name for all of them. Enter on a proposed draft nobody typed in commits it.
     #[prop(func = "Fn(&K) -> Option<String>")]
@@ -182,6 +185,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
+            rename_check: None,
             rename_draft: None,
             can_drag: None,
             drops: Vec::new(),
@@ -464,6 +468,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn rename_draft(&self, key: &K) -> Option<String> {
         self.rename_draft.as_ref().and_then(|draft| draft.text(key))
+    }
+
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        self.rename_check.as_ref()?.problem(key, name)
     }
 
     fn can_rename(&self, key: &K) -> bool {

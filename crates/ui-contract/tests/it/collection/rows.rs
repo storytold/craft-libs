@@ -231,6 +231,7 @@ struct Probe<'a> {
     rename: Option<(&'a str, &'a Cell<bool>)>,
     /// The typed Enter the rename field reports, one per `Typing::press`.
     typing: Option<&'a Typing>,
+    rename_conflict: Option<&'a Cell<bool>>,
     section_rename: bool,
     room_rows: bool,
 }
@@ -246,6 +247,7 @@ impl<'a> Probe<'a> {
             auto: false,
             rename: None,
             typing: None,
+            rename_conflict: None,
             section_rename: false,
             room_rows: false,
         }
@@ -262,6 +264,11 @@ impl<'a> Probe<'a> {
     fn typing(mut self, draft: &'a str, typing: &'a Typing) -> Self {
         self = self.renaming(draft, &typing.enter);
         self.typing = Some(typing);
+        self
+    }
+
+    fn rename_conflict(mut self, conflict: &'a Cell<bool>) -> Self {
+        self.rename_conflict = Some(conflict);
         self
     }
 
@@ -336,6 +343,10 @@ impl Collection for Probe<'_> {
 
     fn rename_draft(&self, _: &usize) -> Option<String> {
         self.rename.map(|(draft, _)| draft.to_owned())
+    }
+
+    fn rename_problem(&self, _: &usize, name: &str) -> Option<craft_ui::runtime::env::Label> {
+        (name == "taken" && self.rename_conflict.is_some_and(Cell::get)).then(|| "Name Taken".into())
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, _: Bind<'_, String>, label: Rect, _: &str) -> Option<EditResponse<String>> {
@@ -1064,6 +1075,82 @@ fn a_host_commit_ignores_an_untouched_rename_after_the_label_changes() {
     commit_rename::<usize>(&frames.ctx, log.id());
     frames.idle(3, &mut show);
     assert!(log.events.borrow().iter().all(|event| !matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. }))));
+}
+
+/// A rename refused by the validator stays pending on both the host and Enter paths, then commits
+/// the retained name once it becomes available without typing it again.
+#[trial]
+fn refused_rename_commits_the_retained_name_when_the_conflict_clears() {
+    for host in [false, true] {
+        let (log, typing, conflict, words) = (Log::new(), Typing::new(), Cell::new(true), Words::flat(&["a", "b", "c"]));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let draft = if host { "taken" } else { "b" };
+                let list = Probe::new(SelectMode::Single).id_salt("list").typing(draft, &typing).rename_conflict(&conflict);
+                log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        let commits = || {
+            log.events
+                .borrow()
+                .iter()
+                .filter_map(|event| match event {
+                    CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        frames.idle(3, &mut show);
+        request_rename(&frames.ctx, log.id(), &1_usize);
+        frames.idle(3, &mut show);
+        if host {
+            commit_rename::<usize>(&frames.ctx, log.id());
+            request_rename(&frames.ctx, log.id(), &2_usize);
+        } else {
+            typing.press(Some("taken"), false);
+        }
+        frames.idle(3, &mut show);
+        assert!(commits().is_empty(), "the conflicting name cannot commit");
+        let shown = typing.shown.get();
+        frames.idle(2, &mut show);
+        assert!(typing.shown.get() > shown, "the refused rename stays open");
+        conflict.set(false);
+        typing.press(None, false);
+        frames.idle(3, &mut show);
+        assert_eq!(commits(), ["taken"], "the retained name commits without retyping");
+        let starts = log.events.borrow().iter().filter(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. }))).count();
+        assert_eq!(starts, 1, "a refused host commit discards the paired start");
+    }
+}
+
+/// A validator may reject a name that is already displayed by a row, but Enter on its unchanged draft
+/// ends the rename without an edit.
+#[trial]
+fn unchanged_rename_ends_even_when_its_name_conflicts() {
+    for host in [false, true] {
+        let (log, typing, conflict, words) = (Log::new(), Typing::new(), Cell::new(true), Words::flat(&["a", "taken", "c"]));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = Probe::new(SelectMode::Single).id_salt("list").typing("taken", &typing).rename_conflict(&conflict);
+                log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        frames.idle(3, &mut show);
+        request_rename(&frames.ctx, log.id(), &1_usize);
+        frames.idle(3, &mut show);
+        if host {
+            commit_rename::<usize>(&frames.ctx, log.id());
+        } else {
+            typing.press(None, false);
+        }
+        frames.idle(3, &mut show);
+        assert!(log.events.borrow().iter().all(|event| !matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. }))));
+        let shown = typing.shown.get();
+        frames.idle(2, &mut show);
+        assert_eq!(typing.shown.get(), shown, "the unchanged rename ends");
+    }
 }
 
 /// Guards `request_rename` keeping a pending `commit_rename`: a host that commits the open rename and starts another

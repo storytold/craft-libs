@@ -2,6 +2,8 @@
 //! tangents, then reparameterise with Newton steps, then split near the worst point" approach from
 //! Graphics Gems, written from the published description).
 
+use std::borrow::Cow;
+
 use kurbo::{CubicBez, Line, ParamCurve, ParamCurveDeriv, ParamCurveNearest, Point, Vec2};
 
 /// Maximum Newton reparameterisation rounds per fit.
@@ -146,14 +148,22 @@ struct Piece {
     t1: Vec2,
 }
 
-fn dedup(pts: &[Point]) -> Vec<Point> {
+fn dedup(pts: &[Point]) -> Cow<'_, [Point]> {
+    // Up to the first rejected point every adjacent point was also the last retained point.
+    let Some(before_duplicate) = pts.windows(2).position(|w| {
+        let d = w[0].distance(w[1]);
+        d <= 1e-12 || d.is_nan()
+    }) else {
+        return Cow::Borrowed(pts);
+    };
     let mut v: Vec<Point> = Vec::with_capacity(pts.len());
-    for &p in pts {
+    v.extend_from_slice(&pts[..=before_duplicate]);
+    for &p in &pts[before_duplicate + 1..] {
         if v.last().is_none_or(|q: &Point| q.distance(p) > 1e-12) {
             v.push(p);
         }
     }
-    v
+    Cow::Owned(v)
 }
 
 /// Fits `all[start..=end]`, splitting a piece in two until each piece is within `tol`. A piece of
@@ -421,6 +431,20 @@ pub(crate) fn sample(c: &CubicBez, n: usize, out: &mut Vec<Point>, include_start
 mod tests {
     use super::*;
     use craft_geom::{Anchor, PathData, SubPath};
+
+    #[test]
+    fn dedup_borrows_distinct_points_and_compares_to_the_last_retained_sample() {
+        let distinct = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 0.0)];
+        let deduped = dedup(&distinct);
+        assert!(matches!(&deduped, Cow::Borrowed(_)));
+        assert_eq!(deduped.as_ref(), &distinct);
+
+        let close = [0.0, 0.5e-12, 1.2e-12, 1.6e-12, 2.4e-12].map(|x| Point::new(x, 0.0));
+        assert_eq!(dedup(&close).as_ref(), &[close[0], close[2], close[4]]);
+
+        let nonfinite = [Point::ZERO, Point::new(f64::NAN, 0.0), distinct[2]];
+        assert_eq!(dedup(&nonfinite).as_ref(), &[nonfinite[0], nonfinite[2]]);
+    }
 
     #[test]
     fn fits_a_cubic_exactly() {

@@ -167,6 +167,7 @@ craft_ui::words! {
         anti_alias_art: "saveForWeb.antiAliasArt" = "Art Optimized";
         anti_alias_type: "saveForWeb.antiAliasType" = "Type Optimized";
         clip_to_artboard: "saveForWeb.clipToArtboard" = "Clip to Artboard";
+        include_artboard_fill: "saveForWeb.includeArtboardFill" = "Include Artboard Fill";
         artboard: "saveForWeb.artboard" = "Artboard";
         output: "saveForWeb.output" = "Output";
         output_images: "saveForWeb.outputImages" = "Images";

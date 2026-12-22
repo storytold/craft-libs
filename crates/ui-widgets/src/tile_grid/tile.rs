@@ -1010,15 +1010,14 @@ impl<'a> Tile<'a> {
                 BadgeSlot::StartBottom => (true, false),
                 _ => (false, false),
             };
-            let members: Vec<usize> = (0..self.pills.len()).filter(|&at| self.pills[at].slot == slot).collect();
-            let dimensions: Vec<Vec2> = members.iter().map(|&at| pill_sizes[at]).collect();
+            let members = self.pills.iter().enumerate().filter(|(_, pill)| pill.slot == slot).map(|(at, _)| (at, pill_sizes[at]));
             let plate = match (is_start, top, self.action_place) {
                 (_, false, TileActionPlace::Band) | (false, _, TileActionPlace::Corner) => action_plate,
                 (true, _, _) => check.map(|(_, plate)| plate),
                 _ => None,
             };
-            let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top), self.badge_look);
-            for (at, rect) in members.into_iter().zip(rects) {
+            let rects = badge_rects(Flow::new(corners, rtl), members, sizes, plate, (is_start, top), self.badge_look);
+            for (at, rect) in rects {
                 // A badge that would touch one of an earlier corner on a small picture is left out.
                 let clear = !pills.iter().any(|placed| placed.is_positive() && placed.intersects(rect));
                 pills[at] = if clear { rect } else { Rect::NOTHING };
@@ -1041,35 +1040,40 @@ impl<'a> Tile<'a> {
     }
 }
 
-/// The rects of the badges of one corner, inward from it, `tight` apart: stacked toward the middle of the picture
+/// The indexed rects of the badges of one corner, inward from it, `tight` apart: stacked toward the middle of the picture
 /// (`BadgeLook::Pill`) or side by side along its edge (`BadgeLook::Plate`). One that would touch the plate of the check
 /// box or the corner button moves past it, away from the corner; one that would then leave the picture is left out
 /// (`Rect::NOTHING`), so no badge covers the tile's edge or its caption.
-fn badge_rects(flow: Flow, dimensions: &[Vec2], sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool), look: BadgeLook) -> Vec<Rect> {
+fn badge_rects(
+    flow: Flow,
+    members: impl Iterator<Item = (usize, Vec2)>,
+    sizes: &Sizes,
+    plate: Option<Rect>,
+    corner: (bool, bool),
+    look: BadgeLook,
+) -> impl Iterator<Item = (usize, Rect)> {
     let (is_start, top) = corner;
     let area = flow.rect();
+    let max_width = area.shrink(sizes.inset).width().max(0.0);
     let along = look == BadgeLook::Plate;
     let mut edge = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset };
     let mut lead = sizes.inset;
-    dimensions
-        .iter()
-        .map(|&Vec2 { x: width, y: height }| {
-            let width = width.min(area.shrink(sizes.inset).width().max(0.0));
-            let y = if top { edge } else { edge - height };
-            let across = if is_start { flow.span(lead, width) } else { flow.span((area.width() - lead - width).max(0.0), width) };
-            let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
-            if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
-                let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
-                rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
-            }
-            if along {
-                lead += width + sizes.tight;
-            } else {
-                edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
-            }
-            if area.contains_rect(rect) { rect } else { Rect::NOTHING }
-        })
-        .collect()
+    members.map(move |(at, Vec2 { x: width, y: height })| {
+        let width = width.min(max_width);
+        let y = if top { edge } else { edge - height };
+        let across = if is_start { flow.span(lead, width) } else { flow.span((area.width() - lead - width).max(0.0), width) };
+        let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
+        if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
+            let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
+            rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
+        }
+        if along {
+            lead += width + sizes.tight;
+        } else {
+            edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
+        }
+        (at, if area.contains_rect(rect) { rect } else { Rect::NOTHING })
+    })
 }
 
 /// Returns `zoom` sanitized if it is finite and positive, or `1.0` if non-finite or `<= 0.0`.

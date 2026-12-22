@@ -683,6 +683,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let entries = self.entries;
         let owner_key = cx.resolved.automation_key.map(str::to_owned);
         let labels: Vec<Label> = entries.iter().map(|entry| cx.env.resolve(entry.label())).collect();
+        let shortcuts = super::rows::shortcuts(entries, |text| cx.env.resolve(text));
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
@@ -725,7 +726,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 });
             }
-            let rows = EntryRows::new(entries, &labels, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
+            let rows =
+                EntryRows::new(entries, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()

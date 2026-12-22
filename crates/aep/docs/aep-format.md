@@ -154,7 +154,7 @@ write on their own.
 
 The importer reads none of the chunks that change (it reads the solid colour from `opti`, not
 `CLRS`), so the copies import to the same project and report as the 2026 save
-([aep-import.md](aep-import.md), "What is reported"; test
+([EffectCraft's AEP import guide](https://github.com/storytold/effectcraft/blob/main/docs/aep-import.md#what-is-reported); test
 `copies_saved_as_25x_and_24x_import_like_the_2026_file`).
 
 ## 2. Typed view (`Project`, `Item`, `Comp`, `Layer`, `PropGroup`, `Property`, `KeyList`)

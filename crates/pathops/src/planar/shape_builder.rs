@@ -546,19 +546,16 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
     // A folded piece can pass the same stop on many segments. Its distance to the whole piece
     // stays the same throughout this walk, so measure each reached stop only once.
     let mut nearest_distances = vec![None; by_x.len()];
-    // The parameters of the stops within `tol` of segment `j` whose nearest point on the whole
-    // piece lies on it (a ring's segments repeat past either end, `len` apart).
-    let mut on = |j: isize| -> Vec<f64> {
+    // The nearest stop in the search direction within `tol` of segment `j` whose nearest
+    // point on the whole piece lies on it (a ring's segments repeat past either end, `len` apart).
+    let mut on = |j: isize, bound: f64, before: bool| -> Option<f64> {
         use kurbo::ParamCurveNearest;
         let seg = piece.segment(j.rem_euclid(n as isize) as usize);
         let b = kurbo::Shape::bounding_box(&seg).inflate(tol, tol);
         let first = by_x.partition_point(|s| s.x < b.x0);
         let near = by_x.get(first..).unwrap_or_default();
-        near.iter()
-            .enumerate()
-            .take_while(|(_, s)| s.x <= b.x1)
-            .filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1)
-            .filter_map(|(offset, s)| {
+        let positions =
+            near.iter().enumerate().take_while(|(_, s)| s.x <= b.x1).filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1).filter_map(|(offset, s)| {
                 let m = seg.nearest(*s, 1e-9);
                 let d = m.distance_sq.sqrt();
                 (d <= tol
@@ -566,21 +563,21 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
                         .get_or_insert_with(|| nearest_u(piece, *s).map(|(_, distance)| distance))
                         .is_some_and(|distance| d <= distance + 1e-9))
                 .then_some(j as f64 + m.t)
-            })
-            .collect()
+            });
+        if before { positions.filter(|&x| x <= bound).max_by(f64::total_cmp) } else { positions.filter(|&x| x > bound).min_by(f64::total_cmp) }
     };
     // From the segment under `at`, the walk goes back to the nearest stop at or before it and on
     // to the nearest stop after it; an open piece's ends bound it.
     let k0 = (u.floor().max(0.0) as isize).min(n as isize - 1);
     let (first, last) = if piece.closed { (k0 - n as isize, k0 + n as isize) } else { (0, n as isize - 1) };
-    let lo = (first..=k0).rev().find_map(|j| on(j).into_iter().filter(|&x| x <= u).max_by(f64::total_cmp));
+    let lo = (first..=k0).rev().find_map(|j| on(j, u, true));
     let lo = match lo {
         Some(lo) => lo,
         None if !piece.closed => 0.0,
         None => return None,
     };
     let after = u.max(lo + 1e-9);
-    let hi = (k0..=last).find_map(|j| on(j).into_iter().filter(|&x| x > after).min_by(f64::total_cmp));
+    let hi = (k0..=last).find_map(|j| on(j, after, false));
     let hi = match hi {
         Some(hi) => hi,
         None if !piece.closed => len,

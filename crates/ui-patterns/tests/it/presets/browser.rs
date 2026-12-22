@@ -1,10 +1,10 @@
 //! `PresetBrowser::drop_zone`: a preset dragged from the browser and released over the zone reports `DropAt`.
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
-use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
+use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, OpenChange, SelectMode};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{
-    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
+    DefaultOpen, PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
@@ -22,6 +22,33 @@ const BROWSER: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(200.0, 300.0) };
 const ZONE: Rect = Rect { min: Pos2::new(260.0, 20.0), max: Pos2::new(460.0, 280.0) };
 /// An area over the zone's lower part: a release there is not over the zone.
 const COVER: Rect = Rect { min: Pos2::new(260.0, 200.0), max: Pos2::new(460.0, 280.0) };
+
+/// An all-group disclosure has the same stored toggles as changing every group individually,
+/// including a first group that is not the first row, and leaves unrelated keys until pruning.
+#[trial]
+fn all_group_disclosure_respects_each_default() {
+    let rows = [PresetRow::item(1, "Loose", 0), PresetRow::group(10, "First", 0), PresetRow::item(2, "A", 1), PresetRow::group(20, "Second", 0)];
+    for default in [DefaultOpen::All, DefaultOpen::First, DefaultOpen::None] {
+        for open in [false, true] {
+            let mut all = PresetState::new();
+            all.toggled.extend([10, 99]);
+            let mut individual = all.clone();
+            all.apply_open(&rows, &OpenChange { key: 10, open, all: true }, default);
+            for at in [1, 3] {
+                individual.set_open(&rows, at, default, open);
+            }
+            assert_eq!(all, individual);
+            assert_eq!(all.is_open(&rows, 1, default), open);
+            assert_eq!(all.is_open(&rows, 3, default), open);
+            assert!(all.toggled.contains(&99));
+            all.retain_groups(&rows);
+            assert!(!all.toggled.contains(&99));
+        }
+    }
+    let mut empty = PresetState::new();
+    empty.retain_groups(&rows);
+    assert!(empty.toggled.is_empty());
+}
 
 /// The browser in the left column, a list of one group holding Alpha and Beta, with the zone to its right.
 fn rig() -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {

@@ -1453,6 +1453,10 @@ impl<'p> Pass<'p> {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
                 }
+                if option.alert_without_unit() {
+                    alert.unit = None;
+                    alert.unit_kind = None;
+                }
                 alert
             });
             self.alert(alert);

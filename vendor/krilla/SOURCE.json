@@ -182,7 +182,7 @@
     {
       "path": "src/graphics/mask.rs",
       "upstream_sha256": "d1dbc7d4d28388ee43c43294bfcbeec79136a65ac2816bdaf19eac4b88669661",
-      "sha256": "e8cbcd90dea39129a01ab136219b5d169906aecaa232333852f540e75233b29c"
+      "sha256": "1cab998ca45cae2651d832a81d8e3907fd62acfe2413d9521e82cacb3a0584fe"
     },
     {
       "path": "src/graphics/mod.rs",
@@ -222,7 +222,7 @@
     {
       "path": "src/graphics/xobject.rs",
       "upstream_sha256": "4f6db246a626d39367660e1b089bc83a828fe97ba6e69d5527bbede876ae4a66",
-      "sha256": "854386d221196f0361b07ef09b9cbbdc0749550a67b96a9711463f7988631ba2"
+      "sha256": "6daacf83c03d644121dbfbd700df8f3e3776e5aa2aaf6ea8991ade06cadf68b7"
     },
     {
       "path": "src/interactive/action.rs",

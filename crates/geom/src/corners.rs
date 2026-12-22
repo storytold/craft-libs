@@ -326,6 +326,14 @@ pub fn cut_corners(path: &PathData, radii: &[f64], kinds: &[CornerKind]) -> (Pat
                 (radius > EPS).then(|| c.cut(radius, kinds.get(index).copied().unwrap_or_default()))
             })
             .collect();
+        // No segment can need trimming if neither of its ends has a cut. Keep the original
+        // anchors and their source indices without rebuilding the subpath.
+        if cuts.iter().all(Option::is_none) {
+            subpaths.push(sp.clone());
+            sources.push((first..first + n).collect());
+            first += n;
+            continue;
+        }
         // Each segment from anchor j, trimmed to the part the cuts at its ends leave: its handles
         // (out of its first anchor, into its last), `None` when it is untouched.
         let trimmed: Vec<Option<(Point, Point)>> = (0..n)
@@ -445,6 +453,7 @@ mod tests {
             SubPath::polyline(&[Point::new(50.0, 0.0), Point::new(60.0, 0.0), Point::new(50.0, 10.0)], true),
         ]);
         let (cut, from) = cut_corners(&two, &[0.0, 0.0, 0.0, 1.0], &[]);
+        assert_eq!(cut.subpaths[0], two.subpaths[0]);
         assert_eq!(from, [vec![0, 1, 2], vec![3, 4, 5, 3]]);
         assert_eq!(cut.anchor_count(), 7);
     }

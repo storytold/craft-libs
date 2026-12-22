@@ -304,12 +304,14 @@ impl PdfSettings {
                 .with("version", c.label()),
             );
         }
-        if s.protected() && c == Compatibility::Pdf13 {
+        // Revision 2's key is five bytes, with a known-plaintext check value in the file: the password protects
+        // nothing against someone who has the file. It is still written, as other writers do; this says so.
+        if s.protected() && revision(c) == 2 {
             out.push(
                 warn(
                     "weakKey",
                     format!(
-                        "{} encrypts with a 40-bit key, which can be searched in minutes: choose PDF 1.6 or later for stronger protection",
+                        "{} encrypts with 40-bit RC4: anyone with the file can find its key in minutes and open it, or lift its permissions, without a password. Choose PDF 1.6 or later for stronger protection",
                         c.label()
                     ),
                 )
