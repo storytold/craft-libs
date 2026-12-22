@@ -575,13 +575,18 @@ pub(super) fn prepare(
     let mut flat = flatten_cut(list, &settings.cut, &mut cut)?;
     let mut trace = cut.trace;
     let asked = |t: &RegionTrace| if t.piece.leaf.is_smooth() { gradient_dpi } else { line_dpi };
-    // Difference and Exclusion can put ink on plates that no paint names.
+    let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
+    // Difference and Exclusion can put ink on plates that no paint in the region has ink of. A
+    // picture has the process plates and those of the spots its items name.
     for (region, from) in flat.complex.iter().zip(&mut trace.complex) {
-        if region.items.iter().filter_map(|&i| list.items.get(i)).any(inks_every_plate) {
-            from.piece.leaf.inks.extend(list.inks.iter().map(|(id, _)| id));
+        let rect = region.path.bounding_box();
+        let items = || region.items.iter().filter_map(|&i| list.items.get(i));
+        if items().any(|item| makes_ink(item, rect)) {
+            let inks = &mut from.piece.leaf.inks;
+            inks.extend(Process::ALL.map(InkId::process));
+            items().for_each(|item| shapes_of(item, list.page, true, &mut |shape, _, _| process::shape_inks(shape, inks)));
         }
     }
-    let filled = if settings.clip_regions { vec![false; flat.complex.len()] } else { unclip(list, notes, &mut flat, &mut trace, line_dpi) };
     let mut spots = Spots::new(&list.inks, cms, max_colorants(version), settings);
     let overprints = overprints(list, &spots, &flat, &trace);
     if settings.outline_text && flat.report.flattened > 0 {
@@ -630,12 +635,12 @@ pub(super) fn prepare(
     Ok(Prepared { flat, pictures, regions: PageRegions { regions, spots: spots.report, overprints } })
 }
 
-/// Whether something in `item` blends with a mode that makes ink where neither side has any.
-fn inks_every_plate(item: &Item) -> bool {
-    match item {
-        Item::Group(g) => matches!(g.blend, BlendMode::Difference | BlendMode::Exclusion) || g.children.iter().any(inks_every_plate),
-        _ => false,
-    }
+/// Whether something in `item` near `rect` blends with a mode that makes ink where neither side has
+/// any.
+fn makes_ink(item: &Item, rect: Rect) -> bool {
+    let Item::Group(g) = item else { return false };
+    (matches!(g.blend, BlendMode::Difference | BlendMode::Exclusion) && compose::bounds(item).is_some_and(|b| touches(b, rect)))
+        || g.children.iter().any(|c| makes_ink(c, rect))
 }
 
 /// The part of `rect` on the page, if it has an area.
