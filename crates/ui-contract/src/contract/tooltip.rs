@@ -20,11 +20,11 @@ use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
 use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 use crate::primitives::sensing::PartDecl;
-use crate::primitives::{TextRun, Wrap};
+use crate::primitives::{SurfaceSlot, TextRun, Wrap};
 use crate::runtime::access::scope::LabelPatch;
 use crate::runtime::access::{Access, Name};
 use crate::runtime::egui::memory as store;
-use crate::runtime::egui::{areas, pass, repaint};
+use crate::runtime::egui::{alloc, areas, pass, repaint};
 use crate::runtime::env::Env;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::motion;
@@ -477,7 +477,10 @@ fn show_tip(call: TipCall<'_>) {
     let layer = Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None };
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
-        Some(content) => content(ui),
+        Some(content) => {
+            let env = Env::of(ui);
+            TipStyle::resolve(ctx, &env).show_content(ui, &env, content);
+        }
         // A rich tip that shows with plain tooltips off fades out empty once its host has none: the plain text the
         // control takes back must not show in its layer.
         None if !env.tooltips => {}
@@ -513,7 +516,8 @@ fn menu_at(ctx: &egui::Context, at: egui::Pos2) -> Option<Rect> {
 ///
 /// The card's surface and metrics are its own, not the framework's `#[style(..)]` parts: [`TipStyle::paint`] and
 /// `TipText` both lay out and paint the card through `card_size` and `paint_card`, so the framework neither pads nor
-/// paints a surface for `TipText`, and the card paints once.
+/// paints a surface for `TipText`, and the card paints once. Content an app gives a tooltip is no component of ours:
+/// `show_content` runs it first and paints the card behind it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TipStyle {
@@ -526,6 +530,8 @@ pub struct TipStyle {
     metrics: Metrics,
     /// How far below the pointer a card drawn at the pointer stands, clear of the cursor.
     below: f32,
+    /// The room above and below content an app gives the tooltip: what a card of one line leaves around the line.
+    content_pad: f32,
 }
 
 impl TipStyle {
@@ -533,9 +539,38 @@ impl TipStyle {
     /// same style registry, so a theme's tooltip look applies to every card. It takes the `PaintUi`, not an `Env`: the
     /// registry is per context, and an `Env` carries none.
     pub fn of(ui: &super::PaintUi<'_>) -> std::sync::Arc<TipStyle> {
-        let ctx = ui.ui.ctx();
-        let cx = StyleCx::of_env(ctx, ui.env);
+        TipStyle::resolve(ui.ui.ctx(), ui.env)
+    }
+
+    fn resolve(ctx: &egui::Context, env: &Env) -> std::sync::Arc<TipStyle> {
+        let cx = StyleCx::of_env(ctx, env);
         crate::style::resolve_style(&cx, TipTextStyleKey, ctx, <TipText<'static> as Component>::style)
+    }
+
+    /// Shows the content an app gives a tooltip on the card, which takes its size from what the content took. Content
+    /// that shows nothing gets no card.
+    fn show_content(&self, ui: &mut Ui, env: &Env, content: TipFn<'_>) {
+        let state = crate::style::StateSet::default();
+        let pad = self.card.padding;
+        let (before, after) = (Vec2::new(pad.start, self.content_pad), Vec2::new(pad.end, self.content_pad));
+        let room = ui.available_rect_before_wrap();
+        let start = room.min + before;
+        let inner = Rect::from_min_max(start, (room.max - after).max(start));
+        // The card's size is known only once the content ran, and it paints under the content.
+        let slot = SurfaceSlot::reserve(ui, true);
+        let on_card = env.derive_local(|scoped| {
+            scoped.ink = super::steps::surface_ink(Some(&self.surface), &state, scoped.ink);
+            scoped.surface = SurfaceKind::under(self.surface.kind_in(&state), scoped.surface);
+        });
+        let mut child = alloc::child(ui, egui::UiBuilder::new().max_rect(inner));
+        Env::run_in(&mut child, on_card, content);
+        let took = child.min_rect();
+        if !took.is_positive() {
+            return;
+        }
+        let card = Rect::from_min_max(took.min - before, took.max + after);
+        slot.paint_look(&env.tokens, &self.surface, &state, card, env.direction);
+        alloc::advance_past(ui, card);
     }
 
     /// Paints `text` on a tooltip card below the pointer at `at`: a tip that follows a gesture (a drag's offset or
@@ -620,11 +655,14 @@ impl Component for TipText<'_> {
 
     fn style(cx: &StyleCx<'_>, _: TipTextStyleKey) -> TipStyle {
         let fill = StyleColor(cx.surface(SurfaceKind::Popup).fill);
+        // The height without the growth for a tall face: the line grows by as much, so the room around it stays.
+        let height = crate::style::control_metrics(cx.tokens, cx.size, 0.0).height;
         TipStyle {
             surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Popup),
             card: cx.control().metrics(),
             metrics: Metrics::new(),
             below: cx.tokens.size.hit.target,
+            content_pad: ((height - cx.tokens.typography.label.line_height) / 2.0).max(0.0),
         }
     }
 

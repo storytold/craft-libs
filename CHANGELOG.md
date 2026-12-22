@@ -24,6 +24,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui-contract: a tooltip with its own content stands on the tooltip card
+
+- Content given with `show_with_tip`, `show_at_with_tip`, `child_with_tip` or `ItemCx::tip` shows on the card a plain
+  tooltip has: its fill, border, shadow and padding, sized by the content. Before, it had no background, so what was
+  behind it showed through the text (#10639). An app that painted a surface of its own in the closure drops it.
+  Content that shows nothing paints no card.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
