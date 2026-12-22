@@ -93,6 +93,28 @@ fn artboard_and_group_filters_keep_each_group_open_or_closed() {
     assert_eq!(rig.rows(), ["Oak"], "Name lists a match inside a closed group");
 }
 
+/// storytold/photocraft#10882: Selected, picked in the type select, lists the selected layers alone, without the
+/// artboard and group that hold them, also inside a closed group; with nothing selected it lists none.
+#[trial]
+fn the_selected_filter_lists_the_selection_without_its_holders() {
+    let mut rig = rig(|_| {});
+    let select = rig.fixture.by_label("Kind filter type").expect("the type select is shown");
+    rig.fixture.click(&select);
+    rig.fixture.idle(3);
+    let entry = rig.fixture.by_label("Selected").expect("Selected is offered");
+    rig.fixture.click(&entry);
+    rig.fixture.idle(3);
+    assert_eq!(rig.filter.borrow().by, FilterBy::Selected);
+    assert_eq!(rig.rows(), ["Oak"], "the selected Oak, not the Cover artboard or the Trees group holding it");
+    let trees = rig.id("Trees");
+    rig.tree.borrow_mut().layer_mut(trees).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(rig.rows(), ["Oak"], "a selected layer in a closed group is listed");
+    rig.tree.borrow_mut().selection = LayerSelection::default();
+    rig.fixture.idle(3);
+    assert!(rig.rows().is_empty(), "nothing selected: no rows, {:?}", rig.rows());
+}
+
 /// Empty, Not Empty and Missing list what the app's `listed` says.
 #[trial]
 fn the_app_decides_what_only_it_knows() {
@@ -111,6 +133,43 @@ fn the_app_decides_what_only_it_knows() {
         filter.smart = vec![SmartKind::Missing];
     });
     assert_eq!(rig.rows(), ["Linked Logo"]);
+}
+
+/// The Smart Object filter's out-of-date button toggles Out of Date, which the automation interface names `outOfDate`,
+/// and the app's `listed` decides which layers it lists.
+#[trial]
+fn the_out_of_date_button_toggles_a_kind_only_the_app_lists() {
+    let mut rig = rig(|filter| filter.by = FilterBy::SmartObject);
+    let button = rig.fixture.by_label("Filter for linked smart objects that are out of date").expect("the out-of-date button is shown");
+    rig.fixture.click(&button);
+    rig.fixture.settle();
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::OutOfDate]);
+    let saved = serde_json::to_value(&*rig.filter.borrow()).expect("the filter serializes");
+    assert_eq!(saved["smart"], serde_json::json!(["outOfDate"]));
+    assert!(!rig.rows().contains(&"Linked Logo"), "the generic rule lists no out-of-date layer");
+}
+
+/// The Smart Object filter's library button lists nothing among local links, embedded smart objects and other layers,
+/// alone or beside other buttons, while the filter stays on (#18181 in storytold/photocraft).
+#[trial]
+fn the_library_button_lists_no_local_or_embedded_smart_object() {
+    let mut layers = matching_layers();
+    let mut embedded = LayerInfo::new("Embedded Logo", LayerKind::SmartObject);
+    embedded.smart = Some(SmartSource::Embedded);
+    layers.push(embedded);
+    let smart = |kinds: Vec<SmartKind>| {
+        let mut filter = LayerFilter::default();
+        (filter.by, filter.smart) = (FilterBy::SmartObject, kinds);
+        filter
+    };
+    let library = smart(vec![SmartKind::Library]);
+    assert!(library.active(), "the library button turns the filter on");
+    assert!(listed(&library, &layers).is_empty(), "no layer here is linked in a library");
+    for other in [SmartKind::Linked, SmartKind::Embedded] {
+        let alone = listed(&smart(vec![other]), &layers);
+        assert!(!alone.is_empty(), "{other:?} alone lists its smart object");
+        assert_eq!(listed(&smart(vec![SmartKind::Library, other]), &layers), alone, "the library button adds nothing to {other:?}");
+    }
 }
 
 /// The layers of the matching table, top first: a type layer, a group, two pixel layers (the lower one hidden and with
@@ -216,6 +275,11 @@ fn each_filter_type_lists_its_matches() {
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::LinkedFiles])), vec!["Placed Logo"], "Objects: Linked Files"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Effects])), vec!["Curve"], "Objects: Effects"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Groups])), vec!["Sheets", "Normal group"], "Objects: Groups"),
+        (
+            by(&|f| (f.by, f.smart) = (FilterBy::SmartObject, vec![SmartKind::OutOfDate])),
+            vec![],
+            "Smart Out of Date: only the app knows, so a linked smart object is not listed",
+        ),
     ];
     for (filter, want, case) in cases {
         if filter.attribute == LayerAttribute::NotVisible && filter.by == FilterBy::Attribute {
@@ -280,7 +344,7 @@ fn the_type_select_lists_only_the_offered_types() {
     fixture.room(ONE_PANEL);
     fixture.settle();
     assert_eq!(filter.borrow().by, FilterBy::Kind, "the stored type falls back to the first offered");
-    let select = fixture.by_label("Filter type").expect("the type select is shown");
+    let select = fixture.by_label("Kind filter type").expect("the type select is shown");
     fixture.click(&select);
     fixture.idle(3);
     assert!(fixture.by_label("Name").is_some(), "Name is offered");
@@ -633,4 +697,84 @@ fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
     assert_eq!(greyed_rows, enabled_rows, "the greyed bar keeps its place");
     assert_eq!(enabled_filter.name, "zz", "the enabled bar takes the typing");
     assert_eq!(greyed_filter, LayerFilter::default(), "the greyed bar takes no edit, not even Find Layers' switch to Name");
+}
+
+#[trial]
+fn disabling_a_mixed_filter_does_not_add_layers_controls() {
+    use craft_behavior::Mixed;
+
+    let enabled = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&enabled);
+    let tree = Tracked::new(FakeLayers::boards());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut filter = Mixed::Mixed;
+        let _ = LayersPanel::new(&tree).filter(Bind::bound_mixed(&mut filter)).filter_enabled(shown.get()).show(ui);
+        assert_eq!(filter, Mixed::Mixed);
+    });
+    fixture.room(ONE_PANEL).settle();
+    assert!(fixture.by_label("Search layers").is_none(), "a mixed filter has no concrete controls");
+    let top = fixture.by_label("Cover").expect("a visible layer").rect.top();
+
+    enabled.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Search layers").is_none(), "disabling does not add controls for a mixed filter");
+    assert_eq!(fixture.by_label("Cover").expect("the same layer is visible").rect.top(), top);
+}
+
+const LIBRARY: &str = "Filter for smart objects linked in library";
+
+/// storytold/photocraft#18181: the Smart Object row's first toggle lists smart objects linked to a library. Over a
+/// local link, an embedded smart object and pixel layers, none linked to a library, the toggle alone filters the panel
+/// to nothing with its empty-filter text, next to the other toggles it adds nothing to what they list, and an app's
+/// stored `smart: ["library"]` reads as the same toggle.
+#[trial]
+fn the_library_button_lists_nothing_without_library_links() {
+    let (mut rig, _, _) = message_rig(Some(NO_MATCHES), ONE_PANEL);
+    let loose = rig.id("Loose");
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.missing.clear();
+        let info = &mut tree.layer_mut(loose).info;
+        info.kind = LayerKind::SmartObject;
+        info.smart = Some(SmartSource::Embedded);
+    }
+    rig.filter_by(|filter| {
+        filter.by = FilterBy::SmartObject;
+        filter.smart.clear();
+    });
+    assert_eq!(rig.rows(), BOARDS, "no toggle on: every row");
+
+    let library = rig.fixture.by_label(LIBRARY).expect("the Smart Object row shows the library toggle");
+    let linked = rig.fixture.by_label("Filter for smart objects linked locally").expect("the linked toggle");
+    assert!(library.rect.center().x < linked.rect.center().x, "the library toggle comes before linked locally");
+    rig.fixture.click(&library).idle(3);
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::Library], "a click turns the toggle on");
+    assert!(rig.filter.borrow().active(), "the toggle alone filters the panel");
+    assert!(rig.rows().is_empty(), "no layer is linked to a library: {:?}", rig.rows());
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some(), "the panel shows its empty-filter text");
+    let library = rig.fixture.by_label(LIBRARY).expect("the library toggle stays");
+    rig.fixture.click(&library).idle(3);
+    assert!(rig.filter.borrow().smart.is_empty(), "a second click turns it off");
+    assert_eq!(rig.rows(), BOARDS, "off again: every row");
+
+    let unions: [(&[SmartKind], &[&str]); 3] = [
+        (&[SmartKind::Linked], &["Linked Logo"]),
+        (&[SmartKind::Embedded], &["Loose"]),
+        (&[SmartKind::Linked, SmartKind::Embedded], &["Linked Logo", "Loose"]),
+    ];
+    for (others, want) in unions {
+        rig.filter_by(|filter| {
+            filter.smart.clear();
+            filter.smart.extend_from_slice(others);
+        });
+        assert_eq!(rig.rows(), want, "{others:?} alone");
+        rig.filter_by(|filter| filter.smart.insert(0, SmartKind::Library));
+        assert_eq!(rig.rows(), want, "the library toggle adds nothing to {others:?}");
+    }
+
+    let stored: LayerFilter = serde_json::from_str(r#"{"by":"smartObject","smart":["library"]}"#).expect("an app's stored filter reads");
+    assert_eq!(stored.smart, [SmartKind::Library]);
+    rig.filter_by(|filter| *filter = stored);
+    assert!(rig.rows().is_empty(), "the stored library toggle lists nothing either");
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some());
 }
