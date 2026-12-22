@@ -400,7 +400,7 @@ fn rich_roundtrip() {
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
 }
 
-/// filmcraft#6729: the sound of a slowed or reversed clip carries its own Time Remap, as Premiere retimes sound only through that.
+/// filmcraft#6729: the sound of a slowed or reversed clip carries its own Time Remap, so it is retimed like the picture.
 #[trial]
 fn the_sound_of_a_retimed_clip_keeps_its_speed_and_direction() {
     let r = FrameRate::FPS_29_97;

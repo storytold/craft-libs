@@ -1518,7 +1518,7 @@ impl Exp<'_, '_> {
                 self.report.warn_limited(self.report_limit, "Channel Volume is not supported by FCP7 XML and was not exported");
             }
         }
-        // Premiere retimes the sound of a clip only through the audio clip's own Time Remap, so the linked
+        // Other applications retime a clip's sound only through the audio clip's own Time Remap, so the linked
         // audio of a slowed, sped-up or reversed picture carries one too (filmcraft#6729). A freeze frame has no sound.
         let hold = kind == TrackKind::Video && c.frame_hold.is_some();
         if c.speed != 1.0 || c.reverse || hold {
