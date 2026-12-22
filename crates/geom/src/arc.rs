@@ -94,15 +94,21 @@ impl ArcPath {
     /// shortest part of the path that holds them all. None for a path with no length, or a closed
     /// path whose every point is topmost.
     pub fn topmost(&self, xf: Affine) -> Option<f64> {
-        let drawn: Vec<(PathSeg, PathSeg, f64, f64)> = self.segs.iter().map(|&(s, c, l)| (s, xf * s, c, l)).collect();
+        let drawn: Vec<_> = self
+            .segs
+            .iter()
+            .map(|&(s, _, _)| {
+                let d = xf * s;
+                (d, d.bounding_box())
+            })
+            .collect();
         // The candidates for the least y in each segment: its ends and where it turns.
-        let turns = |d: &PathSeg| [0.0, 1.0].into_iter().chain(d.extrema()).collect::<Vec<f64>>();
+        let turns = |d: &PathSeg| [0.0, 1.0].into_iter().chain(d.extrema());
         let mut bounds: Option<kurbo::Rect> = None;
         let mut top = f64::INFINITY;
-        for (_, d, _, _) in &drawn {
-            let b = d.bounding_box();
-            bounds = Some(bounds.map_or(b, |a| a.union(b)));
-            top = turns(d).into_iter().map(|t| d.eval(t).y).fold(top, f64::min);
+        for (d, b) in &drawn {
+            bounds = Some(bounds.map_or(*b, |a| a.union(*b)));
+            top = turns(d).map(|t| d.eval(t).y).fold(top, f64::min);
         }
         let b = bounds?;
         if !(top.is_finite() && b.width().is_finite() && b.height().is_finite()) {
@@ -115,8 +121,7 @@ impl ArcPath {
         let near = 1e-9 * self.len;
         // The topmost points as stretches of distance along the path, in order.
         let mut runs: Vec<(f64, f64)> = vec![];
-        for (s, d, c, l) in &drawn {
-            let db = d.bounding_box();
+        for ((s, c, l), (d, db)) in self.segs.iter().zip(&drawn) {
             if db.y1 - db.y0 <= tol && db.y0 <= top + tol {
                 runs.push((*c, c + l));
                 continue;
