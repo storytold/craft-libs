@@ -267,6 +267,8 @@ impl Outcome for PreviewOutput {
 ///   point under it stays. On an axis where the picture fits the well the wheel does not scroll the pane, so the
 ///   scroll region around it takes it; zoom is always the pane's.
 /// - A click reports the picture point under it in `PreviewOutput::clicked`, centring or not.
+/// - With `tool_clicks(true)` the caller's tool takes the clicks: each one reports its point, a double click does not
+///   return to fit, and Space on the focused pane reports the point at the well's centre.
 /// - While the [`PreviewView`] is `fit` the zoom is the one that shows the whole picture in the well, recomputed when
 ///   the well changes. A pan or zoom leaves fit and a double click returns to it.
 /// - The pane keeps no view: it shows the one given and reports the next in `PreviewOutput::view`. `PreviewZoom`
@@ -288,6 +290,11 @@ pub struct PreviewPane<'a> {
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
+    /// Whether a tool of the caller takes the pane's clicks: every click reports its point in `clicked`, the second
+    /// of a double click too, a double click does not return to fit, and Space on the focused pane (or an AccessKit
+    /// click) reports the picture point at the well's centre, where the arrow keys bring any point of the picture.
+    #[prop]
+    tool_clicks: bool,
     /// Snaps only the painted picture origin to the device-pixel grid; the stored, bounded view stays unchanged.
     #[prop]
     pixel_aligned_origin: bool,
@@ -362,6 +369,7 @@ impl PreviewPane<'_> {
             view: view.clone(),
             fit_below_min_zoom: false,
             click_centres: true,
+            tool_clicks: false,
             pixel_aligned_origin: false,
             opaque: false,
             aspect: None,
@@ -514,6 +522,12 @@ impl Component for PreviewPane<'_> {
     type Style = PreviewPaneStyle;
     type Output = PreviewOutput;
 
+    /// A pane whose clicks a tool takes keeps Space as the tool's click at the well's centre; Enter stays the
+    /// dialog's.
+    fn keys(&self) -> KeyUse {
+        if self.tool_clicks { Self::KEYS.with_activate(ActivateKeys::Space) } else { Self::KEYS }
+    }
+
     fn style(cx: &StyleCx<'_>, key: PreviewPaneStyleKey) -> PreviewPaneStyle {
         PreviewPaneStyle {
             metrics: if key.fixed || key.sized {
@@ -603,11 +617,11 @@ impl Component for PreviewPane<'_> {
             PressPhase::Down { start, .. } if self.fixed && start.button == PointerButton::Primary => {
                 self.pressed = Self::picture_point(start.origin, well, painted, texture.size);
             }
-            PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed => {
+            PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed && !self.tool_clicks => {
                 refit = true;
                 self.double_clicked = true;
             }
-            PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
+            PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 || self.tool_clicks => {
                 self.single_clicked = start.button == PointerButton::Primary;
                 self.clicked = Self::picture_point(pos, well, painted, texture.size);
                 if self.click_centres {
@@ -615,6 +629,10 @@ impl Component for PreviewPane<'_> {
                 }
             }
             _ => {}
+        }
+        // The keyboard's click for the caller's tool: the point at the well's centre, which is always on the picture.
+        if self.tool_clicks && cx.activation().is_some_and(|activation| activation.by_key) {
+            self.clicked = Self::picture_point(well.center(), well, painted, texture.size);
         }
         let well_size = well.size();
         let pan = |mv: NavMove| match mv {

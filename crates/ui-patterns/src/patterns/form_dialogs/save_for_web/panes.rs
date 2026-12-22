@@ -4,8 +4,8 @@ use super::{
     Animation, Live, SaveForWebOptions, SaveForWebWords, WEB_SPEEDS, WebFormat, WebPictures, WebSlice, WebVariant, WebView, ZOOM_RANGE,
     download_seconds, four_up_variants,
 };
-use crate::buttons::Button;
-use crate::choice::Segmented;
+use crate::buttons::{Button, ToggleButton};
+use crate::choice::{Segmented, Swatch};
 use crate::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
@@ -14,7 +14,8 @@ use crate::pickers::Select;
 use crate::primitives::{ContentPainterCx, StrokeWidth, TextRun};
 use crate::runtime::env::{Env, Label, Units};
 use crate::style::TypeRole;
-use craft_behavior::{CanvasTransform, PixelSize};
+use craft_behavior::{CanvasTransform, IconId, PixelSize};
+use craft_theme::{Rgba, Srgba};
 use egui::{Pos2, Rect, Ui, Vec2};
 
 // Keep optional pane actions outside the public SaveForWebWords fields.
@@ -24,6 +25,80 @@ craft_ui::words! {
         /// `{pane}` is the name of the alternative preview to adopt.
         use_variant: template "saveForWeb.useVariant" = "Use {pane} settings";
     }
+}
+
+craft_ui::words! {
+    /// The tool strip at the dialog's left edge.
+    struct ToolWords {
+        hand: "saveForWeb.handTool" = "Hand Tool";
+        slice_select: "saveForWeb.sliceSelectTool" = "Slice Select Tool";
+        zoom: "saveForWeb.zoomTool" = "Zoom Tool";
+        eyedropper: "saveForWeb.eyedropperTool" = "Eyedropper Tool";
+        eyedropper_color: "saveForWeb.eyedropperColor" = "Eyedropper Color";
+        toggle_slices: "saveForWeb.toggleSlices" = "Toggle Slices Visibility";
+    }
+}
+
+/// The tool a click or drag in a pane uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum WebTool {
+    /// A drag pans every pane; a click selects a slice, as without a strip.
+    #[default]
+    Hand,
+    /// A click selects a slice and Shift adds or removes it; a drag pans.
+    SliceSelect,
+    /// A click zooms in one step about the point clicked, Alt with it zooms out.
+    Zoom,
+    /// A click asks the host for the colour of the pixel clicked.
+    Eyedropper,
+}
+
+/// Opaque alpha of the eyedropper colour.
+const OPAQUE: u8 = 255;
+
+/// The tool strip: Hand, Slice Select, Zoom and Eyedropper (one of them active), the eyedropper colour, and Toggle
+/// Slices Visibility, which is disabled while the document has no slices.
+pub(super) fn tool_strip(ui: &mut Ui, live: &mut Live, has_slices: bool) {
+    let words = Env::of(ui).words::<ToolWords>();
+    let tools = [
+        (WebTool::Hand, &words.hand, "hand"),
+        (WebTool::SliceSelect, &words.slice_select, "slice_select"),
+        (WebTool::Zoom, &words.zoom, "zoom_in"),
+        (WebTool::Eyedropper, &words.eyedropper, "eyedropper"),
+    ];
+    Stack::new().gap(Gap::Tight).id_salt("tools").show(ui, |ui, _| {
+        for (tool, label, icon) in tools {
+            let button = ToggleButton::new(label.clone(), Bind::given(live.tool == tool)).icon(IconId::new(icon)).icon_only().id_salt(icon).show(ui);
+            // A click on the active tool keeps it: one tool is always active.
+            if button.value().copied() == Some(true) {
+                live.tool = tool;
+            }
+        }
+        let [r, g, b] = live.eyedropper;
+        let _ = Swatch::new(words.eyedropper_color.clone(), Srgba::from(Rgba([r, g, b, OPAQUE]))).id_salt("eyedropper-color").show(ui);
+        let shown = ToggleButton::new(words.toggle_slices.clone(), Bind::given(has_slices && !live.slices_hidden))
+            .icon(IconId::new("eye_off"))
+            .on_icon(IconId::new("eye"))
+            .icon_only()
+            .enabled(has_slices)
+            .id_salt("slices")
+            .show(ui);
+        if let Some(on) = shown.value().copied() {
+            live.slices_hidden = !on;
+        }
+    });
+}
+
+/// `view` one zoom step in, or out with `out`, with the point `point` of a picture of `picture` points kept where it is
+/// on screen. `offset` is how far the picture's centre lies from the well's centre, so the point lies at
+/// `offset + (point - picture / 2) * scale` from the well's centre before and after.
+fn zoomed_about(view: &PreviewView, point: Pos2, picture: Vec2, out: bool) -> PreviewView {
+    let stepped = if out { view.zoomed_out() } else { view.zoomed_in() };
+    let lever = point.to_vec2() - picture / 2.0;
+    let held = view.transform.offset + lever * view.transform.scale;
+    let scale = stepped.transform.scale;
+    PreviewView { transform: CanvasTransform::new(scale, held - lever * scale), ..stepped }
 }
 
 /// Whether the zoom row has Preview in Browser.
@@ -85,6 +160,8 @@ struct Reported {
     variant: Option<VariantChoice>,
     refit: bool,
     slice: Option<SliceClick>,
+    /// The pane and picture point an Eyedropper click landed on.
+    sample: Option<(WebPane, Pos2)>,
 }
 
 pub(super) struct VariantChoice {
@@ -92,9 +169,17 @@ pub(super) struct VariantChoice {
     pub wait_for_refit: bool,
 }
 
-/// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice` and a press of Preview in
-/// Browser sets `browser`. A plain click on a ready 4-Up alternative or its Use settings button returns its variant index.
-pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) -> Option<VariantChoice> {
+/// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice`, an Eyedropper click to
+/// `sample` and a press of Preview in Browser sets `browser`. A plain click on a ready 4-Up alternative or its Use
+/// settings button returns its variant index.
+pub(super) fn show(
+    ui: &mut Ui,
+    panes: &Panes<'_>,
+    live: &mut Live,
+    slice: &mut Option<SliceClick>,
+    sample: &mut Option<(WebPane, Pos2)>,
+    browser: &mut bool,
+) -> Option<VariantChoice> {
     let words = panes.words;
     let tabs = [
         Entry::new(WebView::Original, words.original.clone()),
@@ -107,7 +192,7 @@ pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut 
     }
     play_row(ui, panes, live);
     zoom_row(ui, panes, live, browser);
-    pane_grid(ui, panes, live, slice)
+    pane_grid(ui, panes, live, slice, sample)
 }
 
 /// Play or Pause and the frame readout, for an animation of two frames or more.
@@ -166,7 +251,13 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
 /// The rows share the height the dialog has below the zoom row, and scroll when they do not fit it.
-fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) -> Option<VariantChoice> {
+fn pane_grid(
+    ui: &mut Ui,
+    panes: &Panes<'_>,
+    live: &mut Live,
+    slice: &mut Option<SliceClick>,
+    sample: &mut Option<(WebPane, Pos2)>,
+) -> Option<VariantChoice> {
     let list = live.view.panes();
     let mut reported = Reported::default();
     Stack::new().fill().gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
@@ -186,6 +277,9 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     }
     if reported.slice.is_some() {
         *slice = reported.slice;
+    }
+    if reported.sample.is_some() {
+        *sample = reported.sample;
     }
     // In a measuring run the panes are not at their size, so what they fitted to it is not what they show.
     if !crate::runtime::measure::active(ui.ctx())
@@ -212,11 +306,17 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
     // is outlined; Original never is, though a click selects it.
     let shade = if live.selected == pane { Shade::Normal } else { Shade::Muted };
     Stack::new().fill().id_salt(at).show(ui, |ui, _| {
-        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared).click_centres(false).sizing(Sizing::Fill).id_salt("pane");
+        // Zoom and Eyedropper take every click, a quick second one too, and Space on the focused pane.
+        let tool_clicks = matches!(live.tool, WebTool::Zoom | WebTool::Eyedropper);
+        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
+            .click_centres(false)
+            .tool_clicks(tool_clicks)
+            .sizing(Sizing::Fill)
+            .id_salt("pane");
         if live.view == WebView::FourUp {
             preview = preview.selected(pane == WebPane::Encoded(0));
         }
-        if !panes.slices.is_empty() {
+        if !panes.slices.is_empty() && !live.slices_hidden {
             let (slices, chosen) = (panes.slices, panes.chosen);
             preview = preview.overlay(move |painter: &ContentPainterCx, view: CanvasTransform, picture: Rect| {
                 paint_slices(painter, view, picture, slices, chosen);
@@ -226,9 +326,22 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         reported.refit |= shown.double_clicked;
         let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
         let add = mods.shift;
-        if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+        // Hidden slices take no clicks: a click must not select what the user cannot see.
+        let slices: &[WebSlice] = if live.slices_hidden { &[] } else { panes.slices };
+        let picture = match &state {
+            PreviewState::Ready(texture) => Some(texture.size),
+            _ => None,
+        };
+        if tool_clicks {
+            // These tools take the click; a drag still pans.
+            match (live.tool, shown.clicked, picture) {
+                (WebTool::Zoom, Some(point), Some(picture)) => reported.moved = Some(zoomed_about(&shown.shown, point, picture, mods.alt)),
+                (WebTool::Eyedropper, Some(point), Some(_)) => reported.sample = Some((pane, point)),
+                _ => {}
+            }
+        } else if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
             let adopts = !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index);
-            if let Some(slice) = shown.clicked.and_then(|point| slice_at(panes.slices, point, adopts)) {
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(slices, point, adopts)) {
                 reported.slice = Some(SliceClick { number: slice.number, add });
             } else if adopts {
                 reported.variant = Some(VariantChoice { index, wait_for_refit: true });
@@ -237,7 +350,7 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             if clicked(&shown.response) {
                 reported.clicked = Some(pane);
             }
-            if let Some(slice) = shown.clicked.and_then(|point| slice_at(panes.slices, point, false)) {
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(slices, point, false)) {
                 reported.slice = Some(SliceClick { number: slice.number, add });
             }
         }
