@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Camera Raw says why the app refused OK
+
+- When the app refuses a held OK, Open or Done of the Camera Raw workspace, the workspace shows the reason at the top of the side column, as an alert, until the next one. Before, the reason was dropped and the button seemed to do nothing.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
