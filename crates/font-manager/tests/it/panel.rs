@@ -11,7 +11,7 @@ use std::time::Duration;
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::Index;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _};
-use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter};
+use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
@@ -69,11 +69,24 @@ impl Jobs for Deferred {
     }
 }
 
+impl Deferred {
+    /// Takes the runner of the panel's install queue, the one other job than the specimens' face loads.
+    fn runner(&self) -> Task {
+        let mut jobs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = jobs.iter().position(|(name, _)| name != FACE_JOBS).expect("an install runner");
+        let (_, runner) = jobs.remove(at);
+        assert!(jobs.iter().all(|(name, _)| name == FACE_JOBS), "one runner drains the queue");
+        runner
+    }
+}
+
 struct Rig {
     fx: Fixture,
     panel: Rc<RefCell<FontsPanel>>,
     store: Arc<FakeStore>,
     woken: Arc<Woken>,
+    /// The family and style of each face the panel reported for the host to apply.
+    applied: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 /// How long a test waits for another thread before it fails as hung. A result that comes does not depend on it.
@@ -159,8 +172,11 @@ fn catalog(root: &Path) -> Arc<Catalog> {
 fn show(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>) -> Rig {
     let panel = Rc::new(RefCell::new(panel));
     let shown = Rc::clone(&panel);
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&applied);
     let mut fx = Fixture::new(move |ui| {
-        FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
+        let out = FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
+        reported.borrow_mut().extend(out.apply.map(|face| (face.family, face.style)));
     });
     let woken = Arc::new(Woken::default());
     let (counted, test) = (Arc::clone(&woken), std::thread::current().id());
@@ -171,7 +187,7 @@ fn show(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>) -> Rig {
     });
     fx.in_room(Room::Window).host(host);
     fx.settle();
-    Rig { fx, panel, store, woken }
+    Rig { fx, panel, store, woken, applied }
 }
 
 impl Rig {
@@ -445,6 +461,8 @@ struct FakeService {
     held: AtomicBool,
     /// Answers sample subsets with HTTP 404, as for a sample text the service doesn't have.
     no_samples: AtomicBool,
+    /// Answers ASCII subsets with HTTP 500.
+    no_ascii: AtomicBool,
     /// Answers every subset with HTTP 500.
     failing: AtomicBool,
 }
@@ -464,7 +482,7 @@ impl Fetch for FakeService {
         if self.no_samples.load(Ordering::SeqCst) && url.contains("/sample-") {
             return Err(FetchError::Failed("HTTP 404".into()));
         }
-        if self.failing.load(Ordering::SeqCst) {
+        if self.failing.load(Ordering::SeqCst) || (self.no_ascii.load(Ordering::SeqCst) && url.ends_with("/ascii.woff2")) {
             return Err(FetchError::Failed("HTTP 500".into()));
         }
         Ok(include_bytes!("../data/Tiny-glyf.woff2").to_vec())
@@ -723,8 +741,8 @@ fn a_failing_preview_service_is_named_and_previews_are_offered() {
     rig.named(Role::BUTTON, "Preview");
 }
 
-/// One family: a variable upright file with three named instances, whose sha256 is `ab…`, and a static italic, `cd…`.
-fn variable_index() -> Index {
+/// A variable upright file with three named instances and a static italic.
+fn variable_index(family: &str) -> Index {
     let file = |path: &str, sha: &str, style: &str, more: &str| {
         format!(r#"{{"path":"ofl/varia/{path}","size":1000,"sha256":"{}","style":"{style}","weight":400,"postscript":[],{more}}}"#, sha.repeat(32))
     };
@@ -733,15 +751,76 @@ fn variable_index() -> Index {
     let axes = format!(r#""axes":[{{"tag":"wght","min":100,"max":900}}],"instances":[{instances}],"list_instance":1"#);
     let files = [file("Varia[wght].ttf", "ab", "normal", &axes), file("Varia-Italic.ttf", "cd", "italic", r#""axes":[]"#)].join(",");
     service_index(&format!(
-        r#"{{"family":"Varia","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"OFL","sample_script":"Latn","files":[{files}]}}"#
+        r#"{{"family":"{family}","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"OFL","sample_script":"Latn","files":[{files}]}}"#
     ))
+}
+
+/// A document selection outside the stock subsets stays local.
+#[trial]
+fn selected_text_uses_stock_subsets_or_the_preset() {
+    let service = Arc::new(FakeService::default());
+    service.no_ascii.store(true, Ordering::SeqCst);
+    let root = root("previews-selection");
+    let system = root.join("usr/share/fonts");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("Ubuntu-Light.ttf"), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let previews = Previews::new(store.clone()).with_fetcher(service.clone()).with_cache(None);
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia")))).with_previews(previews);
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    let selection = "é";
+    rig.panel.borrow_mut().set_selected_text(Some(selection));
+    rig.set_previews(true);
+    rig.fx.advance(1.0);
+    rig.load();
+
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "the card draws its preset");
+
+    rig.open("Varia");
+    rig.load();
+    let style = rig.named(Role::LIST_ITEM, "Italic").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && style.contains(run.rect.center())), "the style draws its preset");
+    let urls = service.urls();
+    assert!(urls.iter().any(|url| url.contains("/var/sample-")), "the sheet requested its sample: {urls:?}");
+    assert!(urls.iter().all(|url| !url.contains("/u/")), "all requests use named stock subsets: {urls:?}");
+
+    rig.key(Key::Escape);
+    service.held.store(true, Ordering::SeqCst);
+    rig.fx.advance(31.0);
+    rig.panel.borrow_mut().set_selected_text(Some("123"));
+    rig.fx.frame(Vec::new());
+    service.held.store(false, Ordering::SeqCst);
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "the card draws its preset while ASCII loads");
+
+    rig.load();
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "the card draws its preset after ASCII fails");
+    let urls = service.urls();
+    assert!(urls.iter().any(|url| url.ends_with("/ascii.woff2")), "the card requested the ASCII subset: {urls:?}");
+    assert!(urls.iter().all(|url| !url.contains("/u/")));
+
+    service.no_ascii.store(false, Ordering::SeqCst);
+    rig.fx.advance(31.0);
+    rig.load();
+    let card = rig.named(Role::LIST_ITEM, "Varia").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == "123" && card.contains(run.rect.center())), "the ASCII subset draws the selection");
+    assert!(service.urls().iter().all(|url| !url.contains("/u/")));
+
+    rig.panel.borrow_mut().set_selected_text(Some(selection));
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    let card = rig.named(Role::LIST_ITEM, "Ubuntu").rect;
+    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.center())), "the installed card draws the selection");
 }
 
 /// Every style of a variable file draws from one subset, whatever its axis sliders say.
 #[trial]
 fn a_variable_family_draws_one_subset_at_every_axis_value() {
     let service = Arc::new(FakeService::default());
-    let mut rig = service_rig("previews-variable", &service, variable_index());
+    let mut rig = service_rig("previews-variable", &service, variable_index("Varia"));
     rig.set_previews(true);
     rig.load();
     service.urls();
@@ -877,6 +956,11 @@ fn two_source_index() -> Index {
 
 /// The panel over [`two_source_index`], with Ubuntu Light on the system and an empty store, downloads allowed.
 fn two_source_rig(name: &str) -> Rig {
+    two_source_jobs(name, Arc::new(InlineJobs))
+}
+
+/// [`two_source_rig`] with the installs run by `jobs`.
+fn two_source_jobs(name: &str, jobs: Arc<dyn Jobs>) -> Rig {
     let root = root(name);
     let system = root.join("usr/share/fonts");
     std::fs::create_dir_all(&system).unwrap();
@@ -887,7 +971,7 @@ fn two_source_rig(name: &str) -> Rig {
     let files = HashMap::from([(HACK.to_owned(), hack.clone()), (CRAFT_HACK.to_owned(), hack)]);
     let store = Arc::new(FakeStore::new(store_dir, files));
     let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(two_source_index())));
-    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), jobs));
     rig.allow();
     rig
 }
@@ -975,4 +1059,238 @@ fn a_system_font_of_the_same_name_refuses_the_install() {
     rig.click("OK");
     assert!(!rig.present("Ubuntu Glow can't be installed"));
     assert!(rig.store.calls().is_empty(), "nothing was installed");
+}
+
+impl Rig {
+    /// Presses the button `name` of the open details sheet, which comes after the ones of the cards behind it.
+    fn click_in_sheet(&mut self, name: &str) {
+        let mut buttons = self.fx.by_role(Role::BUTTON).into_iter();
+        let button = buttons.rfind(|target| craft_ui::testing::access::name(self.fx.tree(), target.node) == Some(name));
+        self.fx.click(&button.unwrap_or_else(|| panic!("no button `{name}` in the sheet")));
+        self.fx.settle();
+    }
+}
+
+/// Cancel on a card stops the download that runs:nothing is installed, no error shows, and Install is offered again.
+#[trial]
+fn canceling_a_running_install_installs_nothing() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-running", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.hold();
+    rig.click("Install");
+    let seen = rig.woken.count();
+    let runner = std::thread::spawn(deferred.runner());
+    // The progress report asks for a repaint, and then the download is held.
+    rig.woken.wait_past(seen);
+    rig.fx.settle();
+    rig.click("Cancel");
+    rig.store.release();
+    runner.join().unwrap();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into())], "the canceled family is not copied to the system fonts");
+    assert!(!rig.has_installed("Hack"));
+    assert!(rig.fx.by_label("Install").is_some() && rig.fx.by_label("Retry").is_none(), "the card offers the family again, with no error");
+}
+
+/// Browse and Installed cards and style rows cancel style downloads. The sheet header cancels the whole family.
+#[trial]
+fn the_card_and_details_sheet_cancel_the_displayed_download() {
+    let deferred = Arc::new(Deferred::default());
+    let root = root("cancel-details");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let italic = "ofl/varia/Varia-Italic.ttf";
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::from([(italic.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Hack"))));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
+    rig.allow();
+    rig.open("Hack");
+    // The italic's file, then the upright one's.
+    rig.click_in_sheet("Install");
+    rig.click_in_sheet("Install");
+    rig.key(Key::Escape);
+    assert_eq!(rig.panel.borrow().details_family(), None);
+    rig.click("Cancel");
+    assert!(rig.fx.by_label("Cancel").is_some(), "the other style is still queued after canceling on the card");
+
+    rig.open("Hack");
+    rig.click_in_sheet("Install");
+    rig.click_in_sheet("Cancel");
+    assert!(rig.fx.by_label("Cancel").is_some(), "the other style is still queued after canceling on the row");
+    rig.click_in_sheet("Cancel");
+    assert!(rig.fx.by_label("Cancel").is_none(), "no style is queued");
+
+    rig.click_in_sheet("Install all");
+    rig.click_in_sheet("Cancel");
+    assert!(rig.fx.by_label("Cancel").is_none(), "the family is not queued");
+    deferred.runner()();
+    assert!(rig.store.calls().is_empty(), "no download started");
+
+    rig.click_in_sheet("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"), "one style is installed");
+    let calls = rig.store.calls();
+    assert_eq!(calls.first(), Some(&Call::InstallFile("Hack".into(), italic.into())));
+    rig.click_in_sheet("Install");
+    rig.key(Key::Escape);
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.fx.settle();
+    rig.click("Cancel");
+    assert!(rig.fx.by_label("Cancel").is_none(), "the Installed card canceled the queued style");
+    deferred.runner()();
+    assert_eq!(rig.store.calls(), calls, "no second style was downloaded");
+}
+
+/// Cancel on a card whose install waits takes it out of the queue; the installs after it still run.
+#[trial]
+fn canceling_a_waiting_install_leaves_the_others_queued() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("cancel-waiting", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    // Amiri's, then Hack's; the first Cancel is Amiri's.
+    rig.click("Install");
+    rig.click("Install");
+    rig.click("Cancel");
+    deferred.runner()();
+    rig.fx.settle();
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert!(rig.has_installed("Hack"));
+}
+
+/// An install that replaces another source's family removes that family first, so its card offers no Cancel.
+#[trial]
+fn a_replacing_install_cannot_be_canceled() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = two_source_jobs("cancel-replace", deferred.clone());
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    assert!(rig.fx.by_label("Cancel").is_some(), "a plain install offers Cancel");
+    deferred.runner()();
+    rig.fx.settle();
+
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    rig.click("Replace");
+    assert!(rig.fx.by_label("Install").is_none(), "the replacement waits");
+    assert!(rig.fx.by_label("Cancel").is_none());
+}
+
+/// A host that offers Apply gets the face of the installed family or style whose Apply was pressed. Without the offer
+/// there is no Apply, nor is there one on a family that isn't installed.
+#[trial]
+fn apply_reports_the_installed_face_to_the_host() {
+    let mut rig = setup("apply");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    assert!(rig.fx.by_label("Apply").is_none(), "the host did not offer it");
+
+    rig.panel.borrow_mut().offer_apply(true);
+    rig.fx.settle();
+    rig.click("Apply");
+    let hack = ("Hack".to_owned(), "Regular".to_owned());
+    assert_eq!(*rig.applied.borrow(), std::slice::from_ref(&hack));
+    assert_eq!(rig.panel.borrow().details_family(), None, "a press on Apply opens no details");
+
+    rig.open("Hack");
+    rig.click_in_sheet("Apply");
+    assert_eq!(*rig.applied.borrow(), [hack.clone(), hack]);
+    rig.key(Key::Escape);
+
+    rig.panel.borrow_mut().set_show_filter(ShowFilter::NotInstalled);
+    rig.fx.settle();
+    assert!(rig.fx.by_label("Apply").is_none());
+}
+
+/// A style row too narrow for its name and its buttons on one line has the buttons under the name, all of them inside
+/// the row.
+#[trial]
+fn a_narrow_style_row_puts_its_buttons_under_the_name() {
+    let mut rig = setup("narrow-style");
+    rig.allow();
+    rig.panel.borrow_mut().offer_apply(true);
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    rig.open("Hack");
+    let in_row = |rig: &Rig, name: &str| {
+        let row = rig.named(Role::LIST_ITEM, "Regular").rect;
+        let button = rig.fx.by_role(Role::BUTTON).into_iter().rfind(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some(name));
+        let button = button.unwrap_or_else(|| panic!("no button `{name}` in the row")).rect;
+        assert!(row.expand(0.5).contains_rect(button), "{name} is inside the row");
+        button.translate(-row.min.to_vec2())
+    };
+    let beside = in_row(&rig, "Apply");
+    rig.fx.room(Vec2::new(220.0, 700.0));
+    rig.fx.settle();
+    let (apply, remove) = (in_row(&rig, "Apply"), in_row(&rig, "Remove"));
+    assert!(apply.center().y > beside.center().y + beside.height() / 2.0, "the buttons are on a line of their own");
+    assert!(!apply.shrink(0.5).intersects(remove.shrink(0.5)), "the buttons don't overlap");
+}
+
+/// The samples draw the text the host has selected, with its line breaks as spaces and cut to its first 200
+/// characters, and the user's own text comes back without one.
+#[trial]
+fn the_hosts_selected_text_is_the_sample() {
+    let mut rig = setup("selected-text");
+    let select = |rig: &mut Rig, text: Option<&str>| {
+        rig.panel.borrow_mut().set_selected_text(text);
+        rig.fx.settle();
+    };
+    rig.type_into("Sample text", "Own words");
+    select(&mut rig, Some("  Two\n lines "));
+    assert!(rig.present("Two lines"));
+    assert!(rig.fx.by_label("Selected text").is_some() && rig.fx.by_label("Sample text").is_none());
+
+    select(&mut rig, Some(&"é".repeat(300)));
+    assert!(rig.present(&"é".repeat(200)));
+
+    for none in [Some(" \n "), None] {
+        select(&mut rig, none);
+        assert!(rig.present("Own words"), "{none:?} shows the user's text");
+        assert!(rig.fx.by_label("Selected text").is_none());
+    }
+    assert_eq!(rig.panel.borrow().settings().sample, "Own words");
+}
+
+/// A panel as narrow as a dock shows the list, and the filters in its place while the Filters button is on; a search
+/// shows the list again. Every button of its cards is inside the panel, also where one line can't hold them.
+#[trial]
+fn a_narrow_panel_swaps_the_list_and_the_filters() {
+    let filter = "Keep fonts in Craft apps only";
+    let mut rig = setup("narrow");
+    rig.allow();
+    rig.panel.borrow_mut().offer_apply(true);
+    rig.type_into("Search", "Ha");
+    rig.click("Install");
+    assert!(!rig.cards().is_empty() && rig.present(filter), "a wide panel shows both");
+
+    let width = 260.0;
+    rig.fx.room(Vec2::new(width, 700.0));
+    rig.fx.settle();
+    assert!(!rig.cards().is_empty() && !rig.present(filter));
+    for name in ["Apply", "Remove"] {
+        let button = rig.named(Role::BUTTON, name).rect;
+        assert!(button.left() >= 0.0 && button.right() <= width, "{name} is cut off at {button:?}");
+    }
+
+    rig.click("Filters");
+    assert!(rig.cards().is_empty() && rig.present(filter));
+    rig.type_into("Search", "ck");
+    assert!(!rig.cards().is_empty() && !rig.present(filter), "typing shows the results");
+}
+
+/// A card too narrow for its name and its buttons on one line has the buttons under the name; a wide one beside it.
+#[trial]
+fn a_narrow_card_puts_its_buttons_under_the_name() {
+    let mut rig = setup("narrow-card");
+    rig.type_into("Search", "Noto Sans JP");
+    let offset = |rig: &Rig| rig.named(Role::BUTTON, "Install").rect.center().y - rig.named(Role::LIST_ITEM, "Noto Sans JP").rect.top();
+    let beside = offset(&rig);
+    rig.fx.room(Vec2::new(220.0, 700.0));
+    rig.fx.settle();
+    let button = rig.named(Role::BUTTON, "Install").rect;
+    assert!(offset(&rig) > beside + button.height() / 2.0, "the button is on a line of its own");
 }

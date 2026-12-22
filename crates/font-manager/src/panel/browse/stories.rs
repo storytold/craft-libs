@@ -17,6 +17,8 @@ fn data(name: &str, state: CardState) -> CardData {
         points: 36.0,
         curated: true,
         state,
+        apply: false,
+        cancel: None,
         face: None,
     }
 }
@@ -33,7 +35,13 @@ fn family_card_craft_apps_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(FamilyCard, covers = [], drive = Drive::Never)]
 fn family_card_installing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    show_as_only_item(ui, FamilyCard::new(data("Hack", CardState::Running(Kind::Install, Some(0.4))))).into()
+    let card = CardData { cancel: Some(0), ..data("Hack", CardState::Running(Kind::Install, Some(0.4))) };
+    show_as_only_item(ui, FamilyCard::new(card)).into()
+}
+
+#[story(FamilyCard, covers = [], drive = Drive::Never)]
+fn family_card_apply(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(ui, FamilyCard::new(CardData { apply: true, ..data("Hack", CardState::Removable) })).into()
 }
 
 #[story(FamilyCard, covers = [], drive = Drive::Never)]

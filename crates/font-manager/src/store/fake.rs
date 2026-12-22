@@ -1,10 +1,15 @@
 //! The in-memory font store used by tests.
 
+use std::time::Duration;
+
 use super::{
-    AtomicBool, Condvar, Conflict, Downloaded, Family, HashMap, Index, Installer, MadeAvailable, Mutex, Ordering, Path, PathBuf, Progress,
+    AtomicBool, Cancel, Condvar, Conflict, Downloaded, Family, HashMap, Index, Installer, MadeAvailable, Mutex, Ordering, Path, PathBuf, Progress,
     RemoveRequest, StoreError, StoreFamily, UserSource, err,
 };
 use super::{LegalText, PreviewServiceSource, PreviewStore};
+
+/// How often a held download looks at its cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(5);
 
 /// What a [`FakeStore`] was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +129,7 @@ impl FakeStore {
         }
     }
 
-    /// Downloads report half their bytes, then wait until [`FakeStore::release`] (with
+    /// Downloads report half their bytes, then wait until [`FakeStore::release`] or their cancel flag (with
     /// `Runner::Thread`).
     pub fn hold(&self) {
         if let Ok(mut held) = self.held.0.lock() {
@@ -140,11 +145,11 @@ impl FakeStore {
         self.held.1.notify_all();
     }
 
-    fn wait_while_held(&self) {
+    fn wait_while_held(&self, cancel: &Cancel) {
         let Ok(mut held) = self.held.0.lock() else { return };
-        while *held {
-            match self.held.1.wait(held) {
-                Ok(h) => held = h,
+        while *held && !cancel.is_cancelled() {
+            match self.held.1.wait_timeout(held, CANCEL_POLL) {
+                Ok((h, _)) => held = h,
                 Err(_) => return,
             }
         }
@@ -161,7 +166,14 @@ impl FakeStore {
         }
     }
 
-    fn fetch(&self, family: &Family, only: Option<&str>, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError> {
+    /// The files of `family`, or the one at `only`; `None` when `cancel` stopped it.
+    fn fetch(
+        &self,
+        family: &Family,
+        only: Option<&str>,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<Vec<Downloaded>>, StoreError> {
         if !self.downloads_allowed() {
             return Err(StoreError("downloading fonts is turned off".into()));
         }
@@ -171,7 +183,10 @@ impl FakeStore {
         let wanted: Vec<_> = family.files.iter().filter(|f| only.is_none_or(|p| p == f.path)).collect();
         let total = wanted.iter().map(|f| f.size).sum();
         progress(Progress { done: total / 2, total });
-        self.wait_while_held();
+        self.wait_while_held(cancel);
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let mut done = 0u64;
         let mut out = Vec::new();
         for file in wanted {
@@ -182,7 +197,7 @@ impl FakeStore {
             progress(Progress { done, total });
             out.push(Downloaded { path: file.path.clone(), bytes });
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     fn write(&self, family: &Family, files: Vec<Downloaded>) -> Result<(), StoreError> {
@@ -220,16 +235,33 @@ impl Installer for FakeStore {
         Ok(())
     }
 
-    fn install(&self, _: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<(), StoreError> {
-        self.record(Call::Install(family.family.clone()));
-        let files = self.fetch(family, None, progress)?;
-        self.write(family, files)
+    fn install(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<(), StoreError> {
+        self.install_cancelable(index, family, &Cancel::new(), progress).map(drop)
     }
 
-    fn install_file(&self, _: &Index, family: &Family, path: &str, progress: &mut dyn FnMut(Progress)) -> Result<(), StoreError> {
+    fn install_file(&self, index: &Index, family: &Family, path: &str, progress: &mut dyn FnMut(Progress)) -> Result<(), StoreError> {
+        self.install_file_cancelable(index, family, path, &Cancel::new(), progress).map(drop)
+    }
+
+    fn can_cancel(&self) -> bool {
+        true
+    }
+
+    fn install_cancelable(&self, _: &Index, family: &Family, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Result<Option<()>, StoreError> {
+        self.record(Call::Install(family.family.clone()));
+        self.fetch(family, None, cancel, progress)?.map(|files| self.write(family, files)).transpose()
+    }
+
+    fn install_file_cancelable(
+        &self,
+        _: &Index,
+        family: &Family,
+        path: &str,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<()>, StoreError> {
         self.record(Call::InstallFile(family.family.clone(), path.to_owned()));
-        let files = self.fetch(family, Some(path), progress)?;
-        self.write(family, files)
+        self.fetch(family, Some(path), cancel, progress)?.map(|files| self.write(family, files)).transpose()
     }
 
     fn remove(&self, request: &RemoveRequest) -> Result<(), StoreError> {
@@ -254,9 +286,19 @@ impl Installer for FakeStore {
         Ok(())
     }
 
-    fn download(&self, _: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError> {
+    fn download(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError> {
+        self.download_cancelable(index, family, &Cancel::new(), progress).map(Option::unwrap_or_default)
+    }
+
+    fn download_cancelable(
+        &self,
+        _: &Index,
+        family: &Family,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<Vec<Downloaded>>, StoreError> {
         self.record(Call::Download(family.family.clone()));
-        self.fetch(family, None, progress)
+        self.fetch(family, None, cancel, progress)
     }
 
     fn indexes(&self) -> Result<Index, StoreError> {

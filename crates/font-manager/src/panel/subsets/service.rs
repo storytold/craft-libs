@@ -22,7 +22,7 @@ use std::sync::Arc;
 use craft_font_store::preview::{Codepoints, Instance, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
 
-use super::{Row, SubsetFont};
+use super::{PreviewText, Row, SubsetFont};
 use crate::index::{Family, FontFile, Index};
 use crate::panel::app::list_file;
 use crate::store::{Installer, PreviewStore};
@@ -144,21 +144,29 @@ impl Subsets {
         self.available && self.fetching
     }
 
-    /// Whether the service draws `row`, or is still loading it: previews are on and its subset hasn't failed. A row it
-    /// doesn't draw offers a session preview.
-    pub(crate) fn draws(&self, index: &Index, row: &Row<'_>) -> bool {
-        self.previewing() && self.key(index, row).is_some_and(|k| !self.failed.contains_key(&k))
+    /// Whether the service draws the selection or ordinary sample, or can still load either.
+    pub(crate) fn draws(&self, index: &Index, (family, ordinary, selected): &Row<'_>) -> bool {
+        self.previewing()
+            && list_file(family).is_some_and(|file| {
+                self.can_draw(self.selection_key(index, family, file, Instance::List, *selected))
+                    || self.can_draw(self.ordinary_key(index, family, file, Instance::List, ordinary))
+            })
     }
 
     /// Whether the service draws every file of `family` in the details sheet with `text`, or is still loading them: for
-    /// each, the subset `text` needs or the sample subset hasn't failed.
-    pub(crate) fn draws_detail(&self, index: &Index, family: &Family, text: &str) -> bool {
-        let fine = |key: Option<PreviewKey>| key.is_some_and(|k| !self.failed.contains_key(&k));
+    /// each, at least one of its preview subsets hasn't failed.
+    pub(crate) fn draws_detail(&self, index: &Index, family: &Family, text: PreviewText<'_>) -> bool {
         self.previewing()
             && family.files.iter().all(|file| {
                 let instance = detail_instance(file);
-                fine(text_key(index, family, file, instance, text, &self.sample_missing)) || fine(self.sample_key(index, family, file, instance))
+                self.can_draw(self.selection_key(index, family, file, instance, text.selected))
+                    || self.can_draw(self.ordinary_key(index, family, file, instance, text.ordinary))
+                    || self.can_draw(self.sample_key(index, family, file, instance))
             })
+    }
+
+    fn can_draw(&self, key: Option<PreviewKey>) -> bool {
+        key.is_some_and(|key| !self.failed.contains_key(&key))
     }
 
     /// Reads which service is set and whether previews are on; a change asks for everything again.
@@ -245,35 +253,49 @@ impl Subsets {
         self.now - self.typed.1 >= PAUSE_SECS
     }
 
-    /// The subset `row` draws with: the one its text needs, else while that loads the one its face was last drawn with.
-    /// `None` without a service, and for a row whose subset failed: the row then shows what it shows without the
-    /// service.
-    pub(crate) fn font(&self, index: &Index, row: &Row<'_>) -> Option<SubsetFont> {
+    /// The list face and whether it draws the selected text.
+    pub(crate) fn font(&self, index: &Index, (family, ordinary, selected): &Row<'_>) -> Option<(SubsetFont, bool)> {
         if !self.available {
             return None;
         }
-        self.drawn(&self.key(index, row)?).and_then(|key| self.subset_font(key))
+        let text = PreviewText { ordinary, selected: *selected };
+        let (key, selected) = self.preview_drawn(index, family, list_file(family)?, Instance::List, text)?;
+        self.subset_font(&key).map(|font| (font, selected))
     }
 
-    /// The subset that draws `text` in `file` of `family` in the details sheet, which asks for it with
-    /// [`Subsets::request_detail`]: the one `text` needs, else the file's sample subset, which draws while that loads,
-    /// when it failed, and for text of more characters than a request may name. `None` without a service, while nothing
-    /// of the file has loaded, and when both failed.
-    pub(crate) fn detail_font(&self, index: &Index, family: &Family, file: &FontFile, text: &str) -> Option<SubsetFont> {
+    /// The detail face and whether it draws the selected text.
+    pub(crate) fn detail_font(&self, index: &Index, family: &Family, file: &FontFile, text: PreviewText<'_>) -> Option<(SubsetFont, bool)> {
         if !self.available {
             return None;
         }
-        self.detail_drawn(index, family, file, text).and_then(|key| self.subset_font(&key))
+        let (key, selected) = self.detail_drawn(index, family, file, text)?;
+        self.subset_font(&key).map(|font| (font, selected))
     }
 
-    fn detail_drawn(&self, index: &Index, family: &Family, file: &FontFile, text: &str) -> Option<PreviewKey> {
+    fn detail_drawn(&self, index: &Index, family: &Family, file: &FontFile, text: PreviewText<'_>) -> Option<(PreviewKey, bool)> {
         let instance = detail_instance(file);
-        let drawn = |key: Option<PreviewKey>| key.and_then(|key| self.drawn(&key).cloned());
-        drawn(text_key(index, family, file, instance, text, &self.sample_missing)).or_else(|| drawn(self.sample_key(index, family, file, instance)))
+        self.preview_drawn(index, family, file, instance, text).or_else(|| {
+            let sample = self.sample_key(index, family, file, instance)?;
+            self.drawn(&sample).cloned().map(|key| (key, false))
+        })
     }
 
-    /// The key of the subset drawn where `want` is wanted: `want` if it is here, else the one its face was last drawn
-    /// with at its instance. `None` when `want` failed.
+    fn preview_drawn(
+        &self,
+        index: &Index,
+        family: &Family,
+        file: &FontFile,
+        instance: Instance,
+        text: PreviewText<'_>,
+    ) -> Option<(PreviewKey, bool)> {
+        if let Some(key) = self.selection_key(index, family, file, instance, text.selected).filter(|key| self.fonts.contains_key(key)) {
+            return Some((key, true));
+        }
+        let ordinary = self.ordinary_key(index, family, file, instance, text.ordinary)?;
+        self.drawn(&ordinary).cloned().map(|key| (key, false))
+    }
+
+    /// Draws the ordinary subset, or the last subset while it loads.
     fn drawn<'a>(&'a self, want: &'a PreviewKey) -> Option<&'a PreviewKey> {
         if self.has_failed(want) {
             return None;
@@ -299,7 +321,7 @@ impl Subsets {
     /// Asks for the subsets of the files (by position) of `shown`'s family that the sheet draws with its text, before
     /// the list's rows; called at the end of each pass, also when the sheet is closed. What it no longer wants goes back
     /// to the list, which cancels what it doesn't want either.
-    pub(crate) fn request_detail(&mut self, shown: Option<(&Index, &Family, &str)>, files: &[usize]) {
+    pub(crate) fn request_detail(&mut self, shown: Option<(&Index, &Family, PreviewText<'_>)>, files: &[usize]) {
         self.pass += 1;
         let Some((index, family, text)) = shown.filter(|_| self.available) else {
             self.detail.clear();
@@ -311,14 +333,17 @@ impl Subsets {
             if let Some(sample) = self.sample_key(index, family, file, instance) {
                 self.want(&mut asking, sample, DETAIL);
             }
-            if let Some(want) = text_key(index, family, file, instance, text, &self.sample_missing) {
+            if let Some(key) = self.selection_key(index, family, file, instance, text.selected) {
+                self.want(&mut asking, key, DETAIL);
+            }
+            if let Some(want) = self.ordinary_key(index, family, file, instance, text.ordinary) {
                 if matches!(want.subset(), Subset::Codepoints(_)) && !self.paused() {
                     self.waits = true;
                 } else {
                     self.want(&mut asking, want, DETAIL);
                 }
             }
-            if let Some(key) = self.detail_drawn(index, family, file, text) {
+            if let Some((key, false)) = self.detail_drawn(index, family, file, text) {
                 self.note_drawn(key);
             }
         }
@@ -345,20 +370,26 @@ impl Subsets {
         let paused = self.paused();
         let mut settled = true;
         let mut latin = Vec::new();
-        for row in visible.clone().filter_map(row) {
-            let family = row.0;
+        for (family, ordinary, selected) in visible.clone().filter_map(row) {
+            let Some(file) = list_file(family) else { continue };
             // A family without a sample text still gets the subset its row's text needs.
-            if let Some(sample) = list_file(family).and_then(|f| self.sample_key(index, family, f, Instance::List)) {
+            if let Some(sample) = self.sample_key(index, family, file, Instance::List) {
                 settled &= self.fonts.contains_key(&sample) || self.has_failed(&sample);
                 self.want(&mut wanted, sample, VISIBLE);
             }
-            if let Some(ascii) = list_file(family).filter(|_| covers_latin(family)).and_then(|f| key_of(family, f, Instance::List, Subset::Ascii)) {
+            if covers_latin(family)
+                && let Some(ascii) = key_of(family, file, Instance::List, Subset::Ascii)
+            {
                 latin.push(ascii);
             }
-            let Some(key) = self.key(index, row) else { continue };
-            if let Some(drawn) = self.drawn(&key).cloned() {
+            let text = PreviewText { ordinary, selected: *selected };
+            if let Some((drawn, false)) = self.preview_drawn(index, family, file, Instance::List, text) {
                 self.note_drawn(drawn);
             }
+            if let Some(key) = self.selection_key(index, family, file, Instance::List, *selected) {
+                self.want(&mut wanted, key, VISIBLE);
+            }
+            let Some(key) = self.ordinary_key(index, family, file, Instance::List, ordinary) else { continue };
             if matches!(key.subset(), Subset::Codepoints(_)) && !paused {
                 self.waits = true;
             } else {
@@ -372,7 +403,7 @@ impl Subsets {
         }
         let above = visible.start.saturating_sub(screen)..visible.start;
         let below = visible.end..visible.end.saturating_add(2 * screen);
-        for (family, _) in above.chain(below).filter_map(row) {
+        for (family, ..) in above.chain(below).filter_map(row) {
             if let Some(sample) =
                 list_file(family).and_then(|f| sample_subset(index, family, f, Instance::List)).filter(|k| !self.sample_missing.contains(k))
             {
@@ -411,8 +442,14 @@ impl Subsets {
         if self.sample_missing.contains(&sample) { sample_fallback(index, family, file, instance) } else { Some(sample) }
     }
 
-    fn key(&self, index: &Index, (family, text): &Row<'_>) -> Option<PreviewKey> {
-        text_key(index, family, list_file(family)?, Instance::List, text, &self.sample_missing)
+    fn selection_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, selected: Option<&str>) -> Option<PreviewKey> {
+        stock_key(index, family, file, instance, selected?, &self.sample_missing, true)
+    }
+
+    /// Only the ordinary sample can supply codepoints for a request.
+    fn ordinary_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
+        stock_key(index, family, file, instance, ordinary, &self.sample_missing, false)
+            .or_else(|| key_of(family, file, instance, Subset::Codepoints(Codepoints::from_text(ordinary))))
     }
 
     /// Adds `key` to `wanted` at `priority` unless it is here, failed lately, or can't load: with previews off, only
@@ -487,27 +524,28 @@ fn sample_subset(index: &Index, family: &Family, file: &FontFile, instance: Inst
     key_of(family, file, instance, Subset::Sample(SampleHash::of(text)))
 }
 
-/// The subset that draws `text` in `file`: the sample when the sample subset has every character (the sentence and the
-/// family name), else ASCII for printable ASCII in a Latin face, else the text's own characters. A sample the service
-/// doesn't have gives [`sample_fallback`] instead. `None` for text of more characters than a request may name.
-fn text_key(index: &Index, family: &Family, file: &FontFile, instance: Instance, text: &str, missing: &HashSet<PreviewKey>) -> Option<PreviewKey> {
+/// The stock subset that covers `text`.
+fn stock_key(
+    index: &Index,
+    family: &Family,
+    file: &FontFile,
+    instance: Instance,
+    text: &str,
+    missing: &HashSet<PreviewKey>,
+    selected: bool,
+) -> Option<PreviewKey> {
     let sample = index.sample_text(family, file);
-    let in_sample = |c: char| c == ' ' || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
+    let in_sample = |c: char| (!selected && c == ' ') || sample.is_some_and(|s| s.contains(c)) || family.family.contains(c);
     if sample == Some(text) || (sample.is_some() && text.chars().all(in_sample)) {
         let key = sample_subset(index, family, file, instance)?;
         if !missing.contains(&key) {
             return Some(key);
         }
-        if let Some(fallback) = sample_fallback(index, family, file, instance) {
+        if !selected && let Some(fallback) = sample_fallback(index, family, file, instance) {
             return Some(fallback);
         }
     }
-    let subset = if covers_latin(family) && text.chars().all(|c| matches!(c, ' '..='~')) {
-        Subset::Ascii
-    } else {
-        Subset::Codepoints(Codepoints::from_text(text))
-    };
-    key_of(family, file, instance, subset)
+    (covers_latin(family) && text.chars().all(|c| matches!(c, ' '..='~'))).then(|| key_of(family, file, instance, Subset::Ascii)).flatten()
 }
 
 /// The subset of the sample text's characters and the family name, which the sample subset holds too. `None` when that

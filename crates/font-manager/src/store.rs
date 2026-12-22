@@ -13,9 +13,9 @@ use std::sync::{Condvar, Mutex};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft_font_catalog::Catalog;
-pub use craft_font_store::PreviewStore;
+pub use craft_font_store::{Cancel, PreviewStore};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_font_store::{Cancel, Client, Face, FontFile, FontStore, Network, Trust};
+use craft_font_store::{Client, Face, FontFile, FontStore, Network, Trust};
 pub use craft_font_store::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, UserSource};
 
 use crate::index::{Family, Index};
@@ -153,6 +153,48 @@ pub trait Installer: PreviewStore {
 
     /// Downloads and verifies `family`'s files without installing them.
     fn download(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError>;
+
+    /// Whether [`Installer::install_cancelable`], [`Installer::install_file_cancelable`] and
+    /// [`Installer::download_cancelable`] stop when their flag is set. The interface offers Cancel on a
+    /// download only when this is true.
+    fn can_cancel(&self) -> bool {
+        false
+    }
+
+    /// [`Installer::install`], which stops and installs nothing once `cancel` is set: `None` then. A flag set after the
+    /// last file arrived may come too late: the install then ends well.
+    fn install_cancelable(
+        &self,
+        index: &Index,
+        family: &Family,
+        _cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<()>, StoreError> {
+        self.install(index, family, progress).map(Some)
+    }
+
+    /// [`Installer::install_file`], stopped as [`Installer::install_cancelable`] is.
+    fn install_file_cancelable(
+        &self,
+        index: &Index,
+        family: &Family,
+        path: &str,
+        _cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<()>, StoreError> {
+        self.install_file(index, family, path, progress).map(Some)
+    }
+
+    /// [`Installer::download`], which stops once `cancel` is set: `None` then.
+    fn download_cancelable(
+        &self,
+        index: &Index,
+        family: &Family,
+        _cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<Vec<Downloaded>>, StoreError> {
+        self.download(index, family, progress).map(Some)
+    }
 
     /// The indexes without a request: the built-in ones compiled in, and the sources the user
     /// added as last fetched.
@@ -347,6 +389,16 @@ impl SuiteStore {
     }
 }
 
+/// `None` for a call that stopped because its flag was set; every other error stays one.
+#[cfg(not(target_arch = "wasm32"))]
+fn unless_canceled<T>(ended: Result<T, craft_font_store::Error>) -> Result<Option<T>, StoreError> {
+    match ended {
+        Ok(done) => Ok(Some(done)),
+        Err(craft_font_store::Error::Cancelled) => Ok(None),
+        Err(error) => Err(err(error)),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Installer for SuiteStore {
     fn downloads_allowed(&self) -> bool {
@@ -358,14 +410,39 @@ impl Installer for SuiteStore {
     }
 
     fn install(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<(), StoreError> {
-        let mut report = |p: craft_font_store::Progress| progress(Progress { done: p.done, total: p.total });
-        self.store.install_family(index, family, &Cancel::new(), &mut report).map(drop).map_err(err)
+        self.install_cancelable(index, family, &Cancel::new(), progress).map(drop)
     }
 
     fn install_file(&self, index: &Index, family: &Family, path: &str, progress: &mut dyn FnMut(Progress)) -> Result<(), StoreError> {
+        self.install_file_cancelable(index, family, path, &Cancel::new(), progress).map(drop)
+    }
+
+    fn can_cancel(&self) -> bool {
+        true
+    }
+
+    fn install_cancelable(
+        &self,
+        index: &Index,
+        family: &Family,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<()>, StoreError> {
+        let mut report = |p: craft_font_store::Progress| progress(Progress { done: p.done, total: p.total });
+        unless_canceled(self.store.install_family(index, family, cancel, &mut report).map(drop))
+    }
+
+    fn install_file_cancelable(
+        &self,
+        index: &Index,
+        family: &Family,
+        path: &str,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<()>, StoreError> {
         let file = family.files.iter().find(|f| f.path == path).ok_or_else(|| StoreError(format!("{path} isn't in the index")))?;
         let mut report = |p: craft_font_store::Progress| progress(Progress { done: p.done, total: p.total });
-        self.store.install_face(index, Face { family, file }, &Cancel::new(), &mut report).map(drop).map_err(err)
+        unless_canceled(self.store.install_face(index, Face { family, file }, cancel, &mut report).map(drop))
     }
 
     fn remove(&self, request: &RemoveRequest) -> Result<(), StoreError> {
@@ -378,14 +455,25 @@ impl Installer for SuiteStore {
     }
 
     fn download(&self, index: &Index, family: &Family, progress: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError> {
+        self.download_cancelable(index, family, &Cancel::new(), progress).map(Option::unwrap_or_default)
+    }
+
+    fn download_cancelable(
+        &self,
+        index: &Index,
+        family: &Family,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<Vec<Downloaded>>, StoreError> {
         if !self.downloads_allowed() {
             return Err(err(craft_font_store::Error::NetworkOff));
         }
         let total = family.size();
         let files: Vec<&FontFile> = family.files.iter().collect();
         let mut report = |done: u64| progress(Progress { done, total });
-        let bytes = self.store.download_files(index, family, &files, &Cancel::new(), &mut report).map_err(err)?;
-        Ok(family.files.iter().zip(bytes).map(|(file, bytes)| Downloaded { path: file.path.clone(), bytes }).collect())
+        let bytes = unless_canceled(self.store.download_files(index, family, &files, cancel, &mut report))?;
+        let named = |bytes: Vec<Vec<u8>>| family.files.iter().zip(bytes).map(|(file, bytes)| Downloaded { path: file.path.clone(), bytes }).collect();
+        Ok(bytes.map(named))
     }
 
     fn indexes(&self) -> Result<Index, StoreError> {
@@ -530,5 +618,17 @@ impl Installer for NoStore {
 
     fn download(&self, _: &Index, _: &Family, _: &mut dyn FnMut(Progress)) -> Result<Vec<Downloaded>, StoreError> {
         Err(StoreError(NO_FOLDER.into()))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::unless_canceled;
+    use craft_font_store::Error;
+
+    #[test]
+    fn only_a_canceled_download_ends_without_an_error() {
+        assert_eq!(unless_canceled::<()>(Err(Error::Cancelled)), Ok(None));
+        assert!(unless_canceled::<()>(Err(Error::NetworkOff)).is_err());
     }
 }

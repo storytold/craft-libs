@@ -18,8 +18,14 @@ pub(crate) use none::Subsets;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use service::Subsets;
 
-/// A row of the list: the family, whose list face draws it, and the text it shows.
-pub(crate) type Row<'a> = (&'a Family, String);
+/// A list face with its ordinary sample and optional document selection.
+pub(crate) type Row<'a> = (&'a Family, String, Option<&'a str>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewText<'a> {
+    pub ordinary: &'a str,
+    pub selected: Option<&'a str>,
+}
 
 /// A subset that is here: its key among the document faces, and the font.
 #[derive(Clone, Debug)]

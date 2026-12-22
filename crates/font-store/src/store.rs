@@ -27,7 +27,8 @@ use std::time::{Duration, SystemTime};
 use craft_font_catalog::{Catalog, FontEnv, font_store_dir};
 use serde::{Deserialize, Serialize};
 
-use crate::http::{Cancel, Client, FetchError};
+use crate::cancel::Cancel;
+use crate::http::{Client, FetchError};
 use crate::index::{
     Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, SourceProblem, Unavailable,
 };

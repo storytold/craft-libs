@@ -44,6 +44,15 @@ fn fonts_panel_catalogue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// As a host with a document shows it: Apply on the installed fonts, and the selected text as the sample.
+#[story(FontsPanelView<'static>, covers = [], drive = Drive::Never)]
+fn fonts_panel_in_a_document(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show(ui, data, Tab::Installed, |panel| {
+        panel.offer_apply(true);
+        panel.set_selected_text(Some("Selected in the document"));
+    })
+}
+
 #[story(FontsPanelView<'static>, covers = [], drive = Drive::Never)]
 fn fonts_panel_downloads_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, Tab::Catalogue, |panel| {

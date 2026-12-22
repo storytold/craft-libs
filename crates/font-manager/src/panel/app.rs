@@ -51,6 +51,12 @@ const PANES: [ColumnWidth; 2] = [ColumnWidth::Fixed(248.0), ColumnWidth::fill(1.
 /// The panes of a panel less than [`WIDE_PANEL`] wide.
 const NARROW_PANES: [ColumnWidth; 2] = [ColumnWidth::Fixed(212.0), ColumnWidth::fill(1.0)];
 const WIDE_PANEL: f32 = 860.0;
+/// A panel narrower than this, such as one in a dock, has no filters column: its Filters button shows the filters in
+/// place of the list.
+const COLUMN_PANEL: f32 = 560.0;
+
+/// The most characters of the selected text the samples show.
+const SELECTED_TEXT_CHARS: usize = 200;
 
 /// Preview downloads: at most this much per file, and this many faces in a session.
 const PREVIEW_LIMITS: Limits = Limits { max_file_bytes: 64 << 20, max_faces_per_file: 512, max_added_faces: 20_000 };
@@ -315,6 +321,14 @@ pub struct FontsPanel {
     pub(crate) tab: Tab,
     /// The panel shows its own download switch; off when the host has one in its settings.
     pub(crate) downloads_switch: bool,
+    /// Installed fonts have an Apply button; off unless the host turns it on.
+    pub(crate) offers_apply: bool,
+    /// The face whose Apply was pressed in this pass, for the host.
+    pub(crate) applied: Option<FaceInfo>,
+    /// The text selected in the host's document, which the samples show in place of the user's own.
+    pub(crate) selected_text: Option<String>,
+    /// A narrow panel shows the filters in place of the list.
+    pub(crate) filters_open: bool,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
@@ -432,6 +446,10 @@ impl FontsPanel {
             settings_loaded: false,
             tab: Tab::Catalogue,
             downloads_switch: true,
+            offers_apply: false,
+            applied: None,
+            selected_text: None,
+            filters_open: false,
             catalog: options.catalog,
             craft_apps_only: options.installer.craft_apps_only(),
             installer: options.installer,
@@ -574,6 +592,41 @@ impl FontsPanel {
     /// off; the panel still offers to allow downloads where one is needed.
     pub fn show_downloads_switch(&mut self, show: bool) {
         self.downloads_switch = show;
+    }
+
+    /// Whether installed fonts have an Apply button, on their cards and on their styles in the details sheet. Off by
+    /// default; a host with a document turns it on and applies the face [`FontsPanelOutput::apply`] reports.
+    pub fn offer_apply(&mut self, offer: bool) {
+        self.offers_apply = offer;
+    }
+
+    /// Uses the host's selected document text for samples. Preview requests never derive codepoints from the
+    /// selection. Installed and whole-font previews use the selection. Subset previews use it when a stock subset
+    /// covers it, or show the typed sample or preset. Passing `None` restores the typed sample or preset for all faces.
+    /// Runs of whitespace show as single spaces, only the first 200 characters show, and whitespace alone counts as
+    /// `None`. A host calls this before each pass.
+    pub fn set_selected_text(&mut self, text: Option<&str>) {
+        self.selected_text = text.and_then(|text| {
+            let mut shown = String::new();
+            let mut left = SELECTED_TEXT_CHARS;
+            let mut space = false;
+            for c in text.chars() {
+                if c.is_whitespace() {
+                    space = !shown.is_empty();
+                    continue;
+                }
+                let takes = 1 + usize::from(space);
+                if left < takes {
+                    break;
+                }
+                if std::mem::take(&mut space) {
+                    shown.push(' ');
+                }
+                shown.push(c);
+                left -= takes;
+            }
+            (!shown.is_empty()).then_some(shown)
+        });
     }
 
     /// The panel's own settings: the sample text, preset and size, and whether the downloads note was closed.
@@ -734,6 +787,8 @@ impl FontsPanel {
                 Ok(Finished::SharedAtStart(refused)) => {
                     self.not_copied.extend(refused.into_iter().map(|(f, c)| (f.to_lowercase(), NotCopied::Refused(c))));
                 }
+                // The family is offered again, without an error.
+                Ok(Finished::Canceled) => {}
                 Err(e) if job.kind == Kind::SystemFonts => self.notice = Some(Problem::SystemFonts(e.0)),
                 Ok(Finished::Previewed(files)) => {
                     self.failed.remove(&key);
@@ -879,8 +934,7 @@ impl FontsPanel {
         self.installed_shown.0.clone()
     }
 
-    /// The sample for a family with `scripts`, whose own sample in the index is `own`: what the user typed, else the
-    /// preset.
+    /// The typed sample or preset for a family with `scripts` and index sample `own`.
     pub(crate) fn sample_for<'a>(&self, own: Option<&str>, scripts: impl IntoIterator<Item = &'a str>) -> String {
         if !self.settings.sample.trim().is_empty() {
             return self.settings.sample.clone();
@@ -1054,6 +1108,9 @@ pub enum FontsCommand {
 pub struct FontsPanelOutput {
     /// The panel's response.
     pub response: Response,
+    /// The installed face whose Apply was pressed, for the host to set on its document. Only with
+    /// [`FontsPanel::offer_apply`].
+    pub apply: Option<FaceInfo>,
 }
 
 impl Outcome for FontsPanelOutput {
@@ -1066,7 +1123,8 @@ impl Outcome for FontsPanelOutput {
 
 /// The Fonts panel over a [`FontsPanel`]: the Installed and Browse tabs with a search field across the top, the
 /// filters at the reading start, the toolbar for the sample and the list of family cards. A press or Enter on a card
-/// opens its details sheet; the download consent is a prompt.
+/// opens its details sheet; the download consent is a prompt. A panel less than 560 points wide stacks its parts, and
+/// its Filters button shows the filters in place of the list.
 ///
 /// - **Keys.** The Find command (Cmd or Ctrl+F) focuses the search field. The cards are one Tab stop: Up and Down move
 ///   between them, Enter opens the focused one. Escape closes the details sheet, and answers the consent prompt with
@@ -1099,7 +1157,9 @@ impl<'a> FontsPanelView<'a> {
         let search = ui.scope_id().with("search");
         let folder = env.folder();
         let wake = panel.jobs.waker();
-        let panes = if ui.available_width() < WIDE_PANEL { &NARROW_PANES } else { &PANES };
+        let width = ui.available_width();
+        let panes = if width < WIDE_PANEL { &NARROW_PANES } else { &PANES };
+        let column = width < COLUMN_PANEL;
         let mut begun = false;
         let mut shown = Stack::new().fill().label(words.panel.clone()).command_scope(FontsCommand::SCOPE).show(ui, |ui, root| {
             if !std::mem::replace(&mut begun, true) {
@@ -1108,6 +1168,8 @@ impl<'a> FontsPanelView<'a> {
             while let Some((command, _)) = root.take_command::<FontsCommand>() {
                 match command {
                     FontsCommand::Find => {
+                        // A search shows its results, which the filters of a narrow panel cover.
+                        panel.filters_open = false;
                         focus::request(ui.ctx(), FocusTarget::Id(search));
                     }
                     FontsCommand::ReplaceInstalled => panel.answer_same_name(host.as_ref(), true),
@@ -1118,10 +1180,18 @@ impl<'a> FontsPanelView<'a> {
             root.publish(FontsCommand::Find, CommandState::new());
             root.publish(FontsCommand::ReplaceInstalled, CommandState::new().enabled(replacing));
             root.publish(FontsCommand::KeepInstalled, CommandState::new().enabled(panel.same_name.is_some()));
+            if column {
+                panel.column_top_bar(ui, &browse, texts.format, search);
+                if panel.filters_open {
+                    panel.filters(ui, &texts);
+                    return None;
+                }
+                return panel.main(ui, &texts, &folder, host.as_ref(), true);
+            }
             panel.top_bar(ui, &browse, texts.format, search);
             let shown = Grid::new(panes).fill().show(ui, |ui, _| {
                 panel.filters(ui, &texts);
-                panel.main(ui, &texts, &folder, host.as_ref())
+                panel.main(ui, &texts, &folder, host.as_ref(), false)
             });
             shown.inner.flatten()
         });
@@ -1144,7 +1214,7 @@ impl<'a> FontsPanelView<'a> {
         panel.same_name_prompt(ui, &env, &words, host.as_ref());
         panel.consent_prompt(ui, &env, &words, host.as_ref());
         panel.save_settings(host.as_ref());
-        FontsPanelOutput { response: shown.output }
+        FontsPanelOutput { response: shown.output, apply: panel.applied.take() }
     }
 }
 

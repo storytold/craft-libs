@@ -30,7 +30,7 @@ The layout follows Adobe Fonts' and Google Fonts' browse pages.
   with its count.
 - **Family cards**, one per row: the name, style count, category and source on one line with the
   card's state at its end (Install, whose menu installs for all apps or for Craft apps only, and
-  Preview, Installed, a progress bar while downloading,
+  Preview, Installed, a progress bar while downloading, with Cancel when the store can stop a download,
   Couldn't install with Retry, "Not curated" for a source the user added), and a large sample in
   the face below. The list is virtual: only the cards on screen are laid out, and their faces load
   as they come into view. With a preview service set, families that aren't installed draw from
@@ -54,6 +54,11 @@ The layout follows Adobe Fonts' and Google Fonts' browse pages.
 - **Sources** (`sources_ui`, for a host's settings page): the built-in sources, the index URLs the
   user added, marked not curated and flagged when the file at their address changed since it was
   added, adding one, and Update sources.
+
+In a panel narrower than 560 points, such as one in a dock, the parts stack: the tabs, the search field with a Filters
+button, the sample toolbar on two lines, and the list. The Filters button shows the filters in place of the list, and
+typing in the search field shows the list again. A card too narrow for its name and its buttons on one line has the
+buttons under the name.
 
 `FontsPanel` fills the `Ui` it is given and has no window, menu or interface fonts of its own; the
 craft-ui's theme gives it the colours and interface fonts. The faces it draws samples in come from
@@ -97,6 +102,8 @@ panel.ui(ui);
 | `with_previews(previews)` | The preview service's client (craft-font-store's `preview::Previews`), for a host that builds its own (native only) |
 | `reload_preview_settings()` | Reads the preview service and the previews setting again, after a host's settings page changed them. The panel also reads them when it first shows and when its window regains focus |
 | `loading_previews()` | Whether previews are being fetched |
+| `offer_apply(true)` | For a host with a document: an Apply button on each installed family's card and on each installed style in the details sheet. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
+| `set_selected_text(text)` | Uses the host's selected document text for installed and whole-font previews. Subset previews use the selection when a stock subset covers it and otherwise show the typed sample or preset. Preview requests never derive codepoints from the selection. Pass `None` to restore the typed sample or preset for all faces. Line breaks show as spaces, and at most 200 characters show |
 | `show_downloads_switch(false)` | For a host with the switch in its own settings |
 | `sources_ui(ui)` | The font sources, for a host's settings page |
 | `set_index(index)` | The indexes, after the host fetched them |

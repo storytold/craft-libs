@@ -1,6 +1,7 @@
 //! Installs, removals, preview downloads and copies to the OS user font folder, run through the Host's jobs, one at a
 //! time.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -10,7 +11,7 @@ use craft_host::{Host, Wake};
 
 use crate::Catalog;
 use crate::index::Index;
-use crate::store::{Conflict, Downloaded, Installer, MadeAvailable, Progress, RemoveRequest, StoreError};
+use crate::store::{Cancel, Conflict, Downloaded, Installer, MadeAvailable, Progress, RemoveRequest, StoreError};
 
 type Task = Box<dyn FnOnce() + Send>;
 
@@ -25,7 +26,8 @@ pub fn spawn(host: Option<&Arc<Host>>, name: &str, task: Task) {
 /// The jobs waiting, and whether a runner is draining them.
 #[derive(Default)]
 struct Queue {
-    tasks: VecDeque<Task>,
+    /// Each job's task, with the job's ID.
+    tasks: VecDeque<(u64, Task)>,
     draining: bool,
 }
 
@@ -47,6 +49,8 @@ pub enum Kind {
 /// A job that has not ended.
 #[non_exhaustive]
 pub struct Running {
+    /// The job's ID within the panel.
+    pub id: u64,
     /// The family's source; empty for a removal, which goes by the installed files.
     pub source: String,
     /// The family's name.
@@ -59,9 +63,16 @@ pub struct Running {
     pub share: Option<bool>,
     /// The latest report of the installer.
     pub progress: Progress,
+    /// Stops the download; none for a job that can't be canceled.
+    cancel: Option<Cancel>,
 }
 
 impl Running {
+    /// Whether the user can cancel the job: a download of an installer that stops one, not canceled yet.
+    pub fn can_cancel(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancel| !cancel.is_cancelled())
+    }
+
     /// How far along, when the size is known.
     pub fn fraction(&self) -> Option<f32> {
         (self.progress.total > 0).then(|| (self.progress.done as f32 / self.progress.total as f32).clamp(0.0, 1.0))
@@ -82,6 +93,8 @@ pub enum Finished {
     Switched(Option<MadeAvailable>),
     /// The families a conflict kept out of the OS user font folder at start.
     SharedAtStart(Vec<(String, Vec<Conflict>)>),
+    /// The user canceled the download before it ended: nothing is installed or previewed.
+    Canceled,
 }
 
 enum Msg {
@@ -145,14 +158,34 @@ impl Jobs {
         self.wake.clone().unwrap_or_else(Wake::none)
     }
 
-    /// The job running for `family` of `source` (any source when empty), if any.
+    /// The first queued or running job for `family` of `source` (any source when empty).
     pub fn of(&self, source: &str, family: &str) -> Option<&Running> {
-        self.running.values().find(|r| r.family.eq_ignore_ascii_case(family) && (source.is_empty() || r.source.is_empty() || r.source == source))
+        self.all(source, family).next()
+    }
+
+    /// The jobs, queued or running, for `family` of `source` (any source when empty), in request order.
+    pub fn all<'a, 'b>(&'a self, source: &'b str, family: &'b str) -> impl Iterator<Item = &'a Running> + use<'a, 'b> {
+        self.running
+            .values()
+            .filter(move |r| r.family.eq_ignore_ascii_case(family) && (source.is_empty() || r.source.is_empty() || r.source == source))
     }
 
     /// The install, queued or running, of a family named `family` from a source other than `source`, if any.
     pub fn installing_elsewhere(&self, source: &str, family: &str) -> Option<&Running> {
         self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && r.family.eq_ignore_ascii_case(family))
+    }
+
+    /// Cancels the download with this ID if it can still be canceled. A queued job is dropped at once. A running
+    /// download stops when its installer sees the flag.
+    pub fn cancel(&mut self, id: u64) {
+        let Some(cancel) = self.running.get(&id).and_then(|job| job.cancel.as_ref()) else { return };
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = queue.tasks.iter().position(|(queued, _)| *queued == id) {
+            queue.tasks.remove(at);
+            self.running.remove(&id);
+        } else {
+            cancel.cancel();
+        }
     }
 
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
@@ -183,7 +216,11 @@ impl Jobs {
             Request::AvailableToAll(family, ..) => (String::new(), family.clone(), Kind::SystemFonts, None, 0),
             Request::ShareAtStart | Request::Replace(..) => (String::new(), String::new(), Kind::SystemFonts, None, 0),
         };
-        self.running.insert(id, Running { source, family, kind, file, share, progress: Progress { done: 0, total } });
+        // Canceling a replacement could leave the family it removed first missing, so it runs to its end.
+        let downloads = matches!(kind, Kind::Install | Kind::Preview) && !matches!(request, Request::Replace(..));
+        let flag = Cancel::new();
+        let cancel = (downloads && installer.can_cancel()).then(|| flag.clone());
+        self.running.insert(id, Running { id, source, family, kind, file, share, progress: Progress { done: 0, total }, cancel });
         let tx = self.tx.clone();
         let wake = self.waker();
         let task: Task = Box::new(move || {
@@ -192,7 +229,10 @@ impl Jobs {
                 wake.wake();
             };
             let family = |index: &Index, i: usize| index.families().get(i).cloned().ok_or_else(|| StoreError("no such family".into()));
+            let installed = Cell::new(false);
+            // What follows an install that ended well: a cancel that comes now is too late, and changes nothing.
             let copy = |name: &str, share: Option<bool>| {
+                installed.set(true);
                 if !installer.available_to_all_supported() {
                     return Ok(Finished::Installed(None));
                 }
@@ -207,13 +247,20 @@ impl Jobs {
             let removed = removals.iter().try_for_each(|r| installer.remove(r));
             let result = removed.and_then(|()| match request {
                 Request::Install(index, i, share) => {
-                    family(&index, i).and_then(|f| installer.install(&index, &f, &mut progress).and_then(|()| copy(&f.family, share)))
+                    let f = family(&index, i)?;
+                    let done = installer.install_cancelable(&index, &f, &flag, &mut progress)?;
+                    done.map_or(Ok(Finished::Canceled), |()| copy(&f.family, share))
                 }
                 Request::InstallFile(index, i, path) => {
-                    family(&index, i).and_then(|f| installer.install_file(&index, &f, &path, &mut progress).and_then(|()| copy(&f.family, None)))
+                    let f = family(&index, i)?;
+                    let done = installer.install_file_cancelable(&index, &f, &path, &flag, &mut progress)?;
+                    done.map_or(Ok(Finished::Canceled), |()| copy(&f.family, None))
                 }
                 Request::Remove(r) => installer.remove(&r).map(|()| Finished::Removed),
-                Request::Preview(index, i) => family(&index, i).and_then(|f| installer.download(&index, &f, &mut progress)).map(Finished::Previewed),
+                Request::Preview(index, i) => {
+                    let files = installer.download_cancelable(&index, &family(&index, i)?, &flag, &mut progress)?;
+                    Ok(files.map_or(Finished::Canceled, Finished::Previewed))
+                }
                 Request::AvailableToAll(name, files, on) => installer.set_available_to_all_choice(&name, &files, on).and_then(|()| {
                     if on { installer.make_available(&name, &files).map(Some) } else { installer.withdraw(&name, &files).map(|_| None) }
                         .map(Finished::Switched)
@@ -221,7 +268,7 @@ impl Jobs {
                 Request::ShareAtStart => share_at_start(installer.as_ref()).map(Finished::SharedAtStart),
                 Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
             });
-            if !removals.is_empty() || matches!(result, Ok(Finished::Installed(_) | Finished::Removed)) {
+            if !removals.is_empty() || installed.get() || matches!(result, Ok(Finished::Removed)) {
                 catalog.rescan();
             }
             let _ = tx.send(Msg::Done(id, result));
@@ -229,7 +276,7 @@ impl Jobs {
         });
         let start_runner = {
             let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            queue.tasks.push_back(task);
+            queue.tasks.push_back((id, task));
             !std::mem::replace(&mut queue.draining, true)
         };
         if start_runner {
@@ -246,7 +293,7 @@ impl Jobs {
                             next
                         };
                         match next {
-                            Some(task) => task(),
+                            Some((_, task)) => task(),
                             None => break,
                         }
                     }

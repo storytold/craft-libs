@@ -90,7 +90,20 @@ fn style_list_variable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(StyleRow<'static>, covers = [Default], drive = Drive::Never)]
 fn style_row_installing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let line = StyleLine::new("Bold", None, Action::Running(Some(0.4)));
+    row(ui, &StyleLine::new("Bold", None, Action::Downloading(0, Some(0.4))))
+}
+
+/// An installed style in a host that applies fonts.
+#[story(StyleRow<'static>, covers = [], drive = Drive::Never)]
+fn style_row_apply(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let catalog = story_catalog();
+    let face = catalog.styles("Hack").into_iter().next();
+    let action = face.clone().map_or(Action::None, |face| Action::Remove(Box::new(face)));
+    let held = face.clone().map(|face| HeldFace::local(Owner::Installed, face, &catalog));
+    row(ui, &StyleLine::new("Regular", held, action).applying(face))
+}
+
+fn row(ui: &mut Ui, line: &StyleLine) -> StoryOutput {
     let words = Env::of(ui).words::<DetailsWords>();
-    show_as_only_item(ui, StyleRow::new(&line, "Hack", PANGRAM, POINTS, &words)).into()
+    show_as_only_item(ui, StyleRow::new(line, "Hack", PANGRAM, POINTS, &words)).into()
 }

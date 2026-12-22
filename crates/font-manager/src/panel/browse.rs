@@ -13,7 +13,7 @@ use craft_behavior::{ColumnWidth, DisplayOrder, Flow, ItemSource, Metrics, Propo
 use craft_host::Host;
 use craft_i18n::{Folder, Format};
 use craft_theme::variant::{Emphasis, Tone};
-use craft_ui::buttons::{Button, Link};
+use craft_ui::buttons::{Button, Link, ToggleButton};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Access, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry, ItemOutput,
@@ -91,6 +91,7 @@ craft_ui::words! {
         alphabet: "fontsBrowse.alphabet" = "Alphabet";
         numerals: "fontsBrowse.numerals" = "Numerals";
         sample_text: "fontsBrowse.sampleText" = "Sample text";
+        selected_text: "fontsBrowse.selectedText" = "Selected text";
         size: "fontsBrowse.size" = "Size";
         downloads_off: "fontsBrowse.downloadsOff" = "Downloads are off";
         installs_off_text: "fontsBrowse.installsOffText" = "Nothing is installed until you allow downloads.";
@@ -134,6 +135,10 @@ craft_ui::words! {
         install_craft_apps: "fontsBrowse.installCraftApps" = "Install for Craft apps only";
         preview: "fontsBrowse.preview" = "Preview";
         preview_family: template "fontsBrowse.previewFamily" = "Preview {family}";
+        apply: "fontsBrowse.apply" = "Apply";
+        apply_family: template "fontsBrowse.applyFamily" = "Apply {family}";
+        cancel: "fontsBrowse.cancel" = "Cancel";
+        cancel_family: template "fontsBrowse.cancelFamily" = "Cancel the download of {family}";
         remove: "fontsBrowse.remove" = "Remove";
         remove_family: template "fontsBrowse.removeFamily" = "Remove {family}";
         not_curated: "fontsBrowse.notCurated" = "Not curated";
@@ -189,31 +194,54 @@ const TOP_BAR: [ColumnWidth; 2] = [ColumnWidth::fill(TABS_SHARE), ColumnWidth::f
 impl FontsPanel {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         Grid::new(&TOP_BAR).fill_width().show(ui, |ui, _| {
-            let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
-            let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
-                ui,
-                &Tabs,
-                &mut |tab, _| {
-                    let (label, count) = match tab {
-                        Tab::Catalogue => (&browse.tab_browse, counts[0]),
-                        Tab::Installed => (&browse.tab_installed, counts[1]),
-                    };
-                    TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
-                },
-            );
-            for event in out.response.events {
-                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                    && let Some(tab) = keys.into_iter().last()
-                {
-                    self.set_tab(tab);
-                }
-            }
-            let (text, hint) = match self.tab {
-                Tab::Catalogue => (&mut self.query.text, &browse.search_catalogue),
-                Tab::Installed => (&mut self.installed_text, &browse.search_installed),
-            };
-            TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search).show(ui);
+            self.tabs(ui, browse, format);
+            self.search_field(ui, browse, search);
         });
+    }
+
+    /// The top bar of a narrow panel: the tabs, and under them the search field with the button that shows the filters
+    /// in place of the list. Typing in the field shows the list again.
+    pub(crate) fn column_top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
+        self.tabs(ui, browse, format);
+        Row::new().fill_width().show(ui, |ui, _| {
+            if self.search_field(ui, browse, search) {
+                self.filters_open = false;
+            }
+            ToggleButton::new(browse.filters.clone(), Bind::bound(&mut self.filters_open)).show(ui);
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format) {
+        let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
+        let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
+            ui,
+            &Tabs,
+            &mut |tab, _| {
+                let (label, count) = match tab {
+                    Tab::Catalogue => (&browse.tab_browse, counts[0]),
+                    Tab::Installed => (&browse.tab_installed, counts[1]),
+                };
+                TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
+            },
+        );
+        for event in out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(tab) = keys.into_iter().last()
+            {
+                self.set_tab(tab);
+            }
+        }
+    }
+
+    /// The tab's search field; whether its text changed.
+    fn search_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, search: Id) -> bool {
+        let (text, hint) = match self.tab {
+            Tab::Catalogue => (&mut self.query.text, &browse.search_catalogue),
+            Tab::Installed => (&mut self.installed_text, &browse.search_installed),
+        };
+        let before = text.clone();
+        TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search).show(ui);
+        *text != before
     }
 
     pub(crate) fn filters(&mut self, ui: &mut Ui, texts: &Texts<'_>) {
@@ -333,12 +361,13 @@ impl FontsPanel {
         });
     }
 
-    /// The toolbar, the notices and the cards; the positions of the catalogue cards on screen, or `None` while it shows
-    /// none.
-    pub(crate) fn main(&mut self, ui: &mut Ui, texts: &Texts<'_>, folder: &Folder, host: Option<&Arc<Host>>) -> Option<Range<usize>> {
+    /// The toolbar (on two lines in a `column`), the notices and the cards; the positions of the catalogue cards on
+    /// screen, or `None` while it shows none.
+    pub(crate) fn main(&mut self, ui: &mut Ui, texts: &Texts<'_>, folder: &Folder, host: Option<&Arc<Host>>, column: bool) -> Option<Range<usize>> {
         let shown = Stack::new().fill().show(ui, |ui, _| {
-            self.toolbar(ui, texts.browse);
-            self.subsets.typed(format!("{:?}\n{:?}\n{}", self.settings.preset, self.query.language, self.settings.sample));
+            self.toolbar(ui, texts.browse, column);
+            let typed = &self.settings.sample;
+            self.subsets.typed(format!("{:?}\n{:?}\n{typed}", self.settings.preset, self.query.language));
             if let Some(problem) = &self.notice {
                 Notice::new(Tone::Bad, Label::from(problem.text(texts.panel))).show(ui);
             }
@@ -360,29 +389,54 @@ impl FontsPanel {
         shown.inner.flatten()
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+    fn toolbar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, column: bool) {
+        if column {
+            Row::new().fill_width().show(ui, |ui, _| {
+                self.preset_field(ui, browse);
+                self.size_field(ui, browse);
+            });
+            self.sample_field(ui, browse);
+            return;
+        }
         Row::new().fill_width().show(ui, |ui, _| {
-            let presets = [
-                Entry::new(Preset::Sentence, browse.sentence.clone()),
-                Entry::new(Preset::Alphabet, browse.alphabet.clone()),
-                Entry::new(Preset::Numerals, browse.numerals.clone()),
-            ];
-            let before = self.settings.preset;
-            Select::new(browse.sample.clone(), Bind::bound(&mut self.settings.preset), &presets).show(ui);
-            if self.settings.preset != before {
-                self.settings.sample.clear();
-            }
-            let index = self.index();
-            let latin = index.as_ref().and_then(|index| index.sample("Latn")).map(|sample| sample.text.as_str());
-            let hint = self.sample_for(latin, ["Latn"]);
-            TextField::new(browse.sample_text.clone(), Bind::bound(&mut self.settings.sample)).placeholder(Label::from(hint)).show(ui);
-            let mut size = f64::from(self.settings.size);
-            SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0)
-                .unit_kind(UnitKind::Points)
-                .layout(SliderFieldLayout::Inline)
-                .show(ui);
-            self.settings.size = size as f32;
+            self.preset_field(ui, browse);
+            self.sample_field(ui, browse);
+            self.size_field(ui, browse);
         });
+    }
+
+    fn preset_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+        let presets = [
+            Entry::new(Preset::Sentence, browse.sentence.clone()),
+            Entry::new(Preset::Alphabet, browse.alphabet.clone()),
+            Entry::new(Preset::Numerals, browse.numerals.clone()),
+        ];
+        let before = self.settings.preset;
+        Select::new(browse.sample.clone(), Bind::bound(&mut self.settings.preset), &presets).enabled(self.selected_text.is_none()).show(ui);
+        if self.settings.preset != before {
+            self.settings.sample.clear();
+        }
+    }
+
+    /// The user's sample text; read only, with the host's selected text, while there is one.
+    fn sample_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+        if let Some(text) = &self.selected_text {
+            TextField::new(browse.selected_text.clone(), Bind::given(text.clone())).id_salt("selected-text").read_only(true).show(ui);
+            return;
+        }
+        let index = self.index();
+        let latin = index.as_ref().and_then(|index| index.sample("Latn")).map(|sample| sample.text.as_str());
+        let hint = self.sample_for(latin, ["Latn"]);
+        TextField::new(browse.sample_text.clone(), Bind::bound(&mut self.settings.sample)).placeholder(Label::from(hint)).show(ui);
+    }
+
+    fn size_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+        let mut size = f64::from(self.settings.size);
+        SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0)
+            .unit_kind(UnitKind::Points)
+            .layout(SliderFieldLayout::Inline)
+            .show(ui);
+        self.settings.size = size as f32;
     }
 
     fn download_note(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
@@ -430,6 +484,10 @@ impl FontsPanel {
                 CollectionEvent::Activate(i) => self.detail = Some(Detail::Family(i)),
                 CollectionEvent::Item(i, CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
                 CollectionEvent::Item(i, CardEvent::Preview) => self.ask(host, Pending::Preview(i)),
+                CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
+                CollectionEvent::Item(i, CardEvent::Apply) => {
+                    self.applied = index.families().get(i).and_then(|f| regular(&self.installs.faces(&f.source, &f.family)).cloned());
+                }
                 CollectionEvent::Item(i, CardEvent::Retry) => {
                     let retry = index
                         .families()
@@ -454,26 +512,30 @@ impl FontsPanel {
             return;
         };
         let window = Subsets::window(&visible, self.results.len());
-        let rows: Vec<Option<SubsetRow<'_>>> = window.clone().map(|n| self.subset_row(&index, *self.results.get(n)?)).collect();
+        let selected = self.selected_text.as_deref();
+        let rows: Vec<Option<SubsetRow<'_>>> = window.clone().map(|n| self.subset_row(&index, *self.results.get(n)?, selected)).collect();
         self.subsets.request(&index, window.start, &rows, visible);
     }
 
     /// The family at `i` in the index as a row drawn with a subset: `None` when it is installed or previewed whole.
-    fn subset_row<'a>(&self, index: &'a Index, i: usize) -> Option<SubsetRow<'a>> {
+    fn subset_row<'a>(&self, index: &'a Index, i: usize, selected: Option<&'a str>) -> Option<SubsetRow<'a>> {
         let family = index.families().get(i)?;
         if self.installs.installed(&family.source, &family.family) || self.previewed.contains_key(&family_key(&family.source, &family.family)) {
             return None;
         }
-        Some((family, self.family_sample(index, family)))
+        Some((family, self.family_sample(index, family), selected))
     }
 
-    /// The sample a family of the index shows.
+    /// The typed sample or preset for a family of the index.
     pub(crate) fn family_sample(&self, index: &Index, family: &Family) -> String {
         self.sample_for(samples::of_family(index, family), family.scripts.iter().map(String::as_str))
     }
 
     /// The sample the installed family `name` shows: that of the index's family of the name, else the preset's.
     pub(crate) fn installed_sample(&self, name: &str) -> String {
+        if let Some(text) = &self.selected_text {
+            return text.clone();
+        }
         let index = self.index();
         let family = index.as_deref().and_then(|index| Some((index, index.family(name)?)));
         family.map_or_else(|| self.sample_for(None, []), |(index, family)| self.family_sample(index, family))
@@ -561,10 +623,14 @@ impl FontsPanel {
                         });
                     }
                 }
+                CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
                 CollectionEvent::Item(i, CardEvent::Remove) => {
                     if let Some(family) = self.installed.get(i).cloned() {
                         self.remove(host, &family.name, &family.faces, true);
                     }
+                }
+                CollectionEvent::Item(i, CardEvent::Apply) => {
+                    self.applied = self.installed.get(i).and_then(|family| regular(&family.faces).cloned());
                 }
                 _ => {}
             }
@@ -588,9 +654,12 @@ impl FontsPanel {
         let key = family_key(&family.source, &family.family);
         let installed = regular(&self.installs.faces(&family.source, &family.family)).cloned();
         let previewed = self.previewed.get(&key).and_then(|f| regular(f)).cloned();
-        let row = self.subset_row(index, i);
+        let row = self.subset_row(index, i, self.selected_text.as_deref());
         let drawn = row.as_ref().is_some_and(|row| self.subsets.draws(index, row));
-        let state = if let Some(job) = self.jobs.of(&family.source, &family.family) {
+        let job = self.jobs.of(&family.source, &family.family);
+        let cancel = job.filter(|job| job.can_cancel()).map(|job| job.id);
+        let apply = self.offers_apply && installed.is_some();
+        let state = if let Some(job) = job {
             CardState::Running(job.kind, job.fraction())
         } else if let Some(failure) = self.failed.get(&key) {
             CardState::Failed(failure.kind, failure.error.clone(), failure.retry.is_some())
@@ -612,19 +681,30 @@ impl FontsPanel {
         };
         let (source, curated) = source_label(index, family);
         let meta = [texts.styles(style_count(family)), category_label(texts.panel, family), source.to_owned()].join(" · ");
-        let face = match (installed, previewed) {
-            (Some(face), _) => Some(HeldFace::local(Owner::Installed, face, &self.catalog)),
-            (None, Some(face)) => Some(HeldFace::local(Owner::Preview, face, &self.previews)),
-            (None, None) => row.as_ref().and_then(|row| self.subsets.font(index, row)).map(HeldFace::Subset),
+        let (face, selected) = match (installed, previewed) {
+            (Some(face), _) => (Some(HeldFace::local(Owner::Installed, face, &self.catalog)), true),
+            (None, Some(face)) => (Some(HeldFace::local(Owner::Preview, face, &self.previews)), true),
+            (None, None) => row
+                .as_ref()
+                .and_then(|row| self.subsets.font(index, row))
+                .map_or((None, false), |(font, selected)| (Some(HeldFace::Subset(font)), selected)),
         };
-        CardData { name: family.family.clone(), meta, sample: self.family_sample(index, family), points: self.settings.size, curated, state, face }
+        let sample = self
+            .selected_text
+            .as_ref()
+            .filter(|_| selected)
+            .cloned()
+            .or_else(|| row.map(|(_, ordinary, _)| ordinary))
+            .unwrap_or_else(|| self.family_sample(index, family));
+        CardData { name: family.family.clone(), meta, sample, points: self.settings.size, curated, state, apply, cancel, face }
     }
 
     /// What an installed family's card shows.
     fn installed_card(&self, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = self.installed.get(i) else { return CardData::empty() };
         let meta = [texts.styles(family.faces.len()), source_name(texts.panel, family.source).as_str().to_owned()].join(" · ");
-        let state = match self.jobs.of("", &family.name) {
+        let job = self.jobs.of("", &family.name);
+        let state = match job {
             Some(job) => CardState::Running(job.kind, job.fraction()),
             None => match self.failed.get(&family_key("", &family.name)) {
                 Some(failure) => CardState::Failed(failure.kind, failure.error.clone(), false),
@@ -639,6 +719,8 @@ impl FontsPanel {
             points: self.settings.size,
             curated: true,
             state,
+            apply: self.offers_apply && !family.faces.is_empty(),
+            cancel: job.filter(|job| job.can_cancel()).map(|job| job.id),
             face: regular(&family.faces).cloned().map(|face| HeldFace::local(Owner::Installed, face, &self.catalog)),
         }
     }
