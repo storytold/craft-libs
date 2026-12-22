@@ -1869,6 +1869,8 @@ pub struct HostedParamDialog {
     presets: Option<HeldPresets>,
     /// The preset edits of the dialog's passes, until the host takes them.
     preset_events: Vec<NamedPresetEvent<String>>,
+    /// The rows the last pass or automated set built, which the current preset is read against.
+    preset_rows: Vec<Param>,
 }
 
 type CloseValues = Box<dyn FnOnce(&Context, &DialogFields, bool) + Send>;
@@ -1936,21 +1938,9 @@ impl HostRows {
 
 impl HostedParamDialog {
     /// The rows the user sees, the host's labels and shown states over every tab's rows, and whether the dialog is
-    /// read-only.
-    fn shown_rows(&self) -> (Vec<Param>, bool) {
-        self.rows_built_on(&mut self.fields.clone())
-    }
-
-    /// [`Self::shown_rows`], keeping what `build` writes to the dialog's own fields, as a pass does.
-    fn shown_rows_mut(&mut self) -> (Vec<Param>, bool) {
-        let mut fields = std::mem::take(&mut self.fields);
-        let shown = self.rows_built_on(&mut fields);
-        self.fields = fields;
-        shown
-    }
-
-    fn rows_built_on(&self, fields: &mut DialogFields) -> (Vec<Param>, bool) {
-        let mut dialog = (self.build)(fields);
+    /// read-only. Built on the dialog's own fields, so what `build` writes there stays, as in a pass.
+    fn shown_rows(&mut self) -> (Vec<Param>, bool) {
+        let mut dialog = (self.build)(&mut self.fields);
         self.rows.apply(&mut dialog);
         let ParamDialog { params, tabs, read_only, .. } = dialog;
         (every_param(params, &tabs).into_owned(), read_only)
@@ -2023,6 +2013,7 @@ impl HostedParamDialog {
             held: HeldAnswer::new(),
             centre: None,
             presets: None,
+            preset_rows: Vec::new(),
             preset_events: Vec::new(),
         }
     }
@@ -2571,6 +2562,9 @@ impl StackDialog for HostedParamDialog {
         let centre = if measuring { self.centre } else { self.centre.take() };
         let mut dialog = (self.build)(&mut self.fields);
         self.rows.apply(&mut dialog);
+        if self.presets.is_some() {
+            self.preset_rows = every_param(dialog.params.clone(), &dialog.tabs).into_owned();
+        }
         dialog.extra_buttons.retain(|(id, _)| self.rows.actions.iter().find(|(key, _)| key == id).is_none_or(|(_, shown)| *shown));
         for param in dialog.params.to_mut().iter_mut().chain(dialog.tabs.iter_mut().flat_map(|tab| &mut tab.params)) {
             param.own_drafts(self.id);
@@ -2718,7 +2712,7 @@ impl StackDialog for HostedParamDialog {
     /// Sets the fields on a clone of the values and commits the clone only when every field is accepted. The rows are
     /// those the user sees: the host's labels and shown states over every tab's rows; a read-only dialog refuses all.
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
-        let (params, read_only) = self.shown_rows_mut();
+        let (params, read_only) = self.shown_rows();
         let mut staged = self.fields.clone();
         let mut preview = self.preview_on;
         for (field, value) in fields {
@@ -2742,6 +2736,7 @@ impl StackDialog for HostedParamDialog {
         self.retire_rows.extend(edited_rows(&params, &self.fields, &staged));
         self.retire_rows.extend(fields.iter().map(|(key, _)| key.clone()));
         self.fields = staged;
+        self.preset_rows = params;
         let previous = std::mem::replace(&mut self.preview_on, preview);
         self.report_preview_change(previous);
         self.reconcile_drafts(ctx);
@@ -2811,8 +2806,7 @@ impl StackDialog for HostedParamDialog {
                 map.insert("preview".to_owned(), Value::Bool(self.preview_on));
             }
             if let Some(presets) = &self.presets {
-                let (params, _) = self.shown_rows();
-                let current = presets.values.iter().find(|(_, preset)| preset_applies(&params, preset, &self.fields));
+                let current = presets.values.iter().find(|(_, preset)| preset_applies(&self.preset_rows, preset, &self.fields));
                 map.insert("preset".to_owned(), current.map_or(Value::Null, |(name, _)| Value::String(name.clone())));
             }
         }

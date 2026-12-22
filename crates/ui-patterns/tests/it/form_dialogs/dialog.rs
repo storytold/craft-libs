@@ -1533,6 +1533,25 @@ fn automation_keeps_what_the_build_writes_between_fields() {
     assert_eq!(fields.text("title"), Some("Card"));
 }
 
+// Reading the fields, the current preset with them, leaves what the next pass's build writes to that pass.
+#[trial]
+fn reading_the_current_preset_leaves_the_build_to_the_pass() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let ctx = fixture.ctx().clone();
+    let proposed_for = Cell::new("same");
+    let dialog = HostedParamDialog::new(&ctx, "destination", DialogFields::new(), move |fields| destination_dialog(fields, &proposed_for));
+    let id = host.borrow_mut().open(dialog);
+    let rows = vec![PresetRow::item("titled".to_owned(), "Titled", 0)];
+    on_dialog(&host, |dialog| dialog.set_presets(rows, vec![("titled".to_owned(), DialogFields::from_pairs([("title", "Card")]))], Vec::new()));
+    host.borrow_mut().set_json_field(&ctx, id, "destination", json!("new")).expect("the choice takes New");
+    let read = host.borrow().open_dialogs().into_iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields);
+    assert_eq!(read.map(|fields| fields["preset"].clone()), Some(json!(null)));
+    fixture.settle();
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().text("name").map(str::to_owned)).flatten().as_deref(), Some("copy for new"));
+}
+
 // With Cancel focused, Enter cancels: the footer's Enter goes to the focused button, not to OK.
 #[trial]
 fn enter_on_a_focused_cancel_cancels_the_form() {
