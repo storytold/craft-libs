@@ -16,6 +16,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::bar::{MenuBar, MenuTitle};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
+use craft_ui::popover::DropVeil;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{CommandScope, Commands as _};
 use craft_ui::runtime::env::{PageBandRoom, RevealEdge, WindowKey};
@@ -1434,5 +1435,40 @@ fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
         fixture.room(Vec2::new(width, 400.0)).frame(vec![]);
         assert_eq!(slot_runs.get(), 1, "fixed-extent bottom slot must run once on resize to {width}");
         assert_eq!(body_runs.get(), 1, "fixed-extent body pane must run once on resize to {width}");
+    }
+}
+
+/// Files dropped on the window go to a veil around the shell, and to the shell's output only when nothing else in the
+/// window takes them.
+#[trial]
+fn a_window_target_around_the_shell_takes_the_dropped_files() {
+    for veiled in [true, false] {
+        let (veil, shell) = (Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+        let (veil_seen, shell_seen) = (Rc::clone(&veil), Rc::clone(&shell));
+        let mut frame = move |ui: &mut Ui| {
+            let show = |ui: &mut Ui| {
+                let output = AppShell::new(WindowKey::main()).body(|_, _, _| {}).show(ui, &mut ());
+                shell_seen.set(shell_seen.get() + output.dropped_files.len());
+            };
+            if veiled {
+                let shown = DropVeil::new("Open files").show_with_files(ui, |ui, _| show(ui));
+                veil_seen.set(veil_seen.get() + shown.output.dropped.map_or(0, |dropped| dropped.files.len()));
+            } else {
+                show(ui);
+            }
+        };
+        let mut frames = Frames::new();
+        frames.screen(Vec2::new(900.0, 600.0));
+        frames.idle(3, &mut frame);
+
+        let over = egui::pos2(450.0, 300.0);
+        frames.hover_files(&["photo.png"]);
+        frames.frame(vec![moved(over)], &mut frame);
+        frames.idle(1, &mut frame);
+        frames.drop_files(&["photo.png"]);
+        frames.frame(vec![moved(over)], &mut frame);
+        frames.idle(2, &mut frame);
+
+        assert_eq!((veil.get(), shell.get()), if veiled { (1, 0) } else { (0, 1) }, "veiled: {veiled}");
     }
 }

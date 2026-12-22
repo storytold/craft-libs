@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-shell, craft-ui-contract, craft-ui-widgets: a window drop target around `AppShell` gets the dropped files
+
+- An app that put a `DropVeil`, or a window drop target of its own, around `AppShell` lost the files dropped on the
+  window: the shell's own target won, the files went to `AppShellOutput::dropped_files` and no veil showed. The shell's
+  target now ranks below every other window target.
+- Added `WindowDropTarget::fallback` (`false` by default) and `WholeWindow::fallback` for a target that takes only what
+  no other target took.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

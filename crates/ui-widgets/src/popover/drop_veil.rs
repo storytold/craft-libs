@@ -53,13 +53,14 @@ pub struct WholeWindow {
     positional: bool,
     marked: bool,
     under_modal: bool,
+    fallback: bool,
     accepting: Option<FileFilter>,
 }
 
 impl WholeWindow {
     /// A target over the window, marked with `rect` while files hover.
     pub fn new(rect: Rect) -> Self {
-        WholeWindow { rect, positional: false, marked: true, under_modal: false, accepting: None }
+        WholeWindow { rect, positional: false, marked: true, under_modal: false, fallback: false, accepting: None }
     }
 
     /// Waits for the pointer so a more specific target can take the drop at that position.
@@ -85,6 +86,14 @@ impl WholeWindow {
         self
     }
 
+    /// Takes only what no other target took ([`WindowDropTarget::fallback`]): for a container that reports the files
+    /// left over, so that a window target around or inside it wins.
+    #[must_use]
+    pub fn fallback(mut self) -> Self {
+        self.fallback = true;
+        self
+    }
+
     /// Takes only the files `takes` accepts: a drop of several files keeps those, in the OS's order, and is refused when
     /// none is left. While files hover, the OS may tell only their types, with empty names.
     #[must_use]
@@ -99,6 +108,10 @@ impl WindowDropTarget<OsFiles> for WholeWindow {
 
     fn requires_pointer(&self) -> bool {
         self.positional
+    }
+
+    fn fallback(&self) -> bool {
+        self.fallback
     }
 
     fn accept(&self, payload: &OsFiles, _op: DropOperation) -> Option<OsFiles> {
