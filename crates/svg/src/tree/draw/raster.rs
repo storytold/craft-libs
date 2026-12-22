@@ -107,6 +107,10 @@ fn gif_error(error: gif::DecodingError) -> RasterValidationFailure {
 
 fn webp(data: &[u8], admitted: u64) -> Result<(), RasterValidationFailure> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(data)).map_err(webp_error)?;
+    // The renderer reads an animation's first frame with the same decoder, which panics on an inconsistent one.
+    if decoder.is_animated() && craft_webp::first_inconsistent_frame(data) == Some(0) {
+        return Err(RasterValidationFailure::Invalid);
+    }
     let (width, height) = decoder.dimensions();
     let rgba = rgba_bytes(width, height, admitted)?;
     let channels = if decoder.has_alpha() { 4 } else { 3 };
