@@ -479,6 +479,11 @@ fn duplicate_served_names_keep_one_row_and_its_favorite() {
         let names: Vec<_> = rows.iter().filter_map(|row| fx.tree().name_of(row.node)).collect();
         assert_eq!(names, expected, "one row for each shown family, in alphabetical order");
         assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()), "the rows stand in that order on screen");
+        // Inter is installed as well as served, and its installed row is the one that lists.
+        for (row, name) in rows.iter().zip(expected) {
+            let marked = fx.texts().iter().any(|painted| row.rect.contains_rect(painted.rect) && painted.text == "Not installed");
+            assert_eq!(marked, *name != "Inter", "the served mark in the row of {name}");
+        }
         for name in expected {
             let star = fx.by_label(&format!("Favorite {name}")).expect("the row's star");
             let starred = craft_behavior::Mixed::Same(*name != "Zulu");
