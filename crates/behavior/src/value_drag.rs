@@ -70,6 +70,26 @@ pub struct ValueDrag {
     fine: f64,
     coarse: Option<f64>,
     modifiers: DragModifiers,
+    accelerates: bool,
+}
+
+/// The pointer speed, in points per second, up to which an accelerated drag moves at its normal rate.
+const ACCEL_FLOOR: f64 = 300.0;
+
+/// The pointer speed, in points per second, at which an accelerated drag reaches its cap.
+const ACCEL_CEILING: f64 = 1500.0;
+
+/// The most an accelerated drag multiplies its rate by.
+const ACCEL_CAP: f64 = 4.0;
+
+/// The factor a drag whose pointer moves at `speed` points per second multiplies its rate by: 1 up to 300, rising
+/// linearly to 4 at 1500 and staying there. A speed that is not finite and positive gives 1.
+pub fn acceleration_factor(speed: f64) -> f64 {
+    if !(speed.is_finite() && speed > ACCEL_FLOOR) {
+        return 1.0;
+    }
+    let along = ((speed - ACCEL_FLOOR) / (ACCEL_CEILING - ACCEL_FLOOR)).min(1.0);
+    1.0 + (ACCEL_CAP - 1.0) * along
 }
 
 /// The factor Alt (Option) applies to travel when a drag sets none.
@@ -88,6 +108,7 @@ impl ValueDrag {
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
+            accelerates: false,
         }
     }
 
@@ -101,6 +122,7 @@ impl ValueDrag {
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
+            accelerates: false,
         }
     }
 
@@ -136,6 +158,18 @@ impl ValueDrag {
         self
     }
 
+    /// Opts a relative drag in to velocity acceleration ([`ValueDrag::value_accelerated`]): travel counts for more the
+    /// faster the pointer moves. Off by default; an absolute drag ignores it.
+    pub const fn accelerate(mut self, on: bool) -> Self {
+        self.accelerates = on;
+        self
+    }
+
+    /// Whether the drag accelerates with the pointer's speed.
+    pub const fn accelerates(&self) -> bool {
+        self.accelerates && matches!(self.mapping, Mapping::Relative { .. })
+    }
+
     /// Whether the drag holds the pointer while it runs.
     pub const fn holds_pointer(&self) -> bool {
         self.hold_pointer
@@ -156,15 +190,56 @@ impl ValueDrag {
         Some(self.fit(self.segment(start, press, rtl, travel, factor, segments)))
     }
 
+    /// [`ValueDrag::value_segmented`] for a drag that accelerates: `time` is this pass's time in seconds. The speed
+    /// between passes multiplies the travel made since the last one, on top of the Alt and Shift factors, and the gain
+    /// is kept in the current segment, so a modifier change scales only the travel after it. The first pass only takes
+    /// the pointer's first sample, as it has no speed yet. A drag that does not accelerate gives what
+    /// `value_segmented` gives.
+    pub fn value_accelerated(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments, time: f64) -> Option<f64> {
+        let (travel, factor) = self.travel(press, rtl)?;
+        let raw = self.segment(start, press, rtl, travel, factor, segments);
+        let Mapping::Relative { rate } = &self.mapping else { return Some(self.fit(raw)) };
+        if !self.accelerates {
+            return Some(self.fit(raw));
+        }
+        let (_, pos) = Self::points(press)?;
+        let along = f64::from(self.along(pos));
+        let sign = if self.axis == Axis::Y || rtl { -1.0 } else { 1.0 };
+        match segments.sample {
+            None => {
+                segments.sample = Some((along, time));
+                segments.pending = None;
+            }
+            // A second pass in the same instant has no speed; its travel counts with the next pass, weighted
+            // by the factor held on this pass, so a modifier change before time advances cannot rescale it.
+            Some((last_along, last_time)) if time > last_time => {
+                let gain = acceleration_factor((along - last_along).abs() / (time - last_time)) - 1.0;
+                let (weighted, from) = segments.pending.unwrap_or((0.0, last_along));
+                let weighted = weighted + (along - from) * sign * rate * factor;
+                if let Some(segment) = segments.segment.as_mut() {
+                    segment.bonus += weighted * gain;
+                }
+                segments.sample = Some((along, time));
+                segments.pending = None;
+            }
+            Some((sample_along, _)) => {
+                let (weighted, from) = segments.pending.unwrap_or((0.0, sample_along));
+                segments.pending = Some((weighted + (along - from) * sign * rate * factor, along));
+            }
+        }
+        // The bonus rides on the unclamped value and `fit` runs once on the total, so either bound stays reachable.
+        Some(self.fit(segments.segment.map_or(raw, |segment| segment.value_at(travel))))
+    }
+
     /// Moves `segments` on to `travel` at `factor` and gives the value there, before it is kept in the range.
     fn segment(&self, start: f64, press: &PressState, rtl: bool, travel: f64, factor: f64, segments: &mut DragSegments) -> f64 {
         let segment = match segments.segment {
             Some(segment) if segment.factor == factor => segment,
             // The factor changed since the last pass: the travel up to that pass keeps its factor.
-            Some(segment) => Segment { factor, travel: segments.last, value: segment.value_at(segments.last) },
+            Some(segment) => Segment { factor, travel: segments.last, value: segment.value_at(segments.last), bonus: 0.0 },
             None => Segment::first(self, start, factor, rtl, press),
         };
-        *segments = DragSegments { segment: Some(segment), last: travel };
+        *segments = DragSegments { segment: Some(segment), last: travel, ..*segments };
         segment.value_at(travel)
     }
 
@@ -269,12 +344,14 @@ impl ValueDrag {
 }
 
 /// One stretch of a drag under one modifier factor: the factor, the unscaled travel where it began and the value
-/// there, before the value is kept in the range.
+/// there, before the value is kept in the range, and the speed bonus earned within the segment. The bonus is already
+/// at the segment's factor, so a modifier change leaves it as earned and scales only the travel after it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Segment {
     factor: f64,
     travel: f64,
     value: f64,
+    bonus: f64,
 }
 
 impl Segment {
@@ -282,14 +359,14 @@ impl Segment {
     /// another factor it moves `start` by the travel from the press, as a relative drag does.
     fn first(drag: &ValueDrag, start: f64, factor: f64, rtl: bool, press: &PressState) -> Self {
         match (&drag.mapping, press.phase.start().map(|from| from.origin)) {
-            (Mapping::Absolute { .. }, _) if factor == 1.0 => Segment { factor, travel: 0.0, value: 0.0 },
-            (Mapping::Absolute { track }, Some(origin)) => Segment { factor, travel: drag.on_track(origin, track, rtl), value: start },
-            _ => Segment { factor, travel: 0.0, value: start },
+            (Mapping::Absolute { .. }, _) if factor == 1.0 => Segment { factor, travel: 0.0, value: 0.0, bonus: 0.0 },
+            (Mapping::Absolute { track }, Some(origin)) => Segment { factor, travel: drag.on_track(origin, track, rtl), value: start, bonus: 0.0 },
+            _ => Segment { factor, travel: 0.0, value: start, bonus: 0.0 },
         }
     }
 
     fn value_at(self, travel: f64) -> f64 {
-        self.value + (travel - self.travel) * self.factor
+        self.value + (travel - self.travel) * self.factor + self.bonus
     }
 }
 
@@ -299,6 +376,13 @@ impl Segment {
 pub struct DragSegments {
     segment: Option<Segment>,
     last: f64,
+    /// The pointer's last `(position along the axis, time)` sample of an accelerating drag.
+    sample: Option<(f64, f64)>,
+    /// Travel made since that sample by passes that did not advance time, already weighted by the modifier
+    /// factor held on each such pass, and the pointer position the last of them reached: when time does
+    /// advance, the speed bonus is earned on this weighted travel at the factors it was made under, not at
+    /// the factor held on the later pass.
+    pending: Option<(f64, f64)>,
 }
 
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
@@ -400,6 +484,123 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn acceleration_factor_is_flat_then_linear_then_capped() {
+        assert_eq!(acceleration_factor(0.0), 1.0);
+        assert_eq!(acceleration_factor(300.0), 1.0);
+        assert_eq!(acceleration_factor(900.0), 2.5);
+        assert_eq!(acceleration_factor(1500.0), 4.0);
+        assert_eq!(acceleration_factor(9000.0), 4.0);
+        assert_eq!(acceleration_factor(f64::NAN), 1.0);
+        assert!(acceleration_factor(600.0) < acceleration_factor(700.0));
+    }
+
+    /// The value after a drag from x = 0 that is at `at` points at each `(x, time)` sample.
+    fn accelerated(scrub: &ValueDrag, mods: Mods, samples: &[(f32, f64)]) -> f64 {
+        let mut accel = DragSegments::default();
+        let mut value = 0.0;
+        for &(x, time) in samples {
+            let press = drag(pos2(0.0, 0.0), pos2(x, 0.0), mods);
+            value = scrub.value_accelerated(0.0, &press, false, &mut accel, time).expect("a drag gives a value");
+        }
+        value
+    }
+
+    #[test]
+    fn acceleration_changes_a_fast_drag_only_when_on_and_not_on_the_first_pass() {
+        let off = ValueDrag::relative(1.0, -10000.0..=10000.0);
+        let on = off.clone().accelerate(true);
+        // 10 points per pass at 100 passes a second is 1000 points a second: 1 + 3 * 700 / 1200 = 2.75.
+        let fast = [(10.0, 0.0), (20.0, 0.01)];
+        assert_eq!(accelerated(&off, Mods::NONE, &fast), 20.0);
+        assert_eq!(accelerated(&on, Mods::NONE, &fast), 10.0 + 10.0 * 2.75, "the first pass has no speed; the second is accelerated");
+        let slow = [(10.0, 0.0), (20.0, 0.1)];
+        assert_eq!(accelerated(&on, Mods::NONE, &slow), 20.0, "100 points a second is below the floor");
+        assert_eq!(accelerated(&on, Mods::NONE, &[(10.0, 0.0)]), 10.0, "one pass alone is not accelerated");
+    }
+
+    #[test]
+    fn acceleration_seeds_on_drag_start_so_the_first_drag_pass_accelerates() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).accelerate(true);
+        let mut accel = DragSegments::default();
+        let start = PressStart::new(pos2(40.0, 0.0), PointerButton::Primary, 0.0, 1);
+        let at_start = PressState::new(PressPhase::DragStart { start, pos: pos2(40.0, 0.0) });
+        let _ = on.value_accelerated(0.0, &at_start, false, &mut accel, 0.0);
+        // 10 points in 0.01 s is 1000 points a second: factor 1 + 3 * 700 / 1200 = 2.75, as for a second pass.
+        let press = drag(pos2(40.0, 0.0), pos2(50.0, 0.0), Mods::NONE);
+        assert_eq!(on.value_accelerated(0.0, &press, false, &mut accel, 0.01), Some(10.0 * 2.75));
+    }
+
+    #[test]
+    fn acceleration_stacks_on_the_modifier_factors() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
+        let fast = [(10.0, 0.0), (20.0, 0.01)];
+        let plain = accelerated(&on, Mods::NONE, &fast);
+        let coarse = accelerated(&on, Mods::SHIFT, &fast);
+        let fine = accelerated(&on, Mods::ALT, &fast);
+        assert_eq!(coarse, 10.0 * plain, "Shift scales the accelerated travel");
+        assert!((fine - 0.1 * plain).abs() < 1e-9, "Alt scales the accelerated travel");
+    }
+
+    #[test]
+    fn an_earned_bonus_keeps_its_factor_and_a_modifier_change_scales_only_later_travel() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
+        let mut accel = DragSegments::default();
+        let pass = |accel: &mut DragSegments, x: f32, time: f64, mods: Mods| {
+            on.value_accelerated(0.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, accel, time)
+        };
+        assert_eq!(pass(&mut accel, 10.0, 0.0, Mods::NONE), Some(10.0), "the first pass only seeds the speed sample");
+        // 100 points in 0.05 s is 2000 points a second, past the cap: factor 4. With Shift held from here the travel
+        // counts at 10 from the 10 already made: 10 + 100 x 10, plus the bonus earned at the same factor, 100 x (4 - 1) x 10.
+        assert_eq!(pass(&mut accel, 110.0, 0.05, Mods::SHIFT), Some(4010.0));
+        // Shift released with the pointer unmoved: nothing is rescaled. The bonus stays at the coarse factor it was
+        // earned under, where the PR's rule would have dropped the value to 410.
+        assert_eq!(pass(&mut accel, 110.0, 0.10, Mods::NONE), Some(4010.0));
+        // Only travel made after the release counts at the new factor: 100 points at 4x, 100 + 100 x (4 - 1).
+        assert_eq!(pass(&mut accel, 210.0, 0.15, Mods::NONE), Some(4410.0));
+    }
+
+    #[test]
+    fn deferred_travel_keeps_the_factor_it_was_made_under() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
+        let mut accel = DragSegments::default();
+        let pass = |accel: &mut DragSegments, x: f32, time: f64, mods: Mods| {
+            on.value_accelerated(0.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, accel, time)
+        };
+        assert_eq!(pass(&mut accel, 0.0, 0.0, Mods::NONE), Some(0.0), "the first pass only seeds the speed sample");
+        assert_eq!(pass(&mut accel, 20.0, 0.0, Mods::NONE), Some(20.0), "a pass in the same instant has no speed yet");
+        // The 20 points were made at the plain factor; Shift arriving with the first timed pass must not
+        // rescale them: 20 of travel plus a bonus of 20 x (4 - 1) at the plain factor, not x 10.
+        assert_eq!(pass(&mut accel, 20.0, 0.01, Mods::SHIFT), Some(80.0));
+    }
+
+    #[test]
+    fn acceleration_follows_the_drag_back() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).accelerate(true);
+        let value = accelerated(&on, Mods::NONE, &[(0.0, 0.0), (100.0, 0.05), (0.0, 10.0)]);
+        assert!(value > 0.0, "the way out was fast and the way back slow, so the drag ends past where it began");
+        let left = accelerated(&on, Mods::NONE, &[(0.0, 0.0), (-100.0, 0.05)]);
+        assert!(left < -100.0, "leftward travel is accelerated too");
+    }
+
+    #[test]
+    fn acceleration_can_still_reach_either_bound() {
+        let on = ValueDrag::relative(1.0, 0.0..=100.0).accelerate(true);
+        let from = |scrub: &ValueDrag, samples: &[(f32, f64)]| {
+            let mut accel = DragSegments::default();
+            let mut value = 0.0;
+            for &(x, time) in samples {
+                let press = drag(pos2(0.0, 0.0), pos2(x, 0.0), Mods::NONE);
+                value = scrub.value_accelerated(50.0, &press, false, &mut accel, time).expect("a drag gives a value");
+            }
+            value
+        };
+        // A fast pass right earns a +60 bonus; a long slow pass left must still reach 0, not stop at the bonus.
+        assert_eq!(from(&on, &[(0.0, 0.0), (20.0, 0.01), (-200.0, 2.01)]), 0.0);
+        // And the mirror image: a -60 bonus must not keep a long slow pass right from reaching 100.
+        assert_eq!(from(&on, &[(0.0, 0.0), (-20.0, 0.01), (200.0, 2.01)]), 100.0);
     }
 
     #[test]

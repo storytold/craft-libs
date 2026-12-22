@@ -312,7 +312,8 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let held = core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
             let mut segments = drag.begin_held_segments(start, &press, rtl, held);
             // The move that crossed the slop is the scrub's first move: it lands in this pass.
-            let first = drag.value_segmented(start, &press, rtl, &mut segments);
+            let time = crate::runtime::pointer::frame_raw(&core.ctx).time;
+            let first = drag.value_accelerated(start, &press, rtl, &mut segments, time);
             *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(segments);
             v.begin();
             if let Some(next) = first {
@@ -324,8 +325,9 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
                 hold_pointer(&core.ctx);
             }
             let start = core.memory.shown::<ScrubStart>(start_id).0;
+            let time = crate::runtime::pointer::frame_raw(&core.ctx).time;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
-            if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
+            if let Some(next) = drag.value_accelerated(start, &press, rtl, segments, time) {
                 v.scrub_to(start, next);
             }
         }
@@ -334,7 +336,10 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let core = v.core();
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
-            if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
+            // The release frame's own movement counts at its speed, like a Drag pass: a release that arrives
+            // in the same frame as a move would otherwise commit that move unaccelerated.
+            let time = crate::runtime::pointer::frame_raw(&core.ctx).time;
+            if let Some(next) = drag.value_accelerated(start, &press, rtl, segments, time) {
                 v.scrub_to(start, next);
             }
             v.commit();

@@ -588,6 +588,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
     outside_waits: bool,
     scrub: bool,
+    /// A scrub of the field, on its body or side label, moves faster the faster the pointer moves: 1x up to 300 points
+    /// a second, rising to 4x at 1500, on top of the Alt and Shift factors. Off unless set.
+    #[prop]
+    scrub_acceleration: bool,
     /// The popup slider's track length, read from the tokens in parts: a drag on its chevron moves the value as far
     /// as a drag on the slider would.
     track: f32,
@@ -734,6 +738,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             positive_only: false,
             outside_waits: false,
             scrub: false,
+            scrub_acceleration: false,
             track: 0.0,
             picked: None,
             bar_steps: false,
@@ -1886,8 +1891,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let rule = self.rule();
         let field_rule = rule.clone();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
-        let drag =
-            ValueDrag::relative(step, rule.bounds()).hold_pointer(true).coarse(LARGE_STEPS).fine(1.0 / LARGE_STEPS).modifiers(self.pointer_modifiers);
+        let drag = ValueDrag::relative(step, rule.bounds())
+            .hold_pointer(true)
+            .coarse(LARGE_STEPS)
+            .fine(1.0 / LARGE_STEPS)
+            .modifiers(self.pointer_modifiers)
+            .accelerate(self.scrub_acceleration);
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
