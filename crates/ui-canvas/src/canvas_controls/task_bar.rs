@@ -138,6 +138,10 @@ pub struct TaskBar<'a> {
     /// the accent (VectorCraft's).
     #[prop]
     edge: BarEdge,
+    /// The whole bar's opacity, its surface and shadow with its members, from 0 (invisible) to 1 (the default): a
+    /// selection bar that fades as the pointer moves away from it.
+    #[prop]
+    opacity: f32,
 }
 
 /// What a bar hangs from: the screen bounds of document points, or the canvas view's top edge, aligned in reading
@@ -337,6 +341,7 @@ impl<'a> TaskBar<'a> {
             hang_gap: TaskBarHang::Gap,
             more_menu: true,
             edge: BarEdge::Surface,
+            opacity: 1.0,
         }
     }
 
@@ -369,6 +374,7 @@ impl<'a> TaskBar<'a> {
             hang_gap: TaskBarHang::Gap,
             more_menu: true,
             edge: BarEdge::Surface,
+            opacity: 1.0,
         }
     }
 
@@ -420,6 +426,7 @@ impl<'a> TaskBar<'a> {
             hang_gap,
             more_menu,
             edge,
+            opacity,
         } = self;
         let side = side.unwrap_or(match kind {
             TaskBarKind::Task | TaskBarKind::Fixed => Side::Below,
@@ -500,7 +507,8 @@ impl<'a> TaskBar<'a> {
         let overlay = match kind {
             TaskBarKind::Selection => selection_overlay(hung.as_ref(), area, dismiss),
             TaskBarKind::Task | TaskBarKind::Fixed => layer_overlay(&held, hung.as_ref(), area, movable),
-        };
+        }
+        .opacity(opacity);
         let layer = TaskBarLayer::new(label, overlay, hung.is_some(), kind);
         let mut shown = layer.show(ui, |ui, layer| bar().show(ui, |ui, _| members(ui, layer.moving())));
         let rect = shown.output.response.rect;

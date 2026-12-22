@@ -316,6 +316,9 @@ pub(crate) struct Record {
     /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
     /// while the layer shows.
     opener: Option<ViewportId>,
+    /// For a popup window: whether its last pass took the focus (`WindowSpec::takes_focus`); a popup that fades in from no
+    /// opacity takes it then.
+    popup_takes_focus: bool,
     /// The window shows a layer of its opener above the palettes ([`lift_layer`]).
     lifted: bool,
     /// A lifted layer's window had the focus in the last frame, and its opener was asked to take it back.
