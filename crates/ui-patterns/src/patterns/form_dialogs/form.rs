@@ -6,6 +6,8 @@ use super::dialog::{ResetFooter, ResetPick, accepts_button, extra_button};
 use super::host_requests::HostRequests;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, pressed};
+use crate::display::Kbd;
+use crate::layout_components::Row;
 use crate::runtime::commands::Commands as _;
 use crate::runtime::requests::HostAnswer;
 
@@ -22,6 +24,7 @@ use crate::sections::{DialogRole, FooterButton};
 use craft_behavior::edit_history::EditHistory;
 use craft_behavior::{CancelReason, EditEvent, Mixed, Value};
 
+use craft_keymap::{Chord, Key, Mods};
 use egui::{Response, Ui};
 
 use std::cell::{Cell, RefCell};
@@ -38,6 +41,8 @@ craft_ui::words! {
     /// The words a form dialog adds beside the common OK and Cancel.
     pub struct FormDialogWords {
         preview: "formDialog.preview" = "Preview";
+        preview_on: "formDialog.previewOn" = "Preview on";
+        preview_off: "formDialog.previewOff" = "Preview off";
         /// The one closing button of a form without OK ([`FormButtons::Close`]).
         close: "formDialog.close" = "Close";
     }
@@ -90,6 +95,29 @@ impl<V> Default for Opened<V> {
 /// What the footer of an owner-less Preview check box keeps while the dialog is open: the box is off.
 #[derive(Clone, Default)]
 struct PreviewOff(bool);
+
+/// Resolve a proposal before painting or announcing a shortcut. A binding may refuse or correct it.
+fn apply_preview(cx: &mut BodyCx<'_>, owner: Option<&mut Bind<'_, bool>>, before: bool, proposed: bool, label: &str) -> bool {
+    let Some(owner) = owner else {
+        cx.memory::<PreviewOff>().0 = !proposed;
+        return proposed;
+    };
+    let mut bind = owner.reborrow();
+    if bind.is_given() {
+        // The caller takes the proposed value from FormOutput for a non-writing binding.
+        return match bind.validity(&proposed) {
+            crate::contract::Validity::Refuse(_) => before,
+            crate::contract::Validity::Fix(value) => value,
+            _ => proposed,
+        };
+    }
+    if bind.write(cx, &EditEvent::set(Mixed::Same(before), proposed, label.into(), None))
+        && let Some(Mixed::Same(effective)) = bind.read(cx)
+    {
+        return effective;
+    }
+    before
+}
 
 /// The value a binding holds this pass; `None` while it holds none (a kept or mixed binding).
 pub(crate) fn read_bind<T: Value>(bind: &mut Bind<'_, T>) -> Option<T> {
@@ -237,6 +265,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     footer_extra: Option<FooterExtraFn<'a>>,
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
     preview: Option<Option<Bind<'a, bool>>>,
+    preview_key: Option<(char, Chord)>,
     extra_buttons: Vec<FooterButton>,
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
@@ -280,6 +309,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             button_place: ButtonPlace::Foot,
             footer_extra: None,
             preview: None,
+            preview_key: None,
             extra_buttons: Vec::new(),
             shaped: None,
             answers: Vec::new(),
@@ -450,6 +480,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// An optional Alt access key for the Preview checkbox. Only the drawing top modal captures it;
+    /// nested dialogs and popups retain their own keys. An unmapped character behaves like no shortcut.
+    pub fn preview_key(mut self, key: Option<char>) -> Self {
+        self.preview_key = key.and_then(|letter| Key::from_char(letter).map(|key| (letter.to_ascii_uppercase(), Chord::new(Mods::ALT, key))));
+        self
+    }
+
     /// Where the buttons stand (`Dialog::button_place`): across the foot by default; `ButtonPlace::Side` puts them in a
     /// column beside the body, with the Preview check box and the footer controls under them, as Photoshop's
     /// button-column dialogs.
@@ -535,6 +572,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             button_place,
             footer_extra,
             preview,
+            preview_key,
             extra_buttons,
             shaped,
             mut answers,
@@ -639,19 +677,55 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         Some(_) => true,
                         None => !cx.memory::<PreviewOff>().0,
                     };
-                    let mut value = before;
-                    let shown = Checkbox::new(Bind::bound(&mut value)).label(label.clone()).show(ui);
-                    if value != before {
-                        match owner.as_mut() {
-                            Some(bind) => {
-                                let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), value, label.as_str().into(), None));
-                            }
-                            None => cx.memory::<PreviewOff>().0 = !value,
+                    // Only the top modal owns the chord. A measuring pass must never toggle a second time.
+                    let shortcut = preview_key.is_some_and(|(_, chord)| {
+                        if !crate::runtime::overlay::drawing_top_modal(ui.ctx())
+                            || !crate::runtime::overlay::open_popups(ui.ctx()).is_empty()
+                            || crate::runtime::measure::active(ui.ctx())
+                            || ui.is_sizing_pass()
+                        {
+                            return false;
                         }
+                        let owner = cx.key("preview-access-key");
+                        crate::runtime::keys::capture(ui.ctx(), owner, chord);
+                        crate::runtime::keys::take_claimed(ui.ctx(), owner, chord)
+                    });
+                    // A given binding reports a proposal to the caller, which has yet to accept it.
+                    let given = owner.as_mut().is_some_and(|bind| bind.reborrow().is_given());
+                    let mut apply = |before, value| apply_preview(cx, owner.as_mut(), before, value, label.as_str());
+                    let effective = if shortcut { apply(before, !before) } else { before };
+                    if !given && effective != before {
+                        let words = Env::of(ui).words::<FormDialogWords>();
+                        let message = if effective { &words.preview_on } else { &words.preview_off };
+                        crate::runtime::access::announce(ui.ctx(), message.as_str(), crate::runtime::access::Politeness::Polite);
+                    }
+                    let mut value = effective;
+                    let mut show_checkbox = |ui: &mut Ui| {
+                        let mut checkbox = Checkbox::new(Bind::bound(&mut value)).label(label.clone());
+                        if let Some((letter, _)) = preview_key {
+                            checkbox = checkbox.access_key(letter);
+                        }
+                        checkbox.show(ui)
+                    };
+                    let shown = match preview_key {
+                        Some((_, chord)) => {
+                            Row::new()
+                                .show(ui, |ui, _| {
+                                    let shown = show_checkbox(ui);
+                                    // A separate native chord keeps Preview's translated accessible name intact.
+                                    Kbd::chord(chord).show(ui);
+                                    shown
+                                })
+                                .inner
+                        }
+                        None => Some(show_checkbox(ui)),
+                    };
+                    if value != effective {
+                        value = apply(effective, value);
                     }
                     on.set(value);
                     // The box toggles at the release: while it is held it still shows its value.
-                    held.set(value && pressed(&shown.response));
+                    held.set(value && shown.as_ref().is_some_and(|shown| pressed(&shown.response)));
                 }
                 if let Some(extra) = extra.as_mut() {
                     extra(ui);

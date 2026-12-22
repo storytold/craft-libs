@@ -549,6 +549,40 @@ fn a_dialog_undo_starts_a_fresh_text_session_in_a_grid_cell() {
     assert_eq!(first(), opened, "Undo in the grid cell undoes the dialog's commit");
 }
 
+#[trial]
+fn preview_shortcut_reports_only_the_value_accepted_by_the_binding() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::runtime::frame::take_output;
+
+    for refuse in [true, false] {
+        let ever_off = Rc::new(Cell::new(false));
+        let observed = ever_off.clone();
+        let mut preview = true;
+        let mut value = false;
+        let mut fixture = Fixture::new(move |ui| {
+            let binding = if refuse {
+                Bind::bound(&mut preview).check(|_| Validity::Refuse(Message::new("Preview is locked")))
+            } else {
+                Bind::bound(&mut preview).check(|_| Validity::Fix(true))
+            };
+            let shown =
+                FormDialog::new("Checked preview", Bind::bound(&mut value)).preview(Some(binding)).preview_key(Some('P')).show(ui, |_, _, _| true);
+            if !shown.preview_on {
+                observed.set(true);
+            }
+        });
+        fixture.settle();
+        ever_off.set(false);
+        let _ = take_output(fixture.ctx());
+        fixture.key(Key::P, Modifiers::ALT);
+        assert!(!ever_off.get(), "a refused or corrected toggle never reports Preview off");
+        assert!(!take_output(fixture.ctx()).announcements.iter().any(|message| message == "Preview off"));
+        let preview = fixture.by_label("Preview").unwrap();
+        assert_eq!(fixture.tree().toggled_of(preview.node), Some(craft_behavior::Mixed::Same(true)));
+    }
+}
+
 // Holding the Preview box compares and leaves the preview on; the release turns it off.
 #[trial]
 fn holding_the_preview_box_compares_and_the_release_toggles_it() {

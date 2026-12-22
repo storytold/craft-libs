@@ -717,7 +717,7 @@ impl DialogHost {
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
             let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
-            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| match values {
+            let shown = crate::runtime::overlay::stack_place_routed(ui, place, id, scope, opener, stack.is_top(id), |ui| match values {
                 Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack)),
                 None => dialog.show_erased(ui, stack),
             });
