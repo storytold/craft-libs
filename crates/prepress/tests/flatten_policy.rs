@@ -1005,22 +1005,49 @@ fn spots_a_picture_does_not_show_are_not_past_its_limit() {
     }
 }
 
+/// Difference and Exclusion make ink on plates no paint names. The limit setting keeps it, also when
+/// the picture takes such art in with its rectangle, and doesn't count spots it has no plate of.
 #[test]
 fn the_limit_keeps_the_ink_a_blend_puts_on_plates_no_paint_names() {
-    let inks = inks(1);
-    let all = || square(10.0, 10.0, 90.0, 90.0);
-    let source = drawn(
-        &inks,
-        &[BlendMode::Difference, BlendMode::Exclusion].map(|blend| {
-            let Item::Group(g) = group(1.0, false, vec![fill(all(), gradient(&inks, 1), false)]) else { panic!("not a group") };
-            vec![fill(all(), solid(&inks, 0, 1.0), false), Item::Group(GroupItem { blend, ..g })]
-        }),
-    );
-    let (plain, limit) = (flattened(&source, settings()).0, flattened(&source, limited()).0);
-    for page in 0..2 {
-        let [want] = values(&plain, page, &inks, [(50, 50)]);
-        assert!(want[2] > 200, "no paint names yellow: {want:?}");
-        assert_eq!(values(&limit, page, &inks, [(50, 50)]), [want], "page {page}");
+    let inks = inks(5);
+    let all = || square(10.0, 10.0, 70.0, 70.0);
+    let blended = |blend, child| {
+        let Item::Group(g) = group(1.0, false, vec![child]) else { panic!("not a group") };
+        Item::Group(GroupItem { blend, ..g })
+    };
+    // Four spots elsewhere on the page make nine inks, one more than a color takes.
+    let beside = || {
+        (0..4_u8)
+            .map(|i| fill(square(80.0, 10.0 + 20.0 * f64::from(i), 90.0, 20.0 + 20.0 * f64::from(i)), solid(&inks, 5 + usize::from(i), 1.0), false))
+    };
+    let picture = |blend, under| {
+        let items = [fill(all(), solid(&inks, under, 1.0), false), blended(blend, fill(all(), gradient(&inks, 1), false))];
+        items.into_iter().chain(beside()).collect::<Vec<_>>()
+    };
+    let hole = || square(50.0, 25.0, 75.0, 55.0);
+    let in_the_rectangle = vec![
+        fill(hole(), solid(&inks, 2, 1.0), false),
+        blended(BlendMode::Difference, fill(hole(), solid(&inks, 3, 1.0), false)),
+        group(0.5, false, vec![fill(corner(), gradient(&inks, 1), false)]),
+    ];
+    let pages = [picture(BlendMode::Difference, 0), picture(BlendMode::Exclusion, 0), picture(BlendMode::Difference, 4), in_the_rectangle];
+    // Of the first and second page no paint names yellow, of the others none names cyan.
+    let unnamed = [2, 2, 0, 0];
+    let source = drawn(&inks, &pages);
+    for clip_regions in [true, false] {
+        let run = |settings| {
+            let opts = FlattenPagesOptions { settings, version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() };
+            flatten_pages(&source, &opts, &mut |_, _| {}).unwrap()
+        };
+        let plain = run(FlattenSettings { clip_regions, ..settings() }).0;
+        let (limit, report) = run(FlattenSettings { clip_regions, ..limited() });
+        for (page, unnamed) in unnamed.into_iter().enumerate() {
+            let at = [(60, 40), (30, 65)];
+            let want = values(&plain, page, &inks, at);
+            assert!(want[0][unnamed] > 200, "page {page}, clipped {clip_regions}: {want:?}");
+            assert_eq!(values(&limit, page, &inks, at), want, "page {page}, clipped {clip_regions}");
+            assert_eq!(report.regions[page].1.spots.regions, 0, "page {page}, clipped {clip_regions}");
+        }
     }
 }
 
