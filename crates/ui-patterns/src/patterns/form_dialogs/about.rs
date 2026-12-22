@@ -65,6 +65,8 @@ craft_ui::words! {
         copy_tip: "aboutDialog.copyTip" = "Copy the app name and version";
         /// Said to assistive technology after the copy.
         copied: "aboutDialog.copied" = "Version copied";
+        /// Said to assistive technology when the fallback clipboard only queued the copy.
+        copy_queued: "aboutDialog.copyQueued" = "Version copy requested";
         /// Said to assistive technology when the clipboard refuses the copy.
         copy_failed: "aboutDialog.copyFailed" = "Couldn't copy the version";
         /// The name of the sidebar layout's list of tabs.
@@ -593,7 +595,11 @@ impl Shown<'_> {
                     let copy = Button::new(words.copy.clone()).size(ControlSize::Sm).tooltip(words.copy_tip.clone()).id_salt("copy").show(ui);
                     if clicked(&copy) {
                         let text = self.version_text(ui);
-                        match ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(Arc::from(text.as_str()))]) {
+                        let clipboard = ClipboardHandle::of(ui.ctx());
+                        match clipboard.offer(&[ClipItem::Text(Arc::from(text.as_str()))]) {
+                            Ok(Written::Written) if clipboard.is_queued() => {
+                                announce(ui.ctx(), words.copy_queued.as_str(), Politeness::Polite);
+                            }
                             Ok(Written::Written) => announce(ui.ctx(), words.copied.as_str(), Politeness::Polite),
                             // Synthetic input writes nothing: the clipboard keeps what the user copied, so nothing is said.
                             Ok(Written::Fenced) => {}

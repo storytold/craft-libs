@@ -91,14 +91,23 @@ pub(crate) struct Installed {
     copies: Copies,
     /// Assigned once per frame by `begin_frame`, so it is a fact of that frame alone.
     arrived: bool,
+    /// Whether the host installed its own clipboard (`true`) rather than using the egui fallback (`false`).
+    host_installed: bool,
 }
 
 /// Keeps `clipboard` as the context's clipboard; `None` leaves the choice to `with`, which builds egui's.
 pub(crate) fn install(ctx: &Context, clipboard: Option<Clipboard>) {
     pass_state::with::<Installed, _>(ctx, |installed| {
+        installed.host_installed = clipboard.is_some();
         installed.clipboard = clipboard.map(|clipboard| Arc::new(Mutex::new(clipboard)));
         installed.arrived = false;
     });
+}
+
+/// Whether writes on `ctx` go through the egui fallback (which only queues output commands) rather than a
+/// host-installed clipboard.
+pub(crate) fn is_queued(ctx: &Context) -> bool {
+    pass_state::with::<Installed, _>(ctx, |installed| !installed.host_installed)
 }
 
 /// Runs `f` on the clipboard installed in `ctx`'s runtime memory: the host's, else egui's, built here once.

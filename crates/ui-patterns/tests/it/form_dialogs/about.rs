@@ -1081,6 +1081,40 @@ fn copy_in_the_sidebar_says_it_copied_only_when_the_clipboard_took_it() {
     }
 }
 
+/// Without a host clipboard, the windowless egui fallback only queues the copy, so Copy announces a queued request
+/// rather than a completed copy.
+#[trial]
+fn copy_in_the_sidebar_announces_a_queued_copy_under_the_windowless_egui_fallback() {
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::{Frames, install_spec, pointer};
+    for windowless_root in [false, true] {
+        let mut frames = Frames::uninstalled();
+        let spec = if windowless_root { install_spec().windowless_root() } else { install_spec() };
+        craft_ui::install(&frames.ctx, spec).expect("the runtime installs once");
+        frames.window(Vec2::new(1400.0, 1000.0));
+        let info = sidebar_info();
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        };
+        frames.idle(30, &mut show);
+        let copy = frames.texts().iter().find(|text| text.text == "Copy").expect("the Copy button").rect.center();
+        let _ = take_output(&frames.ctx);
+        let mut said = Vec::new();
+        for events in [vec![pointer::moved(copy)], vec![pointer::press(copy)], vec![pointer::release(copy)], Vec::new()] {
+            frames.frame(events, &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        assert!(
+            said.iter().any(|text| text.contains("Version copy requested")),
+            "windowless_root {windowless_root}: expected queued acknowledgment in {said:?}"
+        );
+        assert!(
+            !said.iter().any(|text| text.contains("Version copied")),
+            "windowless_root {windowless_root}: must not claim completed copy in {said:?}"
+        );
+    }
+}
+
 /// Words the app gives for a large row and for the name show in the scope's language: painted, read out and copied.
 #[trial]
 fn the_sidebar_shows_and_copies_the_apps_words_in_the_scopes_language() {

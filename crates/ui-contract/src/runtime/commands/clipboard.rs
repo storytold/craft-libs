@@ -155,6 +155,12 @@ impl ClipboardHandle {
         clipboard::with(&self.ctx, |clipboard| clipboard.copy(copy))
     }
 
+    /// Whether writes through this handle only queue an egui output command rather than writing synchronously to
+    /// a host clipboard (so completion cannot be confirmed here).
+    pub fn is_queued(&self) -> bool {
+        clipboard::is_queued(&self.ctx)
+    }
+
     /// The snapshot of this process's last [`copy`](Self::copy) while the clipboard still holds it, if it is a `T`
     /// ([`Clipboard::own_copy`](craft_platform::clipboard::Clipboard::own_copy)); none over egui's own clipboard,
     /// which can't be read back to tell the copy is still there.
