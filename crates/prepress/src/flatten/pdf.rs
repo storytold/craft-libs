@@ -200,17 +200,26 @@ pub(crate) fn read_page_in(
     color: ReadColor,
     limits: &super::FlattenSweepLimits,
 ) -> Result<(DisplayList, ReadReport), ReadError> {
-    read_page_noted(doc, page, opts, color, limits, false).map(|(list, report, _)| (list, report))
+    read_page_noted(doc, page, opts, color, limits, &Extra::default()).map(|(list, report, _)| (list, report))
 }
 
-/// [`read_page_in`] with [`PageNotes`], which hold the page's strokes when `strokes`.
+/// What the settings of a page add to [`ReadOptions`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Extra {
+    /// Note the page's strokes.
+    pub strokes: bool,
+    /// The resolution of function-based and mesh shadings, for [`ReadOptions::raster_dpi`].
+    pub shading_dpi: Option<f32>,
+}
+
+/// [`read_page_in`] with [`PageNotes`].
 pub(super) fn read_page_noted(
     doc: &Pdf,
     page: usize,
     opts: &ReadOptions,
     color: ReadColor,
     limits: &super::FlattenSweepLimits,
-    strokes: bool,
+    extra: &Extra,
 ) -> Result<(DisplayList, ReadReport, PageNotes), ReadError> {
     let (simulation, conversion) = color;
     let pages = doc.pages();
@@ -239,10 +248,11 @@ pub(super) fn read_page_noted(
         inks: InkSet::new(),
         spots: HashMap::new(),
         report,
-        notes: PageNotes::new(strokes),
+        notes: PageNotes::new(extra.strokes),
         masks: HashMap::new(),
         fonts: FontCache::new(),
         scale: f64::from(dpi) / 72.0,
+        shading_scale: f64::from(extra.shading_dpi.unwrap_or(dpi)) / 72.0,
         sweep_limits: *limits,
     };
 
@@ -283,8 +293,10 @@ struct Shared {
     /// Soft masks read so far, by hayro's cache key.
     masks: HashMap<u128, Option<Mask>>,
     fonts: FontCache,
-    /// Raster pixels per point.
+    /// Pixels per point of the tiling patterns read as images.
     scale: f64,
+    /// Pixels per point of the shadings read as images.
+    shading_scale: f64,
     sweep_limits: super::FlattenSweepLimits,
 }
 
@@ -438,8 +450,8 @@ impl<'s, 'a> Reader<'s, 'a> {
     }
 
     /// Raster pixels per point for an image over `area`, within [`MAX_RASTER_PIXELS`].
-    fn raster_scale(&self, area: Rect) -> f64 {
-        limit_scale(self.shared.scale, area, MAX_RASTER_PIXELS)
+    fn shading_scale(&self, area: Rect) -> f64 {
+        limit_scale(self.shared.shading_scale, area, MAX_RASTER_PIXELS)
     }
 
     /// Closes the innermost frame of `kind`, and the frames opened inside it.
@@ -721,7 +733,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         if !(area.width() > 0.0 && area.height() > 0.0) {
             return None;
         }
-        let scale = self.raster_scale(area);
+        let scale = self.shading_scale(area);
         let simulation = self.shared.simulation.clone();
         // The background is its own fill, under the image.
         let raster = shade::rasterize_shading(sp, area, scale, false, simulation.as_ref())?;

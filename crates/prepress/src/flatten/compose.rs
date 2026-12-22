@@ -27,7 +27,7 @@ use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
 use super::notes::PageNotes;
-use super::policy::{Cut, ItemTrace, Leaf, ListTrace, Masked, RegionTrace, Trace, overlaps, shown};
+use super::policy::{Cut, ItemTrace, Leaf, ListTrace, Masked, Piece, RegionTrace, Trace};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 use crate::plates::Blending;
@@ -186,7 +186,13 @@ pub(super) fn flatten_cut(list: &DisplayList, opts: &FlattenOptions, cut: &mut C
     let groups = geom::transparent_groups(&bounds, &transparent);
     let mut plan = vec![Plan::Keep; list.items.len()];
     let mut members: Vec<Vec<usize>> = Vec::with_capacity(groups.len());
+    let mut transparent = transparent;
     for g in &groups {
+        if g.iter().any(|&i| transparent[i]) {
+            for i in cut.replacing_converted(list, g) {
+                transparent[i] = true;
+            }
+        }
         // Opaque items above the group's last transparent item paint over flat regions as they
         // would over the composited art, overprint included: they stay as they are.
         let Some(&last) = g.iter().rev().find(|&&i| transparent[i]) else { continue };
@@ -238,9 +244,7 @@ fn flatten_group(
         }
     }
     let whole = |out: &mut Flattened, trace: &mut Trace, path: BezPath, reason| {
-        let mut leaf = Leaf::default();
-        b.leaves.iter().for_each(|l| leaf.join(l));
-        trace.complex.push(RegionTrace { step, leaf, overlap: overlaps(&b.leaves) });
+        trace.complex.push(RegionTrace { step, piece: Piece::of(&b.leaves) });
         out.complex.push(ComplexRegion { path, items: members.to_vec(), at: out.items.len(), whole: Some(reason) });
         out.report.complex_groups.push(ComplexGroup { items: members.to_vec(), reason });
     };
@@ -319,21 +323,24 @@ fn flatten_group(
     }
 
     let mut complex = Vec::new();
-    let mut fills: Vec<(Option<usize>, FillItem, bool)> = Vec::new();
+    let mut fills: Vec<(Option<usize>, FillItem, Piece)> = Vec::new();
     for sources in order {
         let Some(path) = by_visible.remove(&sources) else { continue };
         let r = geom::Region { path, area: 0.0, sources };
-        let shown = shown(&r.sources, &b.leaves);
-        let overlap = overlaps(shown.iter().map(|&s| &b.leaves[s]));
+        let c = Composer { sources: &r.sources, paints: &b.paints, blending: cut.blending };
+        let mut shown = Vec::new();
+        for n in nodes.iter().rev() {
+            if c.shown(n, &b.leaves, &mut shown) {
+                break;
+            }
+        }
+        let piece = Piece::of(shown);
         if r.sources.iter().any(|&s| b.paints[s].is_none()) {
             let mut items: Vec<usize> = r.sources.iter().map(|&s| b.owners[s]).collect();
             items.dedup();
-            let mut leaf = Leaf::default();
-            shown.iter().for_each(|&s| leaf.join(&b.leaves[s]));
-            complex.push((ComplexRegion { path: r.path, items, at: 0, whole: None }, RegionTrace { step, leaf, overlap }));
+            complex.push((ComplexRegion { path: r.path, items, at: 0, whole: None }, RegionTrace { step, piece }));
             continue;
         }
-        let c = Composer { sources: &r.sources, paints: &b.paints, blending: cut.blending };
         if nodes.iter().fold(0.0, |a, n| union(a, c.alpha(n))) < 0.5 / 255.0 {
             continue;
         }
@@ -351,26 +358,26 @@ fn flatten_group(
             _ => (ink_color(&px.c, &list.inks), Overprint::default()),
         };
         let tag = r.sources.iter().rev().find_map(|&s| b.tags[s]);
-        fills.push((tag, FillItem { path: r.path, rule: FillRule::NonZero, paint: Paint::Solid(color), overprint }, overlap));
+        fills.push((tag, FillItem { path: r.path, rule: FillRule::NonZero, paint: Paint::Solid(color), overprint }, piece));
     }
     // Region fills are disjoint and nothing else of the page is under them, so they can be
     // reordered: those showing tagged text go into one plain group per text.
     out.report.fills += fills.len();
-    let mut tagged: Vec<(Vec<Item>, Vec<bool>)> = vec![Default::default(); b.texts.len()];
-    for (tag, fill, overlap) in fills {
+    let mut tagged: Vec<(Vec<Item>, Vec<Piece>)> = vec![Default::default(); b.texts.len()];
+    for (tag, fill, piece) in fills {
         match tag.and_then(|t| tagged.get_mut(t)) {
-            Some((children, overlaps)) => {
+            Some((children, pieces)) => {
                 children.push(Item::Fill(fill));
-                overlaps.push(overlap);
+                pieces.push(piece);
             }
             None => {
                 out.items.push(Item::Fill(fill));
-                cut.trace.items.push(ItemTrace::Fills(vec![overlap]));
+                cut.trace.items.push(ItemTrace::Fills(vec![piece]));
             }
         }
     }
-    for (text, (children, overlaps)) in b.texts.into_iter().zip(tagged).filter(|(_, (c, _))| !c.is_empty()) {
-        cut.trace.items.push(ItemTrace::Fills(overlaps));
+    for (text, (children, pieces)) in b.texts.into_iter().zip(tagged).filter(|(_, (c, _))| !c.is_empty()) {
+        cut.trace.items.push(ItemTrace::Fills(pieces));
         out.items.push(Item::Group(GroupItem {
             opacity: 1.0,
             blend: BlendMode::Normal,
@@ -453,14 +460,13 @@ fn merge_touching(regions: Vec<(ComplexRegion, RegionTrace)>) -> Vec<(ComplexReg
         .into_iter()
         .map(|g| {
             let (mut path, mut items) = (BezPath::new(), Vec::new());
-            let mut trace = RegionTrace { step: 0, leaf: Leaf::default(), overlap: false };
+            let mut trace = RegionTrace { step: 0, piece: Piece::default() };
             for i in g {
                 let (region, from) = &regions[i];
                 path.extend(region.path.iter());
                 items.extend_from_slice(&region.items);
                 trace.step = from.step;
-                trace.leaf.join(&from.leaf);
-                trace.overlap |= from.overlap;
+                trace.piece.join(&from.piece);
             }
             items.sort_unstable();
             items.dedup();
@@ -656,7 +662,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn leaf(&mut self, path: BezPath, rule: FillRule, paint: Option<Source>, mut holds: Leaf) -> Option<Node> {
+    fn leaf(&mut self, path: BezPath, rule: FillRule, paint: Option<Source>, holds: Leaf) -> Option<Node> {
         if path.elements().is_empty() {
             return None;
         }
@@ -666,7 +672,6 @@ impl<'a> Builder<'a> {
         // element there composites over the group's backdrop, so what is under the paint shows.
         self.covers.push(self.plain_path && !self.knockout_path && paint.as_ref().is_some_and(|p| p.named.is_none()));
         self.paints.push(paint);
-        holds.hides &= self.plain_path && !self.knockout_path;
         self.leaves.push(holds);
         self.owners.push(self.top);
         self.tags.push(self.tag);
@@ -772,6 +777,25 @@ impl Composer<'_> {
             Node::Group(g) => {
                 let i = self.sources.partition_point(|&s| s < g.shapes.start);
                 self.sources.get(i).is_some_and(|&s| s < g.shapes.end)
+            }
+        }
+    }
+
+    /// Adds what the shapes of `n` that show hold to `out`. Returns whether nothing under `n`
+    /// shows. An opaque element hides the earlier ones of its own group whatever the group
+    /// composites like, and in a knockout group so does any element.
+    fn shown<'l>(&self, n: &Node, leaves: &'l [Leaf], out: &mut Vec<&'l Leaf>) -> bool {
+        if !self.covers(n) {
+            return false;
+        }
+        match n {
+            Node::Leaf(s) => leaves.get(*s).is_some_and(|leaf| {
+                out.push(leaf);
+                leaf.hides
+            }),
+            Node::Group(g) => {
+                let mut covering = g.children.iter().rev().filter(|c| self.covers(c)).take(if g.knockout { 1 } else { usize::MAX });
+                covering.any(|c| self.shown(c, leaves, out)) && g.opacity >= 1.0 && g.blend == BlendMode::Normal
             }
         }
     }
