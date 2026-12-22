@@ -84,6 +84,8 @@ pub struct FakeStore {
     after_download: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(feature = "suite")]
     hide_removal_target: bool,
+    #[cfg(feature = "suite")]
+    no_os_fonts: bool,
     /// The families it installed, with their sources.
     installed: Mutex<Vec<StoreFamily>>,
 }
@@ -130,6 +132,8 @@ impl FakeStore {
             after_download: Mutex::new(None),
             #[cfg(feature = "suite")]
             hide_removal_target: false,
+            #[cfg(feature = "suite")]
+            no_os_fonts: false,
             installed: Mutex::new(Vec::new()),
         }
     }
@@ -149,6 +153,13 @@ impl FakeStore {
     #[cfg(feature = "suite")]
     pub fn with_automation_store(mut self, store: std::sync::Arc<FakeStore>) -> FakeStore {
         self.automation_store = Some(store);
+        self
+    }
+
+    /// Reports that it cannot copy fonts to the OS user font folder.
+    #[cfg(feature = "suite")]
+    pub fn without_os_fonts(mut self) -> FakeStore {
+        self.no_os_fonts = true;
         self
     }
 
@@ -590,6 +601,10 @@ impl Installer for FakeStore {
     }
 
     fn available_to_all_supported(&self) -> bool {
+        #[cfg(feature = "suite")]
+        if self.no_os_fonts {
+            return false;
+        }
         true
     }
 

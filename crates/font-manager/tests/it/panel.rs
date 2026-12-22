@@ -769,6 +769,21 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
 }
 
 #[trial]
+fn an_injected_install_is_kept_private_by_a_store_without_os_fonts() {
+    let root = root("automation-store-without-os-fonts");
+    let dir = root.join("store");
+    let files = HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())]);
+    let automation = Arc::new(FakeStore::new(&dir, files).without_os_fonts());
+    let store = Arc::new(FakeStore::new(dir, HashMap::new()).with_automation_store(automation.clone()));
+    let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    rig.allow();
+    rig.open("Hack");
+    rig.click_injected("Install all");
+    assert_eq!(automation.calls(), [Call::Install("Hack".into())]);
+    assert_eq!(automation.available_to_all_choice("Hack", &[]), Some(false));
+}
+
+#[trial]
 fn injected_removal_is_refused_when_only_the_user_store_reports_os_copies() {
     let root = root("automation-removal-with-user-os-copies");
     let dir = root.join("store");
@@ -2453,11 +2468,20 @@ fn startup_sharing_rechecks_the_host_policy_and_can_run_later() {
     rig.fx.settle();
     assert!(rig.store.calls().is_empty());
 
+    rig.store.refuse_next(vec![Conflict { postscript: None, path: PathBuf::from("/fonts/Hack.ttf") }]);
+    rig.open("Hack");
+    rig.click("Make available to all apps");
+    deferred.runner()();
+    rig.fx.settle();
+    rig.key(Key::Escape);
+    assert_eq!(rig.fx.by_role(Role::ALERT).len(), 1, "the refused copy is reported");
+
     rig.panel.borrow_mut().allow_injected_installs(true);
     rig.fx.settle();
     deferred.runner()();
     rig.fx.settle();
-    assert_eq!(rig.store.calls(), [Call::MakeAvailable("Hack".into())]);
+    assert_eq!(rig.store.calls(), [Call::MakeAvailable("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert!(rig.fx.by_role(Role::ALERT).is_empty(), "the copy that succeeds takes the report away");
 }
 
 #[trial]

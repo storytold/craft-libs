@@ -426,8 +426,11 @@ impl Jobs {
                 wake.wake();
                 return;
             }
-            let save_automation_choice =
-                automation.is_some_and(|installer| installer.available_to_all_supported() && !installer.records_automation_sharing_choice());
+            // The user's installer copies shared families at the next opening, even when the automation one cannot.
+            let save_automation_choice = automation.is_some_and(|installer| {
+                !installer.records_automation_sharing_choice()
+                    && (installer.available_to_all_supported() || user_installer.available_to_all_supported())
+            });
             let installer = automation.unwrap_or(user_installer);
             let leftovers_for = |source: &str, name: &str| leftovers.get(&family_key(source, name)).map_or(&[][..], Vec::as_slice);
             let mut progress = |p: Progress| {
@@ -454,7 +457,8 @@ impl Jobs {
                 // An installer can return successfully without reporting its commit.
                 flag.begin_commit();
                 installed.set(true);
-                if (injected && (!save_automation_choice || existing)) || !installer.available_to_all_supported() {
+                let no_choice = if injected { !save_automation_choice || existing } else { !installer.available_to_all_supported() };
+                if no_choice {
                     return Ok(Finished::Installed { source: family.source.clone(), change: None });
                 }
                 let entries = installer.installed_families();
@@ -652,13 +656,11 @@ fn share_at_start(installer: &dyn Installer, injected_installs: &AtomicBool) -> 
             return Finished::SharedAtStart { changes, interrupted: true };
         }
         let result = installer.make_available(&family, &files);
-        if !matches!(result, Ok(MadeAvailable::Done)) {
-            let key = recorded
-                .iter()
-                .find(|entry| files.iter().any(|path| path.starts_with(&entry.dir)))
-                .map_or_else(|| StoreKey { source: String::new(), family }, StoreKey::from);
-            changes.push((key, SystemFontChange::Copied(result, Vec::new())));
-        }
+        let key = recorded
+            .iter()
+            .find(|entry| files.iter().any(|path| path.starts_with(&entry.dir)))
+            .map_or_else(|| StoreKey { source: String::new(), family }, StoreKey::from);
+        changes.push((key, SystemFontChange::Copied(result, Vec::new())));
     }
     Finished::SharedAtStart { changes, interrupted: false }
 }
