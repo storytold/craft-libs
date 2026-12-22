@@ -2142,7 +2142,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `const ESCAPE: EscapeEdit`. What Escape does to the running gesture.
   - `const OVERLAYS: bool`. Whether the component hosts popups: `false` skips the overlay bookkeeping of steps 9, 10, 12, 15 and 16.
   - `const PARTS: bool`. Whether the component declares parts, a text part or an editor part: `false` skips the parts step (the parts hook, the measure view it reads and the memory of the last state) and leaves the sense step with no part regions.
-  - `const STOPS: bool`. Whether the component or its parts can take key focus: `false` skips the stop registration of step 7, except for the roving group of a body the shape declares.
+  - `const STOPS: bool`. Whether the component or its parts register stops for key focus: `false` skips the stop registration of step 7, except for the roving group of a body the shape declares.
   - `const FOCUS_SCOPE: crate::runtime::focus::FocusPolicy`. The focus scope a leaf runs in, as `ContainerProps::focus` gives a container's: the leaf's own stop and its parts lie inside it, and `FocusPolicy::NONE` (the default) opens none.
   - `fn focus_scope(&self) -> crate::runtime::focus::FocusPolicy`. The focus scope this instance runs in.
   - `const KEYS: crate::runtime::focus::KeyUse`. Keys the focused component keeps from egui and the shortcut dispatcher.

@@ -237,9 +237,12 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 /// - Opener: [`opened_by`](Menu::opened_by) names the control it hangs from and the trigger that opens it; focus
 ///   returns to it on a close by key. A context menu hangs from the pointer ([`context`](Menu::context)), a submenu
 ///   from its row ([`submenu`](Menu::submenu)), whose `MenuItemOutput::submenu_open` says when it shows.
-/// - Focus: the menu opens with the focus on its first row that can take it, or on its checked entry in a value menu.
-///   When none can (every row is disabled with no reason to read, or there is none) the menu has the focus in their
-///   place, also when the focused row was the last that could, and its keys and the focus's return are those of any menu.
+/// - Focus: a menu on a menu layer (its own, or that of the popup its owner shows an [`inline`](Menu::inline) menu in)
+///   opens with the focus on its first row that can take it, or on its checked entry in a value menu. When nothing in the
+///   layer can (every row is disabled with no reason to read, or there is none) the menu has the focus in their place,
+///   also when the focused row was the last that could. An inline menu in a page, a dialog or a popover never takes the
+///   focus itself, nor does a menu in a popup window of its own, or one whose [`companion`](Menu::companion) bar has a
+///   control to focus.
 /// - Every row of the body registers with the menu's level: the level gives each its mnemonic and runs the row a
 ///   typed letter names, with or without a focused row.
 /// - The body is one column group: the rows directly in it share the widest lead column (marks and icons), so their

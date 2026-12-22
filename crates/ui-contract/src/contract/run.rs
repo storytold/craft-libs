@@ -829,7 +829,8 @@ struct StopsStep<'a> {
     text_keys: Option<focus::KeyUse>,
 }
 
-/// Registers the focus stops of a component that has any; one that sets `STOPS = false` has none, which a debug build checks.
+/// Registers the focus stops of a component that has any; one that sets `STOPS = false` declares none, which a debug build
+/// checks.
 fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, parts: &PartsStep) {
     let StopsStep { ctx, id, rtl, env, resolved, holder_widget, member, own, text_keys } = at;
     let body_roving = e.roving();
