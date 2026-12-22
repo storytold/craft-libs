@@ -555,7 +555,8 @@ impl<'a> PageView<'a> {
     }
 
     /// Turn once for each whole, unmodified line-wheel message delivered together over fitted rows.
-    /// A single accelerated message still turns once. Point gestures use the normal gesture rule.
+    /// A single accelerated message still turns once. A message under one line turns too when the system says that a
+    /// wheel sent it, as macOS does for a slow notch. Point gestures use the normal gesture rule.
     #[must_use]
     pub fn turn_per_line_event(mut self, on: bool) -> Self {
         self.turn_per_line_event = on;
