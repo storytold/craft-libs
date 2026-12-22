@@ -8,24 +8,27 @@ pub(crate) mod stories;
 
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
+use craft_behavior::{EditEvent, EditEvents, IconId, Mixed, Proposal};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
-use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, CanvasGesture, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pattern, Props, Remember as _, Sampler as _, Show as _,
-    ShowContainer as _, clicked,
+    Bind, BodyCx, CanvasGesture, CommandSet as _, Commands as _, Entry, FieldLayout, LabelKind, NoValue, Outcome, Pattern, Props, Remember as _,
+    Sampler as _, Show as _, ShowContainer as _, SideLabel, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::TypeRole;
+use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
 use super::{AdjustContext, AdjustWords, ToneChannel, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow};
-use crate::ui::curve::{Curve, CurveChannel, CurveEditor, CurveRules};
+use crate::ui::curve::graph::CurveGraph;
+use crate::ui::curve::{Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurveRules};
 use crate::ui::histogram::{ChannelColor, HistogramData};
 
 /// The levels of a Curves value (8-bit tones) and the most points Photoshop allows.
@@ -72,6 +75,11 @@ pub enum CurvesMode {
     Points,
     /// Draw to modify the curve; every channel is a [`Curve::Map`].
     Pencil,
+}
+
+/// Whether Smooth applies to `channel` of `curves`: a curve drawn in pencil mode.
+fn can_smooth(curves: &ToneCurves, channel: usize) -> bool {
+    curves.mode == CurvesMode::Pencil && matches!(curves.curves.get(channel), Some(Curve::Map(_)))
 }
 
 /// A Curves value: one curve per channel of the panel's [`ToneChannels`] (same index), all in
@@ -133,6 +141,105 @@ impl Outcome for CurvesPanelOutput {
 struct Shown {
     channel: usize,
     selected: Option<usize>,
+    display: DisplayOptions,
+}
+
+/// View state only: never an adjustment value or a cross-session setting.
+#[derive(Clone, Copy, Debug)]
+struct DisplayOptions {
+    fine_grid: bool,
+    overlays: bool,
+    histogram: bool,
+    baseline: bool,
+    intersections: bool,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self { fine_grid: false, overlays: true, histogram: true, baseline: true, intersections: true }
+    }
+}
+
+/// The label step owns the whole check row. The standard Checkbox still supplies keyboard focus,
+/// checked/disabled state and activation of the label. No mnemonic letter is shown: nothing
+/// handles Alt with a letter for these rows.
+fn display_check(ui: &mut Ui, cx: &mut BodyCx<'_>, key: &'static str, label: Label, value: &mut bool, enabled: bool) {
+    let side = SideLabel::new().kind(LabelKind::Hidden).layout(FieldLayout::After);
+    cx.labelled_with(
+        ui,
+        key,
+        label.clone(),
+        side,
+        Checkbox::new(Bind::bound(value)).enabled(enabled),
+        Text::new(label).role(TypeRole::Label).enabled(enabled),
+    );
+}
+
+fn display_options(ui: &mut Ui, id: Id, display: &mut DisplayOptions, words: &AdjustWords, composite: bool, pencil: bool) {
+    Stack::new().id(id).show(ui, |ui, cx| {
+        Row::new().show(ui, |ui, _| {
+            for (fine, name, icon) in [(false, words.grid_quarters.clone(), "grid_small"), (true, words.grid_tenths.clone(), "grid")] {
+                let shown =
+                    ToggleButton::new(name, Bind::given(display.fine_grid == fine)).icon(IconId::new(icon)).icon_only().id_salt(fine).show(ui);
+                if shown.value() == Some(&true) {
+                    display.fine_grid = fine;
+                }
+            }
+        });
+        Text::new(words.show.clone()).role(TypeRole::Label).show(ui);
+        display_check(ui, cx, "overlays", words.channel_overlays.clone(), &mut display.overlays, composite);
+        display_check(ui, cx, "histogram", words.histogram.clone(), &mut display.histogram, true);
+        display_check(ui, cx, "baseline", words.baseline.clone(), &mut display.baseline, true);
+        display_check(ui, cx, "intersection", words.intersection_line.clone(), &mut display.intersections, !pencil);
+    });
+}
+
+/// Keep the existing square graph's minimum. At narrow widths the options follow it rather than
+/// forcing a wider dialog or squeezing its fields; with room they occupy the measured middle column.
+fn editor_and_display(
+    ui: &mut Ui,
+    editor: CurveEditor<'_>,
+    display: &mut DisplayOptions,
+    words: &AdjustWords,
+    composite: bool,
+    pencil: bool,
+    gap: f32,
+) -> CurveEditorOutput {
+    // The responsive branches add different child UI scopes. Give the controls an identity from their shared parent so
+    // keyboard focus survives crossing the breakpoint.
+    let display_id = craft_ui::runtime::memory::sub(ui.scope_id(), "curves-display-options");
+    let width = [words.channel_overlays.clone(), words.histogram.clone(), words.baseline.clone(), words.intersection_line.clone()]
+        .into_iter()
+        .map(|label| Checkbox::new(Bind::given(true)).label(label).measure_in(ui, Proposal::Ideal).x)
+        .fold(0.0, f32::max);
+    let buttons = 2.0
+        * ToggleButton::new(words.grid_quarters.clone(), Bind::given(true))
+            .icon(IconId::new("grid_small"))
+            .icon_only()
+            .measure_in(ui, Proposal::Ideal)
+            .x
+        + gap;
+    let width = width.max(buttons);
+    let mut graph = CurveGraph::new("", Bind::given(Curve::identity(255.0)));
+    let least = graph.measure_in(ui, Proposal::Min).x;
+    if ui.available_width() >= least + gap + width {
+        let graph_width = graph.measure_in(ui, Proposal::Width(ui.available_width() - width - gap)).x;
+        ui.horizontal_top(|ui| {
+            let shown = ui
+                .vertical(|ui| {
+                    ui.set_width(graph_width);
+                    editor.show(ui)
+                })
+                .inner;
+            display_options(ui, display_id, display, words, composite, pencil);
+            shown
+        })
+        .inner
+    } else {
+        let shown = editor.show(ui);
+        display_options(ui, display_id, display, words, composite, pencil);
+        shown
+    }
 }
 
 type SamplerFn<'a> = Box<dyn Fn(&[[f32; 2]]) -> Vec<f32> + 'a>;
@@ -144,7 +251,8 @@ type SamplerFn<'a> = Box<dyn Fn(&[[f32; 2]]) -> Vec<f32> + 'a>;
 /// 2. The Channel select ([`ToneChannels`]); an isolated channel is the only entry, its name shown exactly as the
 ///    host gave it.
 /// 3. The mode row: two icon-only toggle buttons ("Edit points to modify the curve", "Draw to modify the curve", the
-///    current one pressed) and Smooth (enabled in pencil mode only).
+///    current one pressed) and the Smooth icon (enabled in pencil mode only), unless a host dialog's footer has Smooth
+///    ([`footer_smooth`](CurvesPanel::footer_smooth)).
 /// 4. The [`CurveEditor`] for the shown channel: in its colour, over its histogram, in pencil mode for a drawn curve,
 ///    and, on a composite only, the other channels' curves as overlays (Photoshop; none for an isolated channel).
 /// 5. The hint line, with the key names from the platform's shortcut words.
@@ -196,6 +304,14 @@ pub struct CurvesPanel<'a> {
     /// Delete on an end point deselects it ([`CurveEditor::end_delete_deselects`]).
     #[prop(flag)]
     end_delete_deselects: bool,
+    /// Smooth is the host dialog's footer button ([`CurvesPanel::smooth_button`]), where Photoshop's Curves dialog
+    /// keeps it: the mode row shows no Smooth icon, and `pressed` is the button's press from the last pass.
+    #[prop]
+    footer_smooth: Option<bool>,
+    /// The Input and Output fields, the points' accessible values and the readout in `0..=field_levels` instead of
+    /// 0..=255 ([`CurveEditor::field_levels`]): 32768 for a 16-bit document.
+    #[prop]
+    field_levels: Option<u32>,
 }
 
 impl<'a> CurvesPanel<'a> {
@@ -217,7 +333,21 @@ impl<'a> CurvesPanel<'a> {
             enabled: true,
             tab_steps: false,
             end_delete_deselects: false,
+            footer_smooth: None,
+            field_levels: None,
         }
+    }
+
+    /// The Smooth button for a host dialog's footer, worded as Photoshop's Curves dialog has it, over `curves` with
+    /// `channel` shown: enabled while that channel's curve is drawn in pencil mode. Its press goes back to the panel
+    /// with [`footer_smooth`](CurvesPanel::footer_smooth).
+    pub fn smooth_button(ui: &Ui, curves: &ToneCurves, channel: usize) -> FooterButton {
+        let words = Env::of(ui).words::<AdjustWords>();
+        FooterButton::new(words.smooth.clone(), DialogRole::Other)
+            .tooltip(words.smooth_tip.clone())
+            .key("smooth")
+            .stays_open(true)
+            .enabled(can_smooth(curves, channel))
     }
 
     /// Enables or disables one picker.
@@ -309,6 +439,8 @@ impl<'a> CurvesPanel<'a> {
             enabled,
             tab_steps,
             end_delete_deselects,
+            footer_smooth,
+            field_levels,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
@@ -343,6 +475,7 @@ impl<'a> CurvesPanel<'a> {
                 _ => ToneCurves::identity(&channels),
             };
             let state = cx.keep::<Shown>().clone();
+            let mut display = if context.is_dialog() { state.display } else { DisplayOptions::default() };
             let stored = read_shown(&mut channel_bind, cx).unwrap_or(state.channel);
             let mut commanded = stored;
             if context.is_dialog() {
@@ -357,10 +490,11 @@ impl<'a> CurvesPanel<'a> {
             let fallback = Curve::identity(255.0);
             let curve = value.curves.get(channel).unwrap_or(&fallback);
             let tone = channels.as_slice().get(channel);
-            let color = tone.map_or(ChannelColor::Neutral, ToneChannel::color);
+            let color = tone.map_or(ChannelColor::Channel(DataChannel::Luma), ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
-            let data = histograms.get(channel).map(|counts| HistogramData::tone(counts, color));
-            let overlays = overlays_for(&channels, channel, &value.curves);
+            let data = histograms.get(channel).filter(|_| display.histogram).map(|counts| HistogramData::tone(counts, color));
+            let overlays = if display.overlays { overlays_for(&channels, channel, &value.curves) } else { &[] };
+            let composite = channels.is_composite(channel) && !channels.is_isolated();
             let key = modifier_words(os, if pencil { Mods::SHIFT } else { Mods::CMD });
             let template = if pencil { &words.pencil_hint } else { &words.points_hint };
             let hint = template.fill(&[("key", &key)]);
@@ -390,8 +524,17 @@ impl<'a> CurvesPanel<'a> {
                         mode = Some(target);
                     }
                 }
-                let can_smooth = pencil && matches!(curve, Curve::Map(_));
-                smooth = clicked(&Button::new(words.smooth.clone()).enabled(can_smooth).tooltip(words.smooth_tip.clone()).show(ui));
+                smooth = match footer_smooth {
+                    // A disabled panel takes no press, as its own icon would not.
+                    Some(pressed) => pressed && enabled && ui.is_enabled() && can_smooth(&value, channel),
+                    None => clicked(
+                        &IconButton::new(IconId::new("curve_smooth"))
+                            .label(words.smooth.clone())
+                            .tooltip(words.smooth_tip.clone())
+                            .enabled(can_smooth(&value, channel))
+                            .show(ui),
+                    ),
+                };
             });
 
             let selection = if picked == channel { select.or(kept_selection) } else { None };
@@ -403,7 +546,11 @@ impl<'a> CurvesPanel<'a> {
                 .hint(hint)
                 .levels(255)
                 .max_points(RULES.max_points)
-                .selection(selection);
+                .selection(selection)
+                .fine_grid(display.fine_grid)
+                .baseline(display.baseline)
+                .intersections(context.is_dialog() && display.intersections)
+                .field_scale(field_levels);
             if pencil {
                 editor = editor.pencil();
             }
@@ -423,7 +570,9 @@ impl<'a> CurvesPanel<'a> {
             if let Some(sample) = sample {
                 editor = editor.sampler(|points: &[[f32; 2]]| sample(points));
             }
-            let shown = editor.show(ui);
+            let gap = cx.gap().unwrap_or(ui.spacing().item_spacing.x);
+            let shown =
+                if context.is_dialog() { editor_and_display(ui, editor, &mut display, &words, composite, pencil, gap) } else { editor.show(ui) };
             selected = shown.selected;
             let mapped = |one: Curve| {
                 let mut next = value.clone();
@@ -445,7 +594,11 @@ impl<'a> CurvesPanel<'a> {
             shown_channel = if picked == channel || !edit.is_empty() { channel } else { picked };
             write_shown(&mut channel_bind, cx, stored, shown_channel);
             let kept_channel = if channel_bind.is_some() { stored } else { shown_channel };
-            *cx.keep::<Shown>() = Shown { channel: kept_channel, selected: if shown_channel == channel { selected } else { None } };
+            *cx.keep::<Shown>() = Shown {
+                channel: kept_channel,
+                selected: if shown_channel == channel { selected } else { None },
+                display: if context.is_dialog() { display } else { state.display },
+            };
         });
         CurvesPanelOutput { response: group.output, edit, channel: shown_channel, mode, picker, selected }
     }

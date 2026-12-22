@@ -13,7 +13,7 @@ pub struct CompareTileStyle {
     metrics: Metrics,
     /// The veil over a rejected picture (`surface.scrim`).
     pub(super) veil: StyleColor,
-    /// The active ring (`accent.solid`).
+    /// The active ring (`accent.indicator`).
     pub(super) ring: StyleColor,
     /// The ring's halo (`overlay.halo`).
     pub(super) halo: StyleColor,
@@ -25,7 +25,7 @@ impl CompareTile<'_> {
         CompareTileStyle {
             metrics: Metrics::new(),
             veil: cx.color(colors.surface.scrim),
-            ring: cx.color(colors.accent.solid),
+            ring: cx.color(colors.accent.indicator),
             halo: cx.color(colors.overlay.halo),
         }
     }

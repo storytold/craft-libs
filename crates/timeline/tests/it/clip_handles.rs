@@ -1,0 +1,367 @@
+//! A clip's gain and fade handles, and the menu arrow in its name band, on a clip lane shown on its own.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_behavior::{EditEvent, Mixed};
+use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, FadeSnap, TimelineLook, TimelineTool, TimelineView};
+use craft_timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, FrameRate, SnapTargets, Tick, TimeFormat, TimeRange, TimeView, TrackId};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::runtime::env::with_env;
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Key, Modifiers, Pos2, Rect, vec2};
+
+const ROOM: egui::Vec2 = vec2(900.0, 160.0);
+const POINTS_PER_SECOND: f64 = 80.0;
+
+fn seconds(at: f64) -> Tick {
+    Tick::from_seconds_f64(at)
+}
+
+fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
+    ClipInfo {
+        id: ClipId(id),
+        track: TrackId(1),
+        range: TimeRange::from_bounds(seconds(from), seconds(to)),
+        name,
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+/// What the lane reported, in order.
+#[derive(Default)]
+struct Seen {
+    handles: Vec<(ClipId, EditEvent<ClipHandleEdit>)>,
+    menus: Vec<(ContextTarget, Rect, Option<Pos2>)>,
+    /// Every frame runs two passes: the second gets none of the frame's input.
+    twice: bool,
+}
+
+/// `clips` on a lane keyed under `timeline` that works with `tool`, with a snap target at `snap`, and the name band's
+/// menu arrow when `menu`.
+fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool, tool: TimelineTool) -> (Fixture, Rc<RefCell<Seen>>) {
+    reaching_lane(clips, snap, menu, tool, (None, FadeSnap::Targets))
+}
+
+/// [`lane`] with the lane's gain reach and fade snapping set.
+fn reaching_lane(
+    clips: Vec<ClipInfo<'static>>,
+    snap: Option<Tick>,
+    menu: bool,
+    tool: TimelineTool,
+    (gain_reach, fade_snap): (Option<f32>, FadeSnap),
+) -> (Fixture, Rc<RefCell<Seen>>) {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let captured = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if captured.borrow().twice && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the frame runs twice");
+        }
+        let mut targets = SnapTargets::new();
+        targets.extend(snap);
+        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        let timeline = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0));
+        // The menu arrow lives in a name band, which a lane that fills the plain view, the room's whole height, has.
+        let timeline = if menu { timeline.plain() } else { timeline.strip() };
+        let shown = timeline.show(ui, |ui, _| {
+            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool).gain_reach(gain_reach).fade_snap(fade_snap);
+            let lane = if menu { lane.clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill) } else { lane };
+            lane.show(ui)
+        });
+        if let Some(out) = shown.inner {
+            let mut seen = captured.borrow_mut();
+            seen.handles.extend(out.events.handle);
+            seen.menus.extend(out.events.context);
+        }
+    });
+    fixture.room(ROOM).settle();
+    (fixture, seen)
+}
+
+/// The one node keyed `key`, when the tree has it.
+fn keyed(fixture: &Fixture, key: &str) -> Option<Target> {
+    let keyed = fixture.tree().find_key(key);
+    match keyed.as_slice() {
+        [] => None,
+        [node] => fixture.target(*node),
+        _ => panic!("{key} names one node, not {}", keyed.len()),
+    }
+}
+
+/// The edit an event carries: the value a gesture began from, moved to or committed, or a one-step value.
+fn edit_of(event: &EditEvent<ClipHandleEdit>) -> Option<&ClipHandleEdit> {
+    match event {
+        EditEvent::Begin { before: Mixed::Same(edit), .. } | EditEvent::Update { value: edit, .. } => Some(edit),
+        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
+        _ => None,
+    }
+}
+
+/// A plain drag of a fade handle reports the fade's length with its end snapped, and no bend; an Alt-drag reports a
+/// bend within −1..1 and no length; a double click on the gain handle is one reset and nothing else. Every frame runs
+/// two passes, so each gesture begins once and the reset comes once.
+#[trial]
+fn fade_length_and_bend_are_separate_edits_and_gain_resets_alone() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    // A snap target half a second past the fade-in's end, which is at 2 s.
+    let target = seconds(2.5);
+    let (mut fixture, seen) = lane(vec![faded], Some(target), false, TimelineTool::Selection);
+    seen.borrow_mut().twice = true;
+    let take = |seen: &Rc<RefCell<Seen>>| std::mem::take(&mut seen.borrow_mut().handles);
+
+    // 42 points at 80 a second: the fade's end lands 2 points past the target, within the snap reach.
+    let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("the fade-in handle is shown");
+    fixture.drag_at(fade_in.center(), vec2(42.0, 0.0));
+    let events = take(&seen);
+    let committed: Vec<Tick> = events
+        .iter()
+        .filter_map(|(_, event)| match event {
+            EditEvent::Commit { after: ClipHandleEdit::FadeLength { edge: ClipEdge::In, length, .. }, .. } => Some(*length),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, vec![target - seconds(1.0)], "the fade-in's end is on the snap target: {events:?}");
+    assert!(
+        !events.iter().any(|(_, event)| matches!(edit_of(event), Some(ClipHandleEdit::FadeBend { .. }))),
+        "a plain drag leaves the bend: {events:?}"
+    );
+    assert_eq!(events.iter().filter(|(_, event)| matches!(event, EditEvent::Begin { .. })).count(), 1, "one gesture: {events:?}");
+
+    let fade_out = keyed(&fixture, "timeline.clip.1.fadeOut").expect("the fade-out handle is shown");
+    fixture.hold(Modifiers::ALT);
+    fixture.drag_at(fade_out.center(), vec2(-30.0, -100.0));
+    fixture.hold(Modifiers::NONE);
+    let events = take(&seen);
+    assert!(
+        !events.iter().any(|(_, event)| matches!(edit_of(event), Some(ClipHandleEdit::FadeLength { .. }))),
+        "an Alt-drag leaves the length: {events:?}"
+    );
+    let bend = events.iter().find_map(|(_, event)| match event {
+        EditEvent::Commit { after: ClipHandleEdit::FadeBend { edge: ClipEdge::Out, bend, .. }, .. } => Some(*bend),
+        _ => None,
+    });
+    assert!(bend.is_some_and(|bend| bend > 0.0 && bend <= 1.0), "an upward Alt-drag commits a bend of the fade-out within −1..1: {events:?}");
+
+    let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle is shown");
+    fixture.click_at(gain.center());
+    fixture.click_at(gain.center());
+    let events = take(&seen);
+    assert!(
+        matches!(events.as_slice(), [(ClipId(1), EditEvent::Set { after: ClipHandleEdit::GainReset, .. })]),
+        "a double click on the gain is one reset, and its first click changes nothing: {events:?}"
+    );
+}
+
+/// The Draw tool acts on a clip as the Selection tool does: its handles show and a drag of one edits the fade, and the
+/// Razor leaves the handles to the clip.
+#[trial]
+fn the_draw_tool_drags_a_clips_handles_as_the_selection_tool_does() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let (fixture, _) = lane(vec![faded.clone()], None, false, TimelineTool::Razor);
+    assert!(keyed(&fixture, "timeline.clip.1.fadeIn").is_none(), "the Razor shows no handle");
+
+    let (mut fixture, seen) = lane(vec![faded], None, false, TimelineTool::Draw);
+    let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("Draw shows the fade-in handle");
+    assert!(keyed(&fixture, "timeline.clip.1.gain").is_some(), "Draw shows the gain handle");
+    fixture.drag_at(fade_in.center(), vec2(40.0, 0.0));
+    let events = std::mem::take(&mut seen.borrow_mut().handles);
+    assert!(
+        events.iter().any(|(_, event)| matches!(event, EditEvent::Commit { after: ClipHandleEdit::FadeLength { edge: ClipEdge::In, .. }, .. })),
+        "a drag of the fade-in under Draw commits its length: {events:?}"
+    );
+}
+
+/// A host can keep the gain and fades editable without letting that same press start a mute stroke.
+#[trial]
+fn a_mute_tool_can_leave_an_audio_handle_press_to_the_handle() {
+    drag_fade_without_sweeping(TimelineTool::Mute);
+}
+
+#[trial]
+fn delete_and_razor_can_leave_the_handle_press_to_the_fade() {
+    for tool in [TimelineTool::Delete, TimelineTool::Razor] {
+        drag_fade_without_sweeping(tool);
+    }
+}
+
+fn drag_fade_without_sweeping(tool: TimelineTool) {
+    let audio = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let (plain, _) = lane(vec![audio.clone()], None, false, tool);
+    assert!(keyed(&plain, "timeline.clip.1.fadeIn").is_none());
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let captured = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+        let shown = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .strip()
+            .show(ui, |ui, _| ClipLane::new(std::slice::from_ref(&audio)).panel_key(Some("timeline")).tool(tool).sweep_handles(true).show(ui));
+        if let Some(out) = shown.inner {
+            assert!(out.edit.is_none(), "a fade drag cannot cut the clip");
+            captured.borrow_mut().push(out.events);
+        }
+    });
+    fixture.room(ROOM).settle();
+    let fade = keyed(&fixture, "timeline.clip.1.fadeIn").expect("editable fade while sweeping");
+    fixture.drag_at(fade.center(), vec2(40.0, 0.0));
+    let seen = events.borrow();
+    assert!(
+        seen.iter().any(|event| event.handle_press == Some(fade.center()) && event.handle.is_none()),
+        "the host learns of the press before the drag"
+    );
+    assert!(seen.iter().any(|event| matches!(
+        &event.handle,
+        Some((ClipId(1), EditEvent::Commit { after: ClipHandleEdit::FadeLength { edge: ClipEdge::In, .. }, .. }))
+    )));
+    assert!(seen.iter().all(|event| event.mute.is_empty() && event.erase.is_empty()));
+}
+
+/// With a gain reach the gain handle moves from the gain at the grab by the drag's travel over the reach, so a drag
+/// moves it in proportion to its travel and, with a reach taller than the clip, less than the pointer-following handle
+/// does.
+#[trial]
+fn a_gain_reach_moves_the_gain_by_the_travel_from_the_grab() {
+    let at_half = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let moved = |reach: Option<f32>, travel: f32| -> f32 {
+        let (mut fixture, seen) = reaching_lane(vec![at_half.clone()], None, false, TimelineTool::Selection, (reach, FadeSnap::Targets));
+        let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle is shown");
+        // Pressed off the square's centre: the drag still starts from the gain at the grab.
+        fixture.drag_at(gain.center() + vec2(0.0, 2.0), vec2(0.0, travel));
+        let events = std::mem::take(&mut seen.borrow_mut().handles);
+        let committed = events.iter().find_map(|(_, event)| match event {
+            EditEvent::Commit { after: ClipHandleEdit::Gain(gain), .. } => Some(*gain),
+            _ => None,
+        });
+        committed.unwrap_or_else(|| panic!("a drag of the gain commits a gain: {events:?}")) - 0.5
+    };
+    let (following, short, long) = (moved(None, 8.0), moved(Some(400.0), 8.0), moved(Some(400.0), 16.0));
+    assert!(short > 0.0, "a drag down lowers the handle from the gain at the grab: {short}");
+    assert!(short < following, "a reach taller than the clip moves the gain less than the pointer does: {short} against {following}");
+    assert!((long - 2.0 * short).abs() < 1e-4, "twice the travel moves the gain twice as far: {short} then {long}");
+}
+
+/// A host gain can already be beyond the visible scale. Even dragging farther out
+/// reports the travel from the press instead of clipping it to the handle's bounds.
+#[trial]
+fn a_gain_drag_beyond_the_visible_scale_keeps_the_host_value_and_signed_travel() {
+    let mut handles = ClipHandles::new(0.0, seconds(1.0), seconds(1.0));
+    handles.gain_origin = Some(6.0);
+    let audio = ClipInfo { handles: Some(handles), ..clip(1, "Audio", 1.0, 5.0) };
+    let (mut fixture, seen) = lane(vec![audio], None, false, TimelineTool::Selection);
+    let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle is shown");
+    let travel = vec2(0.0, -12.0);
+    fixture.drag_at(gain.center(), travel);
+    let events = std::mem::take(&mut seen.borrow_mut().handles);
+    let committed = events.iter().find_map(|(_, event)| match event {
+        EditEvent::Commit { after: ClipHandleEdit::GainDrag { origin, points, .. }, .. } => Some((*origin, *points)),
+        _ => None,
+    });
+    assert_eq!(committed, handles.gain_origin.map(|value| (value, travel.y)), "{events:?}");
+}
+
+/// Under `FadeSnap::Frames` a fade's end stays where it is dropped, past a snap target within reach that the default
+/// snaps it onto.
+#[trial]
+fn a_fade_left_off_the_snap_targets_ends_where_it_is_dropped() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let target = seconds(2.5);
+    let committed = |fade_snap: FadeSnap| -> Tick {
+        let (mut fixture, seen) = reaching_lane(vec![faded.clone()], Some(target), false, TimelineTool::Selection, (None, fade_snap));
+        let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("the fade-in handle is shown");
+        // 42 points at 80 a second: the fade's end lands 2 points past the target, within the snap reach.
+        fixture.drag_at(fade_in.center(), vec2(42.0, 0.0));
+        let events = std::mem::take(&mut seen.borrow_mut().handles);
+        events
+            .iter()
+            .find_map(|(_, event)| match event {
+                EditEvent::Commit { after: ClipHandleEdit::FadeLength { length, .. }, .. } => Some(*length),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a drag of the fade commits a length: {events:?}"))
+    };
+    let on_target = target - seconds(1.0);
+    assert_eq!(committed(FadeSnap::Targets), on_target, "by default the fade's end snaps onto the target");
+    assert!(committed(FadeSnap::Frames) > on_target, "left off the targets, the fade's end stays past the target: dropped there");
+}
+
+/// The title and menu share the music clip's header above the note preview.
+#[trial]
+fn a_music_clip_keeps_its_title_beside_its_menu() {
+    let clips = [clip(1, "Chords", 1.0, 4.0), clip(2, "Hat", 5.0, 5.4)];
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(TimelineLook::Music);
+            },
+            |ui| {
+                let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+                TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+                    .plain()
+                    .show(ui, |ui, _| ClipLane::new(&clips).panel_key(Some("timeline")).clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill).show(ui));
+            },
+        );
+    });
+    fixture.room(ROOM).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Hat"), "a short take keeps its name instead of just an arrow");
+    assert!(keyed(&fixture, "timeline.clip.2.menu").is_none());
+    let title = fixture.texts().iter().find(|run| run.text == "Chords").expect("the clip has a title").rect;
+    let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the clip has a menu").rect;
+    assert!(arrow.y_range().contains(title.center().y) && title.right() <= arrow.left(), "the title {title:?} should sit beside the menu {arrow:?}");
+}
+
+/// Scrolling a wide music clip down to its tail keeps its menu. An equally wide short take keeps its name.
+#[trial]
+fn a_wide_music_clips_visible_tail_keeps_its_menu_beside_the_trim_edge() {
+    let clips = [clip(1, "Chords", 0.0, 2.4), clip(2, "Hat", 3.0, 3.4)];
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(TimelineLook::Music);
+            },
+            |ui| {
+                let view = Bind::given(TimeView::new(seconds(2.0), POINTS_PER_SECOND));
+                TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(30.0))
+                    .plain()
+                    .show(ui, |ui, _| ClipLane::new(&clips).panel_key(Some("timeline")).clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill).show(ui));
+            },
+        );
+    });
+    fixture.room(ROOM).settle();
+    let tail = keyed(&fixture, "timeline.clip.1").expect("the tail of the long take").rect;
+    let short = keyed(&fixture, "timeline.clip.2").expect("the short take").rect;
+    assert!((tail.width() - short.width()).abs() < 1.0, "{tail:?} and {short:?}");
+    let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the long take keeps its menu").rect;
+    assert!(tail.contains_rect(arrow) && arrow.right() < tail.right());
+    assert!(keyed(&fixture, "timeline.clip.2.menu").is_none());
+    assert!(fixture.texts().iter().any(|run| run.text == "Hat"));
+}
+
+/// Under `ClipMenu::NameBand` a click, Enter or Space on a clip's menu arrow asks for that clip's menu at the arrow's
+/// rect with no pointer, and a clip too narrow for the arrow has none.
+#[trial]
+fn the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_its_name_band() {
+    // The narrow clip is four points wide.
+    let (mut fixture, seen) = lane(vec![clip(1, "Verse", 1.0, 5.0), clip(2, "Hit", 6.0, 6.05)], None, true, TimelineTool::Selection);
+    let take = |seen: &Rc<RefCell<Seen>>| std::mem::take(&mut seen.borrow_mut().menus);
+    let body = keyed(&fixture, "timeline.clip.1").expect("the wide clip is shown");
+    let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the wide clip's name band carries the arrow");
+
+    fixture.click(&arrow);
+    let asked = take(&seen);
+    assert!(
+        matches!(asked.as_slice(), [(ContextTarget::Clip(ClipId(1)), rect, None)]
+            if rect.contains(arrow.center()) && body.rect.expand(1.0).contains_rect(*rect)),
+        "a click on the arrow asks for the clip's menu at the arrow: {asked:?}"
+    );
+    for key in [Key::Enter, Key::Space] {
+        fixture.key(key, Modifiers::NONE);
+        let asked = take(&seen);
+        assert!(matches!(asked.as_slice(), [(ContextTarget::Clip(ClipId(1)), _, None)]), "{key:?} on the arrow asks for the clip's menu: {asked:?}");
+    }
+
+    assert!(keyed(&fixture, "timeline.clip.2").is_some(), "premise: the narrow clip is shown");
+    assert!(keyed(&fixture, "timeline.clip.2.menu").is_none(), "a clip too narrow for the arrow has none");
+}

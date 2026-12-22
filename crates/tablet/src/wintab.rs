@@ -106,6 +106,8 @@ trait Context {
     fn drain(&self, packets: &mut Vec<Raw>);
     /// The context's handle value and message base, as its window's messages name them.
     fn id(&self) -> (usize, u32);
+    /// Lets go of a context the driver already closed: its handle is no longer valid, so it is not closed again.
+    fn abandon(self: Box<Self>);
 }
 
 impl<P: wintab::Packet> Context for wintab::Context<P>
@@ -125,6 +127,11 @@ where
     fn id(&self) -> (usize, u32) {
         (self.handle().0 as usize, self.logical().lcMsgBase)
     }
+
+    fn abandon(self: Box<Self>) {
+        // Its destructor would close the handle; the rest it owns is kept with it.
+        let _ = std::mem::ManuallyDrop::new(*self);
+    }
 }
 
 /// The open context with the device's axes.
@@ -140,10 +147,23 @@ struct Open {
     airbrushes: Vec<(u32, bool)>,
 }
 
+/// A packet must carry an orientation whose twist axis can actually be converted; a fallback numeric zero is not evidence.
+fn rotation_available(packet: &Raw, axes: Option<&[wintab::Axis; 3]>) -> bool {
+    match (packet.orientation, axes) {
+        (Some(raw), Some(axes)) => axes[2].degrees(raw.twist).is_some(),
+        _ => false,
+    }
+}
+
 /// At most this many cursors' types are kept.
 const MAX_CURSORS: usize = 16;
 
 impl Open {
+    fn reading(&mut self, packet: &Raw) -> crate::Reading {
+        let available = rotation_available(packet, self.orientation.as_ref());
+        crate::Reading::new(self.sample(packet), Some(available))
+    }
+
     fn sample(&mut self, packet: &Raw) -> Sample {
         let degrees = match (packet.orientation, &self.orientation) {
             (Some(orientation), Some(axes)) => sample(packet.pressure, packet.status, orientation, &self.pressure, axes),
@@ -296,6 +316,14 @@ pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
     }
 }
 
+/// [`poll`] with each context/packet's rotation evidence in the same update.
+pub fn poll_readings(focused: bool, callback: &dyn Fn(Option<crate::Reading>)) {
+    let reports = STATE.with_borrow_mut(|slot| slot.as_mut().map(|state| state.poll_readings(focused, Instant::now()))).unwrap_or_default();
+    for report in reports {
+        callback(report);
+    }
+}
+
 /// Whether this thread's context is open now; after [`install`] it may still be waiting for the driver.
 #[cfg(feature = "egui")]
 pub(crate) fn is_open() -> bool {
@@ -321,6 +349,10 @@ pub fn buttons() -> u32 {
 
 impl State {
     fn poll(&mut self, focused: bool, now: Instant) -> Vec<Option<Sample>> {
+        self.poll_readings(focused, now).into_iter().map(|reading| reading.map(|reading| reading.sample)).collect()
+    }
+
+    fn poll_readings(&mut self, focused: bool, now: Instant) -> Vec<Option<crate::Reading>> {
         let mut reports = Vec::new();
         let notices = NOTICES.take();
         self.feed.notices(notices);
@@ -328,12 +360,11 @@ impl State {
             && let Some(open) = self.open.take()
         {
             CONTEXT.set(None);
-            // The driver closed the context: its handle is no longer valid, so it is not closed again.
-            std::mem::forget(open.context);
-            reports.extend(self.feed.closed());
+            open.context.abandon();
+            reports.extend(self.feed.closed().map(|sample| sample.map(crate::Reading::from)));
         }
         if notices.info_changed {
-            reports.extend(self.close());
+            reports.extend(self.close().map(|sample| sample.map(crate::Reading::from)));
         }
         if self.open.is_none() && due(self.open_failed, now) {
             self.reopen(now);
@@ -356,11 +387,11 @@ impl State {
         let mut packets = Vec::new();
         open.context.drain(&mut packets);
         for packet in packets {
-            let sample = (!packet.status.out_of_context()).then(|| open.sample(&packet));
+            let sample = (!packet.status.out_of_context()).then(|| open.reading(&packet));
             self.buttons = if sample.is_some() { packet.buttons.0 } else { 0 };
-            reports.extend(self.feed.packet(sample, now));
+            reports.extend(self.feed.packet(sample.map(|reading| reading.sample), now).map(|reported| reported.and(sample)));
         }
-        reports.extend(self.feed.settle(now));
+        reports.extend(self.feed.settle(now).map(|sample| sample.map(crate::Reading::from)));
         reports
     }
 
@@ -446,7 +477,7 @@ pub fn uninstall() {
     if NOTICES.take().closed
         && let Some(open) = state.as_mut().and_then(|s| s.open.take())
     {
-        std::mem::forget(open.context);
+        open.context.abandon();
     }
     drop(state);
     WAKE.with_borrow_mut(|w| *w = None);
@@ -529,6 +560,20 @@ mod tests {
 
     fn pressure_packet(normal_pressure: u32) -> PressurePacket {
         PressurePacket { status: wintab::Status(0), cursor: 0, buttons: wintab::Buttons(0), x: 0, y: 0, normal_pressure }
+    }
+
+    #[test]
+    fn rotation_evidence_uses_the_current_packets_context_axes() {
+        let valid = Raw::from(packet(0));
+        assert!(rotation_available(&valid, Some(&axes())));
+        assert!(!rotation_available(&valid, None));
+        let pressure = Raw::from(pressure_packet(0));
+        assert!(!rotation_available(&pressure, Some(&axes())));
+        let mut missing_twist = axes();
+        missing_twist[2].units = Units::None;
+        assert!(!rotation_available(&valid, Some(&missing_twist)));
+        // Returning to the original context must not inherit the intervening context's absence.
+        assert!(rotation_available(&valid, Some(&axes())));
     }
 
     /// Pressure is normalized through the device's own axis.

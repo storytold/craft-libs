@@ -150,7 +150,7 @@ impl Mirror {
                     return;
                 }
                 if let Some(key_event) = event.dyn_ref::<KeyboardEvent>()
-                    && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut())
+                    && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut(), craft_keymap::egui::platform(&ctx))
                 {
                     queue.borrow_mut().push(key);
                     event.prevent_default();
@@ -358,7 +358,22 @@ impl Mirror {
         format!("craft-access-{}-{}", self.id, id.0)
     }
     fn semantics(&self, e: &Element, n: &Node, input: Option<&str>) {
-        attr(e, "role", role(n.role()));
+        let mut kind = role(n.role());
+        let (mut now, mut min, mut max) = (n.numeric_value(), n.min_numeric_value(), n.max_numeric_value());
+        if n.role() == Role::Meter {
+            // Audio peaks can be below the floor of their lane. Expose the displayed range.
+            // A meter waiting for its first reading has no current value to announce.
+            match (now, min, max) {
+                (Some(value), Some(lo), Some(hi)) if value.is_finite() && lo.is_finite() && hi.is_finite() && lo <= hi => {
+                    now = Some(value.clamp(lo, hi));
+                }
+                _ => {
+                    kind = Some("group");
+                    (now, min, max) = (None, None, None);
+                }
+            }
+        }
+        attr(e, "role", kind);
         attr(e, "aria-label", n.label());
         attr(e, "aria-description", n.description());
         attr(e, "inert", n.is_hidden().then_some(""));
@@ -367,15 +382,14 @@ impl Mirror {
         attr(e, "aria-readonly", n.is_read_only().then_some("true"));
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
-        attr(
-            e,
-            "aria-checked",
-            n.toggled().map(|s| match s {
-                Toggled::False => "false",
-                Toggled::True => "true",
-                Toggled::Mixed => "mixed",
-            }),
-        );
+        // Buttons expose a pressed state. Clear the other attribute too when a DOM element changes roles.
+        let toggled = n.toggled().map(|s| match s {
+            Toggled::False => "false",
+            Toggled::True => "true",
+            Toggled::Mixed => "mixed",
+        });
+        attr(e, "aria-pressed", toggled.filter(|_| kind == Some("button")));
+        attr(e, "aria-checked", toggled.filter(|_| kind != Some("button")));
         attr(
             e,
             "aria-live",
@@ -390,11 +404,10 @@ impl Mirror {
             attr(e, name, (!ids.is_empty()).then_some(&ids));
         }
         attr(e, "aria-placeholder", n.placeholder());
-        for (name, num) in [("aria-valuenow", n.numeric_value()), ("aria-valuemin", n.min_numeric_value()), ("aria-valuemax", n.max_numeric_value())]
-        {
+        for (name, num) in [("aria-valuenow", now), ("aria-valuemin", min), ("aria-valuemax", max)] {
             attr(e, name, num.map(|v| v.to_string()).as_deref());
         }
-        attr(e, "aria-valuetext", n.value().filter(|_| n.numeric_value().is_some()));
+        attr(e, "aria-valuetext", n.value().filter(|_| now.is_some()));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
         for action in [
             Action::Focus,
@@ -454,17 +467,13 @@ fn clear_password(element: &Element) {
     }
 }
 
-fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>) -> Option<egui::Event> {
+fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>, platform: craft_keymap::Platform) -> Option<egui::Event> {
     use egui::Key;
     let key = Key::from_name(&event.key())?;
     let pressed = event.type_() == "keydown";
-    let modifiers = egui::Modifiers {
-        alt: event.alt_key(),
-        ctrl: event.ctrl_key(),
-        shift: event.shift_key(),
-        mac_cmd: event.meta_key(),
-        command: event.ctrl_key() || event.meta_key(),
-    };
+    let modifiers =
+        craft_keymap::Mods { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), cmd: platform.is_mac() && event.meta_key() }
+            .to_egui(platform);
     if pressed {
         let editing = element.dyn_ref::<HtmlInputElement>().is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
         let editing_key = matches!(
@@ -491,7 +500,7 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
         if event.is_composing()
             || event.get_modifier_state("AltGraph")
             || key == Key::Tab
-            || !(key == Key::Escape || function_key || modifiers.command && !(editing && editing_key))
+            || !(key == Key::Escape || function_key || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
         {
             return None;
         }
@@ -593,6 +602,7 @@ fn role(r: Role) -> Option<&'static str> {
         Role::AlertDialog => "alertdialog",
         Role::Alert => "alert",
         Role::Status => "status",
+        Role::Meter => "meter",
         Role::ProgressIndicator => "progressbar",
         Role::Splitter => "separator",
         Role::Tooltip => "tooltip",

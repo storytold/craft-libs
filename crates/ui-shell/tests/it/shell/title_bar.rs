@@ -1,11 +1,12 @@
 //! A title bar in an embedded shell is a picture of a window: it reports its captions and acts on no window. An action
-//! title is a button that reports its activation.
+//! title is a button that reports its activation. A double click on a control in the bar is the control's.
 
-use craft_host::target::ShellInfo;
-use craft_ui::contract::Role;
+use craft_host::target::{Os, ShellInfo};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Props as _, Role, Show as _};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::WindowKey;
-use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, Title, TitleBar};
+use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, Title, TitleBar};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::NoWindows;
 use craft_ui::testing::{Fixture, trial};
@@ -391,6 +392,66 @@ fn an_action_title_is_a_button_and_reports_its_activation() {
     );
 }
 
+/// The window commands a double click on each of a macOS title bar's controls sends, with each control's name: an
+/// enabled and a disabled button in its leading content, then the same in its trailing content; last, the free band.
+fn mac_double_clicks_send() -> Vec<(&'static str, Vec<ViewportCommand>)> {
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).frame(decision));
+    let names = ["Lead", "Lead off", "Trail", "Trail off", "the band"];
+    let rects = [(); 5].map(|()| Cell::new(Rect::NOTHING));
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            let shown = TitleBar::new().show_titled(
+                ui,
+                Title::new("Landscape.psd"),
+                |ui, _| {
+                    rects[0].set(Button::new(names[0]).show(ui).rect);
+                    rects[1].set(Button::new(names[1]).enabled(false).show(ui).rect);
+                },
+                |ui, _| {
+                    rects[2].set(Button::new(names[2]).show(ui).rect);
+                    rects[3].set(Button::new(names[3]).enabled(false).show(ui).rect);
+                },
+            );
+            // The title is no control: the band lies under it.
+            rects[4].set(Rect::from_center_size(shown.response.rect.center(), vec2(1.0, 1.0)));
+        })
+    };
+    frame(vec![]);
+    frame(vec![]);
+    let mut sent = Vec::new();
+    for (name, rect) in names.into_iter().zip(&rects) {
+        let at = rect.get().center();
+        let mut commands = Vec::new();
+        for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![press(at)], vec![release(at)]] {
+            commands.extend(
+                frame(events)
+                    .commands
+                    .into_iter()
+                    .map(|(_, command)| command)
+                    .filter(|command| matches!(command, ViewportCommand::Maximized(_) | ViewportCommand::Minimized(_))),
+            );
+        }
+        // Enough passes that the next control's first click is no third click of this one.
+        for _ in 0..30 {
+            frame(vec![]);
+        }
+        sent.push((name, commands));
+    }
+    sent
+}
+
+/// A double click on a control in a macOS title bar, enabled or disabled, at its start or its end, is the control's:
+/// the window does not zoom. One on the free band still zooms it.
+#[trial]
+fn a_double_click_on_a_title_bar_control_leaves_the_window_alone() {
+    let mut sent = mac_double_clicks_send();
+    let band = sent.pop().expect("the band was double-clicked last");
+    assert!(sent.iter().all(|(_, commands)| commands.is_empty()), "a double click on a control sends nothing to the window: {sent:?}");
+    assert!(matches!(band.1.as_slice(), [ViewportCommand::Maximized(true)]), "a double click on the band zooms: {band:?}");
+}
+
 /// What the mirrored-title trial saw, by label: the buttons' and the tabs' rects in the settled pass.
 fn lights_right_bar(follows: bool, lights_right: bool) -> impl Fn(&str) -> Rect {
     use craft_ui::buttons::Button;
@@ -602,6 +663,40 @@ fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn
     });
     fixture.direction(direction).room(vec2(width, 80.0)).settle();
     move |label: &str| fixture.by_label(label).map(|node| node.rect)
+}
+
+/// A toolbar with its own edge spacing can reach the start of an empty title bar. Platform controls keep their room.
+#[trial]
+fn title_bar_edge_padding_applies_only_at_unoccupied_ends() {
+    use craft_ui::contract::Pad;
+
+    let shown = |frame: Frame, flush: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = TitleBar::new().frame(frame.clone());
+            let bar = if flush { bar.edge_pad(Pad::None) } else { bar };
+            let _ = bar.show_fitted(
+                ui,
+                |ui, _| {
+                    Button::new("Home").show(ui);
+                },
+                |_, _| {},
+            );
+        });
+        fixture.room(vec2(800.0, 80.0)).settle();
+        let home = fixture.by_label("Home").expect("the leading control").rect;
+        (home, fixture.by_label("Close").map(|button| button.rect))
+    };
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let (padded, close) = shown(frame.clone(), false);
+    let (flush, kept) = shown(frame, true);
+    assert!(flush.left() < padded.left() && flush.width() == padded.width());
+    assert_eq!(kept, Some(close.expect("the window's Close button")));
+
+    let lights = MacInset::default();
+    let inset = lights.leading;
+    let (home, _) = shown(Frame::Inset(lights), true);
+    assert!(home.left() >= inset, "Home at {home:?} must clear the traffic lights at {inset}");
 }
 
 /// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`

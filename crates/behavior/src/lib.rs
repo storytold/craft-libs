@@ -88,7 +88,7 @@ pub use grid::{GridCursor, GridMeasure, resolve_columns};
 pub use hit::{HitLevel, HitPriority, HitShape, ResolveFor, Shape, Winner, resolve, resolve_mapped};
 pub use input::Input;
 pub use intent::{AccessRequest, EditCommand, Granularity, Intent, MoveMods, NavMove, TextPos};
-pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout};
+pub use item_layout::{FreeLayout, ItemLayout, LineIndex, SHEET_ZOOM, SheetLayout, SpanLayout, TileLayout, TileNav};
 pub use item_marquee::{MarqueeMode, MarqueeSelect};
 pub use item_source::{DisplayOrder, ItemSource, Keyed, Outline, SizeHint, keyed};
 pub use keys::{CopyKeys, DropOperation, KeyRole, ReorderKeys};
@@ -122,7 +122,7 @@ pub use value::{
     Applied, CancelReason, EditEvent, EditEvents, EditPolicy, Gesture, GestureId, GestureNote, GesturePhase, Mixed, Preview, Validity, Value,
     same_in_f32, same_in_f32_at,
 };
-pub use value_drag::{DragModifier, DragModifiers, DragWarp, ValueDrag, wrap_value};
+pub use value_drag::{DragModifier, DragModifiers, DragSegments, ValueDrag, wrap_value};
 pub use wheel::{
     GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
 };
