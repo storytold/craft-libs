@@ -231,12 +231,9 @@ impl Lengths<'_> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-            let field = length_field(self.unit, label.clone(), points, range.clone())
-                .presets(presets)
-                .preview_presets(preview)
-                .scrub_by_label()
-                .mixed_word(true)
-                .sizing(Sizing::FillWidth);
+            let field = length_field(self.unit, label.clone(), points, range.clone()).scrub_by_label().mixed_word(true).sizing(Sizing::FillWidth);
+            // A row without choices has no preset menu. Its numeric field keeps its normal step keys.
+            let field = if presets.is_empty() { field } else { field.presets(presets).preview_presets(preview) };
             let field = match auto.clone() {
                 Some(word) => field.derived(true).derived_word(word),
                 None => field,
