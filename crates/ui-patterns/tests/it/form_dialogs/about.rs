@@ -86,6 +86,26 @@ fn icon_links_leave_room_for_their_visible_labels() {
     assert!(long.width() > short.width(), "the icon link must show its label");
 }
 
+/// Every tab of the dialog shows a hint under the pointer, an app tab its own: no tab of an app's About is left without
+/// one (LoopCraft's every-control-has-a-hint check).
+#[trial]
+fn every_tab_shows_a_hint_under_the_pointer() {
+    let seen: Rc<RefCell<Option<Arc<str>>>> = Rc::new(RefCell::new(None));
+    let read = Rc::clone(&seen);
+    let mut extra = [AboutAppTab::new("languageData", "Languages", |_: &mut egui::Ui| {}).hint("Show the languages")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).app_tabs(&mut extra).show(ui);
+        *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for title in ["About", "Contributors", "Models", "Languages"] {
+        let at = fixture.by_label(title).unwrap_or_else(|| panic!("the {title} tab")).center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
+        assert!(seen.borrow().as_deref().is_some_and(|hint| !hint.is_empty()), "the {title} tab shows a hint");
+    }
+    assert_eq!(seen.borrow().as_deref(), Some("Show the languages"), "an app tab shows its own hint");
+}
+
 /// Each built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field, so a script opens a
 /// tab by its key; the key names the tab with that title.
 #[trial]
@@ -152,6 +172,71 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     let website = fixture.by_label("Website").expect("the website link");
     fixture.click(&website).idle(4);
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
+}
+
+/// Footer buttons close their dialog by default; the app's own About button reports once and leaves the dialog open,
+/// with no stay-open mark of its own, while OK beside it still closes the dialog.
+#[trial]
+fn the_about_action_reports_without_closing() {
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use std::cell::Cell;
+    let open = Rc::new(Cell::new(true));
+    let actions = Rc::new(Cell::new(0usize));
+    let closes = Rc::new(Cell::new(0usize));
+    let (held, acted, closed) = (Rc::clone(&open), Rc::clone(&actions), Rc::clone(&closes));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let shown =
+            AboutDialog::new(&INFO, &CREDITS).opened(Bind::bound(&mut now)).action(FooterButton::new("Copy diagnostics", DialogRole::Other)).show(ui);
+        held.set(now);
+        acted.set(acted.get() + usize::from(shown.action));
+        closed.set(closed.get() + usize::from(shown.closed.is_some()));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let button = fixture.by_label("Copy diagnostics").expect("the app's button shows in the footer");
+    fixture.click(&button).idle(6);
+    assert_eq!(actions.get(), 1, "one click on the app's button reports once");
+    assert!(open.get() && closes.get() == 0, "the app's button closed the dialog");
+    assert!(fixture.by_label("Copy diagnostics").is_some(), "the dialog and its button stay after the click");
+    let ok = fixture.by_label("OK").expect("OK shows beside the app's button");
+    fixture.click(&ok).idle(6);
+    assert!(!open.get(), "OK beside the app's button closes the dialog");
+    assert_eq!(actions.get(), 1, "OK was reported as the app's button");
+}
+
+/// The single page shows the About page with no tab strip and no closing footer button; the app's button, then the
+/// footer's only one, still reports without closing, and the hosted dialog names no other tab.
+#[trial]
+fn the_single_page_about_has_no_tabs_and_no_closing_button() {
+    use craft_ui::patterns::form_dialogs::AboutPages;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use std::cell::Cell;
+    let actions = Rc::new(Cell::new(0usize));
+    let acted = Rc::clone(&actions);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&INFO, &CREDITS)
+            .layout(AboutLayout::Column)
+            .pages(AboutPages::Single)
+            .tab(Bind::given(AboutTab::Contributors))
+            .action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+            .show(ui);
+        acted.set(acted.get() + usize::from(shown.action));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_role(Role::TAB).is_empty(), "no tab strip");
+    assert!(painted(&fixture, "Version 1.0"), "the About page shows, whatever tab is asked for");
+    let button = fixture.by_label("Copy diagnostics").expect("the app's button shows in the footer");
+    assert!(fixture.by_label("OK").is_none(), "no OK");
+    // The title row's close x is named Close too; it stands above the body, not in the footer.
+    assert!(fixture.by_label("Close").is_none_or(|close| close.rect.bottom() < button.rect.top()), "no Close in the footer");
+    fixture.click(&button).idle(6);
+    assert_eq!(actions.get(), 1, "the app's button, the footer's first, reports once");
+    assert!(fixture.by_label("Copy diagnostics").is_some(), "the dialog stays open after the app's button");
+
+    let mut hosted = HostedAbout::new(INFO.clone(), CREDITS.clone()).pages(AboutPages::Single);
+    let ctx = egui::Context::default();
+    assert!(hosted.set_json_field(&ctx, "tab", json!("contributors")).is_err(), "the single page has no Contributors tab");
+    assert_eq!(hosted.json_fields(), Some(json!({ "tab": "about" })), "its one page is About");
 }
 
 const MARK: &[u8] =

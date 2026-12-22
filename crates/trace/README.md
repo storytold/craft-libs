@@ -17,6 +17,9 @@ Centre-line (stroke) tracing, abutting or overlapping colour layers, and gradien
 - `mosaic` returns the average straight RGBA color of each tile in a requested grid for Create Object Mosaic. Transparency contributes according to pixel alpha.
 - `seam_fills` provides thin strokes beneath abutting traced fills along shared edges to reduce anti-aliasing hairlines.
 - `opaque_outline` follows an image's opaque area for Outline Object.
+- `parallel_map` evaluates independent raster operations and returns results in input order.
+  Calls from its own workers and web calls run serially. Other native threads, including workers
+  of other pools, can use available cores.
 
 ## Dependencies
 

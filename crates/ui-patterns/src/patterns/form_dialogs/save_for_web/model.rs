@@ -261,13 +261,20 @@ pub enum WebDocument {
     Vector {
         /// The artboards' names.
         artboards: Vec<String>,
+        /// The host encodes artboard fills and offers the Include Artboard Fill checkbox.
+        artboard_fill_control: bool,
     },
 }
 
 impl WebDocument {
     /// A vector document with the artboards `artboards`.
     pub fn vector(artboards: Vec<String>) -> Self {
-        WebDocument::Vector { artboards }
+        WebDocument::Vector { artboards, artboard_fill_control: false }
+    }
+
+    /// A vector document whose host can include or omit artboard fills when clipped.
+    pub fn vector_with_artboard_fill(artboards: Vec<String>) -> Self {
+        WebDocument::Vector { artboards, artboard_fill_control: true }
     }
 }
 
@@ -397,6 +404,9 @@ pub struct SaveForWebOptions {
     /// A vector document's output is clipped to the artboard.
     #[serde(default)]
     pub clip_to_artboard: bool,
+    /// Includes the artboard's fill in the export when clipped to the artboard.
+    #[serde(default = "include_artboard_fill_default")]
+    pub include_artboard_fill: bool,
     /// The artboard a clipped vector document is written for.
     #[serde(default)]
     pub artboard: Option<usize>,
@@ -425,6 +435,11 @@ pub struct SaveForWebOptions {
 }
 
 fn constrain_default() -> bool {
+    true
+}
+
+/// Existing vector export settings include the artboard fill.
+fn include_artboard_fill_default() -> bool {
     true
 }
 
@@ -526,6 +541,7 @@ impl Default for SaveForWebOptions {
             lossy: 0,
             anti_alias: WebAntiAlias::default(),
             clip_to_artboard: false,
+            include_artboard_fill: include_artboard_fill_default(),
             artboard: None,
             matte: [255, 255, 255],
             convert_srgb: true,
