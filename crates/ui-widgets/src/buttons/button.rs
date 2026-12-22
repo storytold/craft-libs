@@ -202,7 +202,8 @@ pub struct Button<'a> {
     wrap_detail: bool,
     /// The most lines the label of an inline button wraps onto in layouts that measure the button at its assigned
     /// width: a longer label is cut with an ellipsis at the end of the last line, and shown whole in a tooltip
-    /// (a button that names an item by its text). By default the label stays on one line.
+    /// (a button that names an item by its text). A wrapping label shows its own line breaks as spaces, so it stays on
+    /// one line where the width is unbounded. By default the label stays on one line.
     #[prop(quantity = "count")]
     label_lines: Option<u8>,
     /// Whether a command button shows its command's chord after the label.

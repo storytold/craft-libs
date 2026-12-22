@@ -150,7 +150,8 @@ pub(crate) mod detail_wrapping {
 pub(crate) mod label_wrapping {
     use super::{Button, DELAY, Fixture, Frames, Rect, moved, vec2};
     use craft_behavior::Proposal;
-    use craft_ui::contract::{Props as _, Show as _, Sizing};
+    use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Row;
     use craft_ui::testing::trial;
 
     /// One line in the rooms below.
@@ -207,6 +208,22 @@ pub(crate) mod label_wrapping {
             let at_width = button.measure_in(ui, Proposal::Width(minimum.x));
             assert!((minimum.y - at_width.y).abs() < 0.5, "the least height follows the least width: {minimum:?}, {at_width:?}");
         });
+    }
+
+    /// A wrapping label shows its own line breaks as spaces, so it takes another line only where its width runs out: in
+    /// a row, which gives the button its natural width, it stays on one line.
+    #[trial]
+    fn a_wrapping_label_shows_its_own_line_breaks_as_spaces() {
+        let mut fixture = Fixture::new(|ui| {
+            Row::new().show(ui, |ui, _| {
+                Button::new(LINE).show(ui);
+                Button::new("Garden notes: water the tomatoes\nand prune the roses").label_lines(3).show(ui);
+            });
+        });
+        fixture.room(vec2(600.0, 100.0)).settle();
+        let [line, label] = fixture.texts() else { panic!("each button paints its label: {:?}", fixture.texts()) };
+        assert!(label.rect.height() < 1.5 * line.rect.height(), "the label stays on one line: {label:?}, a line {line:?}");
+        assert_eq!(label.text, LABEL, "the line break shows as a space");
     }
 }
 

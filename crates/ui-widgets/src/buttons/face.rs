@@ -117,10 +117,16 @@ pub(crate) struct FaceSpec<'a> {
 
 impl FaceSpec<'_> {
     fn run(&self) -> TextRun<'_> {
-        let run = TextRun::mnemonic(self.label, self.mnemonic);
+        let mut run = TextRun::mnemonic(self.label, self.mnemonic);
         let run = match self.wrapped_lines() {
-            // The lines sit where the face places its parts.
-            Some(lines) => run.wrap(Wrap::Clamp(lines)).align(self.align),
+            Some(lines) => {
+                // The label's own line breaks are spaces: it takes another line only where the width runs out.
+                for span in &mut run.spans {
+                    span.text = span.text.replace('\n', " ").into();
+                }
+                // The lines sit where the face places its parts.
+                run.wrap(Wrap::Clamp(lines)).align(self.align)
+            }
             None => run.elide(),
         };
         match self.role {
