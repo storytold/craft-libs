@@ -114,6 +114,7 @@ craft_ui::words! {
         script_latin: "fontPicker.scriptLatin" = "Latin";
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
         script_japanese: "fontPicker.scriptJapanese" = "Japanese";
+        script_korean: "fontPicker.scriptKorean" = "Korean";
         script_thai: "fontPicker.scriptThai" = "Thai";
         script_devanagari: "fontPicker.scriptDevanagari" = "Devanagari";
         script_bengali: "fontPicker.scriptBengali" = "Bengali";
@@ -279,8 +280,9 @@ fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPick
 
 /// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
 /// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
-/// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
-/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
+/// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Korean,
+/// three common Hangul syllables in the cmap; Thai, U+0E01 and U+0E32 in the cmap; an Indic script, its letter KA and
+/// vowel sign AA in the cmap. Read lazily like the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FontScript {
@@ -290,6 +292,8 @@ pub enum FontScript {
     EastAsian,
     /// Japanese kana and CJK.
     Japanese,
+    /// Korean Hangul.
+    Korean,
     /// Thai.
     Thai,
     /// Devanagari.
@@ -314,10 +318,11 @@ pub enum FontScript {
 
 impl FontScript {
     /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 13] = [
+    pub const ALL: [FontScript; 14] = [
         FontScript::Latin,
         FontScript::EastAsian,
         FontScript::Japanese,
+        FontScript::Korean,
         FontScript::Thai,
         FontScript::Devanagari,
         FontScript::Bengali,
@@ -339,8 +344,9 @@ impl FontScript {
         let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
         if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
             return match script.to_ascii_lowercase().as_str() {
-                "hans" | "hant" | "hani" | "hanb" | "hang" | "kore" => Some(FontScript::EastAsian),
+                "hans" | "hant" | "hani" | "hanb" => Some(FontScript::EastAsian),
                 "jpan" | "hrkt" | "hira" | "kana" => Some(FontScript::Japanese),
+                "hang" | "kore" => Some(FontScript::Korean),
                 "thai" => Some(FontScript::Thai),
                 "deva" => Some(FontScript::Devanagari),
                 "beng" => Some(FontScript::Bengali),
@@ -355,8 +361,9 @@ impl FontScript {
             };
         }
         match primary.as_str() {
-            "zh" | "ko" | "yue" => Some(FontScript::EastAsian),
+            "zh" | "yue" => Some(FontScript::EastAsian),
             "ja" => Some(FontScript::Japanese),
+            "ko" => Some(FontScript::Korean),
             "th" => Some(FontScript::Thai),
             "hi" | "mr" | "ne" | "sa" | "kok" | "mai" => Some(FontScript::Devanagari),
             "bn" | "as" => Some(FontScript::Bengali),

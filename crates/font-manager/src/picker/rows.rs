@@ -531,6 +531,7 @@ fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
         FontScript::Latin => words.script_latin.clone(),
         FontScript::EastAsian => words.script_east_asian.clone(),
         FontScript::Japanese => words.script_japanese.clone(),
+        FontScript::Korean => words.script_korean.clone(),
         FontScript::Thai => words.script_thai.clone(),
         FontScript::Devanagari => words.script_devanagari.clone(),
         FontScript::Bengali => words.script_bengali.clone(),
