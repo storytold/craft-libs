@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-tar: members after a directory, link or device with a size
+
+- A directory, link, device or FIFO whose header gives a size no longer hides the members after it. These types store no
+  data, so when the next header or the end marker follows at once, `tar` carries on from there and reports the member's
+  `size` as 0. Data that an archive does store with one of them is still skipped.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

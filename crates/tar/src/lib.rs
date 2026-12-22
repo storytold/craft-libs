@@ -43,6 +43,8 @@ pub enum MemberKind {
 pub struct Member {
     pub name: String,
     pub kind: MemberKind,
+    /// Bytes of stored data: 0 for a link, device, directory or FIFO that stores none, whatever size
+    /// its header gives.
     pub size: u64,
     /// Where the member's data starts, relative to the archive start.
     pub data_offset: u64,
@@ -181,12 +183,19 @@ fn tar_with_name_copy_limit(data: &[u8], max_members: usize, mut name_bytes_left
             b'x' | b'g' | b'L' | b'K' => None,
             _ => pax.size.take().or(pax.global_size),
         };
-        let Some(size) = override_size.or_else(|| h.get(124..136).and_then(octal)) else {
+        let Some(mut size) = override_size.or_else(|| h.get(124..136).and_then(octal)) else {
             out.warnings.push(format!("unreadable size at {pos:#x}"));
             out.length = pos as u64;
             break;
         };
         let mut data_off = pos + BLOCK;
+        // Links, devices, directories and FIFOs store no data, whatever size their header gives. Some
+        // archives do put data there (a pax hard link can repeat its file), so the size is ignored only
+        // when the next header or the end marker follows at once.
+        let no_data = |next: &[u8]| tar_header_ok(next) || next.iter().all(|&b| b == 0);
+        if matches!(typeflag, b'1'..=b'6') && r.slice(data_off, BLOCK).is_some_and(no_data) {
+            size = 0;
+        }
         let old_gnu_sparse = typeflag == b'S' && h.get(257..265) == Some(b"ustar  \0");
         if old_gnu_sparse {
             // Old GNU sparse maps can continue in whole blocks before the stored extents.

@@ -554,3 +554,45 @@ mod tar_pax_size_precedence {
         }
     }
 }
+
+mod members_without_data {
+    use crate::testkit::tar_entries;
+    use crate::{MemberKind, member_data, tar};
+
+    /// A directory, link, device or FIFO header may give a size, but no data follows it.
+    #[test]
+    fn a_size_on_a_member_without_data_hides_no_later_member() {
+        for flag in b'1'..=b'6' {
+            // The second header gives 600 bytes; the archive has the next header there instead.
+            let mut archive = tar_entries(&[
+                ("first", b'0', b"abc", ""),
+                ("odd", flag, &[0; 600], "first"),
+                ("second", b'0', b"def", ""),
+                ("third", b'0', b"ghi", ""),
+            ]);
+            archive.drain(1536..2560);
+            let list = tar(&archive, 10).unwrap();
+            assert!(list.complete && list.warnings.is_empty(), "{:?}", list.warnings);
+            let members: Vec<_> = list.members.iter().map(|m| (m.name.as_str(), member_data(&archive, m).unwrap())).collect();
+            assert_eq!(members, [("first", &b"abc"[..]), ("odd", b""), ("second", b"def"), ("third", b"ghi")], "type {}", char::from(flag));
+
+            // The same member at the end of the archive.
+            let mut archive = tar_entries(&[("first", b'0', b"abc", ""), ("odd", flag, &[0; 5000], "first")]);
+            archive.drain(1536..6656);
+            let list = tar(&archive, 10).unwrap();
+            assert!(list.complete, "type {}: {:?}", char::from(flag), list.warnings);
+        }
+    }
+
+    /// A pax archive can hold the file again under each hard link.
+    #[test]
+    fn a_hard_link_keeps_the_data_stored_with_it() {
+        let archive = tar_entries(&[("first", b'0', b"abc", ""), ("link", b'1', b"abc", "first"), ("second", b'0', b"def", "")]);
+        let list = tar(&archive, 10).unwrap();
+        assert!(list.complete, "{:?}", list.warnings);
+        assert_eq!(
+            list.members.iter().map(|m| (m.kind, m.size)).collect::<Vec<_>>(),
+            [(MemberKind::File, 3), (MemberKind::Hardlink, 3), (MemberKind::File, 3)]
+        );
+    }
+}
