@@ -52,12 +52,14 @@ fn every_control() -> Vec<ToneControls> {
         .collect()
 }
 
+/// The controls, a tolerance in levels, and pairs of level in and level out.
+type Measured = (ToneControls, f32, [(usize, f32); 4]);
+
 /// Levels read from the reference application on the 256-level grey ramp.
 #[test]
 fn the_ramp_comes_out_as_measured() {
     let ramp = grey(256, 64, |x, _| x as f32);
-    // (controls, tolerance in levels, [(level in, level out)])
-    let rows: [(ToneControls, f32, [(usize, f32); 4]); 12] = [
+    let rows: [Measured; 12] = [
         (ToneControls { exposure: 1.0, ..ZERO }, 1.0, [(32, 55.0), (64, 102.0), (128, 181.0), (192, 229.0)]),
         (ToneControls { exposure: 3.0, ..ZERO }, 1.0, [(32, 138.0), (64, 202.0), (128, 244.0), (192, 253.0)]),
         (ToneControls { exposure: -1.0, ..ZERO }, 1.0, [(32, 18.0), (64, 38.0), (128, 83.0), (255, 255.0)]),
