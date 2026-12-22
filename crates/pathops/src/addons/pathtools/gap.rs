@@ -124,14 +124,16 @@ fn nearest_on(pieces: &[(CubicBez, Rect)], p: Point) -> Option<(usize, f64, Poin
 /// point farthest from them, and a piece at one point is that point. `None` when a coordinate is
 /// so large that the lengths overflow.
 fn stretch(c: &CubicBez) -> Option<(Point, Point, f64)> {
-    let far = [c.p1, c.p2, c.p3].into_iter().map(|p| p - c.p0).max_by(|x, y| x.hypot().total_cmp(&y.hypot()))?;
-    let chord = if (c.p3 - c.p0).hypot() > 1e-12 { c.p3 - c.p0 } else { far };
-    let len = chord.hypot();
-    if !len.is_finite() || !far.hypot().is_finite() {
+    let far = [c.p1, c.p2, c.p3].into_iter().map(|p| p - c.p0).max_by(|x, y| x.x.hypot(x.y).total_cmp(&y.x.hypot(y.y)))?;
+    let end = c.p3 - c.p0;
+    let chord = if end.x.hypot(end.y) > 1e-12 { end } else { far };
+    let len = chord.x.hypot(chord.y);
+    let far_len = far.x.hypot(far.y);
+    if !len.is_finite() || !far_len.is_finite() {
         return None;
     }
     if len <= 1e-12 {
-        return Some((c.p0, c.p0, far.hypot()));
+        return Some((c.p0, c.p0, far_len));
     }
     let u = chord / len;
     let (mut lo, mut hi, mut off) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -145,9 +147,15 @@ fn stretch(c: &CubicBez) -> Option<(Point, Point, f64)> {
 /// The point of the segment `a`–`b` nearest `p`.
 fn point_on_segment(p: Point, a: Point, b: Point) -> Point {
     let ab = b - a;
-    let len = ab.hypot();
-    let t = if len > 0.0 { ((p - a).dot(ab / len) / len).clamp(0.0, 1.0) } else { 0.0 };
-    a + ab * t
+    // Kurbo's vector length squares the components first. Use the scalar hypot and
+    // component-wise division (the vector's division multiplies by a reciprocal).
+    let len = ab.x.hypot(ab.y);
+    if len == 0.0 {
+        return a;
+    }
+    let delta = p - a;
+    let along = delta.x * (ab.x / len) + delta.y * (ab.y / len);
+    a + ab * (along / len).clamp(0.0, 1.0)
 }
 
 /// The nearest points of the segments `a0`–`a1` and `b0`–`b1`: (on the first, on the second), one
@@ -431,7 +439,8 @@ mod tests {
         let p = Point::new(1e153, 1.0);
         let projected = point_on_segment(p, Point::new(0.0, 0.0), Point::new(2e154, 0.0));
         assert!((projected.x / p.x - 1.0).abs() < 1e-15 && projected.y.abs() < 1e-15, "{projected:?}");
-        let (lower, _) = bound(&c, &CubicBez::new(p, p, p, p));
+        let (lower, closest) = bound(&c, &CubicBez::new(p, p, p, p));
+        assert!(closest.is_none(), "extreme coordinates use only the control-box bound");
         assert!(lower > 0.999 && lower <= 1.0, "{lower}");
     }
 
