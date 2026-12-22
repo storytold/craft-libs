@@ -1,6 +1,6 @@
 [package]
 name = "craft-theme-store"
-description = "The Craft suite's theme files, machine-local theme library and shared suite selection, with a lock/revision protocol for concurrent apps. No egui."
+description = "The Craft suite's theme files, machine-local theme library and shared suite selection, with a lock/revision protocol for concurrent apps. Optional egui appearance controls."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,8 +15,14 @@ harness = false
 
 [features]
 default = []
+ui = ["dep:craft-behavior", "dep:craft-ui-widgets", "dep:egui"]
+screen-testing = ["ui", "craft-ui-widgets/testing"]
+suite = ["screen-testing", "craft-ui-widgets/suite"]
 
 [dependencies]
+craft-behavior = { workspace = true, optional = true }
+craft-ui-widgets = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
 craft-theme = { workspace = true }
 craft-tracked = { workspace = true }
 craft-ui-macros = { workspace = true }
@@ -36,7 +42,7 @@ web-sys = { version = "0.3", features = ["EventTarget", "StorageEvent", "Window"
 [dev-dependencies]
 # The browser backend's trials run over `craft_settings::testing::MemoryItems`.
 craft-settings = { workspace = true, features = ["testing"] }
-craft-ui = { workspace = true, features = ["suite"] }
+craft-ui-widgets = { workspace = true, features = ["suite"] }
 tempfile = "3"
 
 [lints]

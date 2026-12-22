@@ -41,6 +41,39 @@ fn switch_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     output
 }
 
+/// Lamp switches, as in a rack row. Only the enabled off lamp has a dash. Each keeps its accessible name.
+#[story(Switch<'static>, covers = [], group = "Looks", title = "Lamp")]
+fn switch_lamp(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    Stack::new().show(ui, |ui, _| {
+        output = Switch::new(data.bind("on", true)).look(super::SwitchLook::Lamp).label("Synth on").show(ui).into();
+        Switch::new(data.bind("off", false)).look(super::SwitchLook::Lamp).label("Drums on").show(ui);
+        Switch::new(data.bind("disabled", true)).look(super::SwitchLook::Lamp).label("Bass on").enabled(false).show(ui);
+        Switch::new(data.bind("disabled_off", false)).look(super::SwitchLook::Lamp).label("Lead on").enabled(false).show(ui);
+        Switch::new(data.bind_mixed("mixed", Mixed::Mixed)).look(super::SwitchLook::Lamp).label("Group on").show(ui);
+    });
+    output
+}
+
+/// Switches in the field lamp look (`SwitchLook::FieldLamp`), as a dialog's on/off settings: each lamp fills a
+/// control-high square in the field column beside its row's label; on, off, and a disabled one that is on.
+#[story(Switch<'static>, covers = [], group = "Looks", title = "Field lamp")]
+fn switch_field_lamp(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    Stack::new().show(ui, |ui, _| {
+        crate::form::Field::new("Master effects").id_salt("on").show(ui, |ui, _| {
+            output = Switch::new(data.bind("on", true)).look(super::SwitchLook::FieldLamp).label("Master effects").show(ui).into();
+        });
+        crate::form::Field::new("Dither").id_salt("off").show(ui, |ui, _| {
+            Switch::new(data.bind("off", false)).look(super::SwitchLook::FieldLamp).label("Dither").show(ui);
+        });
+        crate::form::Field::new("Loop").id_salt("disabled").enabled(false).show(ui, |ui, _| {
+            Switch::new(data.bind("disabled", true)).look(super::SwitchLook::FieldLamp).label("Loop").show(ui);
+        });
+    });
+    output
+}
+
 #[story(Switch<'static>, covers = [Default], group = "States", title = "Off")]
 fn switch(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Switch::new(data.bind("on", false)).label("Show rulers").show(ui).into()
