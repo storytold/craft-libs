@@ -4086,7 +4086,11 @@ mod tests {
         assert!(note(Set(4 << 30)).starts_with(&format!("{MEMORY_ENV} sets 4.0 GB, less than the 16.0 GB")), "{}", note(Set(4 << 30)));
         assert!(note(NotRead).starts_with("free memory isn't read on this system, so this limit assumes 16.0 GB"), "{}", note(NotRead));
         assert!(note(Budget(32 << 30)).starts_with("that is as much as the 32.0 GB a save may take"), "{}", note(Budget(32 << 30)));
-        assert!(note(Budget(4 << 30)).starts_with("a save may take only 4.0 GB, less than the 16.0 GB"), "{}", note(Budget(4 << 30)));
+        assert!(
+            note(Budget(4 << 30)).starts_with("a save may take only 4.0 GB (the free memory plus what this process holds), less than the 16.0 GB"),
+            "{}",
+            note(Budget(4 << 30))
+        );
         for none in [Fixed, Read(128 << 30), Set(u64::MAX), Budget(u64::MAX)] {
             assert_eq!(memory_note_in(none, 64), None, "{none:?}");
         }
