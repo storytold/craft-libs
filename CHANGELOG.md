@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ical: a monthly rule with two positions no longer repeats every week
+
+- `parse_rrule` keeps the first position of `BYDAY=TU;BYSETPOS=2,4`, as it does for `BYDAY=2TU,4TU`. The rule was read as every Tuesday.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

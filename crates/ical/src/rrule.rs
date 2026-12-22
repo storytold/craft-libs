@@ -94,8 +94,9 @@ const MAX_PARTS: usize = 64;
 /// (`SECONDLY`, `MINUTELY`, `HOURLY`, junk).
 ///
 /// `UNTIL` gives its date, whether it is written as a date or a date-time. `BYDAY=2TU`, `BYDAY=-1FR`
-/// and `BYDAY=TU;BYSETPOS=2` give `nth`. Parts that only restate the start (`BYMONTH`,
-/// `BYMONTHDAY`, `WKST`) and parts the model has no place for are ignored.
+/// and `BYDAY=TU;BYSETPOS=2` give `nth`; of several positions the first is kept. Parts that only
+/// restate the start (`BYMONTH`, `BYMONTHDAY`, `WKST`) and parts the model has no place for are
+/// ignored.
 pub fn parse_rrule(rule: &str) -> Option<Recurrence> {
     parse_with(rule, None)
 }
@@ -128,7 +129,8 @@ pub fn parse_with(rule: &str, offset_at: Option<&dyn Fn(Timestamp) -> i32>) -> O
                 })
             }
             "BYDAY" => days = value.split(',').take(MAX_PARTS).filter_map(by_day).collect(),
-            "BYSETPOS" => set_pos = value.parse::<i32>().ok(),
+            // `2,4` isn't one position either: the first one is kept.
+            "BYSETPOS" => set_pos = value.split(',').next().and_then(|pos| pos.trim().parse::<i32>().ok()),
             "BYMONTH" | "BYMONTHDAY" | "BYYEARDAY" | "BYWEEKNO" => limited = true,
             _ => {}
         }
@@ -318,6 +320,10 @@ mod tests {
         assert_eq!(
             parse_rrule("FREQ=MONTHLY;BYDAY=1MO,3MO,1WE"),
             Some(Recurrence { by_day: vec![Weekday::Mon, Weekday::Wed], nth: Some(1), ..rule(Freq::Monthly) })
+        );
+        assert_eq!(
+            parse_rrule("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2,4"),
+            Some(Recurrence { by_day: vec![Weekday::Tue], nth: Some(2), ..rule(Freq::Monthly) })
         );
         // The last working day, the second-to-last Friday, Friday the 13th and the like: plain monthly.
         for r in [
