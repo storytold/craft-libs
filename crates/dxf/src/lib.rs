@@ -923,8 +923,9 @@ fn ascii(tags: &[Tag], strings: Strings) -> Vec<u8> {
     out
 }
 
-/// Write tags as binary DXF (DXF Reference, "Binary DXF Files", R13+ layout): the sentinel,
-/// then per tag a 2-byte little-endian group code and the value in the binary form of the code's
+/// Write tags as binary DXF (DXF Reference, "Binary DXF Files"): the sentinel, then per tag a
+/// 2-byte little-endian group code (1-byte when the header's `$ACADVER` is R12 or earlier, with
+/// 255 before a 2-byte code that needs it) and the value in the binary form of the code's
 /// [`Kind`]: a zero-terminated string, an 8-byte real, a 2-, 4- or 8-byte integer, a 1-byte
 /// boolean, or a binary chunk (one length byte, then up to 127 bytes; longer data is split into
 /// several groups of the same code). Strings are UTF-8 when `utf8` (R2007+), otherwise escaped as
@@ -959,15 +960,30 @@ pub fn write_binary_lossy(tags: &[Tag], utf8: bool) -> Vec<u8> {
     binary(tags, if utf8 { Strings::Utf8 } else { Strings::Escaped(None) }, true).unwrap_or_default()
 }
 
+/// Whether the header says R12 or earlier, whose binary files have 1-byte group codes (see
+/// [`legacy_binary_layout`], which the reader tells them by).
+fn is_pre_r13(tags: &[Tag]) -> bool {
+    let header = tags.iter().take_while(|t| t.code != 0 || t.str_ref() != Some("ENDSEC"));
+    let mut version = header.skip_while(|t| t.code != 9 || t.str_ref() != Some("$ACADVER")).skip(1);
+    // The codes sort by age, from `AC1.2` to `AC1032`.
+    version.next().and_then(Tag::str_ref).is_some_and(|v| v.starts_with("AC") && v < "AC1012")
+}
+
 fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> Result<Vec<u8>> {
+    let short_codes = is_pre_r13(tags);
     let mut out = Vec::with_capacity(BINARY_SENTINEL.len() + tags.len() * 12);
     out.extend_from_slice(BINARY_SENTINEL);
     for t in tags {
         let Ok(code) = i16::try_from(t.code) else { continue };
-        let code_bytes = code.to_le_bytes();
+        let [lo, hi] = code.to_le_bytes();
+        let code_bytes: &[u8] = match (short_codes, code) {
+            (false, _) => &[lo, hi],
+            (true, 0..255) => &[lo],
+            (true, _) => &[255, lo, hi],
+        };
         match kind_of(t.code) {
             Kind::Str => {
-                out.extend_from_slice(&code_bytes);
+                out.extend_from_slice(code_bytes);
                 let s = match &t.value {
                     Value::Str(s) => s.clone(),
                     v => v.as_str(),
@@ -978,7 +994,7 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
                 out.push(0);
             }
             Kind::Real => {
-                out.extend_from_slice(&code_bytes);
+                out.extend_from_slice(code_bytes);
                 let r = match &t.value {
                     Value::Invalid(s) => s.parse::<f64>().unwrap_or(f64::NAN),
                     _ => t.value.checked_f64().unwrap_or(0.0),
@@ -986,7 +1002,7 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
                 out.extend_from_slice(&r.to_le_bytes());
             }
             Kind::Int16 => {
-                out.extend_from_slice(&code_bytes);
+                out.extend_from_slice(code_bytes);
                 let i = match t.value.checked_i64() {
                     Some(i) => i,
                     None if normalize_invalid_integers => 0,
@@ -997,7 +1013,7 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
                 out.extend_from_slice(&wrap_i16(i));
             }
             Kind::Int32 => {
-                out.extend_from_slice(&code_bytes);
+                out.extend_from_slice(code_bytes);
                 let i = match t.value.checked_i64() {
                     Some(i) => i,
                     None if normalize_invalid_integers => 0,
@@ -1008,7 +1024,7 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
                 out.extend_from_slice(&wrap_i32(i));
             }
             Kind::Int64 => {
-                out.extend_from_slice(&code_bytes);
+                out.extend_from_slice(code_bytes);
                 let i = match t.value.checked_i64() {
                     Some(i) => i,
                     None if normalize_invalid_integers => 0,
@@ -1019,7 +1035,7 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
                 out.extend_from_slice(&i.to_le_bytes());
             }
             Kind::Bool => {
-                out.extend_from_slice(&code_bytes);
+                out.extend_from_slice(code_bytes);
                 out.push(u8::from(t.value.as_i64() != 0));
             }
             Kind::Hex => {
@@ -1030,7 +1046,7 @@ fn binary(tags: &[Tag], strings: Strings, normalize_invalid_integers: bool) -> R
                     chunks.push(&[]);
                 }
                 for chunk in chunks {
-                    out.extend_from_slice(&code_bytes);
+                    out.extend_from_slice(code_bytes);
                     out.push(u8::try_from(chunk.len()).unwrap_or(u8::MAX));
                     out.extend_from_slice(chunk);
                 }
@@ -1293,6 +1309,21 @@ mod tests {
         push_str(&mut b, 0, "ENDSEC");
         push_str(&mut b, 0, "EOF");
         b
+    }
+
+    #[test]
+    fn r12_binary_is_written_with_short_codes() {
+        let tags = |version: &str| {
+            let header = [Tag::s(0, "SECTION"), Tag::s(2, "HEADER"), Tag::s(9, "$ACADVER"), Tag::s(1, version), Tag::s(0, "ENDSEC")];
+            header.into_iter().chain(parse(&r12_binary()).unwrap()).collect::<Vec<_>>()
+        };
+        for (version, short) in [("AC1.50", true), ("AC1006", true), ("AC1009", true), ("AC1012", false), ("AC1032", false)] {
+            let tags = tags(version);
+            for bytes in [write_binary(&tags, false).unwrap(), write_binary_in(&tags, "ANSI_1252").unwrap(), write_binary_lossy(&tags, false)] {
+                assert_eq!(bytes.ends_with(&r12_binary()[BINARY_SENTINEL.len()..]), short, "{version}");
+                assert_eq!(parse(&bytes).unwrap(), tags, "{version}");
+            }
+        }
     }
 
     #[test]

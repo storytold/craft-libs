@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: binary DXF for R12
+
+- `write_binary` and its variants write a drawing of version R12 or earlier with the one-byte group codes of that version's binary files. They wrote the two-byte codes of later versions, which programs that read binary R12 files refuse.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
