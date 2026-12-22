@@ -19,8 +19,7 @@ const PIECE_ROUNDS: usize = 2;
 const MAX_DEPTH: u32 = 160;
 /// A piece whose control box is at most this wide and tall (pt) is not halved again.
 const SMALL: f64 = 1e-7;
-/// Pieces whose control boxes lie at most this much nearer each other (pt) than the shortest gap
-/// found so far are not looked into: they can't hold a gap shorter by more than this.
+/// Base distance tolerance (pt) for pruning a pair of pieces.
 const SLACK: f64 = 1e-9;
 /// Most rounds of refining the nearest pair of points.
 const MAX_REFINE: usize = 200;
@@ -180,8 +179,9 @@ fn segment_closest((a0, a1): (Point, Point), (b0, b1): (Point, Point)) -> (Point
 /// What the straight stretches of pieces `a` and `b` give: no two points of the pieces lie nearer
 /// each other than the gap between their control boxes, or than the gap between their stretches
 /// less how far they stray from them; and, when both have a stretch, the nearest points of the
-/// stretches.
-fn bound(a: &CubicBez, b: &CubicBez) -> (f64, Option<(Point, Point)>) {
+/// stretches and the roundoff allowance deducted from that estimate. A box-only bound has no
+/// stretch allowance.
+fn bound(a: &CubicBez, b: &CubicBez) -> (f64, Option<(Point, Point)>, f64) {
     let (ra, rb) = (control_box(a), control_box(b));
     let boxes = box_gap(ra, rb);
     match (stretch(a), stretch(b)) {
@@ -191,15 +191,16 @@ fn bound(a: &CubicBez, b: &CubicBez) -> (f64, Option<(Point, Point)>) {
             let bounds = ra.union(rb);
             let scale = bounds.x0.abs().max(bounds.x1.abs()).max(bounds.y0.abs()).max(bounds.y1.abs());
             if scale > f64::MAX.sqrt() / 8.0 {
-                return (boxes, None);
+                return (boxes, None, 0.0);
             }
             let (p, q) = segment_closest((a0, a1), (b0, b1));
             // Subtract a roundoff allowance for the stretch calculation. Even finite
             // projections can lose the entire small gap when their coordinates are huge.
             let rounding = scale * (32.0 * f64::EPSILON);
-            (boxes.max(p.distance(q) - fa - fb - rounding), Some((p, q)))
+            let stretch_lower = p.distance(q) - fa - fb - rounding;
+            if stretch_lower > boxes { (stretch_lower, Some((p, q)), rounding) } else { (boxes, Some((p, q)), 0.0) }
         }
-        _ => (boxes, None),
+        _ => (boxes, None, 0.0),
     }
 }
 
@@ -213,8 +214,8 @@ struct Best {
 
 /// A bound rules out a materially shorter gap only if it also rules out a change
 /// from a positive gap to touching.
-fn can_prune(lower: f64, best: f64) -> bool {
-    lower >= best - SLACK && !might_touch(lower, best)
+fn can_prune(lower: f64, best: f64, rounding: f64) -> bool {
+    lower >= best - (SLACK + rounding) && !might_touch(lower, best)
 }
 
 fn might_touch(lower: f64, best: f64) -> bool {
@@ -225,7 +226,8 @@ fn might_touch(lower: f64, best: f64) -> bool {
 /// whichever piece is larger while they could hold one. Each pair of pieces looked into starts
 /// pairs of points at their middles and at the nearest points of their straight stretches, and
 /// moves each point in turn to the other segment's point nearest it. A pair is pruned when its
-/// lower bound certifies the best gap within [`SLACK`]. `None` when `steps`
+/// lower bound certifies the best gap within [`SLACK`] plus its stretch roundoff allowance.
+/// `None` when `steps`
 /// runs out, or when a pair of pieces that could hold a shorter gap is halved [`MAX_DEPTH`] times
 /// or cannot be halved further, and the size or touching classification is still unresolved.
 fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best, steps: &mut usize) -> Option<()> {
@@ -233,8 +235,8 @@ fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best,
     while let Some((a0, a1, b0, b1, depth)) = stack.pop() {
         *steps = steps.checked_sub(1)?;
         let (pa, pb) = (a.subsegment(a0..a1), b.subsegment(b0..b1));
-        let (lower, stretches) = bound(&pa, &pb);
-        if can_prune(lower, best.distance) {
+        let (lower, stretches, rounding) = bound(&pa, &pb);
+        if can_prune(lower, best.distance, rounding) {
             continue;
         }
         let mid = ((a0 + a1) / 2.0, (b0 + b1) / 2.0);
@@ -251,7 +253,7 @@ fn search(a: &CubicBez, b: &CubicBez, (ka, kb): (usize, usize), best: &mut Best,
                 }
             }
         }
-        if can_prune(lower, best.distance) {
+        if can_prune(lower, best.distance, rounding) {
             continue;
         }
         let (ta, tb) = mid;
@@ -318,7 +320,7 @@ fn search_bounds(
     let mut stack = vec![roots];
     while let Some((left, right)) = stack.pop() {
         *steps = steps.checked_sub(1)?;
-        if can_prune(box_gap(left.bounds, right.bounds), best.distance) {
+        if can_prune(box_gap(left.bounds, right.bounds), best.distance, 0.0) {
             continue;
         }
         match (&left.children, &right.children) {
@@ -353,7 +355,9 @@ fn search_bounds(
 /// `TOUCHING` (1e-6 pt), are 0 apart, with `from` and `to` at one point of `a` where they meet. Of several
 /// gaps of the same length, which one is found is left open. The subdivision stops when both
 /// control boxes are at most `1e-7` pt wide and tall or the lower bound is within `1e-9` pt of
-/// the best gap, provided the bound also settles whether the outlines touch. A search that
+/// the best gap plus any roundoff allowance in that bound's straight-stretch calculation
+/// (32 times machine epsilon times the largest absolute control coordinate in the pair).
+/// Both stopping conditions require the bound to settle whether the outlines touch. A search that
 /// exceeds its work limit returns [`GapError::Unresolved`].
 pub fn closest_points(a: &PathData, b: &PathData) -> Result<Gap, GapError> {
     let pa = pieces(a, MAX_GAP_SEGMENTS)?;
@@ -439,9 +443,18 @@ mod tests {
         let p = Point::new(1e153, 1.0);
         let projected = point_on_segment(p, Point::new(0.0, 0.0), Point::new(2e154, 0.0));
         assert!((projected.x / p.x - 1.0).abs() < 1e-15 && projected.y.abs() < 1e-15, "{projected:?}");
-        let (lower, closest) = bound(&c, &CubicBez::new(p, p, p, p));
+        let (lower, closest, rounding) = bound(&c, &CubicBez::new(p, p, p, p));
         assert!(closest.is_none(), "extreme coordinates use only the control-box bound");
+        assert!(rounding.abs() < f64::EPSILON);
         assert!(lower > 0.999 && lower <= 1.0, "{lower}");
+    }
+
+    #[test]
+    fn stretch_roundoff_does_not_relax_the_touching_guard() {
+        let lower = TOUCHING - SLACK;
+        let best = TOUCHING + SLACK;
+        assert!(!can_prune(lower, best, 2.0 * SLACK));
+        assert!(can_prune(TOUCHING, best, 2.0 * SLACK));
     }
 
     #[test]
