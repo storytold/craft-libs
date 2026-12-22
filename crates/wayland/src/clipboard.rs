@@ -683,7 +683,9 @@ fn handle_commands(
                     Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => formats
                         .iter()
                         .find(|format| format.as_str() == mime.as_str())
-                        .or_else(|| formats.iter().find(|format| format.eq_ignore_ascii_case(&mime)))
+                        .or_else(|| {
+                            if formats.len() < MAX_OFFER_MIMES { formats.iter().find(|format| format.eq_ignore_ascii_case(&mime)) } else { None }
+                        })
                         .map(String::as_str),
                     Some(_) => None,
                     None => Some(mime.as_str()),
