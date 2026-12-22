@@ -51,10 +51,21 @@ fn smoothed(outputs: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// The curves the editor overlays on the shown channel: every channel's on a composite
-/// (Photoshop), none on a single channel or an isolated one.
-pub(super) fn overlays_for<'a>(channels: &ToneChannels, shown: usize, curves: &'a [Curve]) -> &'a [Curve] {
-    if channels.is_composite(shown) && !channels.is_isolated() { curves } else { &[] }
+/// The curves the editor overlays on the shown channel: every channel's on a
+/// composite, none on an isolated one. A Red, Green or Blue view gets the RGB composite's curve
+/// alone where `composite_behind` asks for it, and no curve otherwise.
+pub(super) fn overlays_for<'a>(channels: &ToneChannels, shown: usize, curves: &'a [Curve], composite_behind: bool) -> &'a [Curve] {
+    if channels.is_isolated() {
+        return &[];
+    }
+    if channels.is_composite(shown) {
+        return curves;
+    }
+    let list = channels.as_slice();
+    let under_rgb = matches!(list.first(), Some(ToneChannel::Composite(super::ToneSpace::Rgb)))
+        && matches!(list.get(shown), Some(ToneChannel::Red | ToneChannel::Green | ToneChannel::Blue));
+    // The composite is the first entry, and the graph pairs curves with channels by index.
+    if composite_behind && under_rgb { curves.get(..1).unwrap_or_default() } else { &[] }
 }
 
 /// The modifier words of `mods` in the platform's notation (`⌘`, `Ctrl`, `Shift`).
@@ -254,7 +265,8 @@ type SamplerFn<'a> = Box<dyn Fn(&[[f32; 2]]) -> Vec<f32> + 'a>;
 ///    current one pressed) and the Smooth icon (enabled in pencil mode only), unless a host dialog's footer has Smooth
 ///    ([`footer_smooth`](CurvesPanel::footer_smooth)).
 /// 4. The [`CurveEditor`] for the shown channel: in its colour, over its histogram, in pencil mode for a drawn curve,
-///    and, on a composite only, the other channels' curves as overlays (Photoshop; none for an isolated channel).
+///    and, on a composite, the other channels' curves as overlays (none for an isolated channel). In
+///    Properties, a Red, Green or Blue point curve has a changed composite curve behind it.
 /// 5. The hint line, with the key names from the platform's shortcut words.
 ///
 /// - **Smooth** replaces the shown map with its moving average over 7 levels (radius 3, shrunk at the ends so the
@@ -493,7 +505,9 @@ impl<'a> CurvesPanel<'a> {
             let color = tone.map_or(ChannelColor::Channel(DataChannel::Luma), ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
             let data = histograms.get(channel).filter(|_| display.histogram).map(|counts| HistogramData::tone(counts, color));
-            let overlays = if display.overlays { overlays_for(&channels, channel, &value.curves) } else { &[] };
+            // Properties also shows the composite curve behind a colour channel's point curve.
+            let composite_behind = !context.is_dialog() && !pencil;
+            let overlays = if display.overlays { overlays_for(&channels, channel, &value.curves, composite_behind) } else { &[] };
             let composite = channels.is_composite(channel) && !channels.is_isolated();
             let key = modifier_words(os, if pencil { Mods::SHIFT } else { Mods::CMD });
             let template = if pencil { &words.pencil_hint } else { &words.points_hint };
