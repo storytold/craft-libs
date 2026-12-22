@@ -1,7 +1,8 @@
 use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
 use super::styles::{style_fmt, styled};
 use super::{
-    Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
+    Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign,
+    floating, model,
 };
 use crate::date::{date_words as rtf_date, iso_to_dttm};
 
@@ -44,6 +45,8 @@ pub(super) enum Mark {
         id: u32,
         ann: Option<Annotation>,
     },
+    /// A floating picture.
+    Picture(model::Img),
     Done,
 }
 
@@ -76,15 +79,17 @@ pub(super) struct Writer {
 
 pub(super) fn has_marks(bl: &Blocks, depth: usize) -> bool {
     bl.iter().any(|b| match &**b {
-        Block::Para(p) => {
-            p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { .. } | InlineObject::CommentStart { .. } | InlineObject::CommentEnd { .. }))
-        }
+        Block::Para(p) => p.objects.iter().any(|o| {
+            matches!(o, InlineObject::NoteRef { .. } | InlineObject::CommentStart { .. } | InlineObject::CommentEnd { .. })
+                || floating::is_floating(o)
+        }),
         Block::Table(t) => depth < 8 && t.rows.iter().any(|r| r.cells.iter().any(|c| has_marks(&c.blocks, depth + 1))),
     })
 }
 
-/// A copy of `doc` whose note references and comment range ends are place markers in the text
-/// (see [`MARK_OPEN`]), with what each stands for; none when the body has neither.
+/// A copy of `doc` whose note references, comment range ends and floating pictures are place
+/// markers in the text (see [`MARK_OPEN`]), with what each stands for; none when the body has
+/// none of them.
 fn mark_doc(doc: &Document) -> Option<(Document, Vec<Mark>)> {
     if !has_marks(&doc.body, 0) {
         return None;
@@ -206,13 +211,13 @@ impl Marker<'_> {
     fn para(&mut self, p: &Paragraph, note: Option<u32>) -> Paragraph {
         let mut q = p.clone();
         // The marker is written with no formatting of its own, so a note reference in hidden text
-        // is dropped with its note, as a hidden picture is.
+        // is dropped with its note, and so is a picture.
         let hidden_runs: Vec<std::ops::Range<usize>> =
             p.run_ranges().filter(|(_, props)| model::is_hidden(&self.doc.styles, props)).map(|(r, _)| r).collect();
         for off in p.object_offsets().into_iter().rev() {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
-                InlineObject::NoteRef { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
+                InlineObject::NoteRef { .. } | InlineObject::Image { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
                 InlineObject::NoteRef { id, .. } if note == Some(id) => Some(String::from("S")),
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
@@ -225,6 +230,8 @@ impl Marker<'_> {
                     let ann = if self.annotated.insert(id) { self.annotation(id) } else { None };
                     Some(self.token(Mark::RangeEnd { id, ann }))
                 }
+                // A note has no floating pictures.
+                o if note.is_none() => floating::picture(self.doc, &o).map(|img| self.token(Mark::Picture(img))),
                 _ => None,
             };
             let Some(tok) = tok else { continue };
@@ -464,6 +471,7 @@ impl Writer {
                 self.blocks(&blocks, false, "\\par", out, 0);
                 out.push('}');
             }
+            Mark::Picture(img) => self.floating(&img, out),
             Mark::RangeStart(id) => out.push_str(&format!("{{\\*\\atrfstart {id}}}")),
             Mark::RangeEnd { id, ann } => {
                 out.push_str(&format!("{{\\*\\atrfend {id}}}"));
@@ -614,7 +622,7 @@ impl Writer {
         ctl
     }
 
-    fn picture(&mut self, img: &model::Img, out: &mut String) {
+    pub(super) fn picture(&mut self, img: &model::Img, out: &mut String) {
         // A metafile's `\picw`/`\pich` are its size in 0.01 mm (#4259).
         let hundredths = ((img.w * 2540.0 / 72.0).round() as i64, (img.h * 2540.0 / 72.0).round() as i64);
         let (data, blip) = match img.ext.as_str() {
