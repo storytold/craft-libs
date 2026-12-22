@@ -92,8 +92,6 @@ craft_ui::words! {
         of_characters: "pdfExportDialog.ofCharacters" = "of characters used";
         outline_text: "pdfExportDialog.outlineText" = "Convert text to outlines";
         overprint_flattener: "pdfExportDialog.overprintFlattener" = "Overprint and Transparency Flattener";
-        /// The heading of the flattener row when the dialog has no Overprint row.
-        flattener: "pdfExportDialog.flattener" = "Transparency Flattener";
         overprint: "pdfExportDialog.overprint" = "Overprint";
         flattener_preset: "pdfExportDialog.flattenerPreset" = "Flattener preset";
         note_flatten: "pdfExportDialog.noteFlatten" = "PDF 1.3 files have no transparency: the preset flattens it.";
@@ -142,7 +140,6 @@ craft_ui::words! {
         convert_preserve: "pdfExportDialog.convertPreserve" = "Convert to destination (preserve numbers)";
         no_profiles: "pdfExportDialog.noProfiles" = "Don't include profiles";
         all_profiles: "pdfExportDialog.allProfiles" = "Include all profiles";
-        rgb_and_tagged_cmyk_profiles: "pdfExportDialog.rgbAndTaggedCmykProfiles" = "Include all RGB and tagged CMYK profiles";
         destination_profile: "pdfExportDialog.destinationProfile" = "Include destination profile";
         tagged_profiles: "pdfExportDialog.taggedProfiles" = "Include tagged source profiles";
         preserve: "pdfExportDialog.preserve" = "Preserve";
@@ -195,8 +192,6 @@ craft_ui::words! {
         off: "pdfExportDialog.off" = "Off";
         /// `{preset}`: the preset the settings are compared with.
         summary_matches: template "pdfExportDialog.summaryMatches" = "Every option matches {preset}.";
-        /// The same line while no preset is chosen.
-        summary_defaults: "pdfExportDialog.summaryDefaults" = "Every option is at its default.";
         warn_layers_version: "pdfExportDialog.warnLayersVersion" = "PDF layers need PDF 1.5 or later: every layer is plain page content";
         warn_font_subset: "pdfExportDialog.warnFontSubset" = "Fonts are embedded as subsets of the characters used: a subset threshold below 100% is not applied";
         warn_permissions_password: "pdfExportDialog.warnPermissionsPassword" = "Permissions need a password: without one they are not applied";
@@ -205,8 +200,6 @@ craft_ui::words! {
         /// `{version}`.
         warn_weak_key: template "pdfExportDialog.warnWeakKey" = "{version} encrypts with 40-bit RC4: anyone with the file can find its key in minutes and open it, or lift its permissions, without a password. Choose PDF 1.6 or later for stronger protection";
         warn_pdfa_intent: "pdfExportDialog.warnPdfaIntent" = "PDF/A files carry their own output intent: the output intent and Trapped entries are left out";
-        /// The same warning in a dialog without the Mark as trapped row.
-        warn_pdfa_intent_only: "pdfExportDialog.warnPdfaIntentOnly" = "PDF/A files carry their own output intent: the output intent entries are left out";
         /// `{name}`.
         warn_intent_not_embedded: template "pdfExportDialog.warnIntentNotEmbedded" = "No profile is called “{name}”: the output intent names it without embedding it";
         warn_condition_needs_intent: "pdfExportDialog.warnConditionNeedsIntent" = "An output intent needs a profile or a condition identifier: the output condition and registry are left out";
@@ -238,7 +231,6 @@ impl PdfExportWords {
             ("profileInclusion", craft_pdf::settings::UNSET_CHOICE) => &self.profile_default,
             ("profileInclusion", "none") => &self.no_profiles,
             ("profileInclusion", "all") => &self.all_profiles,
-            ("profileInclusion", "rgbAndTaggedCmyk") => &self.rgb_and_tagged_cmyk_profiles,
             ("profileInclusion", "destination") => &self.destination_profile,
             ("profileInclusion", "taggedSource") => &self.tagged_profiles,
             ("overprint", "preserve") => &self.preserve,

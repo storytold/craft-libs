@@ -1,11 +1,10 @@
 //! `HostedPdfExport`: the Save PDF dialog owned by a `DialogHost`.
 
-use super::host::{HostGate, HostLines, NoHost, Offers, OwnedHost, PdfHostChoice, pointer};
-use super::sections::SIDES;
-use super::summary::{changed_entries, hosted_summary_text};
+use super::host::{HostLines, NoHost, OwnedHost, hidden, refuses, shows, takes};
+use super::summary::{changed_paths, hosted_summary_text};
 use super::{
-    ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportPart, PdfExportResult, PdfExportWords,
-    PdfPresetEvent, PdfSection, PresetDraft, apply_standard, built_in_presets, check_range, warning_lines,
+    ArtboardChoice, PasswordSwitches, PdfArtboards, PdfExportDialog, PdfExportHost, PdfExportMode, PdfExportResult, PdfExportWords, PdfPresetEvent,
+    PdfSection, PresetDraft, apply_standard, built_in_presets, check_range, warning_lines,
 };
 use crate::contract::Bind;
 use crate::dialog::{
@@ -48,7 +47,6 @@ pub struct HostedPdfExport {
     chosen: Option<String>,
     /// The app's built-in presets; the shared ones without any.
     builtin_presets: Option<Vec<PdfPreset>>,
-    manage_presets: bool,
     saved_presets: Vec<PdfPreset>,
     flattener_presets: Vec<String>,
     profiles: Vec<String>,
@@ -75,7 +73,6 @@ pub struct HostedPdfExport {
     host: Box<dyn OwnedHost>,
     /// The host's fields when OK filed the last held answer: a refusal of it ends when they change.
     filed_fields: Map<String, Value>,
-    offers: Offers,
 }
 
 /// The artboard choice a dialog that opens with `artboards` starts from.
@@ -97,7 +94,6 @@ impl HostedPdfExport {
             settings,
             opening_preset: None,
             builtin_presets: None,
-            manage_presets: true,
             saved_presets: Vec::new(),
             flattener_presets: Vec::new(),
             profiles: Vec::new(),
@@ -121,7 +117,6 @@ impl HostedPdfExport {
             held: HeldAnswer::new(),
             host: Box::new(NoHost),
             filed_fields: Map::new(),
-            offers: Offers::default(),
         }
     }
 
@@ -144,13 +139,6 @@ impl HostedPdfExport {
             self.chosen = presets.first().map(|preset| preset.name.clone());
         }
         self.builtin_presets = Some(presets);
-        self
-    }
-
-    /// Whether the user can make, rename and delete presets in the preset row. On by default.
-    #[must_use]
-    pub fn manage_presets(mut self, on: bool) -> Self {
-        self.manage_presets = on;
         self
     }
 
@@ -247,29 +235,6 @@ impl HostedPdfExport {
         self
     }
 
-    /// Whether the flattener select starts with a None row, which sets the preset [`NO_FLATTENER`](super::NO_FLATTENER).
-    #[must_use]
-    pub fn flattener_none(mut self, on: bool) -> Self {
-        self.offers.flattener_none = on;
-        self
-    }
-
-    /// Whether the flattener select takes input at every PDF version, for an app that flattens at any of them. Off by
-    /// default: only files without transparency (PDF 1.3) enable it.
-    #[must_use]
-    pub fn flattener_always(mut self, on: bool) -> Self {
-        self.offers.flattener_always = on;
-        self
-    }
-
-    /// Whether Profile inclusion offers `ProfileInclusion::RgbAndTaggedCmyk` and automation can set it. Without it a
-    /// dialog whose settings hold that choice keeps it in the list.
-    #[must_use]
-    pub fn rgb_and_tagged_cmyk(mut self, on: bool) -> Self {
-        self.offers.rgb_and_tagged_cmyk = on;
-        self
-    }
-
     /// The settings the dialog shows now.
     pub fn settings(&self) -> &PdfSettings {
         &self.settings
@@ -324,16 +289,10 @@ impl HostedPdfExport {
 
     /// The Summary's text for the dialog's settings, as Save Summary… saves it, worded by `words`.
     pub fn summary_text(&self, words: &PdfExportWords) -> String {
-        let gate = self.gate();
-        let warnings = warning_lines(words, &gate, &self.settings, Self::catalog_of(&self.catalog), &self.host_warnings);
+        let warnings = warning_lines(words, &self.settings, Self::catalog_of(&self.catalog), &*self.host, &self.host_warnings);
         let base = self.base();
         let host = HostLines::of(&*self.host, &self.settings, base.as_ref().map(|preset| preset.name.as_str()));
-        hosted_summary_text(words, &gate, &self.settings, &base.map(|preset| preset.settings).unwrap_or_default(), &host, &warnings)
-    }
-
-    /// What the dialog's rows offer for its settings.
-    fn gate(&self) -> HostGate<'_> {
-        HostGate::new(&*self.host, &self.settings, self.offers)
+        hosted_summary_text(words, &self.settings, &base.map(|preset| preset.settings).unwrap_or_default(), &host, &warnings)
     }
 
     /// The answer OK filed for the app to write, once; `None` when none is filed or it was taken already.
@@ -376,9 +335,9 @@ impl HostedPdfExport {
         self.presets().into_iter().find(|preset| Some(&preset.name) == name.as_ref())
     }
 
-    /// Whether the dialog's own artboard choice applies: the host does not draw its own in its place.
+    /// Whether the dialog's own artboard choice applies: the host does not leave it out.
     fn own_range(&self) -> bool {
-        self.opening == PdfArtboards::ArtBounds || !self.host.replaces(PdfExportPart::Artboards)
+        self.opening == PdfArtboards::ArtBounds || self.host.shows("artboards")
     }
 
     /// The artboards the answer names.
@@ -421,11 +380,10 @@ impl HostedPdfExport {
             || self.host.check(&self.settings).is_some()
     }
 
-    /// The fields the dialog lists itself: those with a row.
+    /// The fields the dialog lists itself, without the settings the host leaves out.
     fn own_fields(&self) -> Option<Map<String, Value>> {
         let Value::Object(mut fields) = serde_fields(&self.settings)? else { return None };
-        let gate = self.gate();
-        for path in gate.hidden() {
+        for path in hidden(&*self.host) {
             remove_field(&mut fields, path);
         }
         let section = PdfSection::ALL.iter().zip(SECTION_IDS).find(|(section, _)| **section == self.section).map(|(_, id)| id);
@@ -440,7 +398,7 @@ impl HostedPdfExport {
             fields.insert("artboards".to_owned(), artboards.into());
             fields.insert("range".to_owned(), self.choice.range.clone().into());
         }
-        if SIDES.iter().all(|path| gate.shows(path)) {
+        if shows(&*self.host, "bleed.top") {
             fields.insert("bleedLinked".to_owned(), self.bleed_linked().into());
         }
         if self.mode == PdfExportMode::PresetEditor {
@@ -476,16 +434,16 @@ impl HostedPdfExport {
     /// The settings with `value` in `field`, or why its row, or a row under it, doesn't take it. A write to a whole
     /// group changes only what the rows in it could.
     fn written(&self, field: &str, value: Value) -> Result<PdfSettings, String> {
-        let gate = self.gate();
-        if !gate.takes(field) {
+        if !takes(&*self.host, field, &self.settings) {
             return Err(FieldRefusal::Inactive.message(field));
         }
-        let mut whole = value.clone();
-        // A setting without a row is not listed: a group that names none of those keeps them.
-        if let Some(held) = serde_fields(&self.settings).filter(|_| value.is_object()) {
-            for path in gate.hidden() {
+        let is_group = value.is_object();
+        let mut whole = value;
+        // A setting the host leaves out is not listed: a group that names none of those keeps them.
+        if let Some(held) = is_group.then(|| serde_fields(&self.settings)).flatten() {
+            for path in hidden(&*self.host) {
                 if let Some(rest) = path.strip_prefix(field).and_then(|rest| rest.strip_prefix('.'))
-                    && let Some(held) = held.pointer(&pointer(path))
+                    && let Some(held) = held.pointer(&format!("/{}", path.replace('.', "/")))
                 {
                     fill_field(&mut whole, rest, held);
                 }
@@ -493,13 +451,8 @@ impl HostedPdfExport {
         }
         let mut next = self.settings.clone();
         set_serde_field(&mut next, field, whole)?;
-        for (path, entry) in changed_entries(&next, &self.settings, self.offers.flattener_none) {
-            if gate.refuses(path) {
-                return Err(FieldRefusal::Inactive.message(field));
-            }
-            if entry.is_some_and(|id| gate.choice(path, &id) != PdfHostChoice::Offered) {
-                return Err(FieldRefusal::Rejects(&value).message(field));
-            }
+        if changed_paths(&next, &self.settings).into_iter().any(|path| refuses(&*self.host, path, &self.settings)) {
+            return Err(FieldRefusal::Inactive.message(field));
         }
         Ok(next)
     }
@@ -592,10 +545,6 @@ impl StackDialog for HostedPdfExport {
             .custom_flattener(self.custom_flattener)
             .host_warnings(&self.host_warnings)
             .host(host)
-            .manage_presets(self.manage_presets)
-            .flattener_none(self.offers.flattener_none)
-            .flattener_always(self.offers.flattener_always)
-            .rgb_and_tagged_cmyk(self.offers.rgb_and_tagged_cmyk)
             .hold_ok(true)
             .finish_held(finish)
             // OK waits for the app's answer: a second OK cannot file over the held one.
@@ -701,11 +650,7 @@ impl StackDialog for HostedPdfExport {
             "range" => self.choice.range = value.as_str().ok_or_else(rejects)?.to_owned(),
             "bleedLinked" => {
                 let linked = value.as_bool().ok_or_else(rejects)?;
-                let takes = {
-                    let gate = self.gate();
-                    SIDES.iter().all(|path| gate.takes(path))
-                };
-                if !takes {
+                if !takes(&*self.host, "bleed.top", &self.settings) {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
                 if linked {
@@ -714,7 +659,7 @@ impl StackDialog for HostedPdfExport {
                 }
             }
             "security.openPassword" | "security.permissionsPassword" => {
-                if !self.gate().takes(field) {
+                if !takes(&*self.host, field, &self.settings) {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
                 let password = value.as_str().ok_or_else(rejects)?.to_owned();

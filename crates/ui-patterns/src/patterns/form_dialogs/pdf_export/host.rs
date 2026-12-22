@@ -3,39 +3,12 @@
 use super::PdfSection;
 use super::sections::{SIDES, enabled};
 use super::summary::setting_paths;
-use super::words::PdfExportWords;
-use crate::contract::Entry;
 use crate::dialog::FieldRefusal;
 use crate::runtime::env::Label;
-use craft_pdf::settings::{PdfSettings, ProfileCatalog, ProfileInclusion, SettingsError, SettingsWarning, Standard};
+use craft_pdf::settings::PdfSettings;
 use egui::Ui;
 use serde_json::{Map, Value};
 use std::any::Any;
-
-/// A part of the dialog whose rows an app can draw itself ([`PdfExportHost::replaces`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum PdfExportPart {
-    /// The Marks and Bleeds groups, which are all of the Marks section. Their settings stay: the app edits them from its
-    /// rows, or disables them ([`PdfExportHost::disabled`]) when it keeps its own.
-    Marks,
-    /// General's Artboards group. The dialog's typed range then checks nothing, automation has none of the dialog's
-    /// `artboards` and `range` fields, and the answer names every artboard: the app keeps its own range.
-    Artboards,
-}
-
-/// How one entry of a select is offered ([`PdfExportHost::choice`]).
-#[derive(Clone, Debug, Default, PartialEq)]
-#[non_exhaustive]
-pub enum PdfHostChoice {
-    /// It can be picked.
-    #[default]
-    Offered,
-    /// It is not in the list.
-    Hidden,
-    /// It is in the list, greyed, with the reason.
-    Disabled(Label),
-}
 
 /// One of the app's own settings that differs from the preset: a line of the Summary.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,8 +36,8 @@ impl PdfHostDifference {
 ///   the focus in the order they are drawn. They share the section's ids with the dialog's own rows, so each row has an
 ///   id salt of its own. As every dialog body, they can run twice in a pass, first to measure: they change state only
 ///   when a control reports an edit, which none does while measuring.
-/// - **Settings.** A row can edit the `settings` it is given. A `standard` it writes does not bring the version and the
-///   other options the standard needs, as a pick in the Standard list does.
+/// - **Settings.** A row can edit the `settings` it is given. A `standard` it writes brings the version and the other
+///   options the standard needs only from the replacement of the Standard row.
 pub trait PdfExportHost {
     /// Draws the app's rows above the groups of `section`.
     fn before(&mut self, ui: &mut Ui, section: PdfSection, settings: &mut PdfSettings) {
@@ -76,61 +49,54 @@ pub trait PdfExportHost {
         let _ = (ui, section, settings);
     }
 
-    /// Whether the app draws `part` itself, with [`replacement`](Self::replacement), in place of the dialog's rows.
-    fn replaces(&self, part: PdfExportPart) -> bool {
-        let _ = part;
+    /// Whether the app draws the row at `path` itself, with [`replacement`](Self::replacement), in place of the dialog's.
+    /// `path` is a setting as automation names it (`"standard"`, `"output.profiles"`, `"flattenerPreset"`), or a group:
+    /// `"marks"` for the whole Marks section, `"artboards"` for General's artboards. Only the drawing changes: the
+    /// setting stays the dialog's in automation, the Summary and the checks, unless [`shows`](Self::shows) leaves it out
+    /// too. The app can then bring its own field and Summary lines.
+    ///
+    /// The four bleed sides are one row, `"bleed.top"`. A password's row is its check box and its field. The Custom…
+    /// button and the note belong to `"flattenerPreset"`.
+    fn replaces(&self, path: &str) -> bool {
+        let _ = path;
         false
     }
 
-    /// Draws the app's rows in the place of `part`, while [`replaces`](Self::replaces) says so. The preset editor and
-    /// [`PdfArtboards::ArtBounds`](super::PdfArtboards::ArtBounds) have no Artboards group, so nothing takes its place.
-    fn replacement(&mut self, ui: &mut Ui, part: PdfExportPart, settings: &mut PdfSettings) {
-        let _ = (ui, part, settings);
+    /// Draws the app's rows in the place of the one at `path`, while [`replaces`](Self::replaces) says so. After a
+    /// change of `settings.standard` in the place of `"standard"`, the dialog sets what the standard needs, as after a
+    /// pick in its own list. The preset editor and [`PdfArtboards::ArtBounds`](super::PdfArtboards::ArtBounds) have no
+    /// Artboards group, so nothing takes its place.
+    fn replacement(&mut self, ui: &mut Ui, path: &str, settings: &mut PdfSettings) {
+        let _ = (ui, path, settings);
     }
 
-    /// Why the dialog's own row for the setting at `path` takes no input under `settings`; `None` leaves the row to the
-    /// dialog's rules. `path` names the setting as automation does (`"compatibility"`, `"marks.trim"`,
-    /// `"security.openPassword"`). The row is greyed with the reason, and automation's write is refused. The four bleed
-    /// sides are one row, so a reason for one greys all four; a password's reason also greys the check box that turns
-    /// it on.
-    fn disabled(&self, path: &str, settings: &PdfSettings) -> Option<Label> {
-        let _ = (path, settings);
-        None
-    }
-
-    /// Whether the dialog has a row for the setting at `path`, named as for [`disabled`](Self::disabled). A setting
-    /// without one keeps its value, and is not in the Summary, in its warnings, in what marks the preset as modified or
-    /// in automation's fields; automation's write to it is refused. A group with no row left is left out. The four
-    /// bleed sides are one row, so all four go with one of them; a password goes with the check box that turns it on.
+    /// Whether the setting at `path`, named as for [`replaces`](Self::replaces), is the dialog's. One it leaves out keeps
+    /// its value and has no row, but for the app's own [`replacement`](Self::replacement). It is not in automation's
+    /// fields, whose writes to it are refused, not in the Summary, and doesn't mark the preset as modified. A group with
+    /// no row left is left out. Leaving out `"marks"` leaves out every setting of marks and bleeds. The parts beside the
+    /// settings:
+    ///
+    /// - `"artboards"`: without it automation has no `artboards` and `range` fields, the typed range checks nothing and
+    ///   the answer names every artboard.
+    /// - `"preset.manage"`: New, Rename and Delete in the preset row.
     fn shows(&self, path: &str) -> bool {
         let _ = path;
         true
     }
 
-    /// How the entry `id` of the select for the setting at `path` is offered under `settings`. `id` is the value
-    /// automation writes: `"2.0"` of `"compatibility"`, `"jpeg2000"` of `"compression.color.compression"`, `"default"`
-    /// of an unset `"output.profiles"`, the thickness in points of `"marks.weight"`. In `"output.destination"`,
-    /// `"output.outputIntent"` and `"flattenerPreset"` it is the name, empty for the first entry of the two profile
-    /// lists. An entry the settings already hold stays in the list, and stays held, whatever the answer. Automation's
-    /// write of an entry that is not [`Offered`](PdfHostChoice::Offered) is refused. A pick in the Standard list and a
-    /// preset still bring the values they stand for.
-    fn choice(&self, path: &str, id: &str, settings: &PdfSettings) -> PdfHostChoice {
-        let _ = (path, id, settings);
-        PdfHostChoice::Offered
-    }
-
-    /// The name of `standard` in the Standard list, the Summary and the messages, for an app that writes another
-    /// edition of it; `None` keeps the dialog's.
-    fn standard_label(&self, standard: Standard) -> Option<Label> {
-        let _ = standard;
-        None
-    }
-
-    /// Whether the dialog gives its own warning of the kind `id`, a [`SettingsWarning::id`] such as
-    /// `"fontSubsetThreshold"`: in the Summary, in its text and beside the rows.
+    /// Whether the dialog gives its own warning of the kind `id` in the Summary, in its text and beside the passwords.
+    /// `id` is a [`SettingsWarning::id`](craft_pdf::settings::SettingsWarning::id), such as `"fontSubsetThreshold"`.
     fn shows_warning(&self, id: &str) -> bool {
         let _ = id;
         true
+    }
+
+    /// Why the dialog's own row for the setting at `path` takes no input under `settings`; `None` leaves the row to the
+    /// dialog's rules. The row is greyed with the reason, and automation's write to the
+    /// setting is refused.
+    fn disabled(&self, path: &str, settings: &PdfSettings) -> Option<Label> {
+        let _ = (path, settings);
+        None
     }
 
     /// Why the settings, the app's own included, can't be saved. The reason shows under the sections with the dialog's
@@ -193,177 +159,104 @@ pub(super) trait OwnedHost: PdfExportHost + Any + Send {}
 
 impl<H: PdfExportHost + Any + Send> OwnedHost for H {}
 
-/// What the host adds to the Summary.
+/// What the host adds to the Summary and leaves out of it.
 #[derive(Default)]
 pub(super) struct HostLines {
     pub settings: Vec<(Label, String)>,
     pub differences: Vec<PdfHostDifference>,
+    /// The dialog's settings it leaves out.
+    pub hidden: Vec<&'static str>,
 }
 
 impl HostLines {
     /// The lines of `host` for `settings` against `preset`.
     pub(super) fn of(host: &dyn PdfExportHost, settings: &PdfSettings, preset: Option<&str>) -> Self {
-        HostLines { settings: host.setting_lines(settings), differences: host.differences(preset) }
+        HostLines { settings: host.setting_lines(settings), differences: host.differences(preset), hidden: hidden(host) }
     }
 }
 
-/// What an app turned on in the dialog's own rows.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Offers {
-    /// The flattener select has a None row.
-    pub flattener_none: bool,
-    /// The flattener select takes input at every PDF version.
-    pub flattener_always: bool,
-    /// Profile inclusion offers all RGB and tagged CMYK profiles.
-    pub rgb_and_tagged_cmyk: bool,
-}
-
-/// Whether a row is there, whether it takes input and, when the host turned it off, why.
+/// The state of one of the dialog's own rows: whether it takes input and, when the app turned it off, why.
 #[derive(Clone, Debug)]
 pub(super) struct RowState {
-    pub shown: bool,
     pub enabled: bool,
     pub reason: Option<Label>,
 }
 
 impl From<bool> for RowState {
     fn from(enabled: bool) -> Self {
-        RowState { shown: true, enabled, reason: None }
+        RowState { enabled, reason: None }
     }
 }
 
-/// What the dialog's own rows offer for `settings`: its rules, what the app turned on and what the host says. The drawn
-/// rows, the Summary and automation all ask it.
-pub(super) struct HostGate<'a> {
-    host: &'a dyn PdfExportHost,
-    settings: PdfSettings,
-    offers: Offers,
-}
-
-impl<'a> HostGate<'a> {
-    pub(super) fn new(host: &'a dyn PdfExportHost, settings: &PdfSettings, offers: Offers) -> Self {
-        HostGate { host, settings: settings.clone(), offers }
-    }
-
-    /// Whether the setting at `path` has a row.
-    pub(super) fn shows(&self, path: &str) -> bool {
-        if SIDES.contains(&path) { SIDES.iter().all(|side| self.host.shows(side)) } else { self.host.shows(path) }
-    }
-
-    /// Whether any setting of `paths` has a row, so their group is there.
-    pub(super) fn shows_any(&self, paths: &[&str]) -> bool {
-        paths.iter().any(|path| self.shows(path))
-    }
-
-    /// The settings without a row, passwords apart.
-    pub(super) fn hidden(&self) -> Vec<&'static str> {
-        setting_paths().into_iter().filter(|path| !self.shows(path)).collect()
-    }
-
-    /// Whether the dialog's own rules let the setting at `path` change.
-    pub(super) fn rule(&self, path: &str) -> bool {
-        enabled(&self.settings, path) || (path == "flattenerPreset" && self.offers.flattener_always)
-    }
-
-    /// Whether the host leaves out or disables the row for the setting at `path`.
-    pub(super) fn refuses(&self, path: &str) -> bool {
-        !self.shows(path) || self.host.disabled(path, &self.settings).is_some()
-    }
-
-    /// Whether the row for the setting at `path` takes input.
-    pub(super) fn takes(&self, path: &str) -> bool {
-        self.rule(path) && !self.refuses(path)
-    }
-
-    /// The state of the row for the setting at `path`, which the dialog's own rules leave `enabled`.
-    pub(super) fn row(&self, path: &str, enabled: bool) -> RowState {
-        let reason = self.host.disabled(path, &self.settings);
-        RowState { shown: self.shows(path), enabled: enabled && reason.is_none(), reason }
-    }
-
-    /// [`row`](Self::row) for a row that is a select.
-    pub(super) fn select(&self, path: impl Into<String>, enabled: bool) -> SelectRow<'_> {
-        let path = path.into();
-        SelectRow { state: self.row(&path, enabled), gate: self, path }
-    }
-
-    /// How the entry `id` of the select for the setting at `path` is offered.
-    pub(super) fn choice(&self, path: &str, id: &str) -> PdfHostChoice {
-        if path == "output.profiles" && id == ProfileInclusion::RgbAndTaggedCmyk.id() && !self.offers.rgb_and_tagged_cmyk {
-            return PdfHostChoice::Hidden;
-        }
-        self.host.choice(path, id, &self.settings)
-    }
-
-    /// The name of `standard`.
-    pub(super) fn standard_label(&self, words: &PdfExportWords, standard: Standard) -> Label {
-        self.host.standard_label(standard).unwrap_or_else(|| words.choice("standard", standard.id(), standard.label()))
-    }
-
-    /// `error` with the settings' standard under the host's name for it.
-    pub(super) fn named_error(&self, error: &SettingsError) -> SettingsError {
-        let mut error = error.clone();
-        let standard = self.settings.standard;
-        if let Some(label) = self.host.standard_label(standard) {
-            error.message = error.message.replace(standard.label(), label.as_str());
-            for (_, value) in error.values.iter_mut().filter(|(key, _)| *key == "standard") {
-                label.as_str().clone_into(value);
-            }
-        }
-        error
-    }
-
-    /// The warnings of `settings`, which can be later ones than the gate's, against `catalog`: without the kinds the
-    /// host leaves out and those only a setting without a row gives.
-    pub(super) fn warnings(&self, settings: &PdfSettings, catalog: &dyn ProfileCatalog) -> Vec<SettingsWarning> {
-        // The file is written at the settings' standard and version, with or without a row for them.
-        let shown = self.without_hidden(settings, &["standard", "compatibility"]);
-        shown.warnings(catalog).into_iter().filter(|warning| self.host.shows_warning(warning.id)).collect()
-    }
-
-    /// `settings` with the default in place of each setting without a row that `keep` does not name.
-    pub(super) fn without_hidden(&self, settings: &PdfSettings, keep: &[&str]) -> PdfSettings {
-        let hidden: Vec<&str> = self.hidden().into_iter().filter(|path| !keep.contains(path)).collect();
-        if hidden.is_empty() {
-            return settings.clone();
-        }
-        let replaced = || -> Option<PdfSettings> {
-            let mut fields = serde_json::to_value(settings).ok()?;
-            let defaults = serde_json::to_value(PdfSettings::default()).ok()?;
-            for path in &hidden {
-                let at = pointer(path);
-                *fields.pointer_mut(&at)? = defaults.pointer(&at)?.clone();
-            }
-            serde_json::from_value(fields).ok()
-        };
-        let Some(mut shown) = replaced() else { return settings.clone() };
-        // The passwords never go through JSON.
-        shown.security.open_password.clone_from(&settings.security.open_password);
-        shown.security.permissions_password.clone_from(&settings.security.permissions_password);
-        shown
+impl RowState {
+    /// The state of a control of the row that also needs `on`.
+    pub(super) fn only_if(self, on: bool) -> Self {
+        RowState { enabled: self.enabled && on, ..self }
     }
 }
 
-/// The JSON pointer of the setting at `path`.
-pub(super) fn pointer(path: &str) -> String {
-    format!("/{}", path.replace('.', "/"))
+/// The path of the row that edits the setting at `path`.
+fn row_of(path: &str) -> &str {
+    if SIDES.contains(&path) { "bleed.top" } else { path }
 }
 
-/// A row that is a select: its state, and how its entries are offered.
-pub(super) struct SelectRow<'a> {
-    pub state: RowState,
-    gate: &'a HostGate<'a>,
-    path: String,
+/// Whether the setting at `path` is the dialog's.
+pub(super) fn shows(host: &dyn PdfExportHost, path: &str) -> bool {
+    let of_marks = path.starts_with("marks.") || path.starts_with("bleed.");
+    host.shows(row_of(path)) && (!of_marks || host.shows("marks"))
 }
 
-impl SelectRow<'_> {
-    /// The list of `entries` (id, value and label) while the setting holds `held`, whose entry is always in it.
-    pub(super) fn entries<I: AsRef<str>, T: PartialEq>(&self, entries: impl IntoIterator<Item = (I, T, Label)>, held: &T) -> Vec<Entry<T>> {
-        let offered = |(id, value, label): (I, T, Label)| match self.gate.choice(&self.path, id.as_ref()) {
-            PdfHostChoice::Offered => Some(Entry::new(value, label)),
-            PdfHostChoice::Hidden => (value == *held).then(|| Entry::new(value, label)),
-            PdfHostChoice::Disabled(reason) => Some(Entry::new(value, label).disabled_reason(reason)),
-        };
-        entries.into_iter().filter_map(offered).collect()
+/// The state of the dialog's row at `path`, which its own rules leave `enabled`.
+fn state(host: &dyn PdfExportHost, path: &str, enabled: bool, settings: &PdfSettings) -> RowState {
+    let reason = host.disabled(row_of(path), settings);
+    RowState { enabled: enabled && reason.is_none(), reason }
+}
+
+/// The state of the row at `path` when the dialog draws it; `None` for one the app draws or leaves out.
+pub(super) fn own_state(host: &dyn PdfExportHost, path: &str, enabled: bool, settings: &PdfSettings) -> Option<RowState> {
+    (!host.replaces(row_of(path)) && shows(host, path)).then(|| state(host, path, enabled, settings))
+}
+
+/// Whether the app leaves out or disables the setting at `path`.
+pub(super) fn refuses(host: &dyn PdfExportHost, path: &str, settings: &PdfSettings) -> bool {
+    !shows(host, path) || host.disabled(row_of(path), settings).is_some()
+}
+
+/// Whether the setting at `path` takes a write: by the dialog's own rules and the app's.
+pub(super) fn takes(host: &dyn PdfExportHost, path: &str, settings: &PdfSettings) -> bool {
+    enabled(settings, path) && !refuses(host, path, settings)
+}
+
+/// Whether anything stands in the place of a row of `paths`, the dialog's or the app's.
+pub(super) fn draws_any(host: &dyn PdfExportHost, paths: &[impl AsRef<str>]) -> bool {
+    paths.iter().any(|path| host.replaces(row_of(path.as_ref())) || shows(host, path.as_ref()))
+}
+
+/// The state the dialog draws its row at `path` in, which its own rules leave `enabled`. `None` when it draws none; the
+/// app's replacement is then drawn.
+pub(super) fn drawn(host: &mut dyn PdfExportHost, ui: &mut Ui, path: &str, enabled: bool, work: &mut PdfSettings) -> Option<RowState> {
+    if host.replaces(path) {
+        host.replacement(ui, path, work);
+        return None;
     }
+    own_state(host, path, enabled, work)
+}
+
+/// The dialog's row at `path`, drawn by `draw` in its [state](drawn), or the app's in its place.
+pub(super) fn row(
+    host: &mut dyn PdfExportHost,
+    ui: &mut Ui,
+    path: &str,
+    enabled: bool,
+    work: &mut PdfSettings,
+    draw: impl FnOnce(&mut Ui, &mut PdfSettings, RowState),
+) {
+    if let Some(state) = drawn(host, ui, path, enabled, work) {
+        draw(ui, work, state);
+    }
+}
+
+/// The settings the app leaves out, passwords apart.
+pub(super) fn hidden(host: &dyn PdfExportHost) -> Vec<&'static str> {
+    setting_paths().into_iter().filter(|path| !shows(host, path)).collect()
 }

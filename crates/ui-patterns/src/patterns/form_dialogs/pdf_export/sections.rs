@@ -1,6 +1,6 @@
 //! The seven sections of Save PDF and the rows they share.
 
-use super::host::{HostGate, Offers, PdfExportHost, PdfExportPart, RowState, SelectRow};
+use super::host::{PdfExportHost, RowState, drawn, draws_any, own_state, row};
 use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
@@ -17,8 +17,7 @@ use crate::style::TypeRole;
 use crate::text::{LinkMode, LinkedFields, NumberField, TextField};
 use craft_behavior::Mixed;
 use craft_pdf::settings::{
-    Choice, ColorConversion, Compatibility, DOCUMENT_CMYK, Downsample, Encryption, ImageCodec, ImageCompression, PdfSettings, ProfileInclusion,
-    Standard, UNSET_CHOICE,
+    Choice, ColorConversion, Compatibility, DOCUMENT_CMYK, Downsample, Encryption, ImageCodec, ImageCompression, PdfSettings, Standard,
 };
 use craft_theme::variant::Tone;
 use egui::{AsIdSalt, Ui};
@@ -37,30 +36,17 @@ const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The settings of the four bleed sides, which one row edits.
 pub(super) const SIDES: [&str; 4] = ["bleed.top", "bleed.bottom", "bleed.left", "bleed.right"];
 
-/// The flattener preset the None row sets, in a dialog that offers one
-/// ([`PdfExportDialog::flattener_none`](super::PdfExportDialog::flattener_none)).
-pub const NO_FLATTENER: &str = "None";
+/// The settings the All printer's marks box stands for.
+const MARKS: [&str; 4] = ["marks.trim", "marks.registration", "marks.colorBars", "marks.pageInfo"];
 
-/// The built-in flattener presets: the id and the name each goes by.
-const FLATTENERS: [(&str, &str); 3] = [("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")];
-
-/// The name of the flattener select's entry for the setting `preset`: empty is High Resolution, and the ids of the
-/// built-in presets stand for their names. `none`: the select has a None row.
-pub(super) fn flattener_name(preset: &str, none: bool) -> String {
-    let name = match preset.trim() {
-        "" => "High Resolution",
-        name if none && name.eq_ignore_ascii_case(NO_FLATTENER) => NO_FLATTENER,
-        id => FLATTENERS.iter().find(|(built_in, _)| built_in.eq_ignore_ascii_case(id)).map_or(id, |(_, name)| *name),
-    };
-    name.to_owned()
-}
-
-/// The settings of each group, which is there while one of them has a row.
+// The settings of each group, which is there while one of its rows is.
 const OPTIONS: [&str; 7] =
     ["preserveEditing", "thumbnails", "fastWebView", "viewAfterSaving", "createLayers", "includeNonPrinting", "longPagesInPoints"];
-const MARKS: [&str; 7] = ["marks.trim", "marks.registration", "marks.colorBars", "marks.pageInfo", "marks.kind", "marks.weight", "marks.offset"];
+const MARK_ROWS: [&str; 7] = ["marks.trim", "marks.registration", "marks.colorBars", "marks.pageInfo", "marks.kind", "marks.weight", "marks.offset"];
 const COLOR: [&str; 3] = ["output.conversion", "output.destination", "output.profiles"];
 const INTENT: [&str; 5] = ["output.outputIntent", "output.outputCondition", "output.outputConditionId", "output.registry", "output.trapped"];
+const FONTS: [&str; 2] = ["advanced.fontSubsetPercent", "advanced.outlineText"];
+const OVERPRINT: [&str; 2] = ["advanced.overprint", "flattenerPreset"];
 const PERMISSIONS: [&str; 6] =
     ["security.permissionsPassword", "security.printing", "security.changes", "security.copy", "security.screenReader", "security.plaintextMetadata"];
 
@@ -129,8 +115,6 @@ pub(super) struct Sections<'a> {
     pub host: &'a mut dyn PdfExportHost,
     /// The app's own settings the Summary shows.
     pub setting_lines: &'a [(Label, String)],
-    /// What the app turned on in the dialog's rows.
-    pub offers: Offers,
 }
 
 impl Sections<'_> {
@@ -141,7 +125,7 @@ impl Sections<'_> {
             match section {
                 PdfSection::General => self.general(ui),
                 PdfSection::Compression => self.compression(ui),
-                PdfSection::Marks if self.host.replaces(PdfExportPart::Marks) => self.host.replacement(ui, PdfExportPart::Marks, self.work),
+                PdfSection::Marks if self.host.replaces("marks") => self.host.replacement(ui, "marks", self.work),
                 PdfSection::Marks => self.marks_and_bleeds(ui),
                 PdfSection::Output => self.output(ui),
                 PdfSection::Advanced => self.advanced(ui),
@@ -157,19 +141,26 @@ impl Sections<'_> {
         let plain = enabled(self.work, "preserveEditing");
         let layers = enabled(self.work, "createLayers");
         let long_pages = enabled(self.work, "longPagesInPoints");
-        let gate = HostGate::new(&*self.host, self.work, self.offers);
-        let work = &mut *self.work;
-        group(ui, "options", &words.options, gate.shows_any(&OPTIONS), |ui| {
-            flag(ui, "preserve", &words.preserve_editing, &mut work.preserve_editing, gate.row("preserveEditing", plain));
-            flag(ui, "thumbnails", &words.thumbnails, &mut work.thumbnails, gate.row("thumbnails", true));
-            flag(ui, "fast", &words.fast_web_view, &mut work.fast_web_view, gate.row("fastWebView", true));
-            flag(ui, "view", &words.view_after_saving, &mut work.view_after_saving, gate.row("viewAfterSaving", true));
-            flag(ui, "layers", &words.create_layers, &mut work.create_layers, gate.row("createLayers", layers));
-            flag(ui, "nonprinting", &words.include_non_printing, &mut work.include_non_printing, gate.row("includeNonPrinting", true));
-            flag(ui, "longPages", &words.long_pages, &mut work.long_pages_in_points, gate.row("longPagesInPoints", long_pages));
+        let (host, work) = (&mut *self.host, &mut *self.work);
+        group_of(ui, draws_any(host, &OPTIONS), "options", &words.options, |ui| {
+            row(host, ui, "preserveEditing", plain, work, |ui, work, state| {
+                flag(ui, "preserve", &words.preserve_editing, &mut work.preserve_editing, state)
+            });
+            row(host, ui, "thumbnails", true, work, |ui, work, state| flag(ui, "thumbnails", &words.thumbnails, &mut work.thumbnails, state));
+            row(host, ui, "fastWebView", true, work, |ui, work, state| flag(ui, "fast", &words.fast_web_view, &mut work.fast_web_view, state));
+            row(host, ui, "viewAfterSaving", true, work, |ui, work, state| {
+                flag(ui, "view", &words.view_after_saving, &mut work.view_after_saving, state)
+            });
+            row(host, ui, "createLayers", layers, work, |ui, work, state| flag(ui, "layers", &words.create_layers, &mut work.create_layers, state));
+            row(host, ui, "includeNonPrinting", true, work, |ui, work, state| {
+                flag(ui, "nonprinting", &words.include_non_printing, &mut work.include_non_printing, state)
+            });
+            row(host, ui, "longPagesInPoints", long_pages, work, |ui, work, state| {
+                flag(ui, "longPages", &words.long_pages, &mut work.long_pages_in_points, state)
+            });
         });
         if let Some(draft) = self.draft.as_deref_mut() {
-            group(ui, "description", &words.description, true, |ui| {
+            group(ui, "description", &words.description, |ui| {
                 let typed = TextField::new(words.description.clone(), Bind::given(draft.description.clone())).lines(4).show(ui);
                 if let Some(text) = typed.value().cloned() {
                     draft.description = text;
@@ -180,13 +171,16 @@ impl Sections<'_> {
         if self.art_bounds {
             return;
         }
-        if self.host.replaces(PdfExportPart::Artboards) {
-            self.host.replacement(ui, PdfExportPart::Artboards, self.work);
+        if self.host.replaces("artboards") {
+            self.host.replacement(ui, "artboards", self.work);
+            return;
+        }
+        if !self.host.shows("artboards") {
             return;
         }
         let artboards = &mut *self.artboards;
         let range_error = self.range_error;
-        group(ui, "artboards", &words.artboards, true, |ui| {
+        group(ui, "artboards", &words.artboards, |ui| {
             let chosen = RadioGroup::new(words.artboards.clone(), Bind::given(!artboards.range_only)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
                     Radio::new(true).label(words.all.clone()).show(ui);
@@ -213,103 +207,74 @@ impl Sections<'_> {
 
     fn compression(&mut self, ui: &mut Ui) {
         let words = self.words;
-        let gate = HostGate::new(&*self.host, self.work, self.offers);
-        let compression = &mut self.work.compression;
-        for (id, title, image) in [("color", &words.color_images, &mut compression.color), ("gray", &words.gray_images, &mut compression.gray)] {
-            let rows = ImageGate { gate: &gate, kind: id };
-            let shown = rows.shows_any(&["downsample", "ppi", "abovePpi", "compression", "quality"]);
-            group(ui, id, title, shown, |ui| image_rows(ui, words, image, &rows));
+        let (host, work) = (&mut *self.host, &mut *self.work);
+        for (id, title) in [("color", &words.color_images), ("gray", &words.gray_images)] {
+            group_of(ui, draws_any(host, &image_paths(id)), id, title, |ui| image_rows(host, ui, words, work, id));
         }
-        let mono = &mut compression.mono;
-        let rows = ImageGate { gate: &gate, kind: "mono" };
-        group(ui, "mono", &words.mono_images, rows.shows_any(&["downsample", "ppi", "abovePpi", "compression"]), |ui| {
-            resample_rows(ui, words, &mut mono.downsample, &mut mono.ppi, &mut mono.above_ppi, &rows);
-            pick(ui, "codec", "monoCodec", &words.compression, words, &mut mono.compression, rows.select("compression", true));
+        group_of(ui, draws_any(host, &image_paths("mono")), "mono", &words.mono_images, |ui| {
+            resample_rows(host, ui, words, work, "mono");
+            row(host, ui, "compression.mono.compression", true, work, |ui, work, state| {
+                pick(ui, "codec", "monoCodec", &words.compression, words, &mut work.compression.mono.compression, state);
+            });
         });
-        let compress_text = &mut compression.compress_text;
-        let state = gate.row("compression.compressText", true);
-        group(ui, "text", &words.compress_text, state.shown, |ui| flag(ui, "compress", &words.compress_text, compress_text, state.clone()));
+        group_of(ui, draws_any(host, &["compression.compressText"]), "text", &words.compress_text, |ui| {
+            row(host, ui, "compression.compressText", true, work, |ui, work, state| {
+                flag(ui, "compress", &words.compress_text, &mut work.compression.compress_text, state);
+            });
+        });
     }
 
     fn marks_and_bleeds(&mut self, ui: &mut Ui) {
         let (words, units, length) = (self.words, self.units, self.length);
-        let gate = HostGate::new(&*self.host, self.work, self.offers);
-        let marks = &mut self.work.marks;
-        group(ui, "marks", &words.marks, gate.shows_any(&MARKS), |ui| {
-            let states = ["marks.trim", "marks.registration", "marks.colorBars", "marks.pageInfo"].map(|path| gate.row(path, true));
-            let mut values = [&mut marks.trim, &mut marks.registration, &mut marks.color_bars, &mut marks.page_info];
-            // The box stands for the marks in the dialog that take input, or for all of them while the app disables them.
-            let first = states.iter().find(|state| state.shown);
-            let all_off = states.iter().all(|state| !state.shown || !state.enabled);
-            let covered = states.each_ref().map(|state| state.shown && (state.enabled || all_off));
-            let covers = covered.iter().filter(|covered| **covered).count();
-            let count = values.iter().zip(covered).filter(|(value, covered)| *covered && ***value).count();
-            let all = match count {
-                0 => Mixed::Same(false),
-                count if count == covers => Mixed::Same(true),
-                _ => Mixed::Mixed,
-            };
-            if let Some(first) = first {
-                let state = RowState { shown: true, enabled: !all_off, reason: first.reason.clone().filter(|_| all_off) };
-                let all_marks = stated(Checkbox::new(Bind::given(all)).label(words.all_marks.clone()).id_salt("all"), &state).show(ui);
-                if let Some(on) = all_marks.value().cloned() {
-                    for (value, _) in values.iter_mut().zip(covered).filter(|(_, covered)| *covered) {
-                        **value = on;
-                    }
-                }
-            }
-            let [trim, registration, bars, info] = states;
-            flag(ui, "trim", &words.trim_marks, &mut marks.trim, trim);
-            flag(ui, "registration", &words.registration_marks, &mut marks.registration, registration);
-            flag(ui, "bars", &words.color_bars, &mut marks.color_bars, bars);
-            flag(ui, "info", &words.page_information, &mut marks.page_info, info);
-            pick(ui, "kind", "markKind", &words.mark_type, words, &mut marks.kind, gate.select("marks.kind", true));
-            let mut weights: Vec<f64> = WEIGHTS.to_vec();
-            if !weights.iter().any(|weight| (weight - marks.weight).abs() < f64::EPSILON) {
-                weights.push(marks.weight);
-            }
-            let current = weights.iter().position(|weight| (weight - marks.weight).abs() < f64::EPSILON).unwrap_or_default();
-            let row = gate.select("marks.weight", true);
-            let listed = weights.iter().enumerate().map(|(at, weight)| (weight.to_string(), at, Label::from(units.show(UnitKind::Points, *weight))));
-            let entries = row.entries(listed, &current);
-            field(ui, "weight", &words.mark_weight, row.state, |ui| {
-                let chosen = Select::new(words.mark_weight.clone(), Bind::given(current), &entries).show(ui);
-                if let Some(at) = chosen.value().cloned().and_then(|at| weights.get(at).copied()) {
-                    marks.weight = at;
-                }
+        let (host, work) = (&mut *self.host, &mut *self.work);
+        group_of(ui, draws_any(host, &MARK_ROWS), "marks", &words.marks, |ui| {
+            all_marks_row(host, ui, words, work);
+            row(host, ui, "marks.trim", true, work, |ui, work, state| flag(ui, "trim", &words.trim_marks, &mut work.marks.trim, state));
+            row(host, ui, "marks.registration", true, work, |ui, work, state| {
+                flag(ui, "registration", &words.registration_marks, &mut work.marks.registration, state);
             });
-            length_row(ui, "offset", &words.mark_offset, &mut marks.offset, length, gate.row("marks.offset", true));
+            row(host, ui, "marks.colorBars", true, work, |ui, work, state| flag(ui, "bars", &words.color_bars, &mut work.marks.color_bars, state));
+            row(host, ui, "marks.pageInfo", true, work, |ui, work, state| {
+                flag(ui, "info", &words.page_information, &mut work.marks.page_info, state)
+            });
+            row(host, ui, "marks.kind", true, work, |ui, work, state| {
+                pick(ui, "kind", "markKind", &words.mark_type, words, &mut work.marks.kind, state);
+            });
+            row(host, ui, "marks.weight", true, work, |ui, work, state| weight_row(ui, words, units, &mut work.marks.weight, state));
+            row(host, ui, "marks.offset", true, work, |ui, work, state| {
+                length_row(ui, "offset", &words.mark_offset, &mut work.marks.offset, length, state);
+            });
         });
-        let bleed = &mut self.work.bleed;
         let document = self.document_bleed;
         let linked = &mut *self.bleed_linked;
         // A unit that needs the document's resolution shows in points.
         let shown_unit = if length.per_inch(UnitKind::POINTS_PER_INCH).is_some() { length } else { UnitKind::Points };
-        let sides_shown = SIDES.iter().all(|path| gate.shows(path));
-        group(ui, "bleeds", &words.bleeds, sides_shown || gate.shows("bleed.useDocument"), |ui| {
-            flag(ui, "document", &words.use_document_bleed, &mut bleed.use_document, gate.row("bleed.useDocument", true));
-            if !sides_shown {
-                return;
-            }
+        group_of(ui, draws_any(host, &["bleed.useDocument", "bleed.top"]), "bleeds", &words.bleeds, |ui| {
+            row(host, ui, "bleed.useDocument", true, work, |ui, work, state| {
+                flag(ui, "document", &words.use_document_bleed, &mut work.bleed.use_document, state);
+            });
             // With the document's bleed the fields show it.
-            let use_document = bleed.use_document;
-            let shown = if use_document { document } else { bleed.values() };
-            // One control edits the four sides, so the app's reason for one of them turns it off.
-            let refused = SIDES.iter().map(|path| gate.row(path, !use_document)).find(|state| state.reason.is_some());
-            let state = refused.unwrap_or_else(|| RowState::from(!use_document));
-            let fields =
-                LinkedFields::<4>::new(words.bleeds.clone(), Bind::given(shown.map(|points| Mixed::Same(Some(points)))), Bind::bound(&mut *linked))
-                    .mode(LinkMode::Equal)
-                    .captions([&words.top, &words.bottom, &words.left, &words.right].map(Clone::clone))
-                    .range(0.0..=MAX_LENGTH)
-                    .lengths(LengthUnits::new(UnitKind::Points, shown_unit, UnitKind::POINTS_PER_INCH));
-            let sides = stated(fields, &state).show(ui);
-            if let Some([Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))]) =
-                sides.edit.value().copied()
-                && state.enabled
-            {
-                (bleed.top, bleed.bottom, bleed.left, bleed.right) = (top, bottom, left, right);
-            }
+            let use_document = work.bleed.use_document;
+            row(host, ui, "bleed.top", !use_document, work, |ui, work, state| {
+                let bleed = &mut work.bleed;
+                let shown = if use_document { document } else { bleed.values() };
+                let sides = LinkedFields::<4>::new(
+                    words.bleeds.clone(),
+                    Bind::given(shown.map(|points| Mixed::Same(Some(points)))),
+                    Bind::bound(&mut *linked),
+                )
+                .mode(LinkMode::Equal)
+                .captions([&words.top, &words.bottom, &words.left, &words.right].map(Clone::clone))
+                .range(0.0..=MAX_LENGTH)
+                .lengths(LengthUnits::new(UnitKind::Points, shown_unit, UnitKind::POINTS_PER_INCH));
+                let sides = stated(sides, &state).show(ui);
+                if let Some([Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))]) =
+                    sides.edit.value().copied()
+                    && state.enabled
+                {
+                    (bleed.top, bleed.bottom, bleed.left, bleed.right) = (top, bottom, left, right);
+                }
+            });
         });
     }
 
@@ -317,19 +282,22 @@ impl Sections<'_> {
         let (words, profiles) = (self.words, self.profiles);
         let standard = self.work.standard;
         let profiles_on = enabled(self.work, "output.profiles");
-        let gate = HostGate::new(&*self.host, self.work, self.offers);
-        let work = &mut *self.work;
+        let (host, work) = (&mut *self.host, &mut *self.work);
         let cmyk_only = standard.cmyk_only();
-        group(ui, "color", &words.color, gate.shows_any(&COLOR), |ui| {
-            let conversion = gate.select("output.conversion", true);
-            pick(ui, "conversion", "colorConversion", &words.color_conversion, words, &mut work.output.conversion, conversion);
+        group_of(ui, draws_any(host, &COLOR), "color", &words.color, |ui| {
+            row(host, ui, "output.conversion", true, work, |ui, work, state| {
+                pick(ui, "conversion", "colorConversion", &words.color_conversion, words, &mut work.output.conversion, state);
+            });
             let converting = enabled(work, "output.destination");
-            let output = &mut work.output;
             let mut destinations = vec![(String::new(), words.document_profile.clone()), (DOCUMENT_CMYK.to_owned(), Label::from(DOCUMENT_CMYK))];
             destinations.extend(profiles.iter().map(|name| (name.clone(), Label::from(name.clone()))));
-            name_row(ui, "destination", &words.destination, &mut output.destination, destinations, gate.select("output.destination", converting));
+            row(host, ui, "output.destination", converting, work, |ui, work, state| {
+                name_row(ui, "destination", &words.destination, &mut work.output.destination, destinations, state);
+            });
             // A standard decides whether colours are tagged.
-            profiles_row(ui, words, &mut output.profiles, gate.select("output.profiles", profiles_on));
+            row(host, ui, "output.profiles", profiles_on, work, |ui, work, state| {
+                pick_or_unset(ui, "profiles", "profileInclusion", &words.profile_inclusion, words, &mut work.output.profiles, state);
+            });
             if cmyk_only {
                 note(ui, &words.note_cmyk_only);
             } else if standard != Standard::None {
@@ -338,15 +306,24 @@ impl Sections<'_> {
         });
         let own = enabled(work, "output.outputIntent");
         let blank = if standard.is_pdfx() { &words.cmyk_in_effect } else { &words.no_profile };
-        group(ui, "intent", &words.output_intent, gate.shows_any(&INTENT), |ui| {
-            let output = &mut work.output;
+        group_of(ui, draws_any(host, &INTENT), "intent", &words.output_intent, |ui| {
             let mut intents = vec![(String::new(), blank.clone())];
             intents.extend(profiles.iter().map(|name| (name.clone(), Label::from(name.clone()))));
-            name_row(ui, "profile", &words.intent_profile, &mut output.output_intent, intents, gate.select("output.outputIntent", own));
-            text_row(ui, "condition", &words.output_condition, &mut output.output_condition, gate.row("output.outputCondition", own));
-            text_row(ui, "conditionId", &words.condition_identifier, &mut output.output_condition_id, gate.row("output.outputConditionId", own));
-            text_row(ui, "registry", &words.registry_name, &mut output.registry, gate.row("output.registry", own));
-            flag(ui, "trapped", &words.trapped, &mut output.trapped, gate.row("output.trapped", own));
+            row(host, ui, "output.outputIntent", own, work, |ui, work, state| {
+                name_row(ui, "profile", &words.intent_profile, &mut work.output.output_intent, intents, state);
+            });
+            row(host, ui, "output.outputCondition", own, work, |ui, work, state| {
+                text_row(ui, "condition", &words.output_condition, &mut work.output.output_condition, state);
+            });
+            row(host, ui, "output.outputConditionId", own, work, |ui, work, state| {
+                text_row(ui, "conditionId", &words.condition_identifier, &mut work.output.output_condition_id, state);
+            });
+            row(host, ui, "output.registry", own, work, |ui, work, state| {
+                text_row(ui, "registry", &words.registry_name, &mut work.output.registry, state);
+            });
+            row(host, ui, "output.trapped", own, work, |ui, work, state| {
+                flag(ui, "trapped", &words.trapped, &mut work.output.trapped, state);
+            });
             if !own {
                 note(ui, &words.note_pdfa_intent);
             }
@@ -355,49 +332,56 @@ impl Sections<'_> {
 
     fn advanced(&mut self, ui: &mut Ui) {
         let (words, flatteners, custom_flattener) = (self.words, self.flatteners, self.custom_flattener);
-        let flattener_none = self.offers.flattener_none;
         let editor = self.mode == PdfExportMode::PresetEditor;
         let pressed = &mut *self.pressed;
+        let flat = enabled(self.work, "flattenerPreset");
         let subset_on = enabled(self.work, "advanced.fontSubsetPercent");
-        let gate = HostGate::new(&*self.host, self.work, self.offers);
-        let work = &mut *self.work;
-        group(ui, "fonts", &words.fonts, gate.shows_any(&["advanced.fontSubsetPercent", "advanced.outlineText"]), |ui| {
-            let advanced = &mut work.advanced;
-            field(ui, "subset", &words.subset_below, gate.row("advanced.fontSubsetPercent", subset_on), |ui| {
-                Row::new().show(ui, |ui, _| {
-                    let subset = &mut advanced.font_subset_percent;
-                    number(ui, &words.subset_below, subset, UnitKind::Percent, &PERCENT);
-                    note(ui, &words.of_characters);
+        let (host, work) = (&mut *self.host, &mut *self.work);
+        group_of(ui, draws_any(host, &FONTS), "fonts", &words.fonts, |ui| {
+            row(host, ui, "advanced.fontSubsetPercent", subset_on, work, |ui, work, state| {
+                field(ui, "subset", &words.subset_below, state, |ui| {
+                    Row::new().show(ui, |ui, _| {
+                        let subset = &mut work.advanced.font_subset_percent;
+                        number(ui, &words.subset_below, subset, UnitKind::Percent, &PERCENT);
+                        note(ui, &words.of_characters);
+                    });
                 });
             });
-            flag(ui, "outline", &words.outline_text, &mut advanced.outline_text, gate.row("advanced.outlineText", true));
+            row(host, ui, "advanced.outlineText", true, work, |ui, work, state| {
+                flag(ui, "outline", &words.outline_text, &mut work.advanced.outline_text, state);
+            });
         });
-        let title = match (gate.shows("advanced.overprint"), gate.shows("flattenerPreset")) {
-            (true, true) => &words.overprint_flattener,
-            (true, false) => &words.overprint,
-            (false, _) => &words.flattener,
+        // Without an Overprint row the group is the flattener's alone, and the other way round.
+        let title = match OVERPRINT.map(|path| draws_any(host, &[path])) {
+            [false, _] => &words.flattener_preset,
+            [_, false] => &words.overprint,
+            _ => &words.overprint_flattener,
         };
-        group(ui, "overprint", title, gate.shows_any(&["advanced.overprint", "flattenerPreset"]), |ui| {
-            pick(ui, "overprint", "overprint", &words.overprint, words, &mut work.advanced.overprint, gate.select("advanced.overprint", true));
-            let state = gate.row("flattenerPreset", gate.rule("flattenerPreset"));
-            if !state.shown {
-                return;
-            }
-            let mut presets: Vec<(String, Label)> = Vec::new();
-            if flattener_none {
-                presets.push((NO_FLATTENER.to_owned(), words.none.clone()));
-            }
-            let built_in = FLATTENERS.iter().zip([&words.flatten_high, &words.flatten_medium, &words.flatten_low]);
-            presets.extend(built_in.map(|((_, name), label)| ((*name).to_owned(), label.clone())));
-            // The None row takes the place of a saved preset of its name.
-            let is_none = |name: &str| flattener_none && name.eq_ignore_ascii_case(NO_FLATTENER);
-            presets.extend(flatteners.iter().filter(|name| !is_none(name)).map(|name| (name.clone(), Label::from(name.clone()))));
-            let mut current =
-                if custom_flattener { words.custom_flattener.as_str().to_owned() } else { flattener_name(&work.flattener_preset, flattener_none) };
+        group_of(ui, draws_any(host, &OVERPRINT), "overprint", title, |ui| {
+            row(host, ui, "advanced.overprint", true, work, |ui, work, state| {
+                pick(ui, "overprint", "overprint", &words.overprint, words, &mut work.advanced.overprint, state);
+            });
+            let Some(state) = drawn(host, ui, "flattenerPreset", flat, work) else { return };
+            let mut presets = vec![
+                ("High Resolution".to_owned(), words.flatten_high.clone()),
+                ("Medium Resolution".to_owned(), words.flatten_medium.clone()),
+                ("Low Resolution".to_owned(), words.flatten_low.clone()),
+            ];
+            presets.extend(flatteners.iter().map(|name| (name.clone(), Label::from(name.clone()))));
+            // The empty name and the ids `high`, `medium` and `low` name the built-in presets.
+            let built_in = ["high", "medium", "low"];
+            let mut current = match work.flattener_preset.trim() {
+                _ if custom_flattener => words.custom_flattener.as_str().to_owned(),
+                "" => "High Resolution".to_owned(),
+                id if built_in.iter().any(|name| name.eq_ignore_ascii_case(id)) => {
+                    let at = built_in.iter().position(|name| name.eq_ignore_ascii_case(id)).unwrap_or_default();
+                    presets.get(at).map(|(name, _)| name.clone()).unwrap_or_default()
+                }
+                name => name.to_owned(),
+            };
             let before = current.clone();
             Row::new().show(ui, |ui, _| {
-                let row = gate.select("flattenerPreset", gate.rule("flattenerPreset"));
-                name_row(ui, "flattener", &words.flattener_preset, &mut current, presets.clone(), row);
+                name_row(ui, "flattener", &words.flattener_preset, &mut current, presets.clone(), state.clone());
                 if !editor && clicked(&stated(Button::new(words.custom.clone()).id_salt("custom"), &state).show(ui)) {
                     pressed.custom = true;
                 }
@@ -405,8 +389,7 @@ impl Sections<'_> {
             if current != before {
                 work.flattener_preset = current;
             }
-            // The row can take input where the file keeps its transparency, and None names no preset that flattens.
-            if work.pdf13() && (custom_flattener || !is_none(work.flattener_preset.trim())) {
+            if flat {
                 note(ui, &words.note_flatten);
             }
         });
@@ -417,43 +400,58 @@ impl Sections<'_> {
         let plain = self.work.standard == Standard::None;
         let compatibility = self.work.compatibility;
         let plaintext_rule = enabled(self.work, "security.plaintextMetadata");
-        let gate = HostGate::new(&*self.host, self.work, self.offers);
-        let security = &mut self.work.security;
+        let (host, work) = (&mut *self.host, &mut *self.work);
         let switches = &mut *self.switches;
-        let mut open = false;
-        let mut restrict = false;
-        let (open_shown, permissions_shown) = (gate.shows("security.openPassword"), gate.shows_any(&PERMISSIONS));
-        if !plain && (open_shown || permissions_shown) {
+        // A password whose rows the app draws itself applies while it is set.
+        let mut open = plain && !work.security.open_password.is_empty();
+        let mut restrict = plain && !work.security.permissions_password.is_empty();
+        let (open_there, permissions_there) = (draws_any(host, &["security.openPassword"]), draws_any(host, &PERMISSIONS));
+        if !plain && (open_there || permissions_there) {
             note(ui, &words.note_standard_password);
         }
-        group(ui, "open", &words.open_password_heading, open_shown, |ui| {
-            let (path, password) = ("security.openPassword", &mut security.open_password);
-            open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, gate.row(path, plain));
-            password_row(ui, "open-password", &words.open_password, password, gate.row(path, open));
+        group_of(ui, open_there, "open", &words.open_password_heading, |ui| {
+            row(host, ui, "security.openPassword", plain, work, |ui, work, state| {
+                let password = &mut work.security.open_password;
+                open = password_switch(ui, "require", &words.require_open_password, &mut switches.open, password, state.clone());
+                password_row(ui, "open-password", &words.open_password, password, state.only_if(open));
+            });
         });
-        group(ui, "permissions", &words.permissions, permissions_shown, |ui| {
-            let (path, password) = ("security.permissionsPassword", &mut security.permissions_password);
-            restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, gate.row(path, plain));
-            password_row(ui, "permissions-password", &words.permissions_password, password, gate.row(path, restrict));
-            pick(ui, "printing", "printing", &words.printing_allowed, words, &mut security.printing, gate.select("security.printing", restrict));
-            pick(ui, "changes", "changes", &words.changes_allowed, words, &mut security.changes, gate.select("security.changes", restrict));
-            flag(ui, "copy", &words.allow_copy, &mut security.copy, gate.row("security.copy", restrict));
+        group_of(ui, permissions_there, "permissions", &words.permissions, |ui| {
+            row(host, ui, "security.permissionsPassword", plain, work, |ui, work, state| {
+                let password = &mut work.security.permissions_password;
+                restrict = password_switch(ui, "restrict", &words.restrict_permissions, &mut switches.permissions, password, state.clone());
+                password_row(ui, "permissions-password", &words.permissions_password, password, state.only_if(restrict));
+            });
+            row(host, ui, "security.printing", restrict, work, |ui, work, state| {
+                pick(ui, "printing", "printing", &words.printing_allowed, words, &mut work.security.printing, state);
+            });
+            row(host, ui, "security.changes", restrict, work, |ui, work, state| {
+                pick(ui, "changes", "changes", &words.changes_allowed, words, &mut work.security.changes, state);
+            });
+            row(host, ui, "security.copy", restrict, work, |ui, work, state| {
+                flag(ui, "copy", &words.allow_copy, &mut work.security.copy, state);
+            });
             // What can be copied can be read out.
-            let mut reader = security.screen_reader || security.copy;
-            flag(ui, "reader", &words.allow_reader, &mut reader, gate.row("security.screenReader", restrict && !security.copy));
-            if !security.copy {
-                security.screen_reader = reader;
-            }
-            let plaintext_ok = gate.row("security.plaintextMetadata", (open || restrict) && plaintext_rule);
-            flag(ui, "plaintext", &words.plaintext_metadata, &mut security.plaintext_metadata, plaintext_ok);
+            let copy = work.security.copy;
+            row(host, ui, "security.screenReader", restrict && !copy, work, |ui, work, state| {
+                let mut reader = work.security.screen_reader || copy;
+                flag(ui, "reader", &words.allow_reader, &mut reader, state);
+                if !copy {
+                    work.security.screen_reader = reader;
+                }
+            });
+            let plaintext_ok = (open || restrict) && plaintext_rule;
+            row(host, ui, "security.plaintextMetadata", plaintext_ok, work, |ui, work, state| {
+                flag(ui, "plaintext", &words.plaintext_metadata, &mut work.security.plaintext_metadata, state);
+            });
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
         });
         // craft-pdf decides when the encryption is weak; the Summary lists the same warning. It is decided after
         // the password fields above are edited, so it shows or clears in the same frame.
-        let weak = gate.warnings(self.work, &()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
+        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
         // Beside the passwords, not only in the Summary: it appears as a password is typed, away from the focus.
-        if let Some(weak) = weak {
+        if let Some(weak) = weak.filter(|_| self.host.shows_warning("weakKey")) {
             Notice::new(Tone::Warn, Label::from(weak)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
         }
     }
@@ -461,8 +459,7 @@ impl Sections<'_> {
     fn summary(&mut self, ui: &mut Ui) {
         let words = self.words;
         let work = &*self.work;
-        let gate = HostGate::new(&*self.host, work, self.offers);
-        let standard = gate.standard_label(words, work.standard);
+        let standard = words.choice("standard", work.standard.id(), work.standard.label());
         let compatibility = words.choice("compatibility", work.compatibility.id(), work.compatibility.label());
         let encryption = work.encryption().map_or_else(|| words.no_encryption.clone(), |e| Label::from(e.label()));
         // Above the lists: the host can change its warnings while the button is held down, and their height and the
@@ -470,12 +467,16 @@ impl Sections<'_> {
         if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
             self.pressed.save_summary = true;
         }
-        group(ui, "summary", &words.options, true, |ui| {
-            value_row(ui, "standard", &words.standard, &standard, gate.shows("standard"));
-            value_row(ui, "compatibility", &words.compatibility, &compatibility, gate.shows("compatibility"));
-            value_row(ui, "encryption", &words.encryption, &encryption, true);
+        group(ui, "summary", &words.options, |ui| {
+            if self.host.shows("standard") {
+                value_row(ui, "standard", &words.standard, &standard);
+            }
+            if self.host.shows("compatibility") {
+                value_row(ui, "compatibility", &words.compatibility, &compatibility);
+            }
+            value_row(ui, "encryption", &words.encryption, &encryption);
             for (at, (label, value)) in self.setting_lines.iter().enumerate() {
-                value_row(ui, ("host", at), label, &Label::from(value.clone()), true);
+                value_row(ui, ("host", at), label, &Label::from(value.clone()));
             }
         });
         Section::fixed(words.summary_changes.clone()).strength(HeaderStrength::Caption).id_salt("changes").show(ui, |ui, _| {
@@ -483,9 +484,7 @@ impl Sections<'_> {
                 for line in self.changed {
                     Text::new(Label::from(line.clone())).show(ui);
                 }
-                if self.changed.is_empty() && self.preset_name.as_str().is_empty() {
-                    note(ui, &words.summary_defaults);
-                } else if self.changed.is_empty() {
+                if self.changed.is_empty() {
                     note_text(ui, words.summary_matches.fill(&[("preset", self.preset_name.as_str())]));
                 }
             });
@@ -561,52 +560,96 @@ pub(super) fn enabled(settings: &PdfSettings, path: &str) -> bool {
     }
 }
 
-/// The host's say over the rows of one kind of image (`color`, `gray` or `mono`).
-struct ImageGate<'a> {
-    gate: &'a HostGate<'a>,
-    kind: &'static str,
-}
-
-impl ImageGate<'_> {
-    /// The state of the row for the setting `leaf` (`"ppi"`), which the dialog's own rules leave `enabled`.
-    fn row(&self, leaf: &str, enabled: bool) -> RowState {
-        self.gate.row(&self.path(leaf), enabled)
-    }
-
-    /// [`row`](Self::row) for a row that is a select.
-    fn select(&self, leaf: &str, enabled: bool) -> SelectRow<'_> {
-        self.gate.select(self.path(leaf), enabled)
-    }
-
-    /// Whether any of the settings `leaves` has a row.
-    fn shows_any(&self, leaves: &[&str]) -> bool {
-        leaves.iter().any(|leaf| self.gate.shows(&self.path(leaf)))
-    }
-
-    fn path(&self, leaf: &str) -> String {
-        format!("compression.{}.{leaf}", self.kind)
-    }
-}
-
 /// The settings of one kind of image: downsampling, resolution, compression and, for lossy codecs, quality.
-fn image_rows(ui: &mut Ui, words: &PdfExportWords, image: &mut ImageCompression, rows: &ImageGate<'_>) {
-    resample_rows(ui, words, &mut image.downsample, &mut image.ppi, &mut image.above_ppi, rows);
-    pick(ui, "codec", "imageCodec", &words.compression, words, &mut image.compression, rows.select("compression", true));
-    let quality = rows.select("quality", is_lossy(image.compression));
-    pick(ui, "quality", "jpegQuality", &words.quality, words, &mut image.quality, quality);
+fn image_rows(host: &mut dyn PdfExportHost, ui: &mut Ui, words: &PdfExportWords, work: &mut PdfSettings, kind: &str) {
+    resample_rows(host, ui, words, work, kind);
+    row(host, ui, &format!("compression.{kind}.compression"), true, work, |ui, work, state| {
+        pick(ui, "codec", "imageCodec", &words.compression, words, &mut image_of(work, kind).compression, state);
+    });
+    let lossy = is_lossy(image_of(work, kind).compression);
+    row(host, ui, &format!("compression.{kind}.quality"), lossy, work, |ui, work, state| {
+        pick(ui, "quality", "jpegQuality", &words.quality, words, &mut image_of(work, kind).quality, state);
+    });
+}
+
+/// The settings of the colour or the greyscale images.
+fn image_of<'a>(work: &'a mut PdfSettings, kind: &str) -> &'a mut ImageCompression {
+    if kind == "color" { &mut work.compression.color } else { &mut work.compression.gray }
+}
+
+/// The paths of the settings of one kind of image.
+fn image_paths(kind: &str) -> Vec<String> {
+    let leaves = ["downsample", "ppi", "abovePpi", "compression", "quality"];
+    leaves.iter().filter(|leaf| kind != "mono" || **leaf != "quality").map(|leaf| format!("compression.{kind}.{leaf}")).collect()
 }
 
 /// Downsampling, to and above rows of one kind of image.
-fn resample_rows(ui: &mut Ui, words: &PdfExportWords, downsample: &mut Downsample, ppi: &mut f64, above: &mut f64, rows: &ImageGate<'_>) {
-    pick(ui, "downsample", "downsample", &words.downsampling, words, downsample, rows.select("downsample", true));
-    let enabled = resamples(*downsample);
-    for (id, leaf, label, value) in [("ppi", "ppi", &words.to, ppi), ("above", "abovePpi", &words.above, above)] {
-        number_row(ui, id, label, value, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, state: rows.row(leaf, enabled) });
+fn resample_rows(host: &mut dyn PdfExportHost, ui: &mut Ui, words: &PdfExportWords, work: &mut PdfSettings, kind: &str) {
+    /// The downsampling, resolution and threshold of `kind`.
+    fn values<'a>(work: &'a mut PdfSettings, kind: &str) -> (&'a mut Downsample, &'a mut f64, &'a mut f64) {
+        if kind == "mono" {
+            let mono = &mut work.compression.mono;
+            return (&mut mono.downsample, &mut mono.ppi, &mut mono.above_ppi);
+        }
+        let image = image_of(work, kind);
+        (&mut image.downsample, &mut image.ppi, &mut image.above_ppi)
+    }
+    row(host, ui, &format!("compression.{kind}.downsample"), true, work, |ui, work, state| {
+        pick(ui, "downsample", "downsample", &words.downsampling, words, values(work, kind).0, state);
+    });
+    let enabled = resamples(*values(work, kind).0);
+    row(host, ui, &format!("compression.{kind}.ppi"), enabled, work, |ui, work, state| {
+        number_row(ui, "ppi", &words.to, values(work, kind).1, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, state });
+    });
+    row(host, ui, &format!("compression.{kind}.abovePpi"), enabled, work, |ui, work, state| {
+        number_row(ui, "above", &words.above, values(work, kind).2, NumberSetup { kind: UnitKind::PixelsPerInch, range: PPI, state });
+    });
+}
+
+/// The All printer's marks box. It stands for the marks whose own rows take input, or for all four while none does.
+fn all_marks_row(host: &dyn PdfExportHost, ui: &mut Ui, words: &PdfExportWords, work: &mut PdfSettings) {
+    let states = MARKS.map(|path| own_state(host, path, true, work));
+    let Some(first) = states.iter().flatten().next() else { return };
+    let takes = states.each_ref().map(|state| state.as_ref().is_some_and(|state| state.enabled));
+    let any = takes.contains(&true);
+    let covered = takes.map(|takes| takes || !any);
+    let marks = &mut work.marks;
+    let count =
+        [marks.trim, marks.registration, marks.color_bars, marks.page_info].iter().zip(covered).filter(|(on, covered)| **on && *covered).count();
+    let all = match count {
+        0 => Mixed::Same(false),
+        count if count == covered.iter().filter(|covered| **covered).count() => Mixed::Same(true),
+        _ => Mixed::Mixed,
+    };
+    let state = if any { RowState::from(true) } else { first.clone() };
+    let all_marks = stated(Checkbox::new(Bind::given(all)).label(words.all_marks.clone()).id_salt("all"), &state).show(ui);
+    if let Some(on) = all_marks.value().cloned() {
+        let values = [&mut marks.trim, &mut marks.registration, &mut marks.color_bars, &mut marks.page_info];
+        for (value, _) in values.into_iter().zip(covered).filter(|(_, covered)| *covered) {
+            *value = on;
+        }
     }
 }
 
-/// `control` as its row's `state` has it: greyed while it takes no input, with the host's reason as its description
-/// and its tooltip.
+/// The list of trim mark weights, with the current one when it is another.
+fn weight_row(ui: &mut Ui, words: &PdfExportWords, units: &Units, value: &mut f64, state: RowState) {
+    let mut weights: Vec<f64> = WEIGHTS.to_vec();
+    if !weights.iter().any(|weight| (weight - *value).abs() < f64::EPSILON) {
+        weights.push(*value);
+    }
+    let entries: Vec<Entry<usize>> =
+        weights.iter().enumerate().map(|(at, weight)| Entry::new(at, Label::from(units.show(UnitKind::Points, *weight)))).collect();
+    let current = weights.iter().position(|weight| (weight - *value).abs() < f64::EPSILON).unwrap_or_default();
+    field(ui, "weight", &words.mark_weight, state, |ui| {
+        let chosen = Select::new(words.mark_weight.clone(), Bind::given(current), &entries).show(ui);
+        if let Some(at) = chosen.value().cloned().and_then(|at| weights.get(at).copied()) {
+            *value = at;
+        }
+    });
+}
+
+/// `control` in the state of its row: greyed while it takes no input, with the app's reason as its description and its
+/// tooltip.
 fn stated<C: Props>(control: C, state: &RowState) -> C {
     let control = control.enabled(state.enabled);
     match &state.reason {
@@ -615,23 +658,23 @@ fn stated<C: Props>(control: C, state: &RowState) -> C {
     }
 }
 
-/// A titled group of rows: a section under a quiet heading whose body is a field group in the page's label column.
-/// Nothing while it is not `shown`, because the host leaves out all its rows.
-fn group(ui: &mut Ui, id: &'static str, title: &Label, shown: bool, mut rows: impl FnMut(&mut Ui)) {
-    if !shown {
-        return;
+/// [`group`] while any of its rows is `there`.
+fn group_of(ui: &mut Ui, there: bool, id: &'static str, title: &Label, rows: impl FnMut(&mut Ui)) {
+    if there {
+        group(ui, id, title, rows);
     }
+}
+
+/// A titled group of rows: a section under a quiet heading whose body is a field group in the page's label column.
+fn group(ui: &mut Ui, id: &'static str, title: &Label, mut rows: impl FnMut(&mut Ui)) {
     Section::fixed(title.clone()).strength(HeaderStrength::Caption).id_salt(id).show(ui, |ui, _| {
         FieldGroup::new(title.clone()).joined(true).show(ui, |ui, _| rows(ui));
     });
 }
 
-/// `body` in a field named `label`, greyed while its row takes no input. Nothing for a row that is not there.
+/// `body` in a field named `label`, in the state of its row.
 pub(super) fn field(ui: &mut Ui, id: impl AsIdSalt, label: &Label, state: impl Into<RowState>, mut body: impl FnMut(&mut Ui)) {
-    let state = state.into();
-    if state.shown {
-        stated(Field::new(label.clone()).id_salt(id), &state).show(ui, |ui, _| body(ui));
-    }
+    stated(Field::new(label.clone()).id_salt(id), &state.into()).show(ui, |ui, _| body(ui));
 }
 
 /// A muted note under the rows.
@@ -643,24 +686,21 @@ fn note_text(ui: &mut Ui, text: String) {
     Text::new(Label::from(text)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
 }
 
-/// A check box row, greyed while it takes no input. Nothing for a row that is not there.
+/// A check box row.
 fn flag(ui: &mut Ui, id: &'static str, label: &Label, value: &mut bool, state: RowState) {
-    if !state.shown {
-        return;
-    }
     let shown = stated(Checkbox::new(Bind::given(*value)).label(label.clone()).id_salt(id), &state).show(ui);
     if let Some(on) = shown.value().cloned() {
         *value = on;
     }
 }
 
-/// Every choice of `T` with its id and its words.
-fn entries<T: Choice + Copy>(kind: &str, words: &PdfExportWords) -> Vec<(&'static str, T, Label)> {
+/// Every choice of `T` with its words.
+fn entries<T: Choice + Copy>(kind: &str, words: &PdfExportWords) -> Vec<(T, Label)> {
     T::ALL
         .iter()
         .zip(T::IDS)
         .zip(T::LABELS)
-        .map(|((choice, choice_id), choice_label)| (*choice_id, *choice, words.choice(kind, choice_id, choice_label)))
+        .map(|((choice, choice_id), choice_label)| (*choice, words.choice(kind, choice_id, choice_label)))
         .collect()
 }
 
@@ -672,10 +712,10 @@ fn pick<T: Choice + Copy + PartialEq + Send + Sync>(
     label: &Label,
     words: &PdfExportWords,
     value: &mut T,
-    row: SelectRow<'_>,
+    state: RowState,
 ) {
-    let entries: Vec<Entry<T>> = row.entries(entries::<T>(kind, words), value);
-    field(ui, id, label, row.state, |ui| {
+    let entries: Vec<Entry<T>> = entries::<T>(kind, words).into_iter().map(|(choice, text)| Entry::new(choice, text)).collect();
+    field(ui, id, label, state, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(*value), &entries).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *value = next;
@@ -683,12 +723,21 @@ fn pick<T: Choice + Copy + PartialEq + Send + Sync>(
     });
 }
 
-/// Profile inclusion: a list whose first entry, `words.profile_default`, stands for `None`.
-fn profiles_row(ui: &mut Ui, words: &PdfExportWords, value: &mut Option<ProfileInclusion>, row: SelectRow<'_>) {
-    let choices = entries::<ProfileInclusion>("profileInclusion", words).into_iter().map(|(id, choice, text)| (id, Some(choice), text));
-    let options = row.entries(std::iter::once((UNSET_CHOICE, None, words.profile_default.clone())).chain(choices), value);
-    field(ui, "profiles", &words.profile_inclusion, row.state, |ui| {
-        let chosen = Select::new(words.profile_inclusion.clone(), Bind::given(*value), &options).show(ui);
+/// A list of the choices of `T` with a first entry, `words.profile_default`, that stands for `None`.
+// PLAN: the contract's `unset: &Label` argument is dropped (it only ever is `words.profile_default`); it kept the fn over clippy's argument limit.
+fn pick_or_unset<T: Choice + Copy + PartialEq + Send + Sync>(
+    ui: &mut Ui,
+    id: &'static str,
+    kind: &str,
+    label: &Label,
+    words: &PdfExportWords,
+    value: &mut Option<T>,
+    state: RowState,
+) {
+    let mut options = vec![Entry::new(None, words.profile_default.clone())];
+    options.extend(entries::<T>(kind, words).into_iter().map(|(choice, text)| Entry::new(Some(choice), text)));
+    field(ui, id, label, state, |ui| {
+        let chosen = Select::new(label.clone(), Bind::given(*value), &options).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *value = next;
         }
@@ -696,13 +745,12 @@ fn profiles_row(ui: &mut Ui, words: &PdfExportWords, value: &mut Option<ProfileI
 }
 
 /// A list of names (`value`, `label`); a current value that is not among them is added.
-fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, names: Vec<(String, Label)>, row: SelectRow<'_>) {
-    let unlisted = !names.iter().any(|(value, _)| value == current);
-    let mut entries = row.entries(names.into_iter().map(|(value, text)| (value.clone(), value, text)), current);
-    if unlisted {
-        entries.push(Entry::new(current.clone(), Label::from(current.clone())));
+fn name_row(ui: &mut Ui, id: &'static str, label: &Label, current: &mut String, mut names: Vec<(String, Label)>, state: RowState) {
+    if !names.iter().any(|(value, _)| value == current) {
+        names.push((current.clone(), Label::from(current.clone())));
     }
-    field(ui, id, label, row.state, |ui| {
+    let entries: Vec<Entry<String>> = names.into_iter().map(|(value, text)| Entry::new(value, text)).collect();
+    field(ui, id, label, state, |ui| {
         let chosen = Select::new(label.clone(), Bind::given(current.clone()), &entries).show(ui);
         if let Some(next) = chosen.value().cloned() {
             *current = next;
@@ -742,9 +790,9 @@ fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bo
     on && enabled
 }
 
-/// A label and a value that is shown, not edited. Nothing while it is not `shown`.
-fn value_row(ui: &mut Ui, id: impl AsIdSalt, label: &Label, value: &Label, shown: bool) {
-    field(ui, id, label, RowState { shown, enabled: true, reason: None }, |ui| {
+/// A label and a value that is shown, not edited.
+fn value_row(ui: &mut Ui, id: impl AsIdSalt, label: &Label, value: &Label) {
+    field(ui, id, label, true, |ui| {
         Text::new(value.clone()).show(ui);
     });
 }
