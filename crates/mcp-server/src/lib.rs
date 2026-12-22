@@ -4,8 +4,9 @@
 //!
 //! An app implements [`Tools`]: what its tools are, how each one runs, its instructions, and the
 //! resources, resource templates and prompts it serves, if any. [`Server`] speaks the protocol
-//! around them and tells a client at `initialize` only what the app serves. Nothing here knows any
-//! app's design, engine or renderer.
+//! around them, answers both the legacy `initialize` lifecycle and the `2026-07-28`
+//! `server/discover` + per-request `_meta` envelope, and tells a client only what the app serves.
+//! Nothing here knows any app's design, engine or renderer.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -15,7 +16,10 @@ mod server;
 
 pub use content::{Contents, base64, image_result, text_result};
 pub use schema::{Effect, check_arguments, object, string, tool};
-pub use server::{Incoming, Info, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, read_message, response};
+pub use server::{
+    Incoming, Info, MODERN_PROTOCOL_VERSION, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, discover_result,
+    is_modern_request, modern_result, read_message, response,
+};
 
 #[cfg(test)]
 mod tests;
