@@ -10,8 +10,8 @@ use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
-    Axis, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
-    resize_cursor,
+    Axis, Cursor, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
+    Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::canvas::{CanvasSpace, Snap, canvas_snap, canvas_space};
@@ -145,6 +145,12 @@ pub struct ArtboardOverlay<'a> {
     /// theme's smart guide colour.
     #[prop]
     smart_guide_color: Option<DataColor>,
+    /// Only the boards' name labels take a press and show this cursor: for an app's move tool,
+    /// which makes the Artboard tool current when a label reports `Select`. Show the overlay under the same id with the
+    /// Artboard tool's own setup from the next pass on, and the press goes on there as a drag of the board. The boards'
+    /// bodies, content and handles are not declared, so every other press stays the canvas tool's.
+    #[prop]
+    labels_only: Option<Cursor>,
     events: Vec<ArtboardEvent>,
     dragging: bool,
     snapped: Vec<SnapLine>,
@@ -160,6 +166,7 @@ impl<'a> ArtboardOverlay<'a> {
             selected,
             rules: ArtboardRules::PHOTOSHOP,
             smart_guide_color: None,
+            labels_only: None,
             events: Vec::new(),
             dragging: false,
             snapped: Vec::new(),
@@ -173,7 +180,7 @@ impl<'a> ArtboardOverlay<'a> {
     }
 
     fn handles_shown(&self) -> Option<usize> {
-        self.boards().active().filter(|&i| !self.items[i].locked)
+        self.boards().active().filter(|&i| self.labels_only.is_none() && !self.items[i].locked)
     }
 
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
@@ -461,10 +468,21 @@ impl Component for ArtboardOverlay<'_> {
         Vec2::ZERO
     }
 
-    /// The boards, then the active board's handles, in one roving group.
+    /// The boards, then the active board's handles, in one roving group; the name labels alone under `labels_only`.
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = space.view;
+        if let Some(cursor) = &self.labels_only {
+            for (index, item) in self.items.iter().enumerate() {
+                let Some(rect) = label_rect(cx, &view, item) else { continue };
+                cx.part(LABEL.at(index as u64), rect)
+                    .sense(Sense::DRAG | Sense::CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(cursor.clone())
+                    .pointer_only("the Artboard tool's own stops select and move the board");
+            }
+            return;
+        }
         // Under `move_by_label` the board itself takes no press: one off its content is the canvas tool's.
         let board_sense = if self.rules.move_by_label { Sense::HOVER } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
         for (index, item) in self.items.iter().enumerate() {
@@ -566,6 +584,9 @@ impl Component for ArtboardOverlay<'_> {
 
     /// One node per board and per handle of the active board.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.labels_only.is_some() {
+            return;
+        }
         let words = cx.words::<ArtboardToolWords>();
         let format = cx.format();
         let count = |value: f64| format.number_ungrouped(value, 0);
