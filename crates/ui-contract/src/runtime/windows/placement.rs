@@ -2,7 +2,7 @@
 //! for a root window opened at a saved placement once the window shows.
 
 use super::host::{monitors, scale_of};
-use super::{Geometry, Record, WindowAction, act, shared};
+use super::{Geometry, Record, WindowAction, act, os_of, shared};
 use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::Monitor;
@@ -10,8 +10,7 @@ use craft_behavior::placement::{Placement, monitor_of};
 use craft_host::target::{Backend, Os, ShellInfo};
 use egui::{Context, Rect, Vec2, ViewportId, ViewportInfo};
 
-/// The least a restored window can come out off its saved size, in points, that is not the rounding of its size to
-/// whole pixels.
+/// The least a window's size can change, in points, that is not the rounding of its size to whole pixels.
 const SHORT_LEAST: f32 = 1.0;
 
 /// How long the window manager has to maximize a root window the runtime maximizes again on X11 before the request
@@ -23,9 +22,9 @@ const MAXIMIZE_WAIT: f64 = 2.0;
 /// placement the window opened at.
 pub(super) enum Restore {
     /// X11: eframe shows the root window after its first frame, and the window manager ignores a maximize asked of a
-    /// hidden window, so the window is maximized again once it shows ([`maximize`]). `size` is the saved normal size,
-    /// in points at zoom 1; `asked` the pass time the maximize was asked at.
-    Maximize { size: [f32; 2], asked: Option<f64> },
+    /// hidden window, so the window is maximized again once it shows ([`maximize`]). `asked` is the pass time the
+    /// maximize was asked of the shown window at, and the window's size then, in points at zoom 1.
+    Maximize { asked: Option<(f64, Option<Vec2>)> },
 }
 
 impl Restore {
@@ -36,7 +35,7 @@ impl Restore {
         if placed.fullscreen || shell.os == Os::Mac {
             return None;
         }
-        (shell.backend == Backend::X11 && placed.maximized).then_some(Restore::Maximize { size: placed.normal.size, asked: None })
+        (shell.backend == Backend::X11 && placed.maximized).then_some(Restore::Maximize { asked: None })
     }
 }
 
@@ -251,7 +250,7 @@ pub(super) fn follow_restore(ctx: &Context) -> bool {
     }
     let Some(mut restore) = shared(ctx, |shared| shared.restore.take()) else { return false };
     let done = match &mut restore {
-        Restore::Maximize { size, asked } => maximize(ctx, *size, asked),
+        Restore::Maximize { asked } => maximize(ctx, asked),
     };
     if !done {
         shared(ctx, |shared| shared.restore = Some(restore));
@@ -259,26 +258,36 @@ pub(super) fn follow_restore(ctx: &Context) -> bool {
     !done
 }
 
-/// The X11 restore: maximizes the root window again in the first frame after eframe's hidden first one, once. Done
-/// when the window reports maximized, or when the window manager refused it: no answer within [`MAXIMIZE_WAIT`]
-/// seconds, or a window whose size the user changed from the saved one first, whose placement is recorded from then
-/// on. Until the window manager has maximized it, X11 can report the window where its contents were before the window
-/// manager's frame went round them, which would record its normal place a title bar lower. Returns whether it is done.
-fn maximize(ctx: &Context, size: [f32; 2], asked: &mut Option<f64>) -> bool {
+/// The X11 restore: maximizes the root window again in the second frame, after eframe's hidden first one, and once more
+/// in the first frame in which it shows, unless it shows maximized. The second frame can come before the window manager
+/// has shown the window, which can then take the request, so that the window comes up maximized, or ignore it. Done when
+/// the window reports maximized, or when the window manager refused it: no answer within [`MAXIMIZE_WAIT`] seconds, or a
+/// window whose size the user changed first, whose placement is recorded from then on. The user changes it from the size
+/// it showed at, not from the saved one: a window too large for the screen is cut to it as it opens and shows. Until the
+/// window manager has maximized it, X11 can report the window where its contents were before the window manager's frame
+/// went round them, which would record its normal place a title bar lower. Returns whether it is done.
+fn maximize(ctx: &Context, asked: &mut Option<(f64, Option<Vec2>)>) -> bool {
     let facts = viewports::current(ctx);
     if facts.maximized {
         return true;
     }
     let now = pass::now(ctx);
-    let Some(at) = *asked else {
-        if pass::root_frame_nr(ctx) > 0 {
-            *asked = Some(now);
+    let size = settled_zoom(ctx).zip(facts.inner).map(|(zoom, inner)| inner.size() * zoom);
+    let Some((at, shown_at)) = *asked else {
+        let shown = match ctx.input(|input| input.viewport().occluded) {
+            Some(covered) => !covered,
+            // X11 tells as soon as the window shows. Windows never does: there it shows after the first frame.
+            None => os_of(ctx) == Os::Windows && pass::root_frame_nr(ctx) > 0,
+        };
+        if shown {
+            *asked = Some((now, size));
+        }
+        if shown || pass::root_frame_nr(ctx) == 1 {
             act(ctx, ViewportId::ROOT, WindowAction::SetMaximized(true));
         }
         return false;
     };
-    let resized =
-        settled_zoom(ctx).zip(facts.inner).is_some_and(|(zoom, inner)| (inner.size() * zoom - Vec2::from(size)).abs().max_elem() > SHORT_LEAST);
+    let resized = size.zip(shown_at).is_some_and(|(size, shown_at)| (size - shown_at).abs().max_elem() > SHORT_LEAST);
     resized || now - at > MAXIMIZE_WAIT
 }
 
@@ -287,10 +296,10 @@ fn maximize(ctx: &Context, size: [f32; 2], asked: &mut Option<f64>) -> bool {
 /// same frame included.
 pub(super) fn wake_restore(ctx: &Context) {
     let asked = shared(ctx, |shared| match shared.restore {
-        Some(Restore::Maximize { asked, .. }) => asked,
+        Some(Restore::Maximize { asked }) => asked,
         _ => None,
     });
-    if let Some(at) = asked {
+    if let Some((at, _)) = asked {
         repaint::request_after(ctx, ViewportId::ROOT, at + MAXIMIZE_WAIT - pass::now(ctx));
     }
 }
