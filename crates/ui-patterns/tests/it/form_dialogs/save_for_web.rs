@@ -2,11 +2,11 @@
 
 use craft_behavior::PixelSize;
 use craft_theme::Srgba;
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    SaveForWebOptions, TableMarks, TableOrder, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -1418,4 +1418,244 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
+
+/// The Color Table menu's entries, top to bottom, for a host that offers the table files.
+const TABLE_MENU: [&str; 18] = [
+    "New Color",
+    "Delete Color",
+    "Select All Colors",
+    "Select All Web-Safe Colors",
+    "Select All Non-Web-Safe Colors",
+    "Deselect All Colors",
+    "Lock or Unlock Selected Colors",
+    "Unlock All Colors",
+    "Map or Unmap Selected Colors as Transparent",
+    "Unmap All Transparent Colors",
+    "Shift or Unshift Selected Colors to Web Palette",
+    "Unshift All Colors",
+    "Order: Unsorted",
+    "Order: Hue",
+    "Order: Luminance",
+    "Order: Popularity",
+    "Load Color Table…",
+    "Save Color Table…",
+];
+
+/// The entries that act on the selection or on marked colours: disabled with no colour selected and nothing marked.
+const NEEDS_SELECTION: [&str; 8] = [
+    "Delete Color",
+    "Deselect All Colors",
+    "Lock or Unlock Selected Colors",
+    "Unlock All Colors",
+    "Map or Unmap Selected Colors as Transparent",
+    "Unmap All Transparent Colors",
+    "Shift or Unshift Selected Colors to Web Palette",
+    "Unshift All Colors",
+];
+
+/// A palette of two web-safe colours (0 and 2) and two that are not (1 and 3).
+const MIXED_PALETTE: [[u8; 3]; 4] = [[255, 0, 0], [10, 20, 30], [0, 0, 255], [200, 100, 50]];
+
+/// Opens the Color Table menu.
+fn open_table_menu(fixture: &mut Fixture) {
+    let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+    fixture.click(&menu).settle();
+}
+
+/// Opens the Color Table menu and runs its entry `label`.
+fn run_table_entry(fixture: &mut Fixture, label: &str) {
+    open_table_menu(fixture);
+    let entry = table_entry(fixture, label);
+    fixture.click(&entry).settle();
+}
+
+/// The entry `label` of the open Color Table menu. New Color and Delete Color also name a button under the table, so
+/// the entry is looked up among the menu's items.
+fn table_entry(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .find(|entry| fixture.tree().name_of(entry.node) == Some(label))
+        .unwrap_or_else(|| panic!("the menu lists {label}"))
+}
+
+/// Whether the button named `label` is disabled.
+fn disabled(fixture: &Fixture, label: &str) -> bool {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+    fixture.tree().is_disabled_key(target.node)
+}
+
+/// Whether the entry `label` of the open Color Table menu is disabled.
+fn entry_disabled(fixture: &Fixture, label: &str) -> bool {
+    fixture.tree().is_disabled_key(table_entry(fixture, label).node)
+}
+
+/// The colours of the Color Table's selection, as the automation lists them.
+fn table_selection(host: &Rc<RefCell<DialogHost>>) -> serde_json::Value {
+    let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(|web| web.json_fields()).expect("the fields");
+    fields["colorSelection"].clone()
+}
+
+/// The table menu lists its entries in the reference's order, checks the host's current order, and with no colour
+/// selected disables the entries that act on the selection.
+#[trial]
+fn the_table_menu_lists_its_entries_in_order_and_checks_the_current_order() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    open_table_menu(&mut fixture);
+    let tops: Vec<f32> = TABLE_MENU.iter().map(|label| table_entry(&fixture, label).rect.top()).collect();
+    for (at, pair) in tops.windows(2).enumerate() {
+        assert!(pair[0] < pair[1], "{} comes before {}: {tops:?}", TABLE_MENU[at], TABLE_MENU[at + 1]);
+    }
+    for label in TABLE_MENU {
+        assert_eq!(entry_disabled(&fixture, label), NEEDS_SELECTION.contains(&label), "{label} with no colour selected");
+    }
+    let checked =
+        |fixture: &Fixture, label: &str| fixture.tree().toggled_of(table_entry(fixture, label).node) == Some(craft_behavior::Mixed::Same(true));
+    for label in ["Order: Unsorted", "Order: Hue", "Order: Luminance", "Order: Popularity"] {
+        assert!(!checked(&fixture, label), "{label} is not marked while the host reports no order");
+    }
+
+    let mut marks = TableMarks::default();
+    marks.order = Some(TableOrder::Hue);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    fixture.settle();
+    if fixture.by_label("Order: Hue").is_none() {
+        open_table_menu(&mut fixture);
+    }
+    assert!(checked(&fixture, "Order: Hue"), "the host's order is checked");
+    assert!(!checked(&fixture, "Order: Unsorted"), "one order is checked");
+    assert_eq!(fixture.tree().role_of(table_entry(&fixture, "Order: Hue").node), Some(Role::MENU_ITEM_RADIO), "the orders are one choice");
+}
+
+/// A host that reports no shifted colours and no web-shift state still gets Unshift All Colors for a selection; one
+/// that reports that nothing is web-shifted does not.
+#[trial]
+fn unshift_all_stays_available_to_a_host_that_reports_no_shift_state() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    let _ = table_events(&host);
+    open_table_menu(&mut fixture);
+    assert!(!entry_disabled(&fixture, "Unshift All Colors"), "the host said nothing about shifted colours");
+    let entry = table_entry(&fixture, "Unshift All Colors");
+    fixture.click(&entry).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::UnshiftAll, Vec::new())]);
+
+    report_web_shifted(&host, &mut fixture, Vec::new());
+    if fixture.by_label("Unshift All Colors").is_none() {
+        open_table_menu(&mut fixture);
+    }
+    assert!(entry_disabled(&fixture, "Unshift All Colors"), "the host reports that no colour is web-shifted");
+}
+
+/// Without the host's web-shift state, the menu's Shift or Unshift entry unshifts a selection of shifted colours and
+/// shifts any other.
+#[trial]
+fn the_shift_entry_goes_by_the_shifted_pairs_without_web_shift_state() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let red = [255, 0, 0];
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    let _ = table_events(&host);
+    run_table_entry(&mut fixture, "Shift or Unshift Selected Colors to Web Palette");
+    assert_eq!(table_events(&host), [(ColorTableEdit::WebShift, vec![red])]);
+
+    let mut marks = TableMarks::default();
+    marks.shifted = vec![([250, 4, 4], red)];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    fixture.settle();
+    run_table_entry(&mut fixture, "Shift or Unshift Selected Colors to Web Palette");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![red])], "a shifted selection unshifts");
+}
+
+/// Selecting a colour enables Delete Color, Deselect All, Lock, Map and Shift in the table menu.
+#[trial]
+fn a_selected_color_enables_the_selection_entries_of_the_table_menu() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    open_table_menu(&mut fixture);
+    for label in [
+        "Delete Color",
+        "Deselect All Colors",
+        "Lock or Unlock Selected Colors",
+        "Map or Unmap Selected Colors as Transparent",
+        "Shift or Unshift Selected Colors to Web Palette",
+    ] {
+        assert!(!entry_disabled(&fixture, label), "{label} with a colour selected");
+    }
+}
+
+/// The buttons under the table are Map to Transparent, Web Shift, Lock, New Color and Delete, left to right; New Color
+/// needs no selection and files its event.
+#[trial]
+fn the_table_buttons_follow_the_reference_order() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let buttons = ["Map Colors to Transparent", "Shift to Web Palette", "Lock Colors", "New Color", "Delete Color"];
+    let lefts: Vec<f32> = buttons.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect.left()).collect();
+    for (at, pair) in lefts.windows(2).enumerate() {
+        assert!(pair[0] < pair[1], "{} is left of {}: {lefts:?}", buttons[at], buttons[at + 1]);
+    }
+    assert!(!disabled(&fixture, "New Color"), "New Color needs no selection");
+    let _ = table_events(&host);
+    let new = fixture.by_label("New Color").expect("the New Color button");
+    fixture.click(&new).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::New, Vec::new())]);
+}
+
+/// The selection entries change the table's selection and file no edit.
+#[trial]
+fn the_select_entries_change_only_the_selection() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette_with(&host, &mut fixture, &MIXED_PALETTE);
+    let _ = table_events(&host);
+    let cases = [
+        ("Select All Web-Safe Colors", serde_json::json!(["#ff0000", "#0000ff"])),
+        ("Select All Non-Web-Safe Colors", serde_json::json!(["#0a141e", "#c86432"])),
+        ("Select All Colors", serde_json::json!(["#ff0000", "#0a141e", "#0000ff", "#c86432"])),
+        ("Deselect All Colors", serde_json::json!([])),
+    ];
+    for (label, expected) in cases {
+        run_table_entry(&mut fixture, label);
+        assert_eq!(table_selection(&host), expected, "{label}");
+        assert!(table_events(&host).is_empty(), "{label} files no table edit");
+    }
+}
+
+/// Lock and Map to Transparent take the mark off a selection that carries it, from the buttons and the menu; the All
+/// entries apply to the whole table once the host marks a colour.
+#[trial]
+fn lock_and_map_toggle_on_a_selection_that_carries_the_mark() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let red = [255, 0, 0];
+    let mut marks = TableMarks::default();
+    marks.locked = vec![red];
+    marks.transparent = vec![red];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    let _ = table_events(&host);
+
+    assert!(fixture.by_label("Lock Colors").is_none(), "a locked selection offers Unlock");
+    let unlock = fixture.by_label("Unlock Colors").expect("the Unlock button");
+    fixture.click(&unlock).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unlock, vec![red])]);
+    let unmap = fixture.by_label("Unmap Colors from Transparent").expect("the Unmap button");
+    fixture.click(&unmap).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unmap, vec![red])]);
+
+    run_table_entry(&mut fixture, "Lock or Unlock Selected Colors");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unlock, vec![red])]);
+    run_table_entry(&mut fixture, "Unlock All Colors");
+    assert_eq!(table_events(&host), [(ColorTableEdit::UnlockAll, Vec::new())]);
+    run_table_entry(&mut fixture, "Unmap All Transparent Colors");
+    assert_eq!(table_events(&host), [(ColorTableEdit::UnmapAll, Vec::new())]);
+
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000", "#0000ff"]));
+    run_table_entry(&mut fixture, "Map or Unmap Selected Colors as Transparent");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Transparent, vec![red, [0, 0, 255]])], "a partly marked selection maps");
 }

@@ -185,8 +185,18 @@ pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.
 pub enum ColorTableEdit {
     /// Locks the colours.
     Lock,
+    /// Unlocks the colours.
+    Unlock,
+    /// Unlocks every colour.
+    UnlockAll,
     /// Makes the colours transparent.
     Transparent,
+    /// Makes the transparent colours opaque again.
+    Unmap,
+    /// Makes every transparent colour opaque again.
+    UnmapAll,
+    /// Adds a colour to the table; the host picks it. `colors` are the selected colours.
+    New,
     /// Shifts the colours to their web-safe colours.
     WebShift,
     /// Shifts the colours to the colour `to`, the colour the palette answered with.
@@ -246,6 +256,9 @@ pub struct TableMarks {
     /// Web-shifted colours, identified by the same RGB entries the host supplies in the palette.
     /// `None` keeps separate Shift and Unshift controls for a host that does not report this state.
     pub web_shifted: Option<Vec<[u8; 3]>>,
+    /// The order the table is sorted in, which the table menu marks. `None` marks no order, for a host that does not
+    /// report it.
+    pub order: Option<TableOrder>,
 }
 
 /// What the dialog is for: a raster document or a vector one.
