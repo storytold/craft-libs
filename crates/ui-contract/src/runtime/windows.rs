@@ -44,7 +44,7 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
+pub(crate) use host::{Spot, clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
@@ -126,8 +126,8 @@ pub(crate) struct Shared {
     /// The window the OS moves for a drag it was handed where the platform tracks such moves
     /// ([`Caps::OS_MOVES_TRACKED`]), until the move ends.
     tracked_move: Option<ViewportId>,
-    /// The pointer of the viewport a drag started in, in desktop points, for platforms that tell no system pointer.
-    source_pointer: Option<Pos2>,
+    /// The pointer of the viewport a drag started in, on the desktop, for platforms that tell no system pointer.
+    source_pointer: Option<host::Spot>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.

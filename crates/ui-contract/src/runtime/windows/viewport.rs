@@ -1,6 +1,6 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
-use super::host::{monitors, scale_of};
+use super::host::{Spot, monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
@@ -361,23 +361,23 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
             .any(|(window, _)| window != viewport && shown_palette_level(ctx, window) == Some(egui::WindowLevel::AlwaysOnTop))
 }
 
-/// Whether a window of the app stands over `viewport`'s at the desktop point `desktop`: a window at the top level
-/// ([`at_top_level`]: a palette of the active app, say) holds the point and `viewport`'s is not at that level, so the
-/// point shows that window and not `viewport`'s. Two windows at the top level have no order the app knows, so neither
-/// covers the other. The window holds the point anywhere on it, title bar and frame included. The windows are compared
-/// in the space they share, since each reports its place at its own monitor's scale.
+/// Whether a window of the app stands over `viewport`'s at `spot`: a window at the top level ([`at_top_level`]: a
+/// palette of the active app, say) holds it and `viewport`'s is not at that level, so the desktop shows that window
+/// there and not `viewport`'s. Two windows at the top level have no order the app knows, so neither covers the other. The
+/// window holds the spot anywhere on it, title bar and frame included. The spot and the windows are compared in the space
+/// the windows share, since each reports its place at its own monitor's scale.
 ///
 /// A window opened from another (a popup or menu), `moved`, the window a drag moves, which the drop looks through, and a
 /// window that takes no pointer on the desktop ([`takes_desktop_pointer`]) are not counted. A window that shows a layer
-/// of `viewport`'s above the palettes and holds the point and takes the pointer on the desktop shows `viewport`'s window
+/// of `viewport`'s above the palettes and holds the spot and takes the pointer on the desktop shows `viewport`'s window
 /// there. The window of a popup or such a layer that closed stays listed until the next frame: until then the popup's
 /// counts like any other, and the layer's still shows `viewport`'s.
-pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, desktop: Pos2, moved: Option<ViewportId>) -> bool {
+pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, spot: Spot, moved: Option<ViewportId>) -> bool {
     if at_top_level(ctx, viewport) {
         return false;
     }
     let host = super::WindowHost::of(ctx);
-    let Some(place) = host.to_shared(viewport, desktop) else { return false };
+    let Some(place) = host.place_for(viewport, spot) else { return false };
     let reported = viewports::reported(ctx);
     let lifted_over = reported.iter().any(|(window, listed)| {
         takes_desktop_pointer(ctx, *window, listed)

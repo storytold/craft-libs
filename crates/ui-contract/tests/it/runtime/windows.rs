@@ -5264,7 +5264,6 @@ fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimi
 fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
     let levels = [WindowLevel::Normal, WindowLevel::Palette, WindowLevel::AlwaysOnTop];
     let top = |level| level != WindowLevel::Normal;
-    let at = Rect::from_min_size(Pos2::splat(100.0), Vec2::splat(200.0));
     // The main window's level is set twice, so it follows the last one sent; raising it keeps its level.
     for before in levels {
         for main in levels {
@@ -5272,7 +5271,7 @@ fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
                 for raise in [false, true] {
                     let mut actions = vec![WindowAction::SetLevel(before), WindowAction::SetLevel(main)];
                     actions.extend(raise.then_some(WindowAction::Raise));
-                    let (over_main, over_tool) = foreign_pointers(Os::Linux, actions, tool, at, 1.0);
+                    let ForeignDrag { over_main, over_tool, .. } = ForeignDrag::run(&Desks::default(), actions, tool);
                     let case = format!("main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
                     assert_eq!(over_main, top(main) || !top(tool), "the main window gets the pointer: {case}");
                     assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
@@ -5282,82 +5281,158 @@ fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
     }
 }
 
-/// Windows on monitors of different scales are compared where they lie on the desktop: outside macOS each reports its
-/// place in points of its own scale, so a palette's points may hold the drag's point where its window does not, and
-/// the other way round. On macOS all windows report the same points.
+/// A palette covers the main window exactly where it lies on the desktop, whatever the scales of the monitors the
+/// palette, the main window and the window the drag started in are on, and whether the system tells the pointer or the
+/// drag's own window does: under the pointer it keeps the drag and the drop from the main window, and elsewhere the main
+/// window gets both. The palette lies near the desktop's origin or far from it, so that a point or a rect read at the
+/// scale of another window falls on it or beside it.
 #[trial]
-fn a_palette_at_another_scale_covers_the_main_window_where_it_lies() {
-    // The drag is over the main window, at scale 1, at (200, 200).
-    let halved = Rect::from_min_size(Pos2::splat(50.0), Vec2::splat(100.0));
-    let beside = Rect::from_min_size(Pos2::splat(120.0), Vec2::splat(200.0));
-    for (os, at, scale, covers) in [
-        (Os::Windows, halved, 2.0, true),
-        (Os::Windows, beside, 2.0, false),
-        (Os::Windows, halved, 1.0, false),
-        (Os::Windows, beside, 1.0, true),
-        (Os::Mac, halved, 2.0, false),
-        (Os::Mac, beside, 2.0, true),
-    ] {
-        let (over_main, _) = foreign_pointers(os, Vec::new(), WindowLevel::Palette, at, scale);
-        assert_eq!(over_main, !covers, "{os:?}: a palette reported at {at:?} at scale {scale}");
+fn a_palette_covers_the_main_window_where_it_lies_at_every_scale() {
+    let near = Rect::from_min_size(Pos2::splat(100.0), Vec2::splat(100.0));
+    let far = Rect::from_min_size(Pos2::splat(500.0), Vec2::splat(200.0));
+    let scales = [1.0, 2.0];
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for (source, main, tool) in scales.iter().flat_map(|s| scales.iter().flat_map(move |m| scales.iter().map(move |t| (*s, *m, *t)))) {
+            for tool_px in [near, far] {
+                for (pointer_px, covered) in [(tool_px.center(), true), (Pos2::splat(300.0), false)] {
+                    for system in [false, true] {
+                        let desks = Desks { os, source, main, tool, tool_px, pointer_px, system };
+                        let ForeignDrag { over_main, dropped, .. } = ForeignDrag::run(&desks, Vec::new(), WindowLevel::Palette);
+                        assert_eq!((over_main, dropped), (!covered, usize::from(!covered)), "the main window's hover and drops: {desks:?}");
+                    }
+                }
+            }
+        }
     }
 }
 
-/// Whether the main window, after `actions` on it, and a window opened at the level `tool`, which reports its place as
-/// `tool_at` at the scale `tool_scale`, each get the pointer of a drag from a palette beside them, at (200, 200) of the
-/// main window.
-fn foreign_pointers(os: Os, actions: Vec<WindowAction>, tool: WindowLevel, tool_at: Rect, tool_scale: f32) -> (bool, bool) {
-    let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
-    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
-    let info = |rect: Rect, scale, focused| ViewportInfo {
-        focused: Some(focused),
-        inner_rect: Some(rect),
-        outer_rect: Some(rect),
-        native_pixels_per_point: Some(scale),
-        ..ViewportInfo::default()
-    };
-    let source_at = Rect::from_min_size(Pos2::new(600.0, 0.0), Vec2::splat(200.0));
-    windows.root_info(info(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0)), 1.0, true));
-    let got = Cell::new((false, false));
-    let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
-    let frame = |action: Option<WindowAction>| {
-        let action = RefCell::new(action);
-        let out = windows.frame(vec![], vec![], |ui| {
-            if let Some(action) = action.borrow_mut().take() {
-                assert!(WindowHost::of(ui.ctx()).act(ViewportId::ROOT, action), "the platform takes the action");
+/// Three windows on the desktop, in the space they share, and the scales of the monitors they are on.
+#[derive(Debug)]
+struct Desks {
+    os: Os,
+    /// The scales of the window the drag starts in, the main window and the tool window.
+    source: f32,
+    main: f32,
+    tool: f32,
+    /// Where the tool window lies; the main window lies from the origin to (1000, 1000).
+    tool_px: Rect,
+    /// Where the drag's pointer goes and its button is let go.
+    pointer_px: Pos2,
+    /// Whether the system tells the pointer, as Windows and macOS do; otherwise the drag's own window tells it.
+    system: bool,
+}
+
+impl Default for Desks {
+    fn default() -> Self {
+        let tool_px = Rect::from_min_size(Pos2::splat(100.0), Vec2::splat(200.0));
+        Desks { os: Os::Linux, source: 1.0, main: 1.0, tool: 1.0, tool_px, pointer_px: tool_px.center(), system: false }
+    }
+}
+
+/// What a drag from one window did over the two others.
+struct ForeignDrag {
+    /// Whether the main window and the tool window got the pointer while the button was down.
+    over_main: bool,
+    over_tool: bool,
+    /// The drops a target over the whole main window took.
+    dropped: usize,
+}
+
+/// Takes a number let go in its rect.
+struct TakesNumber(Rect);
+
+impl craft_ui::contract::DropTarget<u32> for TakesNumber {
+    type Drop = ();
+
+    fn accept(&self, _: &u32, at: Pos2, _: craft_behavior::DropOperation) -> Option<()> {
+        self.0.contains(at).then_some(())
+    }
+
+    fn mark(&self, (): &()) -> craft_ui::contract::DropMark {
+        craft_ui::contract::DropMark::Into(self.0)
+    }
+}
+
+impl ForeignDrag {
+    /// Runs `actions` on the main window, opens the tool window at the level `level` and drags from the third window.
+    fn run(desks: &Desks, actions: Vec<WindowAction>, level: WindowLevel) -> Self {
+        // A window reports its place in points of its own scale, except on macOS.
+        let points = |scale: f32| if desks.os == Os::Mac { 1.0 } else { scale };
+        let shell = ShellInfo::default().os(desks.os).backend(Backend::X11).caps(Caps::native(desks.os));
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        let info = |px: Rect, scale: f32, focused| {
+            let rect = Rect::from_min_max(px.min / points(scale), px.max / points(scale));
+            ViewportInfo {
+                focused: Some(focused),
+                inner_rect: Some(rect),
+                outer_rect: Some(rect),
+                native_pixels_per_point: Some(scale),
+                ..ViewportInfo::default()
             }
-            Palette::new("tool", Some(WindowSpec::tool().level(tool))).show(ui, |_, _| {});
-            Palette::new("source", Some(WindowSpec::tool())).show(ui, |ui, _| {
-                let source = ui.interact(ui.max_rect(), egui::Id::unique("drag source"), egui::Sense::drag());
-                if source.drag_started() {
-                    let env = craft_ui::runtime::env::Env::of(ui);
-                    let preview = craft_ui::runtime::drag::DragPreview::None;
-                    craft_ui::runtime::drag::start(ui.ctx(), source.id, &env.view(), Arc::new(7_u32), Vec::new(), preview);
+        };
+        let source_px = Rect::from_min_size(Pos2::new(2000.0, 0.0), Vec2::splat(800.0));
+        windows.root_info(info(Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)), desks.main, true));
+        let got = Cell::new((false, false));
+        let dropped = Cell::new(0);
+        let ids = Cell::new((ViewportId::ROOT, ViewportId::ROOT));
+        let frame = |action: Option<WindowAction>| {
+            let action = RefCell::new(action);
+            let out = windows.frame(vec![], vec![], |ui| {
+                if let Some(action) = action.borrow_mut().take() {
+                    assert!(WindowHost::of(ui.ctx()).act(ViewportId::ROOT, action), "the platform takes the action");
                 }
+                Palette::new("tool", Some(WindowSpec::tool().level(level))).show(ui, |_, _| {});
+                Palette::new("source", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let source = ui.interact(ui.max_rect(), egui::Id::unique("drag source"), egui::Sense::drag());
+                    if source.drag_started() {
+                        let env = craft_ui::runtime::env::Env::of(ui);
+                        let preview = craft_ui::runtime::drag::DragPreview::None;
+                        craft_ui::runtime::drag::start(ui.ctx(), source.id, &env.view(), Arc::new(7_u32), Vec::new(), preview);
+                    }
+                });
+                let whole = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+                let zone = craft_ui::contract::DropZone::new(ui.layer_id(), whole);
+                let taken = craft_ui::runtime::drag::zone_target(ui, egui::Id::unique("main target"), zone, &TakesNumber(whole));
+                dropped.set(dropped.get() + usize::from(taken.is_some()));
+                let reaches = |window| craft_ui::runtime::drag::cross_window_pointer(ui.ctx(), window).is_some();
+                got.set((reaches(ViewportId::ROOT), reaches(ids.get().0)));
             });
-            let reaches = |window| craft_ui::runtime::drag::cross_window_pointer(ui.ctx(), window).is_some();
-            got.set((reaches(ViewportId::ROOT), reaches(ids.get().0)));
-        });
-        ids.set((builder_titled(&out, "tool").0, builder_titled(&out, "source").0));
-    };
-    frame(None);
-    let (tool_window, source) = ids.get();
-    windows.own_info(tool_window, info(tool_at, tool_scale, false));
-    windows.own_info(source, info(source_at, 1.0, false));
-    frame(None);
-    for action in actions {
-        frame(Some(action));
+            ids.set((builder_titled(&out, "tool").0, builder_titled(&out, "source").0));
+        };
         frame(None);
-    }
-    let from = Pos2::new(100.0, 100.0);
-    let over = Pos2::new(200.0, 200.0) - source_at.min.to_vec2();
-    for event in [moved(from), press(from), moved(from - Vec2::splat(20.0)), moved(over)] {
-        windows.send(source, vec![event]);
+        let (tool, source) = ids.get();
+        windows.own_info(tool, info(desks.tool_px, desks.tool, false));
+        windows.own_info(source, info(source_px, desks.source, false));
         frame(None);
+        for action in actions {
+            frame(Some(action));
+            frame(None);
+        }
+        let from = Pos2::splat(100.0);
+        let over = (desks.pointer_px / points(desks.source)) - (source_px.min / points(desks.source)).to_vec2();
+        for event in [moved(from), press(from), moved(from - Vec2::splat(20.0))] {
+            windows.send(source, vec![event]);
+            frame(None);
+        }
+        if desks.system {
+            // The system tells points at the scale of the window under the pointer, and on Windows also the pixels.
+            let under = if desks.tool_px.contains(desks.pointer_px) { desks.tool } else { desks.main };
+            let at = desks.pointer_px / points(under);
+            let pixels = (desks.os != Os::Mac).then_some([desks.pointer_px.x, desks.pointer_px.y]);
+            system.set_pointer_sample(craft_window::system::DesktopPointer { points: Some([at.x, at.y]), pixels });
+        }
+        windows.send(source, vec![moved(over)]);
+        for _ in 0..3 {
+            frame(None);
+        }
+        let (over_main, over_tool) = got.get();
+        windows.send(source, vec![release(over)]);
+        for _ in 0..4 {
+            frame(None);
+        }
+        ForeignDrag { over_main, over_tool, dropped: dropped.get() }
     }
-    frame(None);
-    frame(None);
-    got.get()
 }
 
 /// The first wheel event in a lifted menu can arrive before the lift reports mouse movement.

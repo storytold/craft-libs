@@ -376,7 +376,7 @@ impl WindowHost {
     /// The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag
     /// started in saw it.
     pub fn desktop_pointer(&self) -> Option<Pos2> {
-        shared(&self.ctx, |shared| shared.system_pointer.or(shared.source_pointer))
+        self.pointer_spot().map(|spot| spot.desktop)
     }
 
     /// The main window's native handle (the Win32 `HWND` value, read through the safe `HasWindowHandle` API), `None` on
@@ -625,15 +625,42 @@ impl WindowHost {
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
     }
 
-    /// The desktop point `desktop`, in `viewport`'s points as [`Self::desktop_in`] takes it, in the space all the app's
-    /// windows share ([`desktop_scale_of`]): the place where `viewport`'s window has that point.
-    pub(crate) fn to_shared(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
+    /// Where the desktop pointer is ([`Self::desktop_pointer`]).
+    pub(crate) fn pointer_spot(&self) -> Option<Spot> {
+        self.system_spot().or_else(|| shared(&self.ctx, |shared| shared.source_pointer))
+    }
+
+    /// Where the system's pointer is, `None` where the platform does not tell it. The platform tells its place in
+    /// physical pixels, or on macOS in the points all windows share; where it tells only points of an unknown scale, the
+    /// place is unknown.
+    pub(crate) fn system_spot(&self) -> Option<Spot> {
+        let mac = super::shell::os_of(&self.ctx) == craft_host::target::Os::Mac;
+        let zoom = self.ctx.zoom_factor();
+        shared(&self.ctx, |shared| {
+            let desktop = shared.system_pointer?;
+            let pixels = shared.system_pointer_pixels.map(|pixels| pixels / shared.input_zoom.unwrap_or(zoom));
+            Some(Spot { desktop, place: if mac { Some(desktop) } else { pixels } })
+        })
+    }
+
+    /// Where `at` in `viewport`'s window is, by the inner rect and the scale the window last reported.
+    pub(crate) fn spot_of(&self, viewport: ViewportId, at: Pos2) -> Option<Spot> {
+        let desktop = self.to_desktop(viewport, at)?;
+        Some(Spot { desktop, place: self.place_of(viewport, desktop) })
+    }
+
+    /// The place of the desktop point `desktop` in `viewport`'s points.
+    fn place_of(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         Some(desktop * desktop_scale_of(&self.ctx, &facts))
     }
 
-    /// Whether `viewport`'s window holds the point `place` of the space all the app's windows share
-    /// ([`Self::to_shared`]), by the rects the window last reported at its own scale: its content, and with `framed` also
+    /// The place of `spot`; where it is unknown, the point is taken to be in `viewport`'s points.
+    pub(crate) fn place_for(&self, viewport: ViewportId, spot: Spot) -> Option<Pos2> {
+        spot.place.or_else(|| self.place_of(viewport, spot.desktop))
+    }
+
+    /// Whether `viewport`'s window holds the point `place` of the space all the app's windows share ([`Spot::place`]), by the rects the window last reported at its own scale: its content, and with `framed` also
     /// its title bar and frame, where it reported a finite outer rect.
     pub(crate) fn holds(&self, viewport: ViewportId, place: Pos2, framed: bool) -> bool {
         let Some(facts) = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts) else { return false };
@@ -684,6 +711,17 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
     system.map(|system| system.monitors()).unwrap_or_default()
 }
 
+/// A point of the desktop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spot {
+    /// The point in desktop points, which outside macOS are points of the scale where it was measured: the source
+    /// window's, or that of the monitor under the system's pointer.
+    pub desktop: Pos2,
+    /// The same point in the space all the app's windows share ([`desktop_scale_of`]), which tells where it lies among
+    /// windows of different scales. `None` where the platform told points of an unknown scale.
+    pub place: Option<Pos2>,
+}
+
 /// The monitor the top-left corner of a window with `facts` lies on. A window's rects are in its points at the
 /// interface zoom they were recorded at ([`viewports::Facts::zoom`]), so the corner is first taken to points at zoom 1.
 /// Outside macOS, when the platform reports the window's scale, the corner is on a monitor when its pixel position at
@@ -718,7 +756,8 @@ pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
 pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Option<Pos2>) {
     let (inner, moved) = PerViewport::<Record>::with(ctx, viewport, |record| (record.facts.and_then(|facts| facts.inner), record.moved_pointer));
     if let Some(desktop) = moved.or_else(|| local.zip(inner).map(|(local, inner)| inner.min + local.to_vec2())) {
-        shared(ctx, |shared| shared.source_pointer = Some(desktop));
+        let spot = Spot { desktop, place: WindowHost::of(ctx).place_of(viewport, desktop) };
+        shared(ctx, |shared| shared.source_pointer = Some(spot));
     }
 }
 
