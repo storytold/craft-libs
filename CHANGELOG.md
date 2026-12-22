@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-markdown: a literal `*` or `_` no longer takes the format before it
+
+- A star or underscore that starts no emphasis is plain text also right after inline code or an `<https://…>` address (`` `sync`* ``). It became part of the code or of the link.
+- One at the start of a link's text (`[**note](/u)`) is part of the link.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -44,7 +44,7 @@ pub(super) fn is_punct(c: char) -> bool {
 /// Parse inline Markdown into formatted spans (on top of `base`).
 pub fn parse_inlines(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Inline> {
     let nodes = tokenize(s, base, depth, refs);
-    emit(nodes)
+    emit(nodes, base)
 }
 
 fn push_text(nodes: &mut Vec<Node>, s: &str, f: &Fmt) {
@@ -505,18 +505,9 @@ fn emph_index(ch: char) -> usize {
     }
 }
 
-fn literal_format<'a>(nodes: impl Iterator<Item = &'a Node>) -> Fmt {
-    nodes
-        .inspect(|_| work(1))
-        .find_map(|node| match node {
-            Node::Text(_, f) => Some(Fmt { bold: false, italic: false, strike: false, ..f.clone() }),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
 /// The CommonMark "process emphasis" pass over the delimiter runs, then flattening into spans.
-fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
+/// Delimiters nothing pairs with are plain text, in `base` like the text the nodes came from.
+fn emit(mut nodes: Vec<Node>, base: &Fmt) -> Vec<Inline> {
     // Delimiter stack of node indexes; bottoms per (char, closer length % 3, closer can open).
     let mut stack: Vec<usize> = Vec::new();
     let mut bottom = [[[None::<usize>; 2]; 3]; 3];
@@ -611,17 +602,9 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
         }
         out.push(Inline::Text(t.to_string(), f));
     };
-    // Delimiter literals take the formatting (link, …) of the text before them: the last text
-    // node, tracked here rather than searched for backwards from every delimiter (quadratic on
-    // a paragraph of delimiters).
-    let mut last_text: Option<&Node> = None;
     for n in &nodes {
         match n {
-            Node::Text(t, f) => {
-                push(&mut out, t, f, em, strong, strike);
-                last_text = Some(n);
-            }
-            Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike),
+            Node::Text(t, f) | Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike),
             Node::Inl(other) => out.push(other.clone()),
             Node::Delim { ch, left, opens, closes, .. } => {
                 for e in closes {
@@ -633,8 +616,7 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                 }
                 if *left > 0 {
                     let lit: String = std::iter::repeat_n(*ch, *left).collect();
-                    let f = literal_format(last_text.into_iter());
-                    push(&mut out, &lit, &f, em, strong, strike);
+                    push(&mut out, &lit, base, em, strong, strike);
                 }
                 for e in opens {
                     match e {

@@ -978,3 +978,19 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// A star or underscore that starts no emphasis is ordinary text. It took the format of the text
+/// before it, so one right after inline code became code and one after an address became a link.
+#[test]
+fn a_literal_delimiter_does_not_take_the_format_before_it() {
+    let format = |md: &str, text: &str| {
+        inl(md).into_iter().find_map(|i| if let Inline::Text(t, f) = i { t.contains(text).then_some((f.code, f.link.is_some())) } else { None })
+    };
+    for md in ["Run `sync`* first", "Run `sync`** first", "See <https://e.com/>* first", "See <https://e.com/>** first"] {
+        assert_eq!(format(md, "* first"), Some((false, false)), "{md:?}");
+    }
+    // Inside a link's text it is part of the link, wherever it stands.
+    for md in ["[**note](/u)", "[`a`** b](/u)"] {
+        assert_eq!(format(md, "**"), Some((false, true)), "{md:?}");
+    }
+}
