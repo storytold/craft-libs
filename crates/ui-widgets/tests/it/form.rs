@@ -868,3 +868,48 @@ fn a_child_field_steps_in_and_keeps_the_control_column() {
     assert_eq!(boxes.len(), 2, "both check boxes");
     assert!(boxes[1] > boxes[0] + 0.5, "the child's check box steps in with its label: {boxes:?}");
 }
+
+/// A whole-only slider row that stores offsets at the stored precision (`stored_offsets`) still scrubs its number
+/// field's body by whole numbers, on a fine drag too; without `whole_only` the same drag stores fractions.
+#[trial]
+fn a_whole_only_slider_field_with_stored_offsets_scrubs_its_number_by_whole_numbers() {
+    use craft_ui::testing::pointer::moved;
+
+    for whole_only in [true, false] {
+        let model = Rc::new(Cell::new(50.0));
+        let host = model.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = host.get();
+            let slider = SliderField::new("Size", Bind::bound(&mut now), 0.0..=100.0).step(1.0).typed_decimals(1).commit_typed(true);
+            let slider = slider.stored_offsets(None);
+            let slider = if whole_only { slider.whole_only() } else { slider };
+            slider.show(ui);
+            host.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field").center();
+        fixture.hold(Modifiers::ALT).drag_hold_at(field, egui::Vec2::new(10.0, 0.0)).settle();
+        let mut fractional = model.get().fract() != 0.0;
+        for shift in [13.0, 17.0, 24.0, 31.0, 43.0, 58.0, 71.0, 97.0] {
+            fixture.frame(vec![moved(field + egui::Vec2::new(shift, 0.0))]);
+            fractional |= model.get().fract() != 0.0;
+        }
+        assert!(model.get() > 50.0, "the drag moved the value: {}", model.get());
+        assert_eq!(fractional, !whole_only, "only a row that is not whole-only stores a fraction from a fine drag");
+        fixture.release_at(field + egui::Vec2::new(97.0, 0.0)).settle();
+    }
+
+    // A scrub to a fractional range end still holds that end: the range wins over the rounding.
+    let model = Rc::new(Cell::new(98.0));
+    let host = model.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = host.get();
+        let slider = SliderField::new("Size", Bind::bound(&mut now), 0.0..=100.4).step(1.0).typed_decimals(1).commit_typed(true);
+        slider.stored_offsets(None).whole_only().show(ui);
+        host.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field").center();
+    fixture.drag_at(field, egui::Vec2::new(400.0, 0.0)).settle();
+    assert_eq!(model.get(), 100.4, "a scrub past the fractional end holds the end");
+}

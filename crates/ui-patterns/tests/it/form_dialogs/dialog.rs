@@ -2202,6 +2202,62 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
+// An inline range row (a slider and its field) takes `whole_only_inline_range` and `explicit_plus`: a positive value
+// shows its plus sign (in a popup slider row's field too) and zero or a negative value none; a typed fraction raises
+// the range alert and the next Enter answers it rounded. Without the options the row shows no sign and raises no alert
+// for a fraction.
+#[trial]
+fn an_inline_range_row_rounds_a_typed_fraction_with_the_alert_and_signs_a_positive_value() {
+    let row = |value: f64, whole: bool, plus: bool| {
+        let row = Param::new("hue", "Hue", ParamKind::range(-180.0, 180.0, value, Default::default())).decimals(0).step(1.0);
+        let row = if whole { row.whole_only_inline_range() } else { row };
+        if plus { row.explicit_plus() } else { row }
+    };
+    let field_of = |fixture: &Fixture| {
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Hue")).expect("the Hue field")
+    };
+    let shown = |value: f64, plus: bool| {
+        let (mut fixture, _, _) = opacity_row(row(value, false, plus), "en");
+        fixture.settle();
+        let field = field_of(&fixture);
+        fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+    };
+    assert!(shown(12.0, true).starts_with('+'), "a positive value shows its plus sign: {}", shown(12.0, true));
+    assert!(!shown(12.0, false).starts_with('+'), "a row without the option shows none: {}", shown(12.0, false));
+    for value in [0.0, -5.0] {
+        assert!(!shown(value, true).starts_with('+'), "{value} shows no plus sign: {}", shown(value, true));
+    }
+    let popup_shown = |plus: bool| {
+        let (mut fixture, _, _) = opacity_row(row(12.0, false, plus).popup_slider(), "en");
+        fixture.settle();
+        let field = field_of(&fixture);
+        fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+    };
+    assert!(popup_shown(true).starts_with('+'), "a popup slider row's field shows the plus sign too: {}", popup_shown(true));
+    assert!(!popup_shown(false).starts_with('+'), "and none without the option: {}", popup_shown(false));
+
+    let typed_enter = |fixture: &mut Fixture, text: &str| {
+        let field = field_of(&*fixture);
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let hue_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("hue"));
+    let (mut fixture, answered, alerts) = opacity_row(row(0.0, true, true), "en");
+    fixture.settle();
+    typed_enter(&mut fixture, "12.5");
+    assert_eq!(alerts.get(), 1, "the fraction raises the range alert");
+    assert!(answered.borrow().is_none(), "the Enter that raised it answers nothing");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(hue_of(&answered), Some(13.0), "the next Enter answers the value rounded half away from zero");
+    assert_eq!(alerts.get(), 1, "and raises no second alert");
+
+    let (mut fixture, _, alerts) = opacity_row(row(0.0, false, false), "en");
+    fixture.settle();
+    typed_enter(&mut fixture, "12.5");
+    assert_eq!(alerts.get(), 0, "a row that is not whole-only raises no alert for a fraction");
+}
+
 // A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
 // whole units from the arrow keys; a popup row that is not whole-only keeps its fine default step.
 #[trial]

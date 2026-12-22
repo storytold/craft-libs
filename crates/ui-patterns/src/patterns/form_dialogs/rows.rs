@@ -1242,6 +1242,13 @@ impl<'p> Pass<'p> {
             if let Some(typed) = option.range_typed_decimals {
                 slider = slider.typing_decimals(typed).commit_typed(true);
             }
+            // A typed fraction rounds with the range alert; a signed shift writes its plus sign.
+            if option.whole_only_inline_range() {
+                slider = slider.whole_only();
+            }
+            if option.explicit_plus() {
+                slider = slider.explicit_plus();
+            }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }
@@ -1345,6 +1352,9 @@ impl<'p> Pass<'p> {
                 .scrub_by_label();
                 if whole {
                     field = field.whole_only(true);
+                }
+                if option.explicit_plus() {
+                    field = field.explicit_plus();
                 }
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
