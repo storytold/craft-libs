@@ -229,105 +229,136 @@ fn a_press_that_picks_no_tab_ends_the_double_click() {
     assert!(!state(&workspace, 4).1, "the click after the middle click leaves the group open");
 }
 
-/// One step of a user's hand on the floating group's strip.
+/// One step between a held click on a tab and a click on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
-    /// A plain click on the panel's tab.
-    Click(usize),
-    /// A plain click on the panel's tab, held past the double-click time.
-    Held(usize),
-    /// A click on the panel's tab with Shift.
-    Shift(usize),
-    /// A middle click on the panel's tab, which has no close.
-    Middle(usize),
-    /// A right click on the panel's tab, whose menu Escape closes.
-    Menu(usize),
-    /// A click just off the tabs, where the bed's `off` says.
+    /// A plain click on the tab.
+    Click,
+    /// A plain click on the other tab.
+    Other,
+    /// A plain click on the tab, held past the double-click time.
+    Held,
+    /// A click on the tab with Shift.
+    Shift,
+    /// A middle click on the tab, which has no close.
+    Middle,
+    /// A right click on the tab, whose menu Escape closes.
+    Menu,
+    /// A click just off the tabs.
     Off,
 }
 
-/// Only two plain clicks on one tab with no other press between them minimize or restore its group. Every sequence of
-/// three steps that ends in a click on a tab runs at each edge where a press off the tab lies within the pointer's
-/// slop of one on it, so the pointer counts them as one run of clicks: the strip's empty room, the next tab, the body.
+/// Only two plain clicks on one tab with no other press between them minimize its group. A held click on a tab, a step
+/// and a click on the tab run at each edge where a press off the tab lies within the pointer's slop of one on it, so
+/// the pointer counts the step and the click as a double click: the strip's empty room, the next tab, the body. The held
+/// click picks the tab on its release, close to the last click.
 #[trial]
 fn only_two_plain_clicks_on_one_tab_minimize() {
-    let point = |fixture: &Fixture, panel: usize, x: f32, y: f32| {
-        let tab = fixture.by_label(&format!("Panel {panel}")).expect("the panel's tab shows").rect;
-        // Offsets count from the tab's right and bottom edges when negative, and from its left when positive.
-        Pos2::new(if x < 0.0 { tab.right() + x } else { tab.left() + x }, if y < 0.0 { tab.bottom() + y } else { tab.center().y })
-    };
-    // The tab clicked and the other one, where on them, and the press off the tabs, from the clicked tab's point.
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let start = workspace.borrow().clone();
+    let [four, five] = ["Panel 4", "Panel 5"].map(|name| fixture.by_label(name).expect("the tab shows").rect);
+    let y = four.center().y;
+    // The clicked panel, and the points of the tab, the other tab and the press off the tabs.
     let edges = [
-        ("Panel 5's edge on the empty room", 5, 4, (-1.0, 0.0), (-1.0, 0.0), Vec2::new(2.0, 0.0)),
-        ("Panel 4's edge on Panel 5's", 4, 5, (-1.0, 0.0), (1.0, 0.0), Vec2::new(0.0, 40.0)),
-        ("Panel 4's edge on the body", 4, 5, (-8.0, -1.0), (8.0, -1.0), Vec2::new(0.0, 2.0)),
+        ("the empty room", 5, Pos2::new(five.right() - 1.0, y), four.center(), Pos2::new(five.right() + 1.0, y)),
+        ("the next tab", 4, Pos2::new(four.right() - 1.0, y), Pos2::new(five.left() + 1.0, y), Pos2::new(1000.0, y)),
+        ("the body", 4, Pos2::new(four.center().x, four.bottom() - 1.0), five.center(), Pos2::new(four.center().x, four.bottom() + 1.0)),
     ];
     let mut broken = Vec::new();
-    for (edge, own, other, own_at, other_at, off) in edges {
-        let steps = [Step::Click(own), Step::Click(other), Step::Held(own), Step::Shift(own), Step::Middle(own), Step::Menu(own), Step::Off];
-        for first in steps {
-            for second in steps {
-                let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
-                fixture.advance(1.0);
-                let mut last = None;
-                for step in [first, second, Step::Click(own)] {
-                    let (_, was_minimized, _) = state(&workspace, own);
-                    let was_shown = [own, other].map(|panel| state(&workspace, panel).2);
-                    let at = |fixture: &Fixture, panel: usize| {
-                        let (x, y) = if panel == own { own_at } else { other_at };
-                        point(fixture, panel, x, y)
-                    };
-                    match step {
-                        Step::Click(panel) => {
-                            let at = at(&fixture, panel);
-                            fixture.click_at(at);
-                        }
-                        Step::Held(panel) => {
-                            let at = at(&fixture, panel);
-                            fixture.frame(vec![pointer::moved(at)]);
-                            fixture.frame(vec![pointer::press(at)]);
-                            fixture.advance(0.4);
-                            fixture.frame(vec![pointer::release(at)]);
-                        }
-                        Step::Shift(panel) => {
-                            let at = at(&fixture, panel);
-                            fixture.hold(Modifiers::SHIFT).click_at(at);
-                            fixture.hold(Modifiers::NONE);
-                        }
-                        Step::Middle(panel) => {
-                            let at = at(&fixture, panel);
-                            fixture.frame(vec![pointer::moved(at)]);
-                            fixture.frame(vec![pointer::middle(at, true)]);
-                            fixture.frame(vec![pointer::middle(at, false)]);
-                        }
-                        Step::Menu(panel) => {
-                            let at = at(&fixture, panel);
-                            fixture.frame(vec![pointer::moved(at)]);
-                            fixture.frame(vec![pointer::secondary(at, true)]);
-                            fixture.frame(vec![pointer::secondary(at, false)]);
-                            fixture.key(Key::Escape, Modifiers::NONE);
-                        }
-                        Step::Off => {
-                            let at = at(&fixture, own) + off;
-                            fixture.click_at(at);
-                        }
+    for (edge, panel, tab, other, off) in edges {
+        for step in [Step::Click, Step::Other, Step::Held, Step::Shift, Step::Middle, Step::Menu, Step::Off] {
+            *workspace.borrow_mut() = start.clone();
+            fixture.advance(1.0).idle(2);
+            for step in [Step::Held, step, Step::Click] {
+                match step {
+                    Step::Click => fixture.click_at(tab),
+                    Step::Other => fixture.click_at(other),
+                    Step::Off => fixture.click_at(off),
+                    Step::Held => {
+                        fixture.frame(vec![pointer::moved(tab)]);
+                        fixture.frame(vec![pointer::press(tab)]);
+                        fixture.advance(0.4);
+                        fixture.frame(vec![pointer::release(tab)]);
+                        &mut fixture
                     }
-                    let (_, minimized, _) = state(&workspace, own);
-                    let shows_another = was_shown != [own, other].map(|panel| state(&workspace, panel).2);
-                    // Showing a tab from behind restores a minimized group on its own.
-                    let toggled = minimized != was_minimized && !(shows_another && was_minimized);
-                    let pair = matches!(step, Step::Click(panel) if matches!(last, Some(Step::Click(l) | Step::Held(l)) if l == panel));
-                    // Two clicks on the empty room are its own double click, whatever the tabs did.
-                    if toggled && !pair && step != Step::Off {
-                        broken.push(format!("{edge}: {first:?}, {second:?}, click: {step:?} toggled"));
+                    Step::Shift => fixture.hold(Modifiers::SHIFT).click_at(tab).hold(Modifiers::NONE),
+                    Step::Middle => {
+                        fixture.frame(vec![pointer::moved(tab)]);
+                        fixture.frame(vec![pointer::middle(tab, true)]);
+                        fixture.frame(vec![pointer::middle(tab, false)]);
+                        &mut fixture
                     }
-                    last = Some(step);
-                }
-                if first == Step::Click(own) && second == first && !state(&workspace, own).1 {
-                    broken.push(format!("{edge}: a double click does not minimize"));
-                }
+                    Step::Menu => {
+                        fixture.frame(vec![pointer::moved(tab)]);
+                        fixture.frame(vec![pointer::secondary(tab, true)]);
+                        fixture.frame(vec![pointer::secondary(tab, false)]);
+                        fixture.key(Key::Escape, Modifiers::NONE);
+                        &mut fixture
+                    }
+                };
+            }
+            let minimized = state(&workspace, panel).1;
+            if minimized != (step == Step::Click) {
+                broken.push(format!("at {edge}: held click, {step:?}, click: minimized {minimized}"));
             }
         }
     }
     assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// In a slow frame the release of a click and the next press arrive together. A press off the tab or of another button
+/// still ends the double click there, and the second press of a real one still minimizes.
+#[trial]
+fn a_press_in_the_frame_of_the_first_release_counts() {
+    let (mut fixture, workspace) = bed(DockConfig::default().tab_double_click_minimizes(true));
+    let start = workspace.borrow().clone();
+    let five = fixture.by_label("Panel 5").expect("Panel 5's tab shows").rect;
+    let (inside, outside) = (Pos2::new(five.right() - 1.0, five.center().y), Pos2::new(five.right() + 1.0, five.center().y));
+    let second = [
+        // The first click is beyond slop: one near the edge and this press are the empty room's own double click.
+        ("a press in the empty room", five.center(), vec![pointer::moved(outside), pointer::press(outside)], pointer::release(outside), true, false),
+        ("a middle press", five.center(), vec![pointer::middle(inside, true)], pointer::middle(inside, false), true, false),
+        ("the second press", inside, vec![pointer::press(inside)], pointer::release(inside), false, true),
+    ];
+    for (name, first, press, release, then_click, minimizes) in second {
+        *workspace.borrow_mut() = start.clone();
+        fixture.advance(1.0).idle(2);
+        fixture.frame(vec![pointer::moved(first)]);
+        fixture.frame(vec![pointer::press(first)]);
+        fixture.frame([vec![pointer::release(first)], press].concat());
+        fixture.frame(vec![release]);
+        if then_click {
+            fixture.click_at(inside);
+        }
+        fixture.idle(3);
+        assert_eq!(state(&workspace, 5).1, minimizes, "{name} in the frame of the first release");
+    }
+}
+
+/// In the open flyout of a column collapsed to icons, a double click on the front tab and one on a tab behind both
+/// minimize the group: the first click on a tab behind shows it in the flyout of its own icon.
+#[trial]
+fn a_double_click_on_a_flyout_tab_minimizes_its_group() {
+    for panel in [21, 22] {
+        let column = Column::new(vec![Group::new(vec![21, 22], 0)]).with_width(300.0).with_iconic(true);
+        let root = Node::dock(DockEdge::End, vec![column]);
+        let workspace: Held = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let held = Rc::clone(&workspace);
+        let specs = Tracked::new(Specs);
+        let mut open = Some(21);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = held.borrow().clone();
+            let config = DockConfig::default().tab_double_click_minimizes(true);
+            let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, config).flyout(Bind::bound(&mut open)).show(ui);
+            *held.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let name = format!("Panel {panel}");
+        let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
+        let tab =
+            tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name.as_str())).expect("the flyout shows the tab").rect.center();
+        fixture.advance(1.0).click_at(tab).click_at(tab).idle(6);
+        let (_, minimized, shown) = state(&workspace, panel);
+        assert!(minimized && shown, "a double click on Panel {panel}'s tab minimizes the flyout's group and shows the tab");
+    }
 }

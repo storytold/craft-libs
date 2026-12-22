@@ -123,7 +123,8 @@ pub struct DockConfig {
     /// columns, their flyouts and floating windows, as one on the strip's empty room does; an accordion section opens or
     /// closes. Groups in the docked tree do not minimize. The second press acts as it goes down, so a double press that
     /// turns into a drag also drags the tab, as on the empty room. The first click shows the tab as any click
-    /// does. A panel turns it off for its own tab with [`PanelSpec::tab_double_click_minimizes`](super::PanelSpec);
+    /// does. Any other press between the two clicks, of any button and in any of the app's windows, makes them two single
+    /// clicks. A panel turns it off for its own tab with [`PanelSpec::tab_double_click_minimizes`](super::PanelSpec);
     /// a document's tab and Enter on a tab never minimize. Off: a double click on a tab only shows it.
     pub tab_double_click_minimizes: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a

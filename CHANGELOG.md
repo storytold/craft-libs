@@ -7,17 +7,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
 
 - `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
-  tab row and a second one restores it, in dock columns and floating windows, as a double click on the strip's empty
-  room does. With many tabs the strip has no empty room left, so the tab is the only place to double-click. A double
-  click on a tab behind the front one in a minimized group restores the group and shows that tab. Both clicks must land
-  on the same tab: a click on a tab that slid under the pointer after a close only shows it. A double click with Shift,
-  Cmd/Ctrl or Alt does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
+  tab row and a second one restores it, in dock columns, their flyouts and floating windows, as a double click on the
+  strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
+  double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
+  Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
+  a click on a tab that slid under the pointer after a close only shows it. A double click with Shift, Cmd/Ctrl or Alt
+  does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
 - `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs and Enter on a tab
   never minimize, so keys keep the paths they had, such as the group menu's Minimize row
   (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
   `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
 - craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
-  `Frames::latched` does.
+  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and
+  the press, and `runtime::pointer::press_number` numbers the presses of any button the app's windows took, so a
+  component can tell whether two presses came one right after the other.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
