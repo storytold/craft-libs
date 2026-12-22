@@ -115,6 +115,30 @@ fn the_selected_filter_lists_the_selection_without_its_holders() {
     assert!(rig.rows().is_empty(), "nothing selected: no rows, {:?}", rig.rows());
 }
 
+/// storytold/photocraft#27807: a layer in a locked group counts as locked without a lock of its own, as its row's dimmed
+/// lock shows: Locked lists it and Not Locked leaves it out.
+#[trial]
+fn a_layer_in_a_locked_group_is_locked() {
+    let mut rig = rig(|filter| (filter.by, filter.attribute) = (FilterBy::Attribute, LayerAttribute::Locked));
+    let before = rig.rows();
+    assert!(!before.contains(&"Trees") && !before.contains(&"Oak"), "no lock on the group yet: {before:?}");
+
+    let (trees, oak, pine) = (rig.id("Trees"), rig.id("Oak"), rig.id("Pine"));
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.layer_mut(trees).info.locks.all = true;
+        tree.layer_mut(oak).info.inherited_lock = true;
+        tree.layer_mut(pine).info.inherited_lock = true;
+    }
+    rig.fixture.idle(3);
+    let locked = rig.rows();
+    assert_eq!(locked, [&["Trees", "Oak", "Pine"][..], &before[..]].concat(), "the group and the layers it locks");
+
+    rig.filter_by(|filter| filter.attribute = LayerAttribute::NotLocked);
+    let rest: Vec<&str> = BOARDS.into_iter().filter(|name| !locked.contains(name)).collect();
+    assert_eq!(rig.rows(), rest, "Not Locked lists the others");
+}
+
 /// Empty, Not Empty and Missing list what the app's `listed` says.
 #[trial]
 fn the_app_decides_what_only_it_knows() {
@@ -295,6 +319,28 @@ fn each_filter_type_lists_its_matches() {
         }
         assert_eq!(listed(&filter, &layers), want, "{case}");
     }
+}
+
+/// A layer in a hidden group is not visible while its own eye is on, two groups deep too: Visible leaves it out and Not
+/// Visible lists it with the group.
+#[trial]
+fn a_layer_in_a_hidden_group_is_not_visible() {
+    let mut rig = rig(|filter| (filter.by, filter.attribute) = (FilterBy::Attribute, LayerAttribute::NotVisible));
+    let (cover, trees) = (rig.id("Cover"), rig.id("Trees"));
+    assert!(rig.rows().is_empty(), "every eye is on: {:?}", rig.rows());
+
+    let hide = |rig: &mut Rig, id: u32, hidden: bool| {
+        rig.tree.borrow_mut().layer_mut(id).info.visible = !hidden;
+        rig.fixture.idle(3);
+    };
+    hide(&mut rig, trees, true);
+    assert_eq!(rig.rows(), ["Trees", "Oak", "Pine"], "the inner group and its layers");
+    hide(&mut rig, trees, false);
+    hide(&mut rig, cover, true);
+    assert_eq!(rig.rows(), ["Cover", "Title", "Trees", "Oak", "Pine"], "two groups deep too");
+
+    rig.filter_by(|filter| filter.attribute = LayerAttribute::Visible);
+    assert_eq!(rig.rows(), ["Back", "Grass", "Shapes", "Circle", "Linked Logo", "Loose", "Background"], "Visible lists the others");
 }
 
 /// With Objects on Paths, a closed group holding a path is listed at its own depth above the path, and a group holding
