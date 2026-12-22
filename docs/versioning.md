@@ -6,7 +6,9 @@ upgrade; development on `main` is not a reason to refresh a working application'
 ## Current publication status (2026-12-22)
 
 The initial workspace version is `0.1.0`. No corresponding `v0.1.0` Git tag or
-GitHub Release was published at this review. Until a release tag is available,
+GitHub Release was published at this review. The `v0.1.0` entry in the
+[changelog](../CHANGELOG.md) describes the intended first release, which remains
+unpublished. Until a release tag is available,
 use the consumer's reviewed immutable Git revision consistently across its
 shared dependencies. The workspace version alone does not identify a released
 source revision. The README's planned tag example is being addressed by
