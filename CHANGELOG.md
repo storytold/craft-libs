@@ -15,7 +15,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `SubRowMove::rows` lists every moved item. `from` is the first of them, and `to` counts without them. A move of one
   item reports the same `from` and `to` as before. `SubRowMove::with_rows` builds a move of several items, for an app's
   own tests.
-- While an app keeps a `sub_row`, the list's keys go back to it after items move, and when the selected items change
+- While an app keeps a `sub_row` that is shown, the list's keys go back to it after items move, and when the selected items change
   without a click or key in the list. Before, the next stacking key or Delete could take the item that had moved into
   the old place.
 - An Alt-drag of every item of a group with no header row now reports the copy. It was refused.

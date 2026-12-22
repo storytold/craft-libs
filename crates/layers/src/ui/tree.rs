@@ -595,7 +595,8 @@ pub struct LayerSelection<Id> {
     pub sub_row: Option<LayerRowKey<Id>>,
     /// The other rows selected together with `sub_row`, items of the same group of the same layer
     /// ([`SubRows::multi_select`]): highlighted with it, and dragged, stacked and deleted as one set with it. Empty
-    /// when at most one is selected.
+    /// when at most one is selected. Apply a pick before the panel's next pass: a later change counts as the app's
+    /// own and moves the list's keys to `sub_row`.
     pub sub_rows: Vec<LayerRowKey<Id>>,
 }
 
