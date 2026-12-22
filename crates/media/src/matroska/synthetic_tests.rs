@@ -830,7 +830,7 @@ fn spread_clusters(clusters: u64, payload: usize, edited: u64, shift: i16) -> Ve
 /// A file on disk whose tables were saved, then edited in the middle: one block's timestamp
 /// changed, its length and its first and last 64 KiB as they were, its modification time not. An
 /// open then gives what a scan of the edited file gives, not the saved tables, through a
-/// `std::fs::File` and through a [`crate::file::FileReader`].
+/// [`crate::file::FileReader`] and through a `std::fs::File`.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
@@ -854,10 +854,10 @@ fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified)).unwrap();
     };
     write(&before, 1_600_000_000);
-    let key = store_key(&std::fs::File::open(&path).unwrap()).unwrap();
+    let key = store_key(&crate::file::FileReader::open(&path).unwrap()).unwrap();
     let store = std::sync::Arc::new(CountingStore::new(key));
     let registered = Registered::new(store.clone());
-    let open_file = || open_with(std::fs::File::open(&path).unwrap(), &plain).unwrap();
+    let open_file = || open_with(crate::file::FileReader::open(&path).unwrap(), &plain).unwrap();
     // Scanned and saved, then taken from the store.
     assert_eq!(scanned(&open_file()), scan_before);
     assert_eq!(scanned(&open_file()), scan_before);
@@ -866,11 +866,68 @@ fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
     write(&after, 1_700_000_000);
     assert_eq!(scanned(&open_file()), scan_after);
     assert_eq!(scanned(&open_file()), scan_after);
-    let reader = crate::file::FileReader::open(&path).unwrap();
-    assert_eq!(scanned(&open_with(&reader, &plain).unwrap()), scan_after);
-    drop(reader);
+    assert_eq!(scanned(&open_with(std::fs::File::open(&path).unwrap(), &plain).unwrap()), scan_after);
     drop(registered);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Two files on disk that differ in the middle only (one block's timestamp), with the same length
+/// and times. Each is opened twice, the first one first: every open gives what a scan of its own
+/// file gives, not the other's tables. So does a Demuxer that builds its index later, and one that
+/// seeks delivers the packet it says it is at, not one after the time asked for. Files that
+/// `open_source` gives a content version keep their tables apart in the store; the others do not
+/// use it.
+#[cfg(not(target_arch = "wasm32"))]
+fn alike_files_keep_their_own_tables<S: ByteSource>(name: &str, stored: bool, open_source: impl Fn(&std::path::Path) -> S) {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bytes = [spread_clusters(9, 24_000, 4, 0), spread_clusters(9, 24_000, 4, 11)];
+    assert_eq!(bytes[0].len(), bytes[1].len());
+    let window = 64 * 1024;
+    let changed: Vec<usize> = (0..bytes[0].len()).filter(|&i| bytes[0][i] != bytes[1][i]).collect();
+    assert!(!changed.is_empty() && changed.iter().all(|&i| i >= window && i < bytes[0].len() - window), "{changed:?}");
+    let dir = craft_media_testkit::private_dir(name);
+    let paths = [dir.join("a.mkv"), dir.join("b.mkv")];
+    let plain = OpenOptions::default();
+    let unindexed = OpenOptions { index: false, verify_crc: false, index_limit: None };
+    let store = std::sync::Arc::new(CountingStore::new(String::new()));
+    let registered = Registered::new(store.clone());
+    for (path, bytes) in paths.iter().zip(&bytes) {
+        crate::file::tests::write_with_equal_times(path, bytes);
+    }
+    // The block's time in each file, and where a seek to 165 ms lands: in the second file the block
+    // starts after that, so the keyframe before it.
+    for (path, bytes, time, landed) in [(&paths[0], &bytes[0], 160, 160), (&paths[1], &bytes[1], 171, 120)] {
+        let scan = scanned(&open_with(&bytes[..], &plain).unwrap());
+        for _ in 0..2 {
+            let file = open_with(open_source(path), &plain).unwrap();
+            assert_eq!(scanned(&file), scan);
+            assert_eq!(file.tracks[0].samples[4].pts, time);
+        }
+        let mut later = Demuxer::with_options(open_source(path), unindexed.clone()).unwrap();
+        later.build_index().unwrap();
+        assert_eq!(scanned(later.file()), scan);
+        for mut demuxer in [later, Demuxer::new(open_source(path)).unwrap()] {
+            let point = demuxer.seek(0, 165_000_000).unwrap();
+            assert_eq!(point.pts, landed);
+            assert_eq!(demuxer.next_packet().unwrap().unwrap().pts, landed);
+        }
+    }
+    drop(registered);
+    assert_eq!(store.kept.lock().unwrap().len(), if stored { 2 } else { 0 });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn alike_files_keep_their_own_tables_through_file_readers() {
+    alike_files_keep_their_own_tables("mkv-index-store-alike-readers", true, |path| crate::file::FileReader::open(path).unwrap());
+}
+
+/// A `std::fs::File` can tell itself from another on Unix only: it does not use the store elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn alike_files_keep_their_own_tables_through_raw_files() {
+    alike_files_keep_their_own_tables("mkv-index-store-alike-files", cfg!(unix), |path| std::fs::File::open(path).unwrap());
 }
 
 /// A file written while it is read: `before` with content version 1 until a read reaches between

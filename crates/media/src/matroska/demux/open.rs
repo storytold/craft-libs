@@ -30,8 +30,8 @@ pub fn open<S: ByteSource>(src: S) -> Result<MkvFile> {
 /// is another one once its index is loaded is scanned, and one whose version is another one after
 /// the scan is not saved. A write that leaves the version as it was, or brings it back by then (on
 /// Windows, one that sets the modification time back), is not seen. Only a source with a content
-/// version (a file on disk) uses the store; see the `index_store` module for how a file is known
-/// and its saved tables are checked.
+/// version (a file on disk read through a `FileReader`, on Unix also a `std::fs::File`) uses the
+/// store; see the `index_store` module for how a file is known and its saved tables are checked.
 pub fn open_with<S: ByteSource>(src: S, opts: &OpenOptions) -> Result<MkvFile> {
     let mut cache = Cache::default();
     open_stored(&src, opts, &mut cache)

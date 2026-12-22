@@ -33,17 +33,18 @@ pub trait ByteSource {
     /// changes during the scan and is back at its end is not seen. A source that can be written
     /// while it is read should give one that never comes back (a revision number that only grows).
     ///
-    /// A file on disk (`std::fs::File`, `FileReader`) gives its length and modification time, on
-    /// Unix also its device, inode number and status change time, and on Windows also its creation
-    /// time. A write that leaves all of these as they were is not seen: on Windows, one that sets
-    /// the modification time back. In-memory buffers and [`ReadSeekSource`] give `None`.
+    /// A file on disk (a `FileReader`, on Unix also a `std::fs::File`) gives its length and
+    /// modification time, on Unix also its device, inode number and status change time, and on
+    /// Windows also its creation time. A write that leaves all of these as they were is not seen:
+    /// on Windows, one that sets the modification time back, or another file put in its place with
+    /// the same length and times. In-memory buffers and [`ReadSeekSource`] give `None`.
     ///
     /// The device and inode number tell one file from another. Outside Unix the metadata names no
     /// file (on Windows, stable Rust has no file index), so a `FileReader` there also gives the
-    /// absolute path it was opened by. A `std::fs::File` has no path: there, two files with the
-    /// same length and times give the same value, and a store can take one for the other when the
-    /// rest of what it compares agrees too. Outside Unix, open the files a store keeps through a
-    /// `FileReader`, or through a source of your own that adds the path.
+    /// absolute path it was opened by. A `std::fs::File` has no path, and two of them with the same
+    /// length and times could not be told apart, so it gives `None` there. Outside Unix, open the
+    /// files a store keeps through a `FileReader`, or through a source of your own that adds the
+    /// path.
     fn content_version(&self) -> Option<Vec<u8>> {
         None
     }
@@ -118,8 +119,9 @@ fn past_file_offsets(offset: u64, len: usize) -> bool {
     offset.checked_add(len as u64).is_none_or(|e| e > i64::MAX as u64)
 }
 
-/// The [`ByteSource::content_version`] of a file on disk with metadata `m`: `None` where the
-/// platform gives no modification time.
+/// What the metadata `m` of a file on disk gives for its [`ByteSource::content_version`]: `None`
+/// where the platform gives no modification time. Outside Unix two files can give the same value,
+/// so the caller adds what names the file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_version(m: &std::fs::Metadata) -> Option<Vec<u8>> {
     let (before_epoch, modified) = match m.modified().ok()?.duration_since(std::time::UNIX_EPOCH) {
@@ -156,11 +158,11 @@ impl ByteSource for std::fs::File {
     fn len(&self) -> u64 {
         self.metadata().map(|m| m.len()).unwrap_or(0)
     }
-    /// The file's length, modification time… as the file system reports them now; `None` when
-    /// it cannot. Outside Unix this does not tell the file from another with the same length and
-    /// times (see [`ByteSource::content_version`]).
+    /// On Unix the file's device, inode number, length and times as the file system reports them
+    /// now; `None` when it cannot. Outside Unix always `None`: nothing there tells the file from
+    /// another with the same length and times (see [`ByteSource::content_version`]).
     fn content_version(&self) -> Option<Vec<u8>> {
-        file_version(&self.metadata().ok()?)
+        if cfg!(unix) { file_version(&self.metadata().ok()?) } else { None }
     }
     #[cfg(unix)]
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
