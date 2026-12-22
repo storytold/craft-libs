@@ -35,6 +35,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
+
+- `DockConfig::flyout_float_button` (builder `flyout_float_button(on)`) shows the Float button in the header of an iconic
+  column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
+  as before craft-libs#7965. An app that wants the button turns the setting on.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
