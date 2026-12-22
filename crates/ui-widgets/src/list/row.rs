@@ -449,6 +449,11 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) striped: bool,
+    /// The surface fill beneath the row's hover and pressed tints, without a surrounding frame.
+    /// In high contrast the list keeps its usual ground and stripe rules.
+    #[style_key]
+    #[prop(into)]
+    pub(super) row_surface: Option<crate::style::SurfaceKind>,
     /// The type role of the label and the text cells; the weight of `strong` when unset. A role taller
     /// than a control makes the row as tall as its line.
     #[style_key]
@@ -571,6 +576,10 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) progress_layout: ProgressLayout,
+    /// The component at the end of the progress bar's line (`progress_field`).
+    pub(super) progress_field: Option<Hosted<'a>>,
+    /// Where the parts step placed that component this pass, for the paint step to show it there.
+    pub(super) progress_field_at: Option<Rect>,
     /// What a screen reader reads as the row's name when it differs from the drawn text.
     #[prop(into)]
     pub(super) accessible_name: Option<String>,
@@ -633,6 +642,11 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) detail_tone: Tone,
+    /// The label's ink: `Neutral` keeps the row's ink (`ink`), other tones take the status ink, as `detail_tone` does
+    /// for the detail (a job that failed names itself in the failure ink); a selected row keeps the selection ink.
+    #[style_key]
+    #[prop]
+    pub(super) label_tone: Tone,
     /// Scales the row thumbnail and the row's least height; 1 is the size without it.
     #[prop(quantity = "scale factor")]
     pub(super) thumb_scale: f32,
@@ -777,6 +791,7 @@ impl<'a> ListRow<'a> {
             trailing_tone: Tone::Neutral,
             layer: false,
             striped: false,
+            row_surface: None,
             role: None,
             rows: RowHeight::Control,
             thumb_keys: Vec::new(),
@@ -816,6 +831,8 @@ impl<'a> ListRow<'a> {
             document: None,
             progress: None,
             progress_layout: ProgressLayout::Line,
+            progress_field: None,
+            progress_field_at: None,
             accessible_name: None,
             spacer: false,
             separator: false,
@@ -841,6 +858,7 @@ impl<'a> ListRow<'a> {
             cell_swatches: Vec::new(),
             detail_tabular: false,
             detail_tone: Tone::Neutral,
+            label_tone: Tone::Neutral,
             thumb_scale: 1.0,
             lead_role: TypeRole::Caption,
             thumb: ThumbSize::None,
@@ -1180,8 +1198,8 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end, in the caption role and `text.muted`, as wide as it measures, that always shows.
-    /// The first item added is the outermost.
+    /// A text at the trailing end, in the caption role and the row's muted cell ink, as wide as it measures,
+    /// that always shows. The first item added is the outermost.
     #[must_use]
     pub fn trailing(mut self, text: impl Into<Label>) -> Self {
         self.trailing.push(Trailing {
@@ -1310,6 +1328,16 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn below<C: Show + 'a>(mut self, component: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.below.push(Hosted { item: Some(Box::new(Hosting::new(component, output))), size: None });
+        self
+    }
+
+    /// A component at the end edge of the progress bar's line, as wide as it measures, and the bar ends a gap before it
+    /// (a running job's Cancel beside its bar). The line is as high as the taller of the bar's caption line and the
+    /// component. A row without `progress` does not show it. The row hands its output to `output` in the pass it is
+    /// shown.
+    #[must_use]
+    pub fn progress_field<C: Show + 'a>(mut self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
+        self.progress_field = Some(Hosted { item: Some(Box::new(Hosting::new(field, output))), size: None });
         self
     }
 

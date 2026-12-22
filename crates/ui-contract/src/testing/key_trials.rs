@@ -140,6 +140,29 @@ fn tab_moves_focus_from_a_pressed_text_field() {
     assert_ne!(egui_focused(&frames.ctx), Some(id("field")), "focus left the field");
 }
 
+/// A component that declares `KeyUse::tab_moves_on` keeps Tab for moving the focus after a press focused it, where
+/// another pressed control leaves it to the panels' toggle (storytold/photocraft#27802).
+#[trial]
+fn tab_moves_focus_from_a_pressed_component_that_declares_it() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        let rect = widget(ui, id("dropdown"));
+        register_stop(ui.ctx(), Stop::new(id("dropdown"), KeyUse::of(Input::Pointer).with_tab_moves_on()));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("dropdown"));
+        seen.set(rect);
+        stop(ui, "other", KeyUse::of(Input::Pointer));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    let mut frames = shown(true, &mut show);
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(egui_focused(&frames.ctx), Some(id("dropdown")), "the press focused the dropdown");
+    assert!(focus_holds(&frames.ctx, Chord::plain(craft_keymap::Key::Tab)), "the dropdown's Tab moves focus");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "Tab toggles nothing");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("other")), "focus went to the next stop");
+}
+
 /// Read-only text a press focused to select from (a label's selection part, a stop only a press reaches) is no text
 /// field: Tab toggles the panels from it, as from any pressed control. Guards against a toggle that read every stop of
 /// the text class as a field that keeps Tab for the next field.
