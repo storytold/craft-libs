@@ -266,7 +266,9 @@ pub fn prepare_update_with_options(
             }
             #[cfg(target_os = "linux")]
             Install::Package(kind, exe) => {
-                let result = install::linux::install_package(*kind, &file, None, stop, phase);
+                // Its id names the package, so a hold the launcher made for a picked version is
+                // released: an app updates itself only when it follows stable releases.
+                let result = install::linux::install_package(*kind, &file, Some(&app.bundle_id()), stop, phase);
                 after_install(paths, &file, recorded, &result);
                 result?;
                 Ok(relaunch_after_exit(app, pid, &[exe.as_os_str()]))

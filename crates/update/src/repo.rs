@@ -80,7 +80,8 @@ pub const FLATPAKREPO: &str = include_str!("repo/artcraft-oci.flatpakrepo");
 pub const FLATPAK_REMOTE: &str = "artcraft-oci";
 
 /// The root shell script that runs an install command and then adds the repository for one
-/// package format. Run as `sh -c SETUP_SCRIPT sh <format> <command...>` ([`wrap`] builds it).
+/// package format. Run as `sh -c SETUP_SCRIPT sh <format> <hold|free> <package> <command...>`
+/// ([`wrap`] builds it).
 pub const SETUP_SCRIPT: &str = concat!(
     "ARTCRAFT_FINGERPRINT='2B76741B414AAD6CD33E631213A005C0B9D7C3ED'\n",
     "ARTCRAFT_KEY_ASC='",
@@ -107,12 +108,36 @@ pub fn format(kind: PackageKind) -> Option<&'static str> {
     }
 }
 
+/// Whether a package stays at the version installed: kept for a version picked in ArtCraft, so
+/// the system's updates from the repository don't replace it; free to update otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    /// The package's name in its package manager (`texturecraft`, `ai.storyteller.texturecraft`).
+    pub package: String,
+    /// Keep it at this version.
+    pub keep: bool,
+}
+
+impl Hold {
+    /// The package name if it is safe to hand to a package tool and a marker file name.
+    fn checked(&self) -> Option<&str> {
+        let name = self.package.as_str();
+        let safe = !name.is_empty() && !name.starts_with(['-', '.']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        safe.then_some(name)
+    }
+}
+
 /// `command` (a root install command line: program first, as an absolute path) followed by
 /// adding `kind`'s repository once it succeeds, in the same root call so it asks for the
-/// password once. A kind with no repository gets `command` back unchanged.
-pub fn wrap(kind: PackageKind, command: Vec<String>) -> Vec<String> {
+/// password once, with `hold` applied ([`Hold`]). A kind with no repository, or one the catalog
+/// switched off ([`allowed`]), gets `command` back unchanged.
+pub fn wrap(kind: PackageKind, hold: &Hold, command: Vec<String>) -> Vec<String> {
     match format(kind).filter(|format| allowed(format)) {
-        Some(format) => ["/bin/sh", "-c", SETUP_SCRIPT, "sh", format].into_iter().map(String::from).chain(command).collect(),
+        Some(format) => ["/bin/sh", "-c", SETUP_SCRIPT, "sh", format, if hold.keep { "hold" } else { "free" }, hold.checked().unwrap_or("")]
+            .into_iter()
+            .map(String::from)
+            .chain(command)
+            .collect(),
         None => command,
     }
 }
@@ -213,10 +238,17 @@ pub(crate) mod tests {
     #[trial]
     fn only_package_kinds_with_a_repository_are_wrapped() {
         let command = vec!["/usr/bin/apt-get".to_string(), "install".into(), "/tmp/a.deb".into()];
-        let wrapped = wrap(PackageKind::Deb, command.clone());
-        assert_eq!(&wrapped[..5], ["/bin/sh", "-c", SETUP_SCRIPT, "sh", "deb"]);
+        let free = Hold { package: "texturecraft".into(), keep: false };
+        let wrapped = wrap(PackageKind::Deb, &free, command.clone());
+        assert_eq!(&wrapped[..7], ["/bin/sh", "-c", SETUP_SCRIPT, "sh", "deb", "free", "texturecraft"]);
         assert!(wrapped.ends_with(&command));
-        assert_eq!(wrap(PackageKind::Flatpak, command.clone()), command);
-        assert_eq!(wrap(PackageKind::AppImage, command.clone()), command);
+        let kept = wrap(PackageKind::ArchPkg, &Hold { package: "ai.storyteller.texturecraft".into(), keep: true }, command.clone());
+        assert_eq!(&kept[4..7], ["arch", "hold", "ai.storyteller.texturecraft"]);
+        assert_eq!(wrap(PackageKind::Flatpak, &free, command.clone()), command);
+        assert_eq!(wrap(PackageKind::AppImage, &free, command.clone()), command);
+        // A name a package tool could read as an option, or that leaves the marker folder, holds nothing.
+        for bad in ["-y", "../etc/x", "a b", "", ".hidden"] {
+            assert_eq!(wrap(PackageKind::Deb, &Hold { package: bad.into(), keep: true }, command.clone())[6], "", "{bad}");
+        }
     }
 }

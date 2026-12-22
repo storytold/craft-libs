@@ -1360,8 +1360,8 @@ fn a_package_install_adds_the_repository_in_the_same_root_call() {
     for (kind, format) in [(PackageKind::Deb, "deb"), (PackageKind::Rpm, "rpm"), (PackageKind::ArchPkg, "arch")] {
         linux::install_package_via(&root, kind, Path::new("/tmp/app.pkg"), None, &Stop::default(), &mut |_| {}).unwrap();
         let call = calls.lock().unwrap().pop().unwrap();
-        assert_eq!(&call[..5], ["/bin/sh", "-c", crate::repo::SETUP_SCRIPT, "sh", format]);
-        let program = std::path::Path::new(&call[5]).file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(&call[..7], ["/bin/sh", "-c", crate::repo::SETUP_SCRIPT, "sh", format, "free", ""]);
+        let program = std::path::Path::new(&call[7]).file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(Some(program.as_str()), linux::install_command(kind).unwrap().first().copied(), "{call:?}");
         assert_eq!(call.last().map(String::as_str), Some("/tmp/app.pkg"));
     }
@@ -1380,7 +1380,7 @@ fn run_repo_script(script: &str, args: &[&str]) -> (Option<i32>, String) {
 fn a_failed_install_keeps_its_status_and_adds_no_repository() {
     // A failing install returns before any repository step, so this touches nothing.
     for format in ["deb", "rpm", "arch"] {
-        let (code, _) = run_repo_script(crate::repo::SETUP_SCRIPT, &[format, "/bin/sh", "-c", "exit 7"]);
+        let (code, _) = run_repo_script(crate::repo::SETUP_SCRIPT, &[format, "free", "", "/bin/sh", "-c", "exit 7"]);
         assert_eq!(code, Some(7), "{format}");
     }
 }

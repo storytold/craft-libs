@@ -1,13 +1,20 @@
-# shellcheck shell=sh disable=SC2015,SC2329
+# shellcheck shell=sh disable=SC2015,SC2016,SC2329
 # SC2329: the setup functions are called by name ("artcraft_$format"). SC2015: in every
 # `a && b || cleanup` here, cleanup is meant to run when either a or b fails.
-# Runs as root through pkexec, after the variables `repo::setup_script` puts in front of it:
-#   sh -c "$script" sh <deb|rpm|arch> <install command...>
+# SC2016: the awk programs are single-quoted on purpose.
+# Runs as root through pkexec, after the variables `repo::SETUP_SCRIPT` puts in front of it:
+#   sh -c "$script" sh <deb|rpm|arch> <hold|free> <package> <install command...>
 # It runs the install command, and when that succeeds it points the package manager at the
 # ArtCraft repository, so the system's own updates (apt, dnf, zypper, pacman, a software
 # centre) keep the app current from then on. A repository someone already added, under any
 # name and enabled or not, is left exactly as it is. Setting the repository up never fails the
 # install: the install's own exit status is the script's.
+#
+# `hold` keeps the package at the installed version, so the system's updates don't replace a
+# version picked in ArtCraft; `free` lets them update it again. Only a hold this script made (a
+# marker under /var/lib/artcraft/held) is ever released: one someone made by hand stays. A hold
+# stops the package tool installing any other version, so ours is released for the install and
+# made again afterwards; when the install fails, it goes back as it was.
 
 artcraft_put() { # path content [b64]: write a 0644 file whole or not at all
     tmp=$(mktemp "$1.XXXXXX") || return 1
@@ -94,8 +101,35 @@ artcraft_arch() {
     fi
 }
 
-artcraft_format=$1
-shift
+# Holds, per package tool. Each returns non-zero when the tool can't hold (no versionlock).
+artcraft_hold_deb() { apt-mark hold "$1" >/dev/null; }
+artcraft_free_deb() { apt-mark unhold "$1" >/dev/null; }
+artcraft_hold_rpm() {
+    if [ -d /etc/zypp ] && command -v zypper >/dev/null 2>&1; then zypper -n -q addlock "$1" >/dev/null; else dnf -q versionlock add "$1" >/dev/null 2>&1; fi
+}
+artcraft_free_rpm() {
+    if [ -d /etc/zypp ] && command -v zypper >/dev/null 2>&1; then zypper -n -q removelock "$1" >/dev/null; else dnf -q versionlock delete "$1" >/dev/null 2>&1; fi
+}
+artcraft_pacman_conf() { # awk program applied to pacman.conf, kept only when pacman still reads it
+    conf=$(mktemp /etc/pacman.conf.XXXXXX) || return 1
+    awk -v pkg="$2" "$1" /etc/pacman.conf > "$conf" && chmod 644 "$conf" && pacman-conf --config "$conf" --repo-list >/dev/null 2>&1 \
+        && mv -f "$conf" /etc/pacman.conf || { rm -f "$conf"; return 1; }
+}
+artcraft_hold_arch() {
+    grep -qx "IgnorePkg = $1" /etc/pacman.conf && return 0
+    artcraft_pacman_conf '{ print } /^\[options\]/ && !done { print "IgnorePkg = " pkg; done = 1 }' "$1" \
+        && grep -qx "IgnorePkg = $1" /etc/pacman.conf
+}
+artcraft_free_arch() { artcraft_pacman_conf '$0 != "IgnorePkg = " pkg' "$1"; }
+
+artcraft_format=$1 artcraft_want=$2 artcraft_package=$3
+shift 3
+marker=/var/lib/artcraft/held/$artcraft_format-$artcraft_package
+ours=
+if [ -n "$artcraft_package" ] && [ -e "$marker" ]; then
+    ours=yes
+    "artcraft_free_$artcraft_format" "$artcraft_package" || true
+fi
 if [ "$artcraft_format" = rpm ]; then
     ( umask 022; artcraft_rpm_key ) || true
 fi
@@ -103,5 +137,16 @@ fi
 status=$?
 if [ "$status" -eq 0 ]; then
     ( umask 022; "artcraft_$artcraft_format" ) || echo "Couldn't add the ArtCraft package repository; the app still updates through ArtCraft." >&2
+    if [ -n "$artcraft_package" ] && [ "$artcraft_want" = hold ]; then
+        if "artcraft_hold_$artcraft_format" "$artcraft_package"; then
+            mkdir -p /var/lib/artcraft/held && : > "$marker"
+        else
+            echo "Couldn't keep $artcraft_package at this version; the system's updates may replace it." >&2
+        fi
+    elif [ -n "$ours" ]; then
+        rm -f "$marker"
+    fi
+elif [ -n "$ours" ]; then
+    "artcraft_hold_$artcraft_format" "$artcraft_package" || true
 fi
 exit "$status"

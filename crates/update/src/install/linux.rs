@@ -509,7 +509,7 @@ pub fn install_package_via(
 ) -> Result<(), String> {
     let f = file.as_os_str();
     if let Some(command) = install_command(kind) {
-        let command = repo_install_command(kind, command);
+        let command = repo_install_command(kind, &self_hold(kind, bundle), command);
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
         return as_root(root, &command, f, stop, phase, JobPhase::Installing);
     }
@@ -519,18 +519,29 @@ pub fn install_package_via(
     }
 }
 
+/// The hold for a package Craft installs itself (an app updating itself): only a stable release
+/// updates itself, so a hold Craft made earlier is released.
+fn self_hold(kind: PackageKind, bundle: Option<&str>) -> crate::repo::Hold {
+    let package = match kind {
+        // Release Arch packages carry the bundle id; deb and rpm carry the app id.
+        PackageKind::ArchPkg => bundle.map(str::to_string),
+        _ => bundle.and_then(|id| id.strip_prefix("ai.storyteller.")).map(str::to_string),
+    };
+    crate::repo::Hold { package: package.unwrap_or_default(), keep: false }
+}
+
 /// `command` with its program as an absolute path, followed in the same root call by adding the
 /// ArtCraft repository for `kind` ([`crate::repo`]), so the system's own updates keep the app
-/// current from then on. A program not found in the system directories stays as it is, for the
-/// root call to report.
-pub fn repo_install_command(kind: PackageKind, command: &[&str]) -> Vec<String> {
+/// current from then on, with `hold` applied. A program not found in the system directories stays
+/// as it is, for the root call to report.
+pub fn repo_install_command(kind: PackageKind, hold: &crate::repo::Hold, command: &[&str]) -> Vec<String> {
     let mut command: Vec<String> = command.iter().map(|arg| (*arg).to_string()).collect();
     if let Some(program) = command.first_mut()
         && let Some(path) = system_tool(program)
     {
         *program = path.to_string_lossy().into_owned();
     }
-    crate::repo::wrap(kind, command)
+    crate::repo::wrap(kind, hold, command)
 }
 
 /// Removes the app's system package with the tools of the package manager that installed it.
