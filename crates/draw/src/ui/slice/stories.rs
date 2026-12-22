@@ -217,6 +217,13 @@ impl Slices {
                 self.items.push(SliceItem::new(number, Some(number as u32), rect, SliceOrigin::User));
                 self.selected = Some(number);
             }
+            SliceEvent::Move { event, copy: true, .. } => {
+                // A copy leaves the slice where it was: the new rectangle is a new user slice, selected as a drawn one.
+                let rect = done(&event)?;
+                let number = self.next_number();
+                self.items.push(SliceItem::new(number, Some(number as u32), rect, SliceOrigin::User));
+                self.selected = Some(number);
+            }
             SliceEvent::Move { number, event, .. } | SliceEvent::Resize { number, event, .. } => self.place(number, done(&event)?),
             SliceEvent::Select { number, .. } => self.selected = number,
             SliceEvent::Command(command) => {

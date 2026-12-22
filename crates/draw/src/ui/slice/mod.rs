@@ -114,13 +114,16 @@ pub struct SliceRules {
     pub modifiers: bool,
     /// Shift-click in Select adds or removes a slice from the selection.
     pub multi_select: bool,
+    /// Shift held during a move of a user slice keeps it horizontal or vertical (the axis the pointer travelled
+    /// further along), and Alt held at the press makes the move a copy ([`SliceEvent::Move`]'s `copy`).
+    pub move_modifiers: bool,
 }
 
 impl SliceRules {
-    /// Photoshop's: no modifiers, one selected slice.
-    pub const PHOTOSHOP: SliceRules = SliceRules { modifiers: false, multi_select: false };
+    /// Photoshop's: no drawing modifiers, one selected slice, Shift and Alt on a move.
+    pub const PHOTOSHOP: SliceRules = SliceRules { modifiers: false, multi_select: false, move_modifiers: true };
     /// Illustrator's: Shift square, Alt from the centre, Shift-click multi-select.
-    pub const ILLUSTRATOR: SliceRules = SliceRules { modifiers: true, multi_select: true };
+    pub const ILLUSTRATOR: SliceRules = SliceRules { modifiers: true, multi_select: true, move_modifiers: false };
 }
 
 impl Default for SliceRules {
@@ -190,6 +193,9 @@ pub enum SliceEvent {
         number: usize,
         /// The gesture and the new rectangle, in document pixels.
         event: EditEvent<Rect>,
+        /// Alt was held at the press of a drag under [`SliceRules::move_modifiers`]: the app makes a copy of the
+        /// slice at the new rectangle and leaves the slice where it was. A click that only snaps the slice is no copy.
+        copy: bool,
     },
     /// The user slice `number` resized by a handle.
     #[non_exhaustive]
@@ -218,7 +224,12 @@ pub enum SliceEvent {
 impl SliceEvent {
     /// [`Move`](Self::Move) of slice `number`.
     pub fn moved(number: usize, event: EditEvent<Rect>) -> Self {
-        Self::Move { number, event }
+        Self::Move { number, event, copy: false }
+    }
+
+    /// [`Move`](Self::Move) of a copy of slice `number`: the slice stays and its copy goes to the new rectangle.
+    pub fn moved_copy(number: usize, event: EditEvent<Rect>) -> Self {
+        Self::Move { number, event, copy: true }
     }
 
     /// [`Resize`](Self::Resize) of slice `number`.
