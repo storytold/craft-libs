@@ -314,6 +314,16 @@ fn omitted_paragraph_defaults_are_words_own() {
     let p = &omitted.styles.default_para;
     assert_eq!(p.space_after, Some(8.0));
     assert!(matches!(p.line_spacing, Some(LineSpacing::Multiple(m)) if m > 1.15 && m < 1.16), "{:?}", p.line_spacing);
+    // A file with no styles part has none either, and still has none once saved.
+    let bare = craft_docx::read(&docx("<w:p/>", &[], &[])).unwrap();
+    assert_eq!((&bare.styles.default_para, bare.styles.default_para_present), (p, false));
+    // Nor does a model without the defaults filled in, as an earlier reader left it.
+    let mut old = omitted.clone();
+    Arc::make_mut(&mut old.styles).default_para = Default::default();
+    for d in [&bare, &omitted, &old] {
+        let xml = text(&unzip(&craft_docx::write(d).unwrap()), "word/styles.xml");
+        assert!(!xml.contains("<w:pPrDefault>"), "still omitted: {xml}");
+    }
     let empty = read("<w:pPrDefault><w:pPr/></w:pPrDefault>");
     assert_eq!((empty.styles.default_para.space_after, empty.styles.default_para.line_spacing), (None, None));
 }

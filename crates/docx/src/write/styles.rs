@@ -41,8 +41,10 @@ pub(super) fn styles_xml(wr: &mut Writer<'_>) -> Vec<u8> {
     w.close("w:rPr");
     w.close("w:rPrDefault");
     // A file without `w:pPrDefault` stays without it while its defaults are the ones Word
-    // gives such a file (#647).
-    if s.default_para_present || s.default_para != crate::read::omitted_para_defaults() {
+    // gives such a file (#647), or none at all, as a model read before those were filled in has:
+    // an empty element would tell Word to use none.
+    let own = |d: &ParaProps| *d != crate::read::omitted_para_defaults() && *d != ParaProps::default();
+    if s.default_para_present || own(&s.default_para) {
         w.open("w:pPrDefault", &[]);
         w.open("w:pPr", &[]);
         props::ppr_inner(&mut w, &s.default_para, false, None);

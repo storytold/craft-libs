@@ -254,6 +254,11 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     }
     if let Some(p) = part(rt::STYLES) {
         lenient("styles", r.read_styles(&p));
+    } else {
+        // No styles part has no `w:pPrDefault` either: Word lays such a file out with the same
+        // defaults of its own (measured from a public document: Aptos 12 pt lines 24.96 pt apart).
+        let styles = std::sync::Arc::make_mut(&mut r.doc.styles);
+        (styles.default_para, styles.default_para_present) = (omitted_para_defaults(), false);
     }
     if let Some(p) = part(rt::NUMBERING) {
         lenient("numbering", r.read_numbering(&p));
