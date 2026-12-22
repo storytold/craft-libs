@@ -1,0 +1,1 @@
+A horizontal `Divider` can keep a separator's room above and below its line (`Divider::room(DividerRoom::Separator)`), so a page that breaks its sections with one adds no spacing of its own around it; a divider that names no room is unchanged.
