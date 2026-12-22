@@ -94,8 +94,9 @@ fn a_numbered_list_counts_in_the_format_and_from_the_number_written() {
         ["1.", "2."],
         ["b)", "c)"],
         ["(i)", "(ii)"],
-        // By itself this `i.` would be the first roman number.
+        // By itself this `i.` would be the first roman number, and this `o` a bullet.
         ["h.", "i."],
+        ["n", "o"],
         ["IX.", "X."],
         ["Article 4", "Article 5"],
         ["101.", "102."],
@@ -190,8 +191,8 @@ fn a_marker_is_found_by_either_of_its_signs_and_an_unnamed_lists_level_by_the_in
 /// A label that read differently would change what the text says.
 #[test]
 fn a_marker_that_no_label_reads_like_stays_text() {
-    // No number, more text than a label keeps, and a number that no format writes so.
-    for written in ["Note:", "Appendix A", "001."] {
+    // No number, more text than a label keeps, a number that no format writes so, and a character that a label drops.
+    for written in ["Note:", "Appendix A", "001.", "%"] {
         let doc = import(&item("l0 level1 lfo1", &marker("Calibri", written), "x"));
         assert_eq!(shown(&doc), [format!("{written}\u{a0}\u{a0}\u{a0} x")]);
     }

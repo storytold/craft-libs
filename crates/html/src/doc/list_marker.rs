@@ -62,7 +62,6 @@ impl Marker {
     /// read as the marker does. No label does when the marker is blank, has more than that or no
     /// number (`••`, `Note:`), or has more text around its number than a label keeps.
     pub(super) fn item(&self, written: &[Inline], level: u8, list: &mut List) -> Option<ListInfo> {
-        let mut bulleted = |bullet: Option<char>| list.next(level, &bullet.map(String::from).unwrap_or_default(), Some(Label::bulleted(bullet)));
         let texts = written.iter().filter_map(|inline| match inline {
             Inline::Text(text, fmt) => Some((text.as_str(), fmt)),
             _ => None,
@@ -72,7 +71,7 @@ impl Marker {
         let text = text.trim();
         // A label holds no picture: one by itself is the usual round bullet.
         if let [picture, more @ ..] = self.pictures.as_slice() {
-            return if more.is_empty() && text == picture.trim() { bulleted(Some('•')) } else { None };
+            return if more.is_empty() && text == picture.trim() { list.next(level, text, Some(Label::bulleted(Some('•')))) } else { None };
         }
         let mut chars = text.chars();
         let (first, alone) = (chars.next()?, chars.next().is_none());
@@ -83,12 +82,17 @@ impl Marker {
             // The font's own codes stand for other characters, or for none: then the usual bullet.
             Some(font) if matches!(first, '\0'..='\u{ff}' | '\u{f000}'..='\u{f0ff}') => symbol_char(font, first),
             Some(_) => Some(first),
-            // A small letter o by itself is a hollow round bullet drawn with a letter.
+            // A small letter o by itself is a hollow round bullet drawn with a letter, unless its list is at n.
             None if text == "o" => Some('○'),
             None if alone && !first.is_alphanumeric() => Some(first),
             None => return list.next(level, text, None),
         };
-        bulleted(bullet)
+        let label = Label::bulleted(bullet);
+        // A label drops a `%`, which would stand for a number in it.
+        if label.bullet() != bullet {
+            return None;
+        }
+        list.next(level, text, Some(label))
     }
 }
 
@@ -124,8 +128,8 @@ impl List {
         List { number, levels: Default::default() }
     }
 
-    /// The list's next item, on `level`, if its label then reads as `marker`: the label `bullet`,
-    /// or one with a number.
+    /// The list's next item, on `level`, if its label then shows a number that reads as `marker`, or
+    /// is the `bullet` that the marker can be.
     fn next(&mut self, level: u8, marker: &str, bullet: Option<Label>) -> Option<ListInfo> {
         let mut levels = self.levels;
         let (above, rest) = levels.split_at_mut(level.into());
@@ -146,17 +150,23 @@ impl List {
             // Only items below it came so far: the number that they counted for it is not known.
             (None, Some(_)) => return None,
         }
-        let (label, first) = (own.label?, above.iter().all(|level| level.label.is_none()));
+        let label = own.label?;
+        let ordered = label.format != NumFormat::Bullet;
         // On the list's first level this is the number of the item itself, for a writer that opens
         // the list again after other text.
-        let start = if first && bullet.is_none() { own.at? } else { own.start };
-        let shown = levels.get(..=usize::from(level))?.iter().rev().take(label.shown.into());
-        let numbers = shown.filter_map(Level::number).reduce(|below, above| format!("{above}.{below}")).unwrap_or_default();
-        if format!("{}{numbers}{}", label.prefix.as_str(), label.suffix.as_str()) != marker {
+        let start = if ordered && above.iter().all(|level| level.label.is_none()) { own.at? } else { own.start };
+        let fits = if ordered {
+            let shown = levels.get(..=usize::from(level))?.iter().rev().take(label.shown.into());
+            let numbers = shown.filter_map(Level::number).reduce(|below, above| format!("{above}.{below}"))?;
+            format!("{}{numbers}{}", label.prefix.as_str(), label.suffix.as_str()) == marker
+        } else {
+            bullet == Some(label)
+        };
+        if !fits {
             return None;
         }
         self.levels = levels;
-        Some(ListInfo { ordered: bullet.is_none(), level, start, list: self.number, label: Some(label), ..Default::default() })
+        Some(ListInfo { ordered, level, start, list: self.number, label: Some(label), ..Default::default() })
     }
 }
 
