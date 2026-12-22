@@ -594,3 +594,22 @@ fn hue_dialog_accessible_range_thumb_reads_and_sets_the_real_hue() {
         assert_eq!(fixture.tree().numeric_of(end.node).and_then(|n| n.value), Some(60.0));
     }
 }
+
+#[trial]
+fn hue_dialog_accessible_writeback_preserves_fractional_hue() {
+    let mut start = HueSaturation::default();
+    start.ranges[0].bounds = [-44.1, -14.2, 15.3, 45.4];
+    let (mut fixture, host) = hue_saturation(start);
+    click(&mut fixture, "Reds");
+    let end = hue_range_thumb(&fixture, "Range end");
+    let current = fixture.tree().numeric_of(end.node).and_then(|n| n.value).expect("the reported hue");
+    assert!((current - 45.4).abs() < 1e-9);
+    fixture.access(craft_ui::testing::focus::AccessActionKind::SetValue(current), &end).settle();
+    assert_eq!(host.borrow().value, start, "writing back the reported number is not a deliberate whole-degree edit");
+
+    let end = hue_range_thumb(&fixture, "Range end");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::SetValue(60.0), &end).settle();
+    let after = host.borrow().value.ranges[0].bounds;
+    assert_eq!(&after[..3], &start.ranges[0].bounds[..3]);
+    assert!((after[3] - 60.0).abs() < 1e-9, "a deliberately different hue still edits the endpoint");
+}

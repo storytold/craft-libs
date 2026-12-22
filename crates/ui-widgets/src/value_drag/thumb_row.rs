@@ -1371,8 +1371,17 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         for thumb in 0..N {
             if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running && !rules.thumbs[thumb].locked) {
+                let row = current(&*cx);
+                // Writing back the reported number is not a change. Avoid snapping its original fraction.
+                if rules.wrap.is_some()
+                    && self.access_wrap_offset != 0.0
+                    && row[thumb].same().is_some_and(|v| v.is_finite())
+                    && next == rules.access_number(thumb, rules.placed(&row)[thumb], self.access_wrap_offset)
+                {
+                    continue;
+                }
                 let next = rules.access_number(thumb, next, -self.access_wrap_offset);
-                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
+                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &row));
                 pressed = Some(Press::Grab(thumb));
             }
         }
