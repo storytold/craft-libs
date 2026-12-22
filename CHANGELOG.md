@@ -33,6 +33,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
   the shape.
 
+### craft-layers: Tab in the filter bar's dropdowns moves the focus
+
+- `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
+  whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
+  `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
+
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
 - `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed

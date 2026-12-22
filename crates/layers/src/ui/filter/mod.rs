@@ -981,6 +981,7 @@ impl<'a> LayerFilterBar<'a> {
                     .named_by(named)
                     .face_icon(IconSpec::svg(IconId::new("search")))
                     .sizing(Sizing::Content)
+                    .tab_moves_on()
                     .enabled(live);
                 // Only Kind's tooltip is measured in the reference; the other types keep showing none. The description
                 // follows the type shown after this pass's keys, as the name does.
@@ -1028,13 +1029,15 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Effect => {
                     let effects: Vec<Entry<EffectKind>> =
                         EffectKind::ALL.into_iter().map(|kind| Entry::new(kind, kind.label(&words).clone())).collect();
-                    let picked = Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects).enabled(live).show(ui);
+                    let picked =
+                        Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects).tab_moves_on().enabled(live).show(ui);
                     if let Some(effect) = picked.value() {
                         next.effect = *effect;
                     }
                 }
                 FilterBy::Mode => {
-                    let picked = Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes).enabled(live).show(ui);
+                    let picked =
+                        Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes).tab_moves_on().enabled(live).show(ui);
                     if let Some(mode) = picked.value() {
                         next.mode.clone_from(mode);
                     }
@@ -1042,7 +1045,10 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Attribute => {
                     let attributes: Vec<Entry<LayerAttribute>> =
                         LayerAttribute::ALL.into_iter().map(|attribute| Entry::new(attribute, attribute.label(&words).clone())).collect();
-                    let picked = Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes).enabled(live).show(ui);
+                    let picked = Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(attribute) = picked.value() {
                         next.attribute = *attribute;
                     }
@@ -1053,7 +1059,7 @@ impl<'a> LayerFilterBar<'a> {
                         .chain(LabelColor::ALL.into_iter().map(Some))
                         .map(|color| Entry::new(color, label_color_label(color, &list_words)))
                         .collect();
-                    let picked = Select::new(words.filter_color.clone(), Bind::given(current.color), &colors).enabled(live).show(ui);
+                    let picked = Select::new(words.filter_color.clone(), Bind::given(current.color), &colors).tab_moves_on().enabled(live).show(ui);
                     if let Some(color) = picked.value() {
                         next.color = *color;
                     }
