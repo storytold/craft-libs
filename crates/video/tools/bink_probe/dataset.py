@@ -2,8 +2,9 @@
 import sys, os, json, random
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from idct1 import block
+from probe import local_path
 from concurrent.futures import ThreadPoolExecutor
-rnd = random.Random(int(sys.argv[2])); n = int(sys.argv[1]); out = sys.argv[3]; qfix = int(sys.argv[4]) if len(sys.argv) > 4 else None
+rnd = random.Random(int(sys.argv[2])); n = int(sys.argv[1]); out = local_path(sys.argv[3]); qfix = int(sys.argv[4]) if len(sys.argv) > 4 else None
 if qfix is not None and not 0 <= qfix <= 15: raise SystemExit('the quantiser is a 4-bit field: 0 to 15')
 cases = []
 for i in range(n):

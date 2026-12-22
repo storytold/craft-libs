@@ -7,8 +7,15 @@ def sample_path():
     if not p: raise SystemExit('set BINK_PROBE_SAMPLE to the path of the probe sample (see README.md)')
     return p
 
+def local_path(path):
+    """`path` resolved, which must name a place inside the working directory: the scripts read and write only there."""
+    base = os.path.realpath(os.getcwd())
+    full = os.path.realpath(path)
+    if os.path.commonpath([base, full]) != base: raise SystemExit('%s is outside the working directory %s' % (path, base))
+    return full
+
 def parse(path):
-    d = open(path, 'rb').read()
+    d = open(local_path(path), 'rb').read()
     size, frames, largest, frames2, w, h, fn, fd, flags, ntr = struct.unpack_from('<10I', d, 4)
     p = 44 + 12 * ntr
     idx = struct.unpack_from('<%dI' % (frames + 1), d, p)
