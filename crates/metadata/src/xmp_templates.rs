@@ -271,7 +271,7 @@ fn list_context<'a>(property: &'a El, list: &'a El) -> [Option<&'a str>; 3] {
 }
 
 fn append_list(existing: &mut El, incoming: &El) -> Result<bool> {
-    let Some((old_index, old_kind, _)) = list_kind(existing) else { return Ok(false) };
+    let Some((old_index, old_kind, old_bindings)) = list_kind(existing) else { return Ok(false) };
     let Some((new_index, new_kind, bindings)) = list_kind(incoming) else { return Ok(false) };
     if old_kind != new_kind {
         return Err(error("cannot append an RDF sequence and bag to each other"));
@@ -288,6 +288,11 @@ fn append_list(existing: &mut El, incoming: &El) -> Result<bool> {
         let mut child = child.clone();
         if let Node::El(element) = &mut child {
             bind_namespaces(element, &bindings);
+            // An absent default binding is not in the map. Moving the item under a
+            // destination default namespace would change its unprefixed XML values.
+            if !bindings.contains_key("") && old_bindings.get("").is_some_and(|uri| !uri.is_empty()) && !element.has_attr("xmlns") {
+                element.set_attr("xmlns", "");
+            }
         }
         old_list.children.push(child);
     }
@@ -537,6 +542,30 @@ mod tests {
         let template = rdf("<rdf:Description><b:title>New title</b:title></rdf:Description>");
         let output = merge_template(&empty, &template, TemplateMode::Append, editable)?;
         assert!(output.contains("New title"));
+        Ok(())
+    }
+
+    #[test]
+    fn append_preserves_the_default_namespace_of_xml_list_values() -> Result<()> {
+        let base = rdf(
+            r#"<rdf:Description><b:list xmlns="urn:example:default"><rdf:Seq><rdf:li rdf:parseType="Literal"><value>First</value></rdf:li></rdf:Seq></b:list></rdf:Description>"#,
+        );
+        let template = rdf(
+            r#"<rdf:Description><b:list><rdf:Seq><rdf:li rdf:parseType="Literal"><value>Second</value></rdf:li></rdf:Seq></b:list></rdf:Description>"#,
+        );
+        let output = merge_template(&base, &template, TemplateMode::Append, editable)?;
+        let parsed = TemplatePacket::parse(&output, editable)?;
+        let property = &parsed.properties[0].element;
+        let (index, _, bindings) = list_kind(property).expect("merged list");
+        let Node::El(list) = &property.children[index] else { panic!("expected a list") };
+        let mut values = Vec::new();
+        for item in list.elements() {
+            let item_scope = scope(item, &bindings);
+            let value = item.elements().next().expect("literal value");
+            let value_scope = scope(value, &item_scope);
+            values.push((value.text().into_owned(), value_scope.get("").cloned().unwrap_or_default()));
+        }
+        assert_eq!(values, [("First".to_owned(), "urn:example:default".to_owned()), ("Second".to_owned(), String::new())]);
         Ok(())
     }
 
